@@ -1,0 +1,51 @@
+--- a/ui/devstate.go
++++ b/ui/devstate.go
+@@ -72,6 +72,13 @@
+ // attachDevState takes back what the last run wrote, and goes on writing it.
+ func attachDevState(h *windowHost) {
+ 	if !surface.DevLaunched || h.conn.Post == nil {
++		return
++	}
++	// Flyouts are transient: every opening creates a new window. Restoring
++	// by creation order would override the app's initial route with a
++	// different opening from the previous run, and shift regular windows'
++	// saved state slots too.
++	if w, ok := h.conn.Window.(interface{ IsFlyout() bool }); ok && w.IsFlyout() {
+ 		return
+ 	}
+ 	path, err := devStatePath(devWindows.Add(1))
+--- /dev/null
++++ b/ui/devstate_flyout_test.go
+@@ -0,0 +1,32 @@
++//go:build !mygo_noinspector
++
++package ui
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/surface"
++)
++
++type devStateFlyout struct{}
++
++func (devStateFlyout) IsFlyout() bool { return true }
++
++// Flyouts are created afresh when opened. Matching their creation number to
++// a previous run would restore another opening's router over the app's reset.
++func TestDevStateSkipsTransientFlyouts(t *testing.T) {
++	old := surface.DevLaunched
++	surface.DevLaunched = true
++	t.Cleanup(func() { surface.DevLaunched = old })
++	before := devWindows.Load()
++	h := windowHost{rt: &engine{}, conn: &surface.Conn{
++		Window: devStateFlyout{}, Post: func(func()) {},
++	}}
++	attachDevState(&h)
++	if h.rt.dev != nil {
++		t.Error("flyout enabled saved router and widget restoration")
++	}
++	if devWindows.Load() != before {
++		t.Error("flyout consumed a persistent window's state slot")
++	}
++}
