@@ -542,3 +542,26 @@ func TestObservedValueFillsUnresolvableEntry(t *testing.T) {
 		t.Errorf("without an observation = %q, want empty", got)
 	}
 }
+
+func TestRuleAppsListUsesTallerPickerHeight(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.ruleApps = ruleAppState{selected: map[string]bool{}, lastTab: -1}
+	for i := range 30 {
+		a.ruleApps.all = append(a.ruleApps.all, ruleApp{Name: fmt.Sprintf("App %d", i), Path: fmt.Sprintf("/Applications/App%d.app/", i)})
+	}
+	a.rulePage.expanded = "process"
+	a.filterRuleApps()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.SetSize(panelWidth, 620)
+	tt.Frame()
+	tt.Frame()
+	list, ok := tt.Find("Application choices")
+	if !ok {
+		t.Fatal("missing application choices")
+	}
+	if abs32(list.H-rulePickerListHeight) > 0.5 {
+		t.Fatalf("Application choices height = %v, want %v", list.H, rulePickerListHeight)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
@@ -31,19 +32,25 @@ var ruleConditions = []ruleCondition{
 }
 
 type rulePageState struct {
-	formScroll              *ui.ScrollState
-	invalid                 bool
-	loaded                  map[string]string
-	raw                     map[string]json.RawMessage
-	original, name, target  string
-	values                  map[string]string
-	extra                   map[string]json.RawMessage
-	expanded, entry, err    string
-	domainMode, ipMode      int
-	revealTarget            bool
-	entryList, destinations *ui.ListState
-	editHeight              float32
-	busy, more, removing    bool
+	formScroll                         *ui.ScrollState
+	invalid                            bool
+	loaded                             map[string]string
+	raw                                map[string]json.RawMessage
+	original, name, target             string
+	values                             map[string]string
+	extra                              map[string]json.RawMessage
+	expanded, entry, err               string
+	domainMode, ipMode                 int
+	reveal, revealLaidOut, revealReady bool
+	revealHasTarget, revealApplied     bool
+	revealAnimSettled                  bool
+	revealGen, revealVHStale           int
+	revealStartY, revealTargetY        float32
+	revealWrittenY                     float32
+	revealLastVH                       float32
+	entryList, destinations            *ui.ListState
+	editHeight                         float32
+	busy, more, removing               bool
 }
 
 func decodeRule(r *pb.RoutingRule) rulePageState {
@@ -346,7 +353,7 @@ func conditionSummary(key, value string) string {
 	}
 	return first
 }
-func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rulePageState) {
+func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rulePageState, layout *ruleEditorLayout) {
 	if !editing {
 		cardBox(c, p, func() {
 			for i, d := range ruleConditions {
@@ -365,12 +372,16 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 	acc.Root.Label("Rule conditions").Radius(cardRadius).Background(p.card).Border(1, p.borderDefault).Clip().Shrink(0).Children(func() {
 		for i, d := range ruleConditions {
 			if i >= 5 && !st.more && st.values[d.key] == "" {
+				if layout != nil {
+					layout.clearPanel(i)
+				}
 				continue
 			}
 			if i > 0 {
 				cardDivider(c, p)
 			}
-			ui.Column(c.Key(d.key)).Shrink(0).Children(func() {
+			section := ui.Column(c.Key(d.key)).Shrink(0)
+			section.Children(func() {
 				open := st.expanded == d.key
 				item := acc.Item(&open)
 				row := item.Trigger.Label(d.title).Disabled(st.busy).Height(40).Padding(0, 10).Gap(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
@@ -404,7 +415,7 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 				if row.Changed() && !st.busy {
 					a.toggleRuleAccordion(d.key)
 				}
-				item.Panel(func() {
+				panel := item.Panel(func() {
 					panelTheme := ruleFormTheme(c, p, true)
 					ui.Themed(c, &panelTheme).Label(d.title + " options").Gap(8).Shrink(0).Children(func() {
 						if d.key == "process" || d.key == "domain" || d.key == "ip" {
@@ -414,10 +425,37 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 						}
 					})
 				})
+				if layout != nil {
+					layout.recordPanel(c, i, open, item, panel)
+					if st.reveal && open {
+						layout.markReveal(i, section, item.Progress() >= 1)
+					}
+				}
 			})
 		}
 	})
 }
+func (st *rulePageState) triggerReveal() {
+	st.reveal = true
+	st.revealGen++
+	st.revealLaidOut = false
+	st.revealReady = false
+	st.revealHasTarget = false
+	st.revealApplied = false
+	st.revealAnimSettled = false
+	st.revealVHStale = 0
+}
+
+func (st *rulePageState) clearReveal() {
+	st.reveal = false
+	st.revealLaidOut = false
+	st.revealReady = false
+	st.revealHasTarget = false
+	st.revealApplied = false
+	st.revealAnimSettled = false
+	st.revealVHStale = 0
+}
+
 func (a *app) toggleRuleAccordion(key string) {
 	st := &a.rulePage
 	if strings.TrimSpace(st.entry) != "" {
@@ -432,7 +470,11 @@ func (a *app) toggleRuleAccordion(key string) {
 		st.expanded = key
 	}
 	st.entry, st.err = "", ""
-	st.revealTarget = st.expanded == "destination"
+	if st.expanded != "" {
+		st.triggerReveal()
+	} else {
+		st.clearReveal()
+	}
 }
 
 func (a *app) ruleEditView(c *ui.Context, p palette) {
@@ -445,15 +487,19 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 	form := ui.Themed(c, &formTheme).Background(ui.Transparent).Fill()
 	// Outgoing and incoming editor routes can coexist during a page slide.
 	layout := ui.Local(form, "layout", func() ruleEditorLayout { return ruleEditorLayout{} })
+	layout.revealActive = false
+	layout.revealPanelDone = false
 	st.formScroll = &layout.scroll
 	st.entryList, st.destinations = &layout.entries, &layout.destinations
 	form.Children(func() {
 		ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
 			a.pageHeader(c, p, title)
 		})
-		ui.Scroll(c).Label("Rule form").TrackScroll(&layout.scroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 8).Children(func() {
+		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form")
+		stepRevealScroll(c, st, layout, sv)
+		sv.TrackScroll(&layout.scroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 0).Children(func() {
 			ui.Column(c).Bind(&layout.content).Gap(10).Shrink(0).Children(func() {
-				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, true, st) })
+				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, true, st, layout) })
 				moreTitle := "+ more conditions"
 				if st.more {
 					moreTitle = "- less conditions"
@@ -470,7 +516,7 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 				if len(st.extra) > 0 {
 					label(c, "Additional advanced conditions are preserved.", sizeMicro, 14, 400, p.muted)
 				}
-				a.ruleDestinationAccordion(c, p)
+				a.ruleDestinationAccordion(c, p, layout)
 
 			})
 		})
@@ -513,14 +559,16 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 	})
 	header, content, footer := layout.header.Bounds(c), layout.content.Bounds(c), layout.footer.Bounds(c)
 	if header.H > 0 && content.H > 0 && footer.H > 0 {
-		measured := min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+8+footer.H+2*panelBorderWidth(c)))))
-		if abs32(st.editHeight-measured) > 0.5 {
+		measured := min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth(c)))))
+		heightChanged := abs32(st.editHeight-measured) > 0.5
+		if heightChanged {
 			st.editHeight = measured
 			c.AnimationFrame()
 		}
 		if a.path == ruleEditPath {
 			a.toHeight = st.editHeight
 		}
+		a.finishReveal(c, st, layout, header, content, footer, heightChanged)
 	} else {
 		c.AnimationFrame()
 	}
@@ -561,7 +609,7 @@ func (a *app) ruleDetailsView(c *ui.Context, p palette) {
 				if r.DisabledReason != "" {
 					label(c, r.DisabledReason, sizeCaption, 15, 400, p.errorC)
 				}
-				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, false, &a.ruleReview) })
+				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, false, &a.ruleReview, nil) })
 				label(c, "All specified conditions must match.", sizeMicro, 15, 400, p.muted)
 				if len(a.ruleReview.extra) > 0 {
 					data, _ := json.MarshalIndent(a.ruleReview.extra, "", "  ")
@@ -636,9 +684,206 @@ func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) 
 	}
 }
 
+var ruleDestinationPanelIndex = len(ruleConditions)
+
+// ruleAccordionScrollAnim matches MyGo's Collapsible 200ms EaseOut open/close curve
+// so accordion height transitions and scroll centering move in lockstep.
+var ruleAccordionScrollAnim = ui.Animation{Duration: 200 * time.Millisecond}
+
+type revealAnimKey struct {
+	gen int
+}
+
+type rulePanelState struct {
+	handle       ui.Handle
+	mounted      bool
+	open         bool
+	laidOutH     float32
+	prevProgress float32
+	prevInnerH   float32
+}
+
 // Each route owns the handles used to measure its committed layout.
 type ruleEditorLayout struct {
-	header, content, footer ui.Handle
-	scroll                  ui.ScrollState
-	entries, destinations   ui.ListState
+	header, content, footer, scrollView ui.Handle
+	scroll                              ui.ScrollState
+	entries, destinations               ui.ListState
+
+	panels          []rulePanelState
+	revealContainer ui.Element
+	revealIndex     int
+	revealActive    bool
+	revealPanelDone bool
+}
+
+func (l *ruleEditorLayout) panelAt(index int) *rulePanelState {
+	for len(l.panels) <= index {
+		l.panels = append(l.panels, rulePanelState{})
+	}
+	return &l.panels[index]
+}
+
+func (l *ruleEditorLayout) clearPanel(index int) {
+	ps := l.panelAt(index)
+	ps.mounted = false
+	ps.open = false
+	ps.laidOutH = 0
+	ps.prevProgress = 0
+	ps.prevInnerH = 0
+}
+
+// recordPanel tracks each collapsible panel's previous laid-out height alongside
+// its full natural inner height so the editor knows the final accordion geometry
+// on the first laid-out frame while it opens or closes.
+func (l *ruleEditorLayout) recordPanel(c *ui.Context, index int, open bool, item ui.CollapsibleParts, panel ui.Element) {
+	ps := l.panelAt(index)
+	ps.open = open
+	p := item.Progress()
+	if panel == (ui.Element{}) || (!open && p == 0) {
+		l.clearPanel(index)
+		return
+	}
+	panel.Bind(&ps.handle)
+	var innerH float32
+	if ps.mounted {
+		innerH = ps.handle.Bounds(c).H
+	}
+	ps.mounted = true
+	if ps.prevProgress >= 1 {
+		ps.laidOutH = innerH
+	} else {
+		ps.laidOutH = ps.prevProgress * ps.prevInnerH
+	}
+	ps.prevProgress = p
+	ps.prevInnerH = innerH
+}
+
+func (l *ruleEditorLayout) markReveal(index int, container ui.Element, done bool) {
+	l.revealActive = true
+	l.revealIndex = index
+	l.revealContainer = container
+	l.revealPanelDone = done
+}
+
+func stepRevealScroll(c *ui.Context, st *rulePageState, layout *ruleEditorLayout, sv ui.Element) {
+	if !st.reveal {
+		return
+	}
+	if st.revealApplied {
+		expected := min(st.revealWrittenY, max(0, layout.scroll.MaxY))
+		if abs32(layout.scroll.Y-expected) > 1 {
+			st.clearReveal()
+			return
+		}
+	}
+	targetP := float32(0)
+	if st.revealReady {
+		targetP = 1
+	}
+	p := sv.AnimateTo(revealAnimKey{st.revealGen}, targetP, ruleAccordionScrollAnim)
+	st.revealAnimSettled = st.revealReady && p >= 1
+	if !st.revealHasTarget {
+		return
+	}
+	desired := st.revealStartY + (st.revealTargetY-st.revealStartY)*p
+	clamped := min(desired, max(0, layout.scroll.MaxY))
+	if abs32(st.revealTargetY-st.revealStartY) > 0.5 || st.revealApplied {
+		layout.scroll.Y = clamped
+		st.revealWrittenY = clamped
+		st.revealApplied = true
+	}
+}
+
+func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorLayout, header, content, footer ui.Rect, heightChanged bool) {
+	if !st.reveal {
+		return
+	}
+	if !layout.revealActive {
+		st.clearReveal()
+		return
+	}
+	if !st.revealLaidOut {
+		st.revealLaidOut = true
+		c.Invalidate()
+		return
+	}
+	scrollView := layout.scrollView.Bounds(c)
+	cb := layout.revealContainer.Bounds()
+	k := layout.revealIndex
+	ps := layout.panelAt(k)
+	var bodyH float32
+	if ps.mounted {
+		bodyH = ps.handle.Bounds(c).H
+	}
+	if cb.H <= 0 || content.H <= 0 || bodyH <= 0 {
+		c.Invalidate()
+		return
+	}
+	var closingAbove, closingTotal float32
+	for j := range layout.panels {
+		if j == k || layout.panels[j].open {
+			continue
+		}
+		h := layout.panels[j].laidOutH
+		closingTotal += h
+		if j < k {
+			closingAbove += h
+		}
+	}
+	unexpandedSelf := max(0, bodyH-ps.laidOutH)
+
+	chromeH := header.H + footer.H + 2*panelBorderWidth(c)
+	finalYTop := (cb.Y - content.Y) - closingAbove
+	finalH := cb.H + unexpandedSelf
+	finalContentH := content.H - closingTotal + unexpandedSelf
+
+	vh := scrollView.H
+	finalEditH := min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(finalContentH+chromeH))))
+	finalVH := max(0, finalEditH-chromeH)
+	if a.onHeight == nil && vh > 0 {
+		finalVH = vh
+	}
+
+	finalMaxY := max(0, finalContentH-finalVH)
+	var finalTargetY float32
+	if finalH > finalVH {
+		finalTargetY = min(finalYTop, finalMaxY)
+	} else {
+		finalTargetY = min(max(0, finalYTop+(finalH-finalVH)/2), finalMaxY)
+	}
+
+	if !st.revealHasTarget {
+		st.revealStartY = layout.scroll.Y
+		st.revealHasTarget = true
+	}
+	st.revealTargetY = finalTargetY
+	wasReady := st.revealReady
+	st.revealReady = true
+
+	vhSettled := finalVH <= 0 || abs32(vh-finalVH) <= 1.5
+	if !vhSettled && a.motion.settled() && !heightChanged {
+		if abs32(vh-st.revealLastVH) <= 0.5 {
+			st.revealVHStale++
+		} else {
+			st.revealVHStale = 0
+		}
+		st.revealLastVH = vh
+		if st.revealVHStale >= 2 {
+			vhSettled = true
+		}
+	} else {
+		st.revealLastVH = vh
+		st.revealVHStale = 0
+	}
+
+	expectedFinalY := min(st.revealTargetY, finalMaxY)
+	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y-expectedFinalY) <= 0.5)
+
+	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled && scrolled {
+		st.clearReveal()
+		return
+	}
+	if !wasReady || (st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled()) {
+		c.Invalidate()
+	}
 }

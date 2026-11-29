@@ -143,10 +143,10 @@ func (a *app) naturalHeight(key string) float32 {
 	switch key {
 	case "servers":
 		rows := float32(len(a.filteredServers()))
-		return 46 + min(300, rows*42+8)
+		return 46 + min(maxMainListHeight, rows*42+8)
 	default:
 		rows := float32(len(a.rules.rules))
-		return 46 + min(167, rows*44+60)
+		return 46 + min(maxMainListHeight, rows*44+60)
 	}
 }
 

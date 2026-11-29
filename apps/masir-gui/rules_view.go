@@ -77,10 +77,9 @@ func (a *app) rulesPanel(c *ui.Context, p palette) {
 	a.lastRuleTop, a.lastRuleEnd = first, last
 
 	a.ruleItems = a.ruleListItems(a.filteredRules())
-	maxHeight := 212 - (2*tw(2) + tw(7) + 1)
 	height := a.ruleListH
 	if height <= 0 {
-		height = maxHeight
+		height = maxMainListHeight
 	}
 	if len(a.ruleItems) == 0 {
 		msg := "No rules configured."
@@ -117,7 +116,7 @@ func (a *app) rulesPanel(c *ui.Context, p palette) {
 		a.ruleRow(c, p, it.rule)
 	})).Padding(0, tw(1.5), tw(1), tw(1)).Gap(tw(1.5)).Shrink(0)
 	if a.ruleQuery == "" {
-		list.MaxHeight(maxHeight)
+		list.MaxHeight(maxMainListHeight)
 		if h := list.Bounds().H; h > 0 {
 			a.ruleListH = h
 		}

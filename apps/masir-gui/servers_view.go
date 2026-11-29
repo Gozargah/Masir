@@ -9,10 +9,6 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// maxServerListHeight caps the picker; below it, the list keeps the height it has with
-// no search while a search narrows its rows.
-const maxServerListHeight float32 = 300
-
 func (a *app) serverPicker(c *ui.Context, p palette) {
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	folds := &a.mainServerFolds
@@ -30,7 +26,7 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 	})
 	height := a.serverListH
 	if height <= 0 {
-		height = maxServerListHeight
+		height = maxMainListHeight
 	}
 	if len(servers) == 0 {
 		ui.Column(c.Key("server-empty")).Height(height).AlignItems(ui.Center).Justify(ui.Center).Gap(tw(1)).Children(func() {
@@ -99,7 +95,7 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 		a.serverItem(c, p, it.srv)
 	})).Padding(0, tw(1.5), 0, tw(1)).Gap(2).Shrink(0)
 	if a.query == "" {
-		list.MaxHeight(maxServerListHeight)
+		list.MaxHeight(maxMainListHeight)
 		if h := list.Bounds().H; h > 0 {
 			a.serverListH = h
 		}

@@ -27,6 +27,8 @@ const (
 	ruleAppsManual
 )
 
+const rulePickerListHeight float32 = 280
+
 const ruleAppLineBreakError = "Choose paths without line breaks. No paths were added."
 
 type ruleAppItem struct {
@@ -229,7 +231,11 @@ func (a *app) ruleAppsEditor(c *ui.Context, p palette) {
 	a.syncRuleAppSelection()
 	ui.Column(c).Shrink(0).Children(func() {
 		ui.Row(c).Padding(6, 8).Shrink(0).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() { ruleSegments(c, "app-scope", &st.tab, p, "Apps", "Manual") })
+			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+				if ruleSegments(c, "app-scope", &st.tab, p, "Apps", "Manual") {
+					a.rulePage.triggerReveal()
+				}
+			})
 		})
 		panelBar(c, p, func() {
 			if st.tab == ruleAppsManual {
@@ -251,7 +257,7 @@ func (a *app) ruleAppsEditor(c *ui.Context, p palette) {
 			ui.Column(c).Padding(8).Gap(6).Children(func() {
 				label(c, "One executable name or full path per line. End a folder path with / to include its applications.", sizeMicro, 15, 400, p.muted)
 				value := a.rulePage.values["process"]
-				labeledInput(c, p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 116, nil).AutoFocus()
+				labeledInput(c, p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil).AutoFocus()
 				if value != a.rulePage.values["process"] {
 					a.rulePage.values["process"] = value
 					a.syncRuleAppSelection()
@@ -290,22 +296,14 @@ func (a *app) ruleAppsEditor(c *ui.Context, p palette) {
 					return
 				}
 				a.ruleAppRow(c, p, item.app)
-			})).Label("Application choices").Height(min(208, height)).Shrink(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
+			})).Label("Application choices").Height(min(rulePickerListHeight, height)).Shrink(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
 		}
 		if st.err != "" {
 			label(c, st.err, sizeCaption, 16, 400, p.errorC).Padding(6, 10)
 		}
-		ui.Row(c).Label("Application selection status").Padding(6, 10).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			count := st.count
-			title := "Any application"
-			if count > 0 {
-				title = fmt.Sprintf("%d selected", count)
-			}
-			label(c, title, sizeMicro, 15, 400, p.muted)
-			if count > 0 && ui.Button(c.Key("clear-apps"), "Reset to Any").Label("Clear application selection").Disabled(a.rulePage.busy).Clicked() {
-				a.rulePage.values["process"] = ""
-				a.syncRuleAppSelection()
-			}
+		ruleSelectionStatusRow(c, p, "Application selection status", "clear-apps", "Clear application selection", "Any application", st.count, a.rulePage.busy, true, func() {
+			a.rulePage.values["process"] = ""
+			a.syncRuleAppSelection()
 		})
 	})
 }

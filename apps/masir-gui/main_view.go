@@ -285,6 +285,10 @@ func (a *app) clearSearch(s section) {
 	}
 }
 
+// maxMainListHeight caps the main view's collapsible server and rules lists; below it,
+// each list keeps its no-search height while filtering narrows its rows.
+const maxMainListHeight float32 = 300
+
 // panelBar is the search row at the top of the open panels: the field and a button.
 func panelBar(c *ui.Context, p palette, field func(), button func()) {
 	ui.Column(c).Children(func() {

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
 )
 
@@ -194,5 +195,87 @@ func TestGeoIPPickerUsesIPCatalogAndPreservesManualRanges(t *testing.T) {
 	raw, err := a.rulePage.matchJSON()
 	if err != nil || !strings.Contains(raw, `"ip":["10.0.0.0/8"]`) {
 		t.Fatalf("IP serialization: %s %v", raw, err)
+	}
+}
+
+func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
+	for _, tc := range []struct {
+		key, emptyLabel, optionClick, switchTab, sampleValue string
+		resultsName                                          string
+	}{
+		{"domain", "Any website", "Select website list ir", "Domain", "domain:example.com", "Website list results"},
+		{"ip", "Any IP range", "Select geoip list ir", "Manual", "10.0.0.0/8", "GeoIP list results"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			f := &geoPickerDaemon{fakeDaemon: ukServers()}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			a.newRule()
+			a.rulePage.expanded = tc.key
+			tt := tester(a)
+			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+			tt.SetSize(panelWidth, 620)
+			tt.Frame()
+			tt.Frame()
+			if tc.key == "ip" {
+				tt.Scroll(panelWidth/2, 100, 0, 90)
+				tt.Frame()
+			}
+
+			results, ok := tt.Find(tc.resultsName)
+			if !ok {
+				t.Fatalf("missing %s", tc.resultsName)
+			}
+			if abs32(results.H-rulePickerListHeight) > 0.5 {
+				t.Fatalf("%s height = %v, want %v", tc.resultsName, results.H, rulePickerListHeight)
+			}
+			if !tt.HasText(tc.emptyLabel) {
+				t.Fatalf("missing empty status %q", tc.emptyLabel)
+			}
+			if _, ok := tt.Find("Reset to Any"); ok {
+				t.Fatal("Reset to Any shown with no selection")
+			}
+
+			if err := tt.Click(tc.optionClick); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Frame()
+
+			sel, ok := tt.Find("1 selected")
+			if !ok {
+				t.Fatal("missing '1 selected' label")
+			}
+			reset, ok := tt.Find("Reset to Any")
+			if !ok {
+				t.Fatal("missing Reset to Any button")
+			}
+			if abs32((sel.Y+sel.H/2)-(reset.Y+reset.H/2)) > 2 || reset.X <= sel.X+sel.W {
+				t.Fatalf("status row not inline like app picker: selected=%+v reset=%+v", sel, reset)
+			}
+
+			if err := tt.Click(tc.switchTab); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Frame()
+			if !tt.HasText("1 selected") {
+				t.Fatalf("manual tab %q lost selection count", tc.switchTab)
+			}
+
+			if err := tt.Click("Reset to Any"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			tt.Frame()
+			if a.rulePage.values[tc.key] != "" || !tt.HasText(tc.emptyLabel) {
+				t.Fatalf("reset failed: value=%q", a.rulePage.values[tc.key])
+			}
+			a.rulePage.values[tc.key] = tc.sampleValue
+			tt.Frame()
+			if !tt.HasText("1 selected") {
+				t.Fatalf("manual entry did not update selection status for %s", tc.key)
+			}
+		})
 	}
 }

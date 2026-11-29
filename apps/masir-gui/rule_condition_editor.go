@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -58,44 +59,90 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 		label(c, "Separate ports and ranges with commas.", sizeMicro, 15, 400, p.muted)
 	case "process":
 		a.ruleAppsEditor(c, p)
+		return
 	case "domain":
-		ui.Column(c).Padding(10, 10, 0).Children(func() {
-			ruleSegments(c, "domain-mode", &st.domainMode, p, "Category", "Domain")
-		})
-		if st.domainMode == 0 {
-			a.ruleGeoEditor(c, p, d)
-		} else {
-			ui.Column(c).Padding(0, 10, 10).Gap(8).Children(func() {
-				label(c, "Domains include subdomains. Use full:example.com for an exact hostname, or regexp: for a regular expression.", sizeMicro, 15, 400, p.muted)
-				a.ruleEntryEditor(c, p, d, "Domain or pattern", "example.com, full:www.example.org")
+		ui.Column(c).Shrink(0).Children(func() {
+			ui.Row(c).Padding(6, 8).Shrink(0).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+					if ruleSegments(c, "domain-mode", &st.domainMode, p, "Category", "Domain") {
+						st.triggerReveal()
+					}
+				})
 			})
-		}
-	case "ip":
-		ui.Column(c).Padding(10, 10, 0).Children(func() {
-			ruleSegments(c, "ip-mode", &st.ipMode, p, "GeoIP", "Manual")
+			if st.domainMode == 0 {
+				a.ruleGeoEditor(c, p, d)
+			} else {
+				ui.Column(c).Padding(8, 10, 4).Gap(8).Children(func() {
+					label(c, "Domains include subdomains. Use full:example.com for an exact hostname, or regexp: for a regular expression.", sizeMicro, 15, 400, p.muted)
+					a.ruleEntryEditor(c, p, d, "Domain or pattern", "example.com, full:www.example.org")
+				})
+			}
+			count := len(ruleEntries(d.key, st.values[d.key]))
+			ruleSelectionStatusRow(c, p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", count, st.busy, true, func() {
+				st.values[d.key] = ""
+				st.err = ""
+			})
 		})
-		if st.ipMode == 0 {
-			a.ruleGeoEditor(c, p, d)
-		} else {
-			ui.Column(c).Padding(0, 10, 10).Gap(8).Children(func() { a.ruleIPInput(c, p, d) })
-		}
+		return
+	case "ip":
+		ui.Column(c).Shrink(0).Children(func() {
+			ui.Row(c).Padding(6, 8).Shrink(0).Children(func() {
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
+					if ruleSegments(c, "ip-mode", &st.ipMode, p, "GeoIP", "Manual") {
+						st.triggerReveal()
+					}
+				})
+			})
+			if st.ipMode == 0 {
+				a.ruleGeoEditor(c, p, d)
+			} else {
+				ui.Column(c).Padding(8, 10, 4).Gap(8).Children(func() { a.ruleIPInput(c, p, d) })
+			}
+			count := len(ruleEntries(d.key, st.values[d.key]))
+			ruleSelectionStatusRow(c, p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", count, st.busy, true, func() {
+				st.values[d.key] = ""
+				st.err = ""
+			})
+		})
+		return
 	case "source":
 		a.ruleIPInput(c, p, d)
 	}
 
-	if d.key != "process" && len(ruleEntries(d.key, st.values[d.key])) > 0 {
-		reset := func() {
-			if ui.Button(c.Key("any-"+d.key), "Reset to Any").Disabled(st.busy).Clicked() {
-				st.values[d.key] = ""
-				st.err = ""
+	if count := len(ruleEntries(d.key, st.values[d.key])); count > 0 {
+		ruleSelectionStatusRow(c, p, "", "any-"+d.key, "", "", count, st.busy, false, func() {
+			st.values[d.key] = ""
+			st.err = ""
+		})
+	}
+}
+
+func ruleSelectionStatusRow(c *ui.Context, p palette, rowLabel, resetKey, resetLabel, emptyText string, count int, busy, inset bool, onReset func()) {
+	row := ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6)
+	if rowLabel != "" {
+		row.Label(rowLabel)
+	}
+	if inset {
+		row.Padding(6, 10)
+	} else {
+		row.Padding(2, 0, 0)
+	}
+	row.Children(func() {
+		title := emptyText
+		if count > 0 {
+			title = fmt.Sprintf("%d selected", count)
+		}
+		label(c, title, sizeMicro, 15, 400, p.muted)
+		if count > 0 {
+			btn := ui.Button(c.Key(resetKey), "Reset to Any").Disabled(busy)
+			if resetLabel != "" {
+				btn.Label(resetLabel)
+			}
+			if btn.Clicked() {
+				onReset()
 			}
 		}
-		if d.key == "domain" || d.key == "ip" {
-			ui.Column(c).Padding(0, 10, 10).Children(reset)
-		} else {
-			reset()
-		}
-	}
+	})
 }
 
 // Editing manual IPs preserves independently selected GeoIP categories.
@@ -177,7 +224,7 @@ func (a *app) ruleConditionEntries(c *ui.Context, p palette, d ruleCondition) {
 				st.values[d.key] = strings.Join(next, "\n")
 			}
 		})
-	})).Label(d.title + " entries").Height(min(136, float32(len(entries))*40)).Shrink(0).Radius(6).Background(p.subdued)
+	})).Label(d.title + " entries").Height(min(200, float32(len(entries))*40)).Shrink(0).Radius(6).Background(p.subdued)
 }
 
 // Use the same translucent card, recessed content and control surfaces as
@@ -215,6 +262,10 @@ func ruleFieldColor(p palette) ui.Color { return p.subdued }
 
 // Use MyGo's radio-group behavior, with equal-width segment triggers.
 func ruleSegments(c *ui.Context, key string, selected *int, p palette, options ...string) bool {
+	return ruleSegmentsWith(c, key, selected, p, nil, options...)
+}
+
+func ruleSegmentsWith(c *ui.Context, key string, selected *int, p palette, each func(int, ui.Element), options ...string) bool {
 	empty := *selected < 0
 	parts := ui.SegmentedBase(c.Key(key), selected, len(options))
 	if empty {
@@ -240,6 +291,9 @@ func ruleSegments(c *ui.Context, key string, selected *int, p palette, options .
 		for i, title := range options {
 			segment := ruleSegmentStyle(parts.Segment(i).Label(title), i == *selected, t)
 			segment.Children(func() { ui.Text(c, title).SingleLine().TextAlign(ui.Center) })
+			if each != nil {
+				each(i, segment)
+			}
 		}
 	})
 	return parts.Track.Changed()

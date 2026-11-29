@@ -135,6 +135,11 @@ func TestProtocolButtonsAllowMultipleSelections(t *testing.T) {
 			if err != nil || decodeRule(&pb.RoutingRule{RuleJson: raw}).values["protocol"] != a.rulePage.values["protocol"] {
 				t.Fatalf("protocol choices did not survive serialization: %s, %v", raw, err)
 			}
+			sel, ok := tt.Find("3 selected")
+			reset, rok := tt.Find("Reset to Any")
+			if !ok || !rok || abs32((sel.Y+sel.H/2)-(reset.Y+reset.H/2)) > 2 || reset.X <= sel.X+sel.W {
+				t.Fatalf("protocol selection status not inline: selected=%+v reset=%+v", sel, reset)
+			}
 			if err := tt.Click("Reset to Any"); err != nil {
 				t.Fatal(err)
 			}
