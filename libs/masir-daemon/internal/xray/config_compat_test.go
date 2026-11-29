@@ -19,6 +19,14 @@ func TestLegacyOutboundSettingsMatchFlatSettings(t *testing.T) {
 		{"socks", `{"servers":[{"address":"127.0.0.1","port":443,"users":[{"user":"name","pass":"secret","level":2}]}]}`, `{"address":"127.0.0.1","port":443,"user":"name","pass":"secret","level":2}`},
 		{"http", `{"headers":{"X-Test":"kept"},"servers":[{"address":"127.0.0.1","port":443,"users":[{"user":"name","pass":"secret"}]}]}`, `{"address":"127.0.0.1","port":443,"user":"name","pass":"secret","headers":{"X-Test":"kept"}}`},
 		{"socks", `{"servers":[{"address":"127.0.0.1","port":443}]}`, `{"address":"127.0.0.1","port":443}`},
+		{"http", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"alice"}]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"},"user":"alice"}`},
+		{"http", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"}}`},
+		{"http", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"}}`},
+		{"http", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"","pass":"secret"}]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"},"pass":"secret"}`},
+		{"socks", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"alice"}]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"},"user":"alice"}`},
+		{"socks", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"}}`},
+		{"socks", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"}}`},
+		{"socks", `{"user":"outer","USER":"alias","pass":"old","PASS":"alias","level":9,"Email":"outer@test","headers":{"X-Keep":"value"},"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"","pass":"secret"}]}]}`, `{"address":"127.0.0.1","port":8080,"headers":{"X-Keep":"value"},"pass":"secret"}`},
 	} {
 		t.Run(tc.protocol, func(t *testing.T) {
 			outbound := func(settings string) json.RawMessage {
@@ -34,6 +42,17 @@ func TestLegacyOutboundSettingsMatchFlatSettings(t *testing.T) {
 			}
 			if !proto.Equal(got, want) {
 				t.Fatal("legacy live handler differs from flat settings")
+			}
+			normalized, err := NormalizeOutbound(outbound(tc.legacy))
+			if err != nil {
+				t.Fatal(err)
+			}
+			normalizedBuilt, err := buildOutbound(normalized)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !proto.Equal(normalizedBuilt, want) {
+				t.Fatal("normalized handler differs from flat settings")
 			}
 			cfg, err := loadConfig(strings.NewReader(`{"outbounds":[` + string(outbound(tc.legacy)) + `]}`))
 			if err != nil {

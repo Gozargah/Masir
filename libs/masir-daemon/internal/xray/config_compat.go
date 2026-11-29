@@ -122,6 +122,17 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, er
 			return nil, fmt.Errorf("%s settings require exactly one %s endpoint", out.Protocol, key)
 		}
 		endpoint := endpoints[0]
+		if protoName == "http" || protoName == "socks" {
+			// The legacy builder reads credentials only from the endpoint's user.
+			// Remove every spelling so ignored outer fields cannot supply defaults
+			// or override nested fields during case-insensitive struct decoding.
+			for k := range settings {
+				if strings.EqualFold(k, "user") || strings.EqualFold(k, "pass") ||
+					strings.EqualFold(k, "level") || strings.EqualFold(k, "email") {
+					delete(settings, k)
+				}
+			}
+		}
 		if userRequired || userOptional {
 			var users []map[string]json.RawMessage
 			if _, usersRaw, hasUsers := lookupField(endpoint, "users"); hasUsers && len(usersRaw) > 0 {
