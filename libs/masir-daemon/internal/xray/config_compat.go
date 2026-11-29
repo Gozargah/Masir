@@ -6,10 +6,22 @@ import (
 	"io"
 	"strings"
 
+	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
 	confserial "github.com/xtls/xray-core/infra/conf/serial"
+	xrayhttp "github.com/xtls/xray-core/proxy/http"
+	xraysocks "github.com/xtls/xray-core/proxy/socks"
 )
+
+type outboundAccountCompat struct {
+	protocol string
+	user     string
+	pass     string
+	level    uint32
+	email    string
+}
 
 // loadConfig keeps stored profiles and libXray share-link output compatible with
 // Xray's flat outbound settings. Apply the same conversion to live handlers below.
@@ -18,20 +30,67 @@ func loadConfig(reader io.Reader) (*core.Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	compats := make([]*outboundAccountCompat, len(cfg.OutboundConfigs))
 	for i := range cfg.OutboundConfigs {
-		if err := flattenOutbound(&cfg.OutboundConfigs[i]); err != nil {
+		compat, err := flattenOutbound(&cfg.OutboundConfigs[i])
+		if err != nil {
 			return nil, fmt.Errorf("outbound %q: %w", cfg.OutboundConfigs[i].Tag, err)
 		}
+		compats[i] = compat
 	}
-	return cfg.Build()
+	built, err := cfg.Build()
+	if err != nil {
+		return nil, err
+	}
+	for i, compat := range compats {
+		if compat != nil && i < len(built.Outbound) {
+			if err := applyAccountCompat(built.Outbound[i], compat); err != nil {
+				return nil, fmt.Errorf("outbound %q: %w", cfg.OutboundConfigs[i].Tag, err)
+			}
+		}
+	}
+	return built, nil
+}
+
+func buildOutboundCompat(out *conf.OutboundDetourConfig) (*core.OutboundHandlerConfig, error) {
+	compat, err := flattenOutbound(out)
+	if err != nil {
+		return nil, err
+	}
+	built, err := out.Build()
+	if err != nil {
+		return nil, err
+	}
+	if compat != nil {
+		if err := applyAccountCompat(built, compat); err != nil {
+			return nil, err
+		}
+	}
+	return built, nil
+}
+
+// lookupField resolves a JSON schema field case-insensitively (preferring an exact
+// match, matching encoding/json struct decoding) without altering nested map keys
+// such as HTTP headers.
+func lookupField(m map[string]json.RawMessage, name string) (string, json.RawMessage, bool) {
+	if v, ok := m[name]; ok {
+		return name, v, true
+	}
+	for k, v := range m {
+		if strings.EqualFold(k, name) {
+			return k, v, true
+		}
+	}
+	return "", nil, false
 }
 
 // Xray removed vnext/servers in November 2026. Convert only the single endpoint
 // and user the previous version accepted; never silently choose among several.
-func flattenOutbound(out *conf.OutboundDetourConfig) error {
+func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, error) {
+	protoName := strings.ToLower(out.Protocol)
 	var key string
 	var userRequired, userOptional bool
-	switch strings.ToLower(out.Protocol) {
+	switch protoName {
 	case "vless", "vmess":
 		key, userRequired = "vnext", true
 	case "trojan", "shadowsocks":
@@ -39,59 +98,118 @@ func flattenOutbound(out *conf.OutboundDetourConfig) error {
 	case "socks", "http":
 		key, userOptional = "servers", true
 	default:
-		return nil
+		return nil, nil
 	}
 	if out.Settings == nil {
-		return nil
+		return nil, nil
 	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(*out.Settings, &settings); err != nil {
-		return err
+		return nil, err
 	}
-	if address := settings["address"]; len(address) > 0 && string(address) != "null" {
-		return nil
-	}
-	raw, ok := settings[key]
-	if !ok {
-		return nil
-	}
-	var endpoints []map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &endpoints); err != nil {
-		return err
-	}
-	if len(endpoints) != 1 || endpoints[0] == nil {
-		return fmt.Errorf("%s settings require exactly one %s endpoint", out.Protocol, key)
-	}
-	endpoint := endpoints[0]
-	if userRequired || userOptional {
-		var users []map[string]json.RawMessage
-		if err := json.Unmarshal(endpoint["users"], &users); err != nil && len(endpoint["users"]) > 0 {
-			return err
+	hasLegacyUser := false
+	_, address, hasAddress := lookupField(settings, "address")
+	if !hasAddress || len(address) == 0 || string(address) == "null" {
+		keyName, raw, ok := lookupField(settings, key)
+		if !ok {
+			return nil, nil
 		}
-		if len(users) > 1 || userRequired && (len(users) != 1 || users[0] == nil) {
-			return fmt.Errorf("%s settings require a single user", out.Protocol)
+		var endpoints []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &endpoints); err != nil {
+			return nil, err
 		}
-		if len(users) == 1 {
-			if strings.ToLower(out.Protocol) == "vless" && len(users[0]["reverse"]) > 0 && string(users[0]["reverse"]) != "null" {
-				return fmt.Errorf("VLESS reverse requires flat settings")
+		if len(endpoints) != 1 || endpoints[0] == nil {
+			return nil, fmt.Errorf("%s settings require exactly one %s endpoint", out.Protocol, key)
+		}
+		endpoint := endpoints[0]
+		if userRequired || userOptional {
+			var users []map[string]json.RawMessage
+			if _, usersRaw, hasUsers := lookupField(endpoint, "users"); hasUsers && len(usersRaw) > 0 {
+				if err := json.Unmarshal(usersRaw, &users); err != nil {
+					return nil, err
+				}
 			}
-			for k, v := range users[0] {
+			if len(users) > 1 || userRequired && (len(users) != 1 || users[0] == nil) {
+				return nil, fmt.Errorf("%s settings require a single user", out.Protocol)
+			}
+			if len(users) == 1 {
+				hasLegacyUser = true
+				if protoName == "vless" {
+					if _, rev, ok := lookupField(users[0], "reverse"); ok && len(rev) > 0 && string(rev) != "null" {
+						return nil, fmt.Errorf("VLESS reverse requires flat settings")
+					}
+				}
+				for k, v := range users[0] {
+					settings[k] = v
+				}
+			}
+		}
+		for k, v := range endpoint {
+			if !strings.EqualFold(k, "users") {
 				settings[k] = v
 			}
 		}
+		delete(settings, keyName)
+		converted, err := json.Marshal(settings)
+		if err != nil {
+			return nil, err
+		}
+		convertedRaw := json.RawMessage(converted)
+		out.Settings = &convertedRaw
 	}
-	for k, v := range endpoint {
-		if k != "users" {
-			settings[k] = v
+	if protoName == "http" || protoName == "socks" {
+		var creds struct {
+			User  string `json:"user"`
+			Pass  string `json:"pass"`
+			Level uint32 `json:"level"`
+			Email string `json:"email"`
+		}
+		if err := json.Unmarshal(*out.Settings, &creds); err == nil && creds.User == "" && (hasLegacyUser || creds.Pass != "") {
+			return &outboundAccountCompat{
+				protocol: protoName,
+				user:     creds.User,
+				pass:     creds.Pass,
+				level:    creds.Level,
+				email:    creds.Email,
+			}, nil
 		}
 	}
-	delete(settings, key)
-	converted, err := json.Marshal(settings)
+	return nil, nil
+}
+
+// applyAccountCompat restores HTTP/SOCKS accounts whose username is empty. Xray's flat
+// conf builder creates Server.User only when len(Username) > 0, whereas the prior
+// servers[0].users builder created an account (e.g. Basic ":secret") whenever a user entry
+// was present.
+func applyAccountCompat(built *core.OutboundHandlerConfig, compat *outboundAccountCompat) error {
+	if built == nil || built.ProxySettings == nil || compat == nil {
+		return nil
+	}
+	inst, err := built.ProxySettings.GetInstance()
 	if err != nil {
 		return err
 	}
-	convertedRaw := json.RawMessage(converted)
-	out.Settings = &convertedRaw
+	var account *serial.TypedMessage
+	var server **protocol.ServerEndpoint
+	switch cfg := inst.(type) {
+	case *xrayhttp.ClientConfig:
+		server = &cfg.Server
+		account = serial.ToTypedMessage(&xrayhttp.Account{Username: compat.user, Password: compat.pass})
+	case *xraysocks.ClientConfig:
+		server = &cfg.Server
+		account = serial.ToTypedMessage(&xraysocks.Account{Username: compat.user, Password: compat.pass})
+	default:
+		return nil
+	}
+	if *server == nil || (*server).User != nil {
+		return nil
+	}
+	(*server).User = &protocol.User{
+		Level:   compat.level,
+		Email:   compat.email,
+		Account: account,
+	}
+	built.ProxySettings = serial.ToTypedMessage(inst)
 	return nil
 }
 
@@ -102,7 +220,7 @@ func NormalizeOutbound(raw json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
-	if err := flattenOutbound(&out); err != nil {
+	if _, err := flattenOutbound(&out); err != nil {
 		return nil, err
 	}
 	if out.Settings == nil {
@@ -112,6 +230,10 @@ func NormalizeOutbound(raw json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	fields["settings"] = *out.Settings
+	if settingsKey, _, ok := lookupField(fields, "settings"); ok {
+		fields[settingsKey] = *out.Settings
+	} else {
+		fields["settings"] = *out.Settings
+	}
 	return json.Marshal(fields)
 }

@@ -97,8 +97,9 @@ func TestTrafficCountsBytesThroughARunningXray(t *testing.T) {
 	conn.Close()
 
 	// Even then the counters are a moment behind the bytes; sample rather than failing
-	// on the first look.
-	deadline := time.Now().Add(2 * time.Second)
+	// on the first look. On Linux, splice finishes only after DownlinkOnly (1s) fires,
+	// which can take up to two timer ticks after prior uplink activity.
+	deadline := time.Now().Add(5 * time.Second)
 	for {
 		got, ok, err := c.Traffic(context.Background())
 		if err != nil || !ok {
