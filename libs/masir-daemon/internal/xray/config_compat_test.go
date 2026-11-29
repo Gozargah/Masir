@@ -93,69 +93,119 @@ func TestLegacyOutboundSettingsMatchCaseInsensitiveFieldsAndKeepHeaders(t *testi
 }
 
 func TestLegacyHTTPAndSOCKSEmptyUsernameAccounts(t *testing.T) {
-	for _, protoName := range []string{"http", "socks"} {
-		t.Run(protoName+"/empty-user-with-pass", func(t *testing.T) {
-			legacy := json.RawMessage(`{"tag":"proxy","protocol":"` + protoName + `","settings":{"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"","pass":"secret","level":2,"email":"e@test"}]}]}}`)
-			normalized, err := NormalizeOutbound(legacy)
+	cases := []struct {
+		name      string
+		usersJSON string
+		wantPass  string
+		wantLevel uint32
+		wantEmail string
+	}{
+		{
+			name:      "empty-user-with-pass",
+			usersJSON: `[{"user":"","pass":"secret","level":2,"email":"e@test"}]`,
+			wantPass:  "secret",
+			wantLevel: 2,
+			wantEmail: "e@test",
+		},
+		{
+			name:      "empty-user-and-pass",
+			usersJSON: `[{"user":"","pass":"","level":2,"email":"e@test"}]`,
+			wantLevel: 2,
+			wantEmail: "e@test",
+		},
+		{
+			name:      "empty-user-object",
+			usersJSON: `[{}]`,
+		},
+	}
+	assertAccount := func(t *testing.T, inst any, wantPass string, wantLevel uint32, wantEmail string) {
+		t.Helper()
+		switch c := inst.(type) {
+		case *xrayhttp.ClientConfig:
+			if c.Server.GetUser() == nil || c.Server.User.Level != wantLevel || c.Server.User.Email != wantEmail {
+				t.Fatalf("missing HTTP user metadata: %+v", c.Server.GetUser())
+			}
+			accInst, err := c.Server.User.Account.GetInstance()
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, candidate := range []json.RawMessage{legacy, normalized} {
-				built, err := buildOutbound(candidate)
-				if err != nil {
-					t.Fatal(err)
-				}
-				cfg, err := loadConfig(strings.NewReader(`{"outbounds":[` + string(candidate) + `]}`))
-				if err != nil {
-					t.Fatal(err)
-				}
-				if len(cfg.Outbound) != 1 || !proto.Equal(cfg.Outbound[0], built) {
-					t.Fatal("loadConfig differs from buildOutbound")
-				}
-				inst, err := built.ProxySettings.GetInstance()
-				if err != nil {
-					t.Fatal(err)
-				}
-				switch c := inst.(type) {
-				case *xrayhttp.ClientConfig:
-					if c.Server.GetUser() == nil || c.Server.User.Level != 2 || c.Server.User.Email != "e@test" {
-						t.Fatalf("missing HTTP user metadata: %+v", c.Server.GetUser())
-					}
-					accInst, err := c.Server.User.Account.GetInstance()
-					if err != nil {
-						t.Fatal(err)
-					}
-					acc := accInst.(*xrayhttp.Account)
-					if acc.Username != "" || acc.Password != "secret" {
-						t.Fatalf("HTTP account = %+v, want empty username with secret", acc)
-					}
-				case *xraysocks.ClientConfig:
-					if c.Server.GetUser() == nil || c.Server.User.Level != 2 || c.Server.User.Email != "e@test" {
-						t.Fatalf("missing SOCKS user metadata: %+v", c.Server.GetUser())
-					}
-					accInst, err := c.Server.User.Account.GetInstance()
-					if err != nil {
-						t.Fatal(err)
-					}
-					acc := accInst.(*xraysocks.Account)
-					if acc.Username != "" || acc.Password != "secret" {
-						t.Fatalf("SOCKS account = %+v, want empty username with secret", acc)
-					}
-				}
+			acc := accInst.(*xrayhttp.Account)
+			if acc.Username != "" || acc.Password != wantPass {
+				t.Fatalf("HTTP account = %+v, want empty username with pass %q", acc, wantPass)
 			}
-		})
+		case *xraysocks.ClientConfig:
+			if c.Server.GetUser() == nil || c.Server.User.Level != wantLevel || c.Server.User.Email != wantEmail {
+				t.Fatalf("missing SOCKS user metadata: %+v", c.Server.GetUser())
+			}
+			accInst, err := c.Server.User.Account.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			acc := accInst.(*xraysocks.Account)
+			if acc.Username != "" || acc.Password != wantPass {
+				t.Fatalf("SOCKS account = %+v, want empty username with pass %q", acc, wantPass)
+			}
+		}
+	}
 
-		t.Run(protoName+"/absent-users-stays-anonymous", func(t *testing.T) {
-			anon := json.RawMessage(`{"tag":"proxy","protocol":"` + protoName + `","settings":{"servers":[{"address":"127.0.0.1","port":8080}]}}`)
-			built, err := buildOutbound(anon)
+	for _, protoName := range []string{"http", "socks"} {
+		for _, tc := range cases {
+			t.Run(protoName+"/"+tc.name, func(t *testing.T) {
+				legacy := json.RawMessage(`{"tag":"proxy","protocol":"` + protoName + `","settings":{"servers":[{"address":"127.0.0.1","port":8080,"users":` + tc.usersJSON + `}]}}`)
+				normalized, err := NormalizeOutbound(legacy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, candidate := range []json.RawMessage{legacy, normalized} {
+					built, err := buildOutbound(candidate)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cfg, err := loadConfig(strings.NewReader(`{"outbounds":[` + string(candidate) + `]}`))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(cfg.Outbound) != 1 || !proto.Equal(cfg.Outbound[0], built) {
+						t.Fatal("loadConfig differs from buildOutbound")
+					}
+					inst, err := built.ProxySettings.GetInstance()
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertAccount(t, inst, tc.wantPass, tc.wantLevel, tc.wantEmail)
+				}
+			})
+		}
+
+		t.Run(protoName+"/empty-account-alongside-anonymous", func(t *testing.T) {
+			withAccount := json.RawMessage(`{"tag":"with-account","protocol":"` + protoName + `","settings":{"servers":[{"address":"127.0.0.1","port":8080,"users":[{"user":"","pass":""}]}]}}`)
+			anon := json.RawMessage(`{"tag":"anonymous","protocol":"` + protoName + `","settings":{"servers":[{"address":"127.0.0.1","port":8081}]}}`)
+			normAccount, err := NormalizeOutbound(withAccount)
 			if err != nil {
 				t.Fatal(err)
 			}
-			inst, err := built.ProxySettings.GetInstance()
+			normAnon, err := NormalizeOutbound(anon)
 			if err != nil {
 				t.Fatal(err)
 			}
-			switch c := inst.(type) {
+			cfg, err := loadConfig(strings.NewReader(`{"outbounds":[` + string(normAccount) + `,` + string(normAnon) + `]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(cfg.Outbound) != 2 {
+				t.Fatalf("outbounds len = %d, want 2", len(cfg.Outbound))
+			}
+			withInst, err := cfg.Outbound[0].ProxySettings.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertAccount(t, withInst, "", 0, "")
+
+			anonInst, err := cfg.Outbound[1].ProxySettings.GetInstance()
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch c := anonInst.(type) {
 			case *xrayhttp.ClientConfig:
 				if c.Server.GetUser() != nil {
 					t.Fatalf("unexpected HTTP user on anonymous outbound: %+v", c.Server.GetUser())

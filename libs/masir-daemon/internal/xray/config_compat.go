@@ -215,13 +215,19 @@ func applyAccountCompat(built *core.OutboundHandlerConfig, compat *outboundAccou
 
 // NormalizeOutbound preserves the outbound JSON while translating legacy endpoint
 // settings for composed configs consumed outside Core (including exported configs).
+// Legacy HTTP/SOCKS outbounds with an empty username and password keep their
+// legacy endpoint so later Core loading preserves the explicit empty account.
 func NormalizeOutbound(raw json.RawMessage) (json.RawMessage, error) {
 	var out conf.OutboundDetourConfig
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
-	if _, err := flattenOutbound(&out); err != nil {
+	compat, err := flattenOutbound(&out)
+	if err != nil {
 		return nil, err
+	}
+	if compat != nil && compat.user == "" && compat.pass == "" {
+		return raw, nil
 	}
 	if out.Settings == nil {
 		return raw, nil

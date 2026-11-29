@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1123,5 +1124,103 @@ func TestGlobalArraysUseElementSchema(t *testing.T) {
 		if _, err := profileBaseline(obj{}, []*subs.OutboundProfile{first, makeProfile(assets)}); err == nil {
 			t.Fatalf("accepted a different ordered asset list: %s", assets)
 		}
+	}
+}
+
+func TestBuildPreservesEmptyHTTPAccountAlongsideAnonymous(t *testing.T) {
+	startProxy := func() (int, <-chan string) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		authCh := make(chan string, 4)
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func(c net.Conn) {
+					defer c.Close()
+					_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+					req, err := http.ReadRequest(bufio.NewReader(c))
+					if err != nil {
+						return
+					}
+					authCh <- req.Header.Get("Proxy-Authorization")
+					_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				}(conn)
+			}
+		}()
+		return ln.Addr().(*net.TCPAddr).Port, authCh
+	}
+
+	authPort, authHeaderCh := startProxy()
+	anonPort, anonHeaderCh := startProxy()
+
+	emptyAccountOut := fmt.Sprintf(`{"protocol":"http","settings":{"servers":[{"address":"127.0.0.1","port":%d,"users":[{"user":"","pass":""}]}]}}`, authPort)
+	anonOut := fmt.Sprintf(`{"protocol":"http","settings":{"servers":[{"address":"127.0.0.1","port":%d}]}}`, anonPort)
+
+	st := testState(t)
+	st.Settings.Fallback = store.FallbackProxy
+	if err := st.AddRule("auth-http", []byte(`{"domain":["full:auth.test"]}`),
+		store.Target{Kind: store.TargetConfig, SubscriptionID: "s1", ConfigID: "c-auth", Name: "Auth"}, false); err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(tg store.Target) (subs.Config, bool) {
+		if tg.ConfigID == "c-auth" {
+			return subs.Config{ID: "c-auth", Name: "Auth", Outbound: json.RawMessage(emptyAccountOut)}, true
+		}
+		return subs.Config{}, false
+	}
+
+	out, _ := build(t, Input{State: st, Proxy: true, Active: json.RawMessage(anonOut), Resolve: resolve})
+	p, err := xray.ParseProfile(out.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := xray.New("")
+	defer core.Close()
+	if err := core.Apply(context.Background(), p); err != nil {
+		t.Fatalf("xray rejected composed config: %v", err)
+	}
+
+	proxyAddr := fmt.Sprintf("127.0.0.1:%d", st.Settings.ProxyPort)
+	dialConnect := func(target string) {
+		c, err := net.DialTimeout("tcp", proxyAddr, 3*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+		if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	dialConnect("auth.test:80")
+	select {
+	case got := <-authHeaderCh:
+		if got != "Basic Og==" {
+			t.Fatalf("explicit empty HTTP account sent Proxy-Authorization=%q, want %q", got, "Basic Og==")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for empty-account HTTP proxy request")
+	}
+
+	dialConnect("anon.test:80")
+	select {
+	case got := <-anonHeaderCh:
+		if got != "" {
+			t.Fatalf("anonymous HTTP outbound sent Proxy-Authorization=%q, want empty", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for anonymous HTTP proxy request")
 	}
 }
