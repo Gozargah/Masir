@@ -159,8 +159,11 @@ func (a *app) ruleConditionEntries(c *ui.Context, p palette, d ruleCondition) {
 	if len(entries) == 0 {
 		return
 	}
+	if st.entryList == nil {
+		st.entryList = new(ui.ListState)
+	}
 	st.entryList.Key = func(i int) any { return entries[i] }
-	containListScroll(ui.List(c, &st.entryList, len(entries), func(i int) {
+	containListScroll(ui.List(c, st.entryList, len(entries), func(i int) {
 		value := entries[i]
 		ui.Row(c.Key(value)).Padding(5, 6).Gap(5).AlignItems(ui.Center).Children(func() {
 			label(c, value, sizeCaption, 16, 400, p.text).Grow(1).Basis(0).MinWidth(0).SingleLine()

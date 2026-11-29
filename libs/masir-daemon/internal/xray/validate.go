@@ -131,6 +131,9 @@ func buildOutbound(raw json.RawMessage) (*core.OutboundHandlerConfig, error) {
 	if err := json.Unmarshal(raw, &oc); err != nil {
 		return nil, err
 	}
+	if err := flattenOutbound(&oc); err != nil {
+		return nil, err
+	}
 	return oc.Build()
 }
 

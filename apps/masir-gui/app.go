@@ -64,7 +64,6 @@ type app struct {
 	subscriptions        subscriptionStore
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds
-	ruleDestinations     ui.ListState
 	ruleReview           rulePageState
 	rulePage             rulePageState
 	ruleApps             ruleAppState

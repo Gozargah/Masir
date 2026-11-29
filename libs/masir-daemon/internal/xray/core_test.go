@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/xtls/xray-core/core"
+	"google.golang.org/protobuf/proto"
 	"net"
 	"strings"
 	"testing"
@@ -278,7 +279,11 @@ func TestOutboundReplaceAndRemoveApplyLive(t *testing.T) {
 	for _, protocol := range []string{"freedom", "blackhole"} {
 		apply(t, c, profile(t, "", baseOutbounds+fmt.Sprintf(`,{"tag":"extra","protocol":%q}`, protocol), ""))
 		handler := c.outbounds.GetHandler("extra")
-		if handler == nil || !strings.Contains(handler.ProxySettings().Type, protocol) {
+		want, err := buildOutbound(json.RawMessage(fmt.Sprintf(`{"tag":"extra","protocol":%q}`, protocol)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if handler == nil || !proto.Equal(handler.ProxySettings(), want.ProxySettings) {
 			t.Fatalf("extra handler: %v", handler)
 		}
 	}

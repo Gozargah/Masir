@@ -31,21 +31,19 @@ var ruleConditions = []ruleCondition{
 }
 
 type rulePageState struct {
-	formScroll                          ui.ScrollState
-	targetRevealSettled                 bool
-	invalid                             bool
-	loaded                              map[string]string
-	raw                                 map[string]json.RawMessage
-	original, name, target              string
-	values                              map[string]string
-	extra                               map[string]json.RawMessage
-	expanded, entry, err                string
-	domainMode, ipMode                  int
-	revealTarget                        bool
-	entryList                           ui.ListState
-	editHeight                          float32
-	editHeader, editContent, editFooter ui.Handle
-	busy, more, removing                bool
+	formScroll              *ui.ScrollState
+	invalid                 bool
+	loaded                  map[string]string
+	raw                     map[string]json.RawMessage
+	original, name, target  string
+	values                  map[string]string
+	extra                   map[string]json.RawMessage
+	expanded, entry, err    string
+	domainMode, ipMode      int
+	revealTarget            bool
+	entryList, destinations *ui.ListState
+	editHeight              float32
+	busy, more, removing    bool
 }
 
 func decodeRule(r *pb.RoutingRule) rulePageState {
@@ -435,7 +433,6 @@ func (a *app) toggleRuleAccordion(key string) {
 	}
 	st.entry, st.err = "", ""
 	st.revealTarget = st.expanded == "destination"
-	st.targetRevealSettled = false
 }
 
 func (a *app) ruleEditView(c *ui.Context, p palette) {
@@ -445,12 +442,17 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 		title = "Edit Rule"
 	}
 	formTheme := ruleFormTheme(c, p, false)
-	ui.Themed(c, &formTheme).Background(ui.Transparent).Fill().Children(func() {
-		ui.Column(c).Bind(&st.editHeader).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
+	form := ui.Themed(c, &formTheme).Background(ui.Transparent).Fill()
+	// Outgoing and incoming editor routes can coexist during a page slide.
+	layout := ui.Local(form, "layout", func() ruleEditorLayout { return ruleEditorLayout{} })
+	st.formScroll = &layout.scroll
+	st.entryList, st.destinations = &layout.entries, &layout.destinations
+	form.Children(func() {
+		ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
 			a.pageHeader(c, p, title)
 		})
-		formScroll := ui.Scroll(c).Label("Rule form").TrackScroll(&st.formScroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 8).Children(func() {
-			ui.Column(c).Bind(&st.editContent).Gap(10).Shrink(0).Children(func() {
+		ui.Scroll(c).Label("Rule form").TrackScroll(&layout.scroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 8).Children(func() {
+			ui.Column(c).Bind(&layout.content).Gap(10).Shrink(0).Children(func() {
 				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, true, st) })
 				moreTitle := "+ more conditions"
 				if st.more {
@@ -472,16 +474,8 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 
 			})
 		})
-		if st.revealTarget {
-			st.formScroll.Y = math.MaxFloat32
-			formScroll.TrackScroll(&st.formScroll)
-			if st.targetRevealSettled {
-				st.revealTarget = false
-				st.targetRevealSettled = false
-			}
-		}
 
-		ui.Column(c).Bind(&st.editFooter).Padding(8, pageInset, pageInset).Gap(8).Shrink(0).Children(func() {
+		ui.Column(c).Bind(&layout.footer).Padding(8, pageInset, pageInset).Gap(8).Shrink(0).Children(func() {
 			field(c, p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil)
 			if st.err != "" {
 				label(c, st.err, sizeCaption, 15, 400, p.errorC).MaxLines(3)
@@ -517,7 +511,7 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 			})
 		})
 	})
-	header, content, footer := st.editHeader.Bounds(c), st.editContent.Bounds(c), st.editFooter.Bounds(c)
+	header, content, footer := layout.header.Bounds(c), layout.content.Bounds(c), layout.footer.Bounds(c)
 	if header.H > 0 && content.H > 0 && footer.H > 0 {
 		measured := min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+8+footer.H+2*panelBorderWidth(c)))))
 		if abs32(st.editHeight-measured) > 0.5 {
@@ -640,4 +634,11 @@ func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) 
 	if len(entries) > 1 {
 		label(c, fmt.Sprintf("+%d", len(entries)-1), sizeMicro, 16, 500, p.muted).Shrink(0)
 	}
+}
+
+// Each route owns the handles used to measure its committed layout.
+type ruleEditorLayout struct {
+	header, content, footer ui.Handle
+	scroll                  ui.ScrollState
+	entries, destinations   ui.ListState
 }

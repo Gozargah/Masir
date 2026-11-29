@@ -1,31 +1,7 @@
---- a/cmd/mygo/bundle.go
-+++ b/cmd/mygo/bundle.go
-@@ -385,6 +385,10 @@
- // macOS: elsewhere only the executable's ad-hoc signature from the Go linker
- // remains.
- func codesign(c *Config, path, identity string, production bool) error {
-+	return codesignPrepared(c, path, identity, production, nil)
-+}
-+
-+func codesignPrepared(c *Config, path, identity string, production bool, prepare func() error) error {
- 	if c.MacOS.ProvisioningProfile != "" && identity == "-" {
- 		if production {
- 			return errProfileAdHoc
-@@ -399,6 +403,11 @@
- 	}
- 	if err := signNestedCode(c, path, identity, production); err != nil {
- 		return err
-+	}
-+	if prepare != nil {
-+		if err := prepare(); err != nil {
-+			return err
-+		}
- 	}
- 	entitlements := ""
- 	if c.MacOS.Entitlements != "" {
+diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
 --- a/cmd/mygo/build.go
 +++ b/cmd/mygo/build.go
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,7 @@ import (
  	"context"
  	"fmt"
  	"os"
@@ -33,7 +9,7 @@
  	"path/filepath"
  	"runtime"
  	"slices"
-@@ -299,7 +300,7 @@
+@@ -344,7 +345,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
  		if runtime.GOOS == "darwin" {
  			t = con.start("Signing " + filepath.Base(app))
  		}
@@ -42,7 +18,7 @@
  			return nil, err
  		}
  		artifacts = append(artifacts, app)
-@@ -330,6 +331,9 @@
+@@ -375,6 +376,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
  				return nil, err
  			}
  		}
@@ -52,17 +28,17 @@
  		artifacts = append(artifacts, exe)
  	default:
  		exe := filepath.Join(stage, c.slug())
-@@ -341,6 +345,9 @@
+@@ -388,6 +392,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
+ 		if err := copyResources(res, stage); err != nil {
  			return nil, err
  		}
- 		if err := copyResources(res, stage); err != nil {
++		if err := prepareResources(c, stage, goos, goarch); err != nil {
 +			return nil, err
 +		}
-+		if err := prepareResources(c, stage, goos, goarch); err != nil {
- 			return nil, err
- 		}
  		artifacts = append(append(artifacts, exe), files...)
-@@ -651,3 +658,18 @@
+ 	}
+ 
+@@ -747,3 +754,18 @@ func linuxDesktopEntry(c *Config, exec, icon string) string {
  	}
  	return b.String()
  }
@@ -80,4 +56,94 @@
 +		return fmt.Errorf("prepare resources: %v: %s", err, out)
 +	}
 +	return nil
++}
+diff --git a/cmd/mygo/bundle.go b/cmd/mygo/bundle.go
+--- a/cmd/mygo/bundle.go
++++ b/cmd/mygo/bundle.go
+@@ -393,6 +393,10 @@ var errProfileAdHoc = errors.New("macos.provisioningProfile needs a signing iden
+ // macOS: elsewhere only the executable's ad-hoc signature from the Go linker
+ // remains.
+ func codesign(c *Config, path, identity string, production bool) error {
++	return codesignPrepared(c, path, identity, production, nil)
++}
++
++func codesignPrepared(c *Config, path, identity string, production bool, prepare func() error) error {
+ 	if c.MacOS.ProvisioningProfile != "" && identity == "-" {
+ 		if production {
+ 			return errProfileAdHoc
+@@ -408,6 +412,11 @@ func codesign(c *Config, path, identity string, production bool) error {
+ 	if err := signNestedCode(c, path, identity, production); err != nil {
+ 		return err
+ 	}
++	if prepare != nil {
++		if err := prepare(); err != nil {
++			return err
++		}
++	}
+ 	entitlements, err := nativeEntitlements(c, filepath.Dir(path))
+ 	if err != nil {
+ 		return err
+diff --git a/cmd/mygo/masir_prepared_test.go b/cmd/mygo/masir_prepared_test.go
+new file mode 100644
+--- /dev/null
++++ b/cmd/mygo/masir_prepared_test.go
+@@ -0,0 +1,59 @@
++package main
++
++import (
++	"os"
++	"os/exec"
++	"path/filepath"
++	"runtime"
++	"testing"
++)
++
++func TestPreparedResourcesAreFinalizedAfterNestedSigningAndSealed(t *testing.T) {
++	if runtime.GOOS != "darwin" {
++		t.Skip("needs macOS codesign")
++	}
++	if _, err := exec.LookPath("codesign"); err != nil {
++		t.Skip("needs codesign")
++	}
++	c := &Config{Name: "A", Identifier: "com.example.prepared"}
++	app := filepath.Join(t.TempDir(), "A.app")
++	res := filepath.Join(app, "Contents", "Resources")
++	writeFiles(t, app, map[string]string{"Contents/Info.plist": string(infoPlist(c, "A", "", ""))})
++	exe, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	helper := filepath.Join(res, "bin", "helper")
++	for _, target := range []string{filepath.Join(app, "Contents", "MacOS", "A"), helper} {
++		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
++			t.Fatal(err)
++		}
++		if err := copyFile(exe, target, 0o755); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if out, err := exec.Command("codesign", "--remove-signature", helper).CombinedOutput(); err != nil {
++		t.Fatalf("remove signature: %v: %s", err, out)
++	}
++	marker := filepath.Join(res, "service-update.json")
++	called := false
++	err = codesignPrepared(c, app, "-", true, func() error {
++		called = true
++		if out, err := exec.Command("codesign", "--verify", helper).CombinedOutput(); err != nil {
++			t.Fatalf("helper not signed before finalization: %v: %s", err, out)
++		}
++		return os.WriteFile(marker, []byte("final signed helper descriptor"), 0o644)
++	})
++	if err != nil || !called {
++		t.Fatalf("finalization called=%v: %v", called, err)
++	}
++	if out, err := exec.Command("codesign", "--verify", "--deep", "--strict", app).CombinedOutput(); err != nil {
++		t.Fatalf("finalized resources not sealed: %v: %s", err, out)
++	}
++	if err := os.WriteFile(marker, []byte("changed after sealing"), 0o644); err != nil {
++		t.Fatal(err)
++	}
++	if err := exec.Command("codesign", "--verify", "--deep", "--strict", app).Run(); err == nil {
++		t.Fatal("bundle seal did not cover finalized resource")
++	}
 +}

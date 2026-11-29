@@ -61,7 +61,10 @@ func (a *app) ruleDestinationAccordion(c *ui.Context, p palette) {
 			// The parent scroll follows the native expansion immediately and stops
 			// following once the accordion reaches rest.
 			if st.revealTarget && open {
-				st.targetRevealSettled = item.Progress() >= 1
+				body.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollEnd})
+				if item.Progress() >= 1 {
+					st.revealTarget = false
+				}
 			}
 
 		})
@@ -92,15 +95,18 @@ func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
 		return
 	}
 	height += float32(max(0, len(items)-1)) * 3
-	a.ruleDestinations.Key = func(i int) any { return serverItemKey(items[i]) }
-	a.ruleDestinations.Header = func(i int) bool { return items[i].group != nil }
-	a.ruleDestinations.Label = func(i int) string {
+	if a.rulePage.destinations == nil {
+		a.rulePage.destinations = new(ui.ListState)
+	}
+	a.rulePage.destinations.Key = func(i int) any { return serverItemKey(items[i]) }
+	a.rulePage.destinations.Header = func(i int) bool { return items[i].group != nil }
+	a.rulePage.destinations.Label = func(i int) string {
 		if items[i].group != nil {
 			return items[i].group.name
 		}
 		return items[i].srv.cfg.Name
 	}
-	containListScroll(ui.List(c, &a.ruleDestinations, len(items), func(i int) {
+	containListScroll(ui.List(c, a.rulePage.destinations, len(items), func(i int) {
 		it := items[i]
 		if it.group != nil {
 			g := it.group

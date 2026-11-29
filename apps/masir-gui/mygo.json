@@ -17,6 +17,7 @@
     }
   },
   "linux": {
+    "formats": ["deb", "pkgbuild"],
     "webview": false,
     "comment": "A native client for Xray: subscriptions, routing rules and a system-wide tunnel.",
     "categories": [

@@ -1,6 +1,7 @@
+diff --git a/updater.go b/updater.go
 --- a/updater.go
 +++ b/updater.go
-@@ -217,6 +217,14 @@
+@@ -219,6 +219,14 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
  // /Applications of an administrator, or an app directory the user owns on
  // Linux and Windows. Apps installed by a package manager are updated by it.
  func (up *Update) Install(ctx context.Context, progress func(downloaded, total int64)) error {
@@ -15,7 +16,7 @@
  	target, err := installTarget()
  	if err != nil {
  		return err
-@@ -225,7 +233,7 @@
+@@ -227,7 +235,7 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
  	if up.source != nil {
  		get = up.source.Open
  	}
@@ -24,7 +25,7 @@
  		return fmt.Errorf("mygo: installing the update: %w", err)
  	}
  	if runtime.GOOS == "linux" {
-@@ -261,6 +269,10 @@
+@@ -263,6 +271,10 @@ func installTarget() (string, error) {
  // version current: from its delta for current when there is one, else, or
  // when the delta fails, from its archive, both downloaded with get.
  func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
@@ -35,7 +36,7 @@
  	pub, err := update.ParsePublicKey(key)
  	if err != nil {
  		return err
-@@ -286,6 +298,15 @@
+@@ -288,6 +300,15 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
  		}
  	}
  
@@ -51,12 +52,14 @@
  	if d := m.Delta(current); d != nil {
  		err := applyDelta(ctx, get, *d, pub, m.Version, target, work, unpacked, progress)
  		if err == nil {
+diff --git a/updater_test.go b/updater_test.go
 --- a/updater_test.go
 +++ b/updater_test.go
-@@ -469,3 +469,49 @@
- 		t.Error("SetSource(nil) did not restore the feed")
+@@ -700,3 +700,50 @@ func TestRelaunchArguments(t *testing.T) {
+ 		t.Error("the update left its work")
  	}
  }
++
 +
 +func TestPreparedHookRunsOnlyAfterVerificationAndBeforeReplacement(t *testing.T) {
 +	for _, deltaFrom := range []string{"", "1.1.9"} {
