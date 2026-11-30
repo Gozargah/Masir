@@ -675,3 +675,40 @@ func TestRuleRevealLeavesWheelGlideRunning(t *testing.T) {
 		t.Fatalf("wheel glide was interrupted: before=%v mid=%v end=%v", before, mid, end)
 	}
 }
+
+func TestRuleRevealYieldsToScrollbarDrag(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.motion.instant = false
+	tt := tester(a)
+	tt.SetSize(panelWidth, 620)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	viewport, ok := tt.Find("Rule form")
+	if !ok || !a.rulePage.reveal || a.rulePage.formScroll.MaxY <= 1 {
+		t.Fatal("expected active reveal with a scrollable form")
+	}
+	// The short form's thumb covers the middle of the right-hand track.
+	// Hover first so MyGo paints the overlay scrollbar before pressing it.
+	x, y := viewport.X+viewport.W-5, viewport.Y+viewport.H/2
+	tt.Move(x, y)
+	tt.Advance(16 * time.Millisecond)
+	before := a.rulePage.formScroll.Y
+	tt.Press(x, y)
+	if a.rulePage.reveal {
+		t.Fatal("pressing the scrollbar did not cancel reveal")
+	}
+	tt.Move(x, y+12)
+	dragged := a.rulePage.formScroll.Y
+	if dragged <= before {
+		t.Fatalf("thumb did not drag: before=%v dragged=%v", before, dragged)
+	}
+	tt.Release(x, y+12)
+	tt.Advance(400 * time.Millisecond)
+	if abs32(a.rulePage.formScroll.Y-dragged) > 0.5 {
+		t.Fatalf("reveal overwrote the dragged offset: dragged=%v final=%v", dragged, a.rulePage.formScroll.Y)
+	}
+}

@@ -494,7 +494,14 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 		ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
 			a.pageHeader(c, p, title)
 		})
-		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form").HandleInput(func(ev ui.InputEvent) bool {
+		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form").ObserveInput(func(ev ui.InputEvent) {
+			// MyGo observes the press before intercepting scrollbar thumb and
+			// track input. Yield on primary presses anywhere in the form;
+			// controls can still request a new reveal after their own action.
+			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+				st.clearReveal()
+			}
+		}).HandleInput(func(ev ui.InputEvent) bool {
 			// Yield before the next reveal write, even for a subpixel gesture
 			// or one arriving before the first write. Leave scrolling to MyGo.
 			if ev.Kind == ui.InputScroll && (ev.DX != 0 || ev.DY != 0) {
