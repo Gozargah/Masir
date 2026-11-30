@@ -200,7 +200,7 @@ func TestRuleTargetServerListVisibilityToggleAndHeight(t *testing.T) {
 	if _, ok := tt.Find("Target servers"); !ok {
 		t.Fatal("server list disappeared after pinning a server")
 	}
-	if err := tt.Click("Pin " + s.subName + " " + s.cfg.Name); err != nil {
+	if err := tt.Click("Unpin " + s.subName + " " + s.cfg.Name); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
@@ -420,16 +420,20 @@ func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
 		syncHeight()
 		if i == 6 {
 			// Halfway through the 200ms accordion animation, scroll should already be gliding in parallel.
-			if opts, ok := tt.Find("Websites and domains options"); ok {
-				midPanelH = opts.H
+			if _, ok := tt.Find("Websites and domains options"); !ok {
+				t.Fatal("missing Websites options during expansion")
 			}
-			if a.rulePage.formScroll.Y > 10 && midPanelH < 360 {
-				scrolledWhileOpening = true
+			section, ok := tt.Find("Websites and domains section")
+			if !ok {
+				t.Fatal("missing Websites clipping section during expansion")
 			}
+			midPanelH = section.H
+			scrolledWhileOpening = a.rulePage.formScroll.Y > 10
 		}
 	}
-	if !scrolledWhileOpening {
-		t.Fatalf("expected scroll to advance in parallel with Websites opening (midPanelH=%v settledY=%v)", midPanelH, a.rulePage.formScroll.Y)
+	settledPanel, ok := tt.Find("Websites and domains section")
+	if !ok || midPanelH <= 40 || midPanelH >= settledPanel.H || !scrolledWhileOpening {
+		t.Fatalf("expected scroll while Websites was still expanding: midH=%v settled=%+v scrolled=%v", midPanelH, settledPanel, scrolledWhileOpening)
 	}
 
 	viewport, _ := tt.Find("Rule form")
@@ -566,5 +570,108 @@ func TestSwitchingDirectOrBlockToProxyScrollsFullTargetIntoView(t *testing.T) {
 	}
 	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
 		t.Fatalf("Block -> Proxy did not scroll to bottom: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+}
+
+func TestRuleRevealYieldsToSmallManualScrolls(t *testing.T) {
+	for _, beforeWrite := range []bool{true, false} {
+		name := "during-reveal"
+		if beforeWrite {
+			name = "before-first-write"
+		}
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			a.newRule()
+			a.motion.instant = false
+			tt := tester(a)
+			tt.SetSize(panelWidth, 620)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			tt.Frame()
+			if err := tt.Click("Choose destination"); err != nil {
+				t.Fatal(err)
+			}
+			if beforeWrite {
+				// A tab/target change can request another reveal before the
+				// frame which would first apply its scroll offset.
+				a.rulePage.triggerReveal()
+			} else {
+				tt.Advance(80 * time.Millisecond)
+				tt.Frame()
+			}
+			if !a.rulePage.reveal {
+				t.Fatal("reveal was not active before manual input")
+			}
+			if a.rulePage.revealApplied == beforeWrite {
+				t.Fatalf("wrong reveal phase: applied=%v beforeWrite=%v", a.rulePage.revealApplied, beforeWrite)
+			}
+			viewport, ok := tt.Find("Rule form")
+			if !ok {
+				t.Fatal("missing rule form")
+			}
+			// Form padding lies outside the nested list. Even a fraction of
+			// a DIP is an intentional gesture, including at a scroll edge.
+			tt.Scroll(viewport.X+2, viewport.Y+10, 0, 0.25)
+			if a.rulePage.reveal {
+				t.Fatal("small manual scroll did not cancel automatic reveal")
+			}
+		})
+	}
+}
+
+func TestRuleRevealSettlesAtCommittedScrollLimit(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	// Model a shell which cannot adopt the predicted height: the committed
+	// viewport is taller, so it has a smaller scroll range than predicted.
+	a.onHeight = func(float32) {}
+	tt := tester(a)
+	tt.SetSize(panelWidth, 900)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if a.rulePage.formScroll.MaxY != 0 {
+		t.Fatalf("expected the committed viewport to fit the form: %+v", a.rulePage.formScroll)
+	}
+	if a.rulePage.reveal {
+		t.Fatal("reveal kept requesting frames beyond the committed scroll limit")
+	}
+}
+
+func TestRuleRevealLeavesWheelGlideRunning(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.motion.instant = false
+	tt := tester(a)
+	tt.SetSize(panelWidth, 620)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	if !a.rulePage.reveal || a.rulePage.formScroll.MaxY <= 1 {
+		t.Fatal("expected active reveal with room to scroll")
+	}
+	viewport, ok := tt.Find("Rule form")
+	if !ok {
+		t.Fatal("missing form")
+	}
+	before := a.rulePage.formScroll.Y
+	tt.Wheel(viewport.X+2, viewport.Y+10, 0, 0.75)
+	if a.rulePage.reveal {
+		t.Fatal("wheel input did not cancel reveal")
+	}
+	tt.Advance(40 * time.Millisecond)
+	mid := a.rulePage.formScroll.Y
+	tt.Advance(120 * time.Millisecond)
+	end := a.rulePage.formScroll.Y
+	if mid <= before || mid >= end || abs32(end-before-0.75) > 0.05 {
+		t.Fatalf("wheel glide was interrupted: before=%v mid=%v end=%v", before, mid, end)
 	}
 }

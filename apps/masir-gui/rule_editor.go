@@ -46,7 +46,6 @@ type rulePageState struct {
 	revealAnimSettled                  bool
 	revealGen, revealVHStale           int
 	revealStartY, revealTargetY        float32
-	revealWrittenY                     float32
 	revealLastVH                       float32
 	entryList, destinations            *ui.ListState
 	editHeight                         float32
@@ -380,7 +379,7 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 			if i > 0 {
 				cardDivider(c, p)
 			}
-			section := ui.Column(c.Key(d.key)).Shrink(0)
+			section := ui.Column(c.Key(d.key)).Label(d.title + " section").Shrink(0)
 			section.Children(func() {
 				open := st.expanded == d.key
 				item := acc.Item(&open)
@@ -495,7 +494,14 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 		ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
 			a.pageHeader(c, p, title)
 		})
-		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form")
+		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form").HandleInput(func(ev ui.InputEvent) bool {
+			// Yield before the next reveal write, even for a subpixel gesture
+			// or one arriving before the first write. Leave scrolling to MyGo.
+			if ev.Kind == ui.InputScroll && (ev.DX != 0 || ev.DY != 0) {
+				st.clearReveal()
+			}
+			return false
+		})
 		stepRevealScroll(c, st, layout, sv)
 		sv.TrackScroll(&layout.scroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 0).Children(func() {
 			ui.Column(c).Bind(&layout.content).Gap(10).Shrink(0).Children(func() {
@@ -769,13 +775,6 @@ func stepRevealScroll(c *ui.Context, st *rulePageState, layout *ruleEditorLayout
 	if !st.reveal {
 		return
 	}
-	if st.revealApplied {
-		expected := min(st.revealWrittenY, max(0, layout.scroll.MaxY))
-		if abs32(layout.scroll.Y-expected) > 1 {
-			st.clearReveal()
-			return
-		}
-	}
 	targetP := float32(0)
 	if st.revealReady {
 		targetP = 1
@@ -789,7 +788,6 @@ func stepRevealScroll(c *ui.Context, st *rulePageState, layout *ruleEditorLayout
 	clamped := min(desired, max(0, layout.scroll.MaxY))
 	if abs32(st.revealTargetY-st.revealStartY) > 0.5 || st.revealApplied {
 		layout.scroll.Y = clamped
-		st.revealWrittenY = clamped
 		st.revealApplied = true
 	}
 }
@@ -876,7 +874,7 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 		st.revealVHStale = 0
 	}
 
-	expectedFinalY := min(st.revealTargetY, finalMaxY)
+	expectedFinalY := min(st.revealTargetY, finalMaxY, max(0, layout.scroll.MaxY))
 	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y-expectedFinalY) <= 0.5)
 
 	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled && scrolled {

@@ -137,7 +137,12 @@ func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
 
 func (a *app) ruleDestinationServer(c *ui.Context, p palette, s server) {
 	target := "config:" + s.key.sub + "/" + s.key.cfg
-	if a.serverListRow(c, p, s, "Pin "+s.subName+" "+s.cfg.Name, a.rulePage.target == target, true, a.rulePage.busy) {
+	pinned := a.rulePage.target == target
+	action := "Pin "
+	if pinned {
+		action = "Unpin "
+	}
+	if a.serverListRow(c, p, s, action+s.subName+" "+s.cfg.Name, pinned, true, a.rulePage.busy) {
 		if a.rulePage.target == target {
 			a.rulePage.target = "proxy"
 		} else {
