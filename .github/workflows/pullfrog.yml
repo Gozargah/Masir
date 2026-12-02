@@ -30,7 +30,10 @@ jobs:
         uses: pullfrog/pullfrog@v0
         with:
           prompt: ${{ inputs.prompt }}
+          model: opencode-go/deepseek-v4.1-flash
         env:
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          PULLFROG_OPENCODE_VERSION: "1"
           OPENAI_COMPATIBLE_BASE_URL: https://opencode.ai/inference/go/openai/v1
           OPENAI_COMPATIBLE_API_KEY: ${{ secrets.OPENAI_COMPATIBLE_API_KEY }}
           OPENAI_COMPATIBLE_MODEL: deepseek-v4.1-flash
