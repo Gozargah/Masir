@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 )
 
 // manyRules makes n rules across the sections, each with its own JSON.
@@ -335,6 +335,33 @@ func TestRulesListSearchDoesNotOverwriteScroll(t *testing.T) {
 	}
 }
 
+func TestRulesListMatchesServerListMaxHeight(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	f.rules = manyRules(40)
+	a := newTestApp(f)
+	tt := tester(a)
 
+	if got := a.naturalHeight("rules"); got != a.naturalHeight("servers") {
+		t.Fatalf("initial naturalHeight(rules) = %v, want %v (same as servers)", got, a.naturalHeight("servers"))
+	}
 
+	if err := tt.Click(ltr("United Kingdom")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	serversPanelH := a.mainHeight
 
+	if err := tt.Click("RULES"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	rulesPanelH := a.mainHeight
+
+	if abs32(a.ruleListH-maxMainListHeight) > 0.5 || abs32(a.ruleListH-a.serverListH) > 0.5 {
+		t.Fatalf("rules list height = %v, servers list height = %v, want both at %v", a.ruleListH, a.serverListH, maxMainListHeight)
+	}
+	if abs32(rulesPanelH-serversPanelH) > 0.5 {
+		t.Fatalf("rules main height = %v, servers main height = %v, want equal heights", rulesPanelH, serversPanelH)
+	}
+}

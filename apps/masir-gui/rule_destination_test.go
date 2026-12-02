@@ -33,7 +33,7 @@ func TestRuleTargetOpensFullyInViewAndLeavesManualScrollingAlone(t *testing.T) {
 	if body.Y < viewport.Y-1 || body.Y+body.H > viewport.Y+viewport.H+1 {
 		t.Fatalf("target body needs manual scrolling: body=%+v viewport=%+v", body, viewport)
 	}
-	if a.rulePage.revealTarget {
+	if a.rulePage.reveal {
 		t.Fatal("target reveal never settled")
 	}
 	tt.Scroll(285, viewport.Y+10, 0, -1000)
@@ -157,5 +157,558 @@ func TestRuleTargetGroupCollapseAndLatencyActions(t *testing.T) {
 	}
 	if a.rulePage.target != "config:s1/c1" {
 		t.Fatal("testing latency changed the rule target")
+	}
+}
+
+func TestRuleTargetServerListVisibilityToggleAndHeight(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	a := newTestApp(f)
+	a.newRule()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.SetSize(panelWidth, 620)
+	tt.Frame()
+	tt.Frame()
+
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+
+	list, ok := tt.Find("Target servers")
+	if !ok {
+		t.Fatal("missing target server list when Proxy is selected")
+	}
+	if abs32(list.H-maxMainListHeight) > 0.5 {
+		t.Fatalf("target server list height = %v, want %v", list.H, maxMainListHeight)
+	}
+	if _, ok := tt.Find("Search servers…"); !ok {
+		t.Fatal("missing server search when Proxy is selected")
+	}
+
+	// Clicking a server pins it while keeping Proxy and the list visible; clicking again unpins back to Proxy.
+	s := a.subscriptions.servers[1]
+	if err := tt.Click("Pin " + s.subName + " " + s.cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if want := "config:" + s.key.sub + "/" + s.key.cfg; a.rulePage.target != want {
+		t.Fatalf("target = %q, want %q", a.rulePage.target, want)
+	}
+	if _, ok := tt.Find("Target servers"); !ok {
+		t.Fatal("server list disappeared after pinning a server")
+	}
+	if err := tt.Click("Unpin " + s.subName + " " + s.cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.rulePage.target != "proxy" {
+		t.Fatalf("clicking pinned server did not toggle back to proxy: got %q", a.rulePage.target)
+	}
+
+	// Clicking the Proxy segment while pinned also returns to Proxy.
+	if err := tt.Click("Pin " + s.subName + " " + s.cfg.Name); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Proxy"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.rulePage.target != "proxy" {
+		t.Fatalf("clicking Proxy segment while pinned did not reset to proxy: got %q", a.rulePage.target)
+	}
+
+	// Selecting Direct or Block hides the server list and search input.
+	for _, kind := range []string{"Direct", "Block"} {
+		if err := tt.Click(kind); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+		if _, ok := tt.Find("Target servers"); ok {
+			t.Fatalf("%s left server list visible", kind)
+		}
+		if _, ok := tt.Find("Search servers…"); ok {
+			t.Fatalf("%s left server search visible", kind)
+		}
+	}
+
+	// Returning to Proxy shows the list and search input again.
+	if err := tt.Click("Proxy"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Find("Target servers"); !ok {
+		t.Fatal("switching back to Proxy did not restore server list")
+	}
+	if _, ok := tt.Find("Search servers…"); !ok {
+		t.Fatal("switching back to Proxy did not restore server search")
+	}
+}
+
+func TestRuleAccordionsScrollFullHeaderAndContentIntoView(t *testing.T) {
+	f := &geoPickerDaemon{fakeDaemon: ukServers()}
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.motion.instant = false
+	var tt *ui.Tester
+	var pendingHeight float32
+	a.onHeight = func(h float32) {
+		pendingHeight = h
+	}
+	syncHeight := func() {
+		for pendingHeight > 0 {
+			h := pendingHeight
+			pendingHeight = 0
+			tt.SetSize(panelWidth, int(h))
+			tt.Frame()
+		}
+	}
+	a.newRule()
+	tt = tester(a)
+	tt.Advance(500 * time.Millisecond)
+	syncHeight()
+
+	// Opening IP ranges centers both its header and bottom status row in the scroll view.
+	if err := tt.Click("IP addresses and ranges"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	viewport, _ := tt.Find("Rule form")
+	ipHeader, ok := tt.Find("IP addresses and ranges")
+	ipStatus, sok := tt.Find("IP selection status")
+	if !ok || !sok {
+		t.Fatalf("missing ip accordion bounds: header=%v status=%v", ok, sok)
+	}
+	if ipHeader.Y < viewport.Y-1 || ipStatus.Y+ipStatus.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("ip accordion not fully in view: header=%+v status=%+v viewport=%+v", ipHeader, ipStatus, viewport)
+	}
+	topGap := ipHeader.Y - viewport.Y
+	bottomGap := (viewport.Y + viewport.H) - (ipStatus.Y + ipStatus.H)
+	if abs32(topGap-bottomGap) > 2 {
+		t.Fatalf("ip accordion not centered in scroll view: topGap=%v bottomGap=%v", topGap, bottomGap)
+	}
+
+	// Opening Target with 40 servers from dynamic height (and while another accordion closes) settles with both its header and bottom card edge inside the scroll view.
+	tt.Scroll(panelWidth/2, 100, 0, 300)
+	tt.Frame()
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	viewport, _ = tt.Find("Rule form")
+	targetCard, ok := tt.Find("Rule destination")
+	if !ok {
+		t.Fatal("missing target card")
+	}
+	if targetCard.Y < viewport.Y-1 || targetCard.Y+targetCard.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("target card clipped: card=%+v viewport=%+v (scroll y=%v max=%v)", targetCard, viewport, a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
+		t.Fatalf("target did not scroll to bottom including margin: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+
+	// Also opening Target directly from the collapsed form grows the window and reveals the entire Target card.
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	viewport, _ = tt.Find("Rule form")
+	targetCard, ok = tt.Find("Rule destination")
+	if !ok {
+		t.Fatal("missing target card after reopening from collapsed")
+	}
+	if targetCard.Y < viewport.Y-1 || targetCard.Y+targetCard.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("reopened target card clipped: card=%+v viewport=%+v (scroll y=%v max=%v)", targetCard, viewport, a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
+		t.Fatalf("reopened target did not scroll to bottom including margin: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+}
+
+func TestOpeningDirectTargetDoesNotScrollAndBounce(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	var tt *ui.Tester
+	var pendingHeight float32
+	a.onHeight = func(h float32) {
+		pendingHeight = h
+	}
+	syncHeight := func() {
+		for pendingHeight > 0 {
+			h := pendingHeight
+			pendingHeight = 0
+			tt.SetSize(panelWidth, int(h))
+			tt.Frame()
+		}
+	}
+	a.newRule()
+	a.rulePage.target = "direct"
+	tt = tester(a)
+	tt.Advance(500 * time.Millisecond)
+	syncHeight()
+
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		if a.rulePage.formScroll.Y != 0 {
+			t.Fatalf("opening Direct scrolled during height growth: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+		}
+		syncHeight()
+		if a.rulePage.formScroll.Y != 0 {
+			t.Fatalf("opening Direct scrolled after resize: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+		}
+	}
+	if a.rulePage.formScroll.MaxY != 0 {
+		t.Fatalf("expanded Direct form should fit without scroll: max=%v", a.rulePage.formScroll.MaxY)
+	}
+}
+
+func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
+	f := &geoPickerDaemon{fakeDaemon: ukServers()}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.motion.instant = false
+	var tt *ui.Tester
+	var pendingHeight float32
+	a.onHeight = func(h float32) {
+		pendingHeight = h
+	}
+	syncHeight := func() {
+		for pendingHeight > 0 {
+			h := pendingHeight
+			pendingHeight = 0
+			tt.SetSize(panelWidth, int(h))
+			tt.Frame()
+		}
+	}
+	a.newRule()
+	tt = tester(a)
+	tt.Advance(500 * time.Millisecond)
+	syncHeight()
+
+	if err := tt.Click("Websites and domains"); err != nil {
+		t.Fatal(err)
+	}
+	var scrolledWhileOpening bool
+	var midPanelH float32
+	for i := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+		if i == 6 {
+			// Halfway through the 200ms accordion animation, scroll should already be gliding in parallel.
+			if _, ok := tt.Find("Websites and domains options"); !ok {
+				t.Fatal("missing Websites options during expansion")
+			}
+			section, ok := tt.Find("Websites and domains section")
+			if !ok {
+				t.Fatal("missing Websites clipping section during expansion")
+			}
+			midPanelH = section.H
+			scrolledWhileOpening = a.rulePage.formScroll.Y > 10
+		}
+	}
+	settledPanel, ok := tt.Find("Websites and domains section")
+	if !ok || midPanelH <= 40 || midPanelH >= settledPanel.H || !scrolledWhileOpening {
+		t.Fatalf("expected scroll while Websites was still expanding: midH=%v settled=%+v scrolled=%v", midPanelH, settledPanel, scrolledWhileOpening)
+	}
+
+	viewport, _ := tt.Find("Rule form")
+	webHeader, ok := tt.Find("Websites and domains")
+	webStatus, sok := tt.Find("Website selection status")
+	if !ok || !sok {
+		t.Fatalf("missing websites accordion bounds: header=%v status=%v", ok, sok)
+	}
+	if webHeader.Y < viewport.Y-1 || webStatus.Y+webStatus.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("websites accordion not fully in view: header=%+v status=%+v viewport=%+v", webHeader, webStatus, viewport)
+	}
+	topGap := webHeader.Y - viewport.Y
+	bottomGap := (viewport.Y + viewport.H) - (webStatus.Y + webStatus.H)
+	if abs32(topGap-bottomGap) > 2 {
+		t.Fatalf("websites accordion not centered in scroll view: topGap=%v bottomGap=%v", topGap, bottomGap)
+	}
+
+	// Switching from IP ranges (below) back to Websites while IP is closing also scrolls in parallel to re-center Websites.
+	if err := tt.Click("IP addresses and ranges"); err != nil {
+		t.Fatal(err)
+	}
+	for range 25 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	beforeSwitchY := a.rulePage.formScroll.Y
+	if err := tt.Click("Websites and domains"); err != nil {
+		t.Fatal(err)
+	}
+	var movedMidSwitch bool
+	for i := range 20 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+		if i == 6 {
+			if delta := beforeSwitchY - a.rulePage.formScroll.Y; delta > 10 && a.rulePage.formScroll.Y > 30 {
+				movedMidSwitch = true
+			}
+		}
+	}
+	if !movedMidSwitch {
+		t.Fatalf("expected parallel scroll when switching IP -> Websites: start=%v end=%v", beforeSwitchY, a.rulePage.formScroll.Y)
+	}
+	viewport, _ = tt.Find("Rule form")
+	webHeader, _ = tt.Find("Websites and domains")
+	webStatus, _ = tt.Find("Website selection status")
+	topGap = webHeader.Y - viewport.Y
+	bottomGap = (viewport.Y + viewport.H) - (webStatus.Y + webStatus.H)
+	if abs32(topGap-bottomGap) > 2 {
+		t.Fatalf("websites accordion not centered after switch: topGap=%v bottomGap=%v", topGap, bottomGap)
+	}
+}
+
+func TestSwitchingDirectOrBlockToProxyScrollsFullTargetIntoView(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	a := newTestApp(f)
+	a.motion.instant = false
+	var tt *ui.Tester
+	var pendingHeight float32
+	a.onHeight = func(h float32) {
+		pendingHeight = h
+	}
+	syncHeight := func() {
+		for pendingHeight > 0 {
+			h := pendingHeight
+			pendingHeight = 0
+			tt.SetSize(panelWidth, int(h))
+			tt.Frame()
+		}
+	}
+	a.newRule()
+	a.rulePage.target = "direct"
+	a.rulePage.expanded = "destination"
+	tt = tester(a)
+	tt.Advance(500 * time.Millisecond)
+	syncHeight()
+
+	// Scroll to the end when expanded, then switch Direct -> Proxy.
+	tt.Scroll(panelWidth/2, 100, 0, 500)
+	tt.Frame()
+	if err := tt.Click("Proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	viewport, _ := tt.Find("Rule form")
+	targetCard, ok := tt.Find("Rule destination")
+	if !ok {
+		t.Fatal("missing target card after Direct -> Proxy")
+	}
+	if targetCard.Y < viewport.Y-1 || targetCard.Y+targetCard.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("target card clipped after Direct -> Proxy: card=%+v viewport=%+v (y=%v max=%v)", targetCard, viewport, a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
+		t.Fatalf("Direct -> Proxy did not scroll to bottom: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+
+	// Repeat from Block at the end of a pre-scrollable form (+ more conditions).
+	if err := tt.Click("Block"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	if err := tt.Click("+ more conditions"); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	tt.Scroll(panelWidth/2, 100, 0, 500)
+	tt.Frame()
+	if a.rulePage.formScroll.MaxY <= 0 || abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
+		t.Fatalf("failed to scroll to end on Block: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+	if err := tt.Click("Proxy"); err != nil {
+		t.Fatal(err)
+	}
+	for range 45 {
+		tt.Advance(16 * time.Millisecond)
+		syncHeight()
+	}
+	viewport, _ = tt.Find("Rule form")
+	targetCard, ok = tt.Find("Rule destination")
+	if !ok {
+		t.Fatal("missing target card after Block -> Proxy")
+	}
+	if targetCard.Y < viewport.Y-1 || targetCard.Y+targetCard.H > viewport.Y+viewport.H+1 {
+		t.Fatalf("target card clipped after Block -> Proxy: card=%+v viewport=%+v (y=%v max=%v)", targetCard, viewport, a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
+		t.Fatalf("Block -> Proxy did not scroll to bottom: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
+	}
+}
+
+func TestRuleRevealYieldsToSmallManualScrolls(t *testing.T) {
+	for _, beforeWrite := range []bool{true, false} {
+		name := "during-reveal"
+		if beforeWrite {
+			name = "before-first-write"
+		}
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			a.newRule()
+			a.motion.instant = false
+			tt := tester(a)
+			tt.SetSize(panelWidth, 620)
+			tt.Advance(500 * time.Millisecond)
+			tt.Frame()
+			tt.Frame()
+			if err := tt.Click("Choose destination"); err != nil {
+				t.Fatal(err)
+			}
+			if beforeWrite {
+				// A tab/target change can request another reveal before the
+				// frame which would first apply its scroll offset.
+				a.rulePage.triggerReveal()
+			} else {
+				tt.Advance(80 * time.Millisecond)
+				tt.Frame()
+			}
+			if !a.rulePage.reveal {
+				t.Fatal("reveal was not active before manual input")
+			}
+			if a.rulePage.revealApplied == beforeWrite {
+				t.Fatalf("wrong reveal phase: applied=%v beforeWrite=%v", a.rulePage.revealApplied, beforeWrite)
+			}
+			viewport, ok := tt.Find("Rule form")
+			if !ok {
+				t.Fatal("missing rule form")
+			}
+			// Form padding lies outside the nested list. Even a fraction of
+			// a DIP is an intentional gesture, including at a scroll edge.
+			tt.Scroll(viewport.X+2, viewport.Y+10, 0, 0.25)
+			if a.rulePage.reveal {
+				t.Fatal("small manual scroll did not cancel automatic reveal")
+			}
+		})
+	}
+}
+
+func TestRuleRevealSettlesAtCommittedScrollLimit(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	// Model a shell which cannot adopt the predicted height: the committed
+	// viewport is taller, so it has a smaller scroll range than predicted.
+	a.onHeight = func(float32) {}
+	tt := tester(a)
+	tt.SetSize(panelWidth, 900)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		tt.Advance(20 * time.Millisecond)
+	}
+	if a.rulePage.formScroll.MaxY != 0 {
+		t.Fatalf("expected the committed viewport to fit the form: %+v", a.rulePage.formScroll)
+	}
+	if a.rulePage.reveal {
+		t.Fatal("reveal kept requesting frames beyond the committed scroll limit")
+	}
+}
+
+func TestRuleRevealLeavesWheelGlideRunning(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.motion.instant = false
+	tt := tester(a)
+	tt.SetSize(panelWidth, 620)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	if !a.rulePage.reveal || a.rulePage.formScroll.MaxY <= 1 {
+		t.Fatal("expected active reveal with room to scroll")
+	}
+	viewport, ok := tt.Find("Rule form")
+	if !ok {
+		t.Fatal("missing form")
+	}
+	before := a.rulePage.formScroll.Y
+	tt.Wheel(viewport.X+2, viewport.Y+10, 0, 0.75)
+	if a.rulePage.reveal {
+		t.Fatal("wheel input did not cancel reveal")
+	}
+	tt.Advance(40 * time.Millisecond)
+	mid := a.rulePage.formScroll.Y
+	tt.Advance(120 * time.Millisecond)
+	end := a.rulePage.formScroll.Y
+	if mid <= before || mid >= end || abs32(end-before-0.75) > 0.05 {
+		t.Fatalf("wheel glide was interrupted: before=%v mid=%v end=%v", before, mid, end)
+	}
+}
+
+func TestRuleRevealYieldsToScrollbarDrag(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.motion.instant = false
+	tt := tester(a)
+	tt.SetSize(panelWidth, 620)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	viewport, ok := tt.Find("Rule form")
+	if !ok || !a.rulePage.reveal || a.rulePage.formScroll.MaxY <= 1 {
+		t.Fatal("expected active reveal with a scrollable form")
+	}
+	// The short form's thumb covers the middle of the right-hand track.
+	// Hover first so MyGo paints the overlay scrollbar before pressing it.
+	x, y := viewport.X+viewport.W-5, viewport.Y+viewport.H/2
+	tt.Move(x, y)
+	tt.Advance(16 * time.Millisecond)
+	before := a.rulePage.formScroll.Y
+	tt.Press(x, y)
+	if a.rulePage.reveal {
+		t.Fatal("pressing the scrollbar did not cancel reveal")
+	}
+	tt.Move(x, y+12)
+	dragged := a.rulePage.formScroll.Y
+	if dragged <= before {
+		t.Fatalf("thumb did not drag: before=%v dragged=%v", before, dragged)
+	}
+	tt.Release(x, y+12)
+	tt.Advance(400 * time.Millisecond)
+	if abs32(a.rulePage.formScroll.Y-dragged) > 0.5 {
+		t.Fatalf("reveal overwrote the dragged offset: dragged=%v final=%v", dragged, a.rulePage.formScroll.Y)
 	}
 }

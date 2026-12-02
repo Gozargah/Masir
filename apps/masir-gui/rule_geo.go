@@ -200,7 +200,7 @@ func (a *app) ruleGeoEditor(c *ui.Context, p palette, d ruleCondition) {
 		}
 	})
 	a.filterRuleGeoFor(d.key)
-	ui.Column(c).Label(catalog.title + " results").Height(208).Shrink(0).Children(func() {
+	ui.Column(c).Label(catalog.title + " results").Height(rulePickerListHeight).Shrink(0).Children(func() {
 		if len(st.filtered) > 0 {
 			containListScroll(ui.List(c, &st.list, len(st.filtered), func(i int) { a.ruleGeoRow(c, p, d.key, st.filtered[i]) })).Label(catalog.title+" choices").Grow(1).Basis(0).MinHeight(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
 			return
@@ -219,12 +219,8 @@ func (a *app) ruleGeoEditor(c *ui.Context, p palette, d ruleCondition) {
 			label(c, message, sizeCaption, 16, 400, p.muted).TextAlign(ui.Center)
 		})
 	})
-	ui.Row(c).Padding(6, 10).Gap(6).Justify(ui.SpaceBetween).Children(func() {
-		label(c, fmt.Sprintf("%d selected", len(st.selected)), sizeMicro, 15, 400, p.muted)
-		label(c, fmt.Sprintf("%d lists", len(st.all)), sizeMicro, 15, 400, p.tertiary)
-	})
 	if st.err != "" && len(st.filtered) > 0 {
-		label(c, st.err, sizeCaption, 16, 400, p.errorC).Padding(0, 10, 8)
+		label(c, st.err, sizeCaption, 16, 400, p.errorC).Padding(6, 10)
 	}
 }
 
