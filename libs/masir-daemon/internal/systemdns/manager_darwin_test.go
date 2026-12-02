@@ -21,11 +21,11 @@ type fakeBackend struct {
 	beforeSet  func()
 }
 
-func (b *fakeBackend) edit(fn func([]service, func(string, []string, bool) error) error) error {
+func (b *fakeBackend) edit(fn func([]service, func(string, change) error) error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	next := slices.Clone(b.services)
-	err := fn(next, func(id string, servers []string, enable bool) error {
+	err := fn(next, func(id string, c change) error {
 		if b.beforeSet != nil {
 			b.beforeSet()
 		}
@@ -33,11 +33,22 @@ func (b *fakeBackend) edit(fn func([]service, func(string, []string, bool) error
 			return errors.New("set failed")
 		}
 		for i := range next {
-			if next[i].ID == id {
-				next[i].Servers = slices.Clone(servers)
-				next[i].Disabled = !enable
+			if next[i].ID != id {
+				continue
+			}
+			if c.Remove {
+				next[i].Servers, next[i].Disabled, next[i].Missing = nil, false, true
 				return nil
 			}
+			if next[i].Missing {
+				if len(c.Servers) == 0 && c.Enabled {
+					return nil
+				}
+				next[i].Missing = false
+			}
+			next[i].Servers = slices.Clone(c.Servers)
+			next[i].Disabled = !c.Enabled
+			return nil
 		}
 		return errors.New("unknown service")
 	})
@@ -298,6 +309,21 @@ func TestDisabledDNSProtocolIsEnabledAndRestored(t *testing.T) {
 	}
 	if !b.services[1].Disabled || b.services[1].Servers != nil {
 		t.Fatalf("eth disabled state/servers not restored: %+v", b.services[1])
+	}
+}
+
+func TestAddedDNSProtocolIsRemovedOnStop(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true, Missing: true}}}
+	m := testManager(t, b)
+	start(t, m)
+	if b.services[0].Missing || !slices.Equal(b.services[0].Servers, captureDNS) {
+		t.Fatalf("DNS protocol not added: %+v", b.services[0])
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !b.services[0].Missing || b.services[0].Servers != nil {
+		t.Fatalf("added DNS protocol not removed: %+v", b.services[0])
 	}
 }
 
