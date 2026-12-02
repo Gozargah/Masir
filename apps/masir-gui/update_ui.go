@@ -2,13 +2,14 @@ package main
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
 
 // updateControlWidth is the whole control: the blue button and the small action beside it.
 // The button keeps the same width when it becomes a progress bar.
-var updateControlWidth = tw(42)
+var updateControlWidth = tw(44.5)
 
 // updateControl draws the update button, its progress bar, and the small ignore or cancel
 // action beside it. Both the footer and Settings use it.
@@ -26,6 +27,15 @@ func (a *app) updateControl(c *ui.Context, p palette, fill bool) {
 		main.Width(mainW)
 	}
 	text, icon, bg, fg := a.updateLook(p)
+	status, percentage := text, ""
+	labelSize := float32(sizeCaption)
+	switch a.updates.state.phase {
+	case updateDownloading, updateAppDownloading, updatePaused, updateAppPaused:
+		labelSize = sizeMicro
+		if at := strings.LastIndex(text, " "); at >= 0 && strings.HasSuffix(text, "%") {
+			status, percentage = strings.TrimSuffix(text[:at], " ·"), text[at+1:]
+		}
+	}
 	main.Background(bg).Label(text)
 	// The label says "Part 1/2"; the tooltip says what that part is, with the room the
 	// footer does not have.
@@ -58,10 +68,15 @@ func (a *app) updateControl(c *ui.Context, p palette, fill bool) {
 			ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).WidthPercent(0).Background(p.accent)
 		}
 		ui.Row(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Gap(tw(1)).Justify(ui.SpaceBetween).PaddingX(tw(2)).Children(func() {
-			label(c, text, sizeCaption, 15, 500, fg).SingleLine()
-			if icon != nil {
-				ui.Icon(c, icon).FontSize(11).TextColor(fg)
-			}
+			label(c, status, labelSize, 15, 500, fg).SingleLine()
+			ui.Row(c).AlignItems(ui.Center).Gap(tw(1)).Shrink(0).Children(func() {
+				if percentage != "" {
+					label(c, percentage, labelSize, 15, 500, fg).FontFeatures("tnum").SingleLine().Shrink(0)
+				}
+				if icon != nil {
+					ui.Icon(c, icon).FontSize(11).TextColor(fg).Shrink(0)
+				}
+			})
 		})
 	})
 
