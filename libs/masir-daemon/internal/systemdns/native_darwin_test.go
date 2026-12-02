@@ -182,4 +182,14 @@ func TestNativeAddAndConfigureMissingDNSProtocol(t *testing.T) {
 	if cfg := n.protocolConfig(p); cfg != 0 && len(n.strings(n.dictGet(cfg, key))) != 0 {
 		t.Fatalf("ServerAddresses not cleared on restore")
 	}
+
+	// The override creates a protocol only when the service had none; recovery
+	// removes it again rather than leaving an empty entity behind.
+	if !n.serviceRemoveProto(svc, dnsType) {
+		t.Fatal(n.err("remove DNS protocol"))
+	}
+	if gone := n.protocolGet(svc, dnsType); gone != 0 {
+		n.release(gone)
+		t.Fatal("DNS protocol still present after removal")
+	}
 }

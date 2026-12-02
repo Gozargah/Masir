@@ -16,14 +16,21 @@ interception. Upstream DNS failures do not prevent installing the override.
 
 Masir then uses SystemConfiguration to replace `ServerAddresses` for enabled
 physical network services in the current network location, including Wi-Fi,
-Ethernet and tethering. VPN services and domain-specific resolvers are left alone.
-Other DNS properties, including search domains, are preserved.
+Ethernet and tethering; PPPoE over a physical interface counts. VPN services and
+domain-specific resolvers are left alone. Other DNS properties, including search
+domains, are preserved. A service that has no DNS protocol yet gets one added,
+and a DNS protocol that is inactive (`__INACTIVE__`) is re-enabled for the
+override.
 
 Original **configured** addresses are recorded by service UUID in
-`/var/db/masir-dns/recovery.json`, before preferences are committed. No configured
-addresses means automatic DNS; recovery removes the override rather than saving
-an old DHCP server as a manual address. The directory is root-owned and a
-machine-wide lock prevents concurrent daemons from owning DNS.
+`/var/db/masir-dns/recovery.json`, before preferences are committed. The record
+also carries whether the protocol was inactive and whether Masir had to create
+it. No configured addresses means automatic DNS; recovery removes the override,
+restores an inactive protocol to inactive and deletes a protocol Masir added,
+rather than saving an old DHCP server as a manual address. The directory is
+root-owned and a machine-wide lock prevents concurrent daemons from owning DNS.
+After a committed change Masir flushes the macOS DNS cache so lookups do not
+answer from entries cached before the override.
 
 SystemConfiguration notifications handle new services, network-location changes,
 DHCP/network changes and wake. Services leaving the current location have their

@@ -21,11 +21,20 @@ type service struct {
 	Servers  []string // configured addresses; nil means automatic, never DHCP's effective list
 	Managed  bool     // enabled physical service in the current network location
 	Disabled bool     // DNS protocol exists but is marked inactive (__INACTIVE__)
+	Missing  bool     // the service has no DNS protocol entity yet
+}
+
+// change is one edit for a service: install addresses, or put back the state the
+// journal recorded before the override.
+type change struct {
+	Servers []string
+	Enabled bool
+	Remove  bool // delete the DNS protocol entity the override created
 }
 
 type backend interface {
 	// edit holds the preferences lock through read, mutation, commit and apply.
-	edit(func([]service, func(string, []string, bool) error) error) error
+	edit(func([]service, func(string, change) error) error) error
 	watch(context.Context, chan<- struct{}) (func(), error)
 }
 
@@ -33,7 +42,16 @@ type record struct {
 	Original  []string `json:"original"`
 	Installed []string `json:"installed"`
 	Disabled  bool     `json:"disabled,omitempty"` // original DNS protocol was inactive
+	Added     bool     `json:"added,omitempty"`    // override created the DNS protocol entity
 	Pending   bool     `json:"pending,omitempty"`  // commit/apply has not yet succeeded
+}
+
+// revert is the change that restores what the journal recorded for a service.
+func revert(r record) change {
+	if r.Added {
+		return change{Remove: true}
+	}
+	return change{Servers: r.Original, Enabled: !r.Disabled}
 }
 
 // Manager serializes preferences edits, journals before mutation, and holds a
@@ -69,10 +87,17 @@ func New() (*Manager, error) {
 }
 
 func flushDNSCache() {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	_ = exec.CommandContext(ctx, "/usr/bin/dscacheutil", "-flushcache").Run()
-	_ = exec.CommandContext(ctx, "/usr/bin/killall", "-HUP", "mDNSResponder").Run()
+	// configd applies a committed change on its own; the flush only drops answers
+	// cached from before it. Each command gets its own deadline so a slow
+	// dscacheutil cannot consume the budget for the HUP that matters.
+	for _, argv := range [][]string{
+		{"/usr/bin/dscacheutil", "-flushcache"},
+		{"/usr/bin/killall", "-HUP", "mDNSResponder"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
+		cancel()
+	}
 }
 
 // Recover is also called on an idle/proxy-only daemon start. Persistent overrides
@@ -221,7 +246,7 @@ func matchesOriginal(s service, r record) bool {
 func (m *Manager) reconcile() error {
 	next := map[string]record{}
 	changed := false
-	err := m.b.edit(func(services []service, set func(string, []string, bool) error) error {
+	err := m.b.edit(func(services []service, set func(string, change) error) error {
 		for _, s := range services {
 			r, owned := m.records[s.ID]
 			if owned && !matchesInstalled(s, r) &&
@@ -234,7 +259,7 @@ func (m *Manager) reconcile() error {
 			}
 			if !s.Managed {
 				if owned {
-					if err := set(s.ID, r.Original, !r.Disabled); err != nil {
+					if err := set(s.ID, revert(r)); err != nil {
 						return err
 					}
 					changed = true
@@ -245,14 +270,14 @@ func (m *Manager) reconcile() error {
 				continue
 			}
 			if !owned {
-				r = record{Original: slices.Clone(s.Servers), Disabled: s.Disabled, Installed: slices.Clone(m.servers), Pending: true}
+				r = record{Original: slices.Clone(s.Servers), Disabled: s.Disabled, Added: s.Missing, Installed: slices.Clone(m.servers), Pending: true}
 				m.records[s.ID] = r
 				if err := m.save(); err != nil { // durable before preferences can change
 					return err
 				}
 			}
 			if r.Pending || !matchesInstalled(s, r) {
-				if err := set(s.ID, r.Installed, true); err != nil {
+				if err := set(s.ID, change{Servers: r.Installed, Enabled: true}); err != nil {
 					return err
 				}
 				changed = true
@@ -283,12 +308,12 @@ func (m *Manager) restore() error {
 		return nil
 	}
 	changed := false
-	if err := m.b.edit(func(services []service, set func(string, []string, bool) error) error {
+	if err := m.b.edit(func(services []service, set func(string, change) error) error {
 		for _, s := range services {
 			if r, ok := m.records[s.ID]; ok && (matchesInstalled(s, r) || matchesOriginal(s, r)) {
 				// Re-apply even when preferences already show Original: a previous
 				// restore may have committed but failed to apply to the running OS.
-				if err := set(s.ID, r.Original, !r.Disabled); err != nil {
+				if err := set(s.ID, revert(r)); err != nil {
 					return err
 				}
 				changed = true

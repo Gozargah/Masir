@@ -41,6 +41,7 @@ type native struct {
 	serviceEnabled     func(uintptr) bool
 	serviceInterface   func(uintptr) uintptr
 	serviceAddProto    func(uintptr, uintptr) bool
+	serviceRemoveProto func(uintptr, uintptr) bool
 	interfaceType      func(uintptr) uintptr
 	interfaceSub       func(uintptr) uintptr
 	interfaceProtos    func(uintptr) uintptr
@@ -106,6 +107,7 @@ func loadNative() (*native, error) {
 			"SCNetworkSetCopyCurrent": &n.currentSet, "SCNetworkSetCopyServices": &n.setServices,
 			"SCNetworkServiceGetServiceID": &n.serviceID, "SCNetworkServiceGetEnabled": &n.serviceEnabled,
 			"SCNetworkServiceGetInterface": &n.serviceInterface, "SCNetworkServiceAddProtocolType": &n.serviceAddProto,
+			"SCNetworkServiceRemoveProtocolType":          &n.serviceRemoveProto,
 			"SCNetworkInterfaceGetInterfaceType":          &n.interfaceType,
 			"SCNetworkInterfaceGetInterface":              &n.interfaceSub,
 			"SCNetworkInterfaceGetSupportedProtocolTypes": &n.interfaceProtos,
@@ -296,7 +298,7 @@ func (n *native) setProtocolDNS(p, key uintptr, servers []string, enable bool) e
 	return nil
 }
 
-func (n *native) edit(fn func([]service, func(string, []string, bool) error) error) error {
+func (n *native) edit(fn func([]service, func(string, change) error) error) error {
 	name := n.str("Masir TUN DNS")
 	defer n.release(name)
 	prefs := n.prefsCreate(0, name, 0)
@@ -356,7 +358,7 @@ func (n *native) edit(fn func([]service, func(string, []string, bool) error) err
 				continue
 			}
 			serviceRefs[id] = s
-			services = append(services, service{ID: id, Managed: true})
+			services = append(services, service{ID: id, Managed: true, Missing: true})
 			continue
 		}
 		protocols[id] = p
@@ -370,30 +372,34 @@ func (n *native) edit(fn func([]service, func(string, []string, bool) error) err
 		services = append(services, service{ID: id, Servers: servers, Managed: managed, Disabled: disabled})
 	}
 	changed := false
-	err := fn(services, func(id string, servers []string, enable bool) error {
+	err := fn(services, func(id string, c change) error {
 		p := protocols[id]
+		s := serviceRefs[id]
+		if c.Remove {
+			// The service had no DNS protocol before the override; removing ours
+			// restores its exact previous shape.
+			if p != 0 && !n.serviceRemoveProto(s, dnsType) {
+				return n.err("remove service DNS protocol")
+			}
+			changed = true
+			return nil
+		}
 		if p == 0 {
-			if len(servers) == 0 && enable {
+			if len(c.Servers) == 0 && c.Enabled {
 				return nil // already automatic with no DNS entity; nothing to restore
 			}
-			s := serviceRefs[id]
 			if s == 0 {
 				return fmt.Errorf("DNS service %s disappeared", id)
 			}
-			if !n.serviceAddProto(s, dnsType) {
-				p = n.protocolGet(s, dnsType)
-				if p == 0 {
-					return n.err("add service DNS protocol")
-				}
-			} else {
-				p = n.protocolGet(s, dnsType)
-				if p == 0 {
-					return n.err("read added service DNS protocol")
-				}
+			// The add also reports false when the protocol appeared since enumeration,
+			// so let the copy below decide whether there is anything to configure.
+			n.serviceAddProto(s, dnsType)
+			if p = n.protocolGet(s, dnsType); p == 0 {
+				return n.err("add service DNS protocol")
 			}
 			protocols[id] = p
 		}
-		if err := n.setProtocolDNS(p, key, servers, enable); err != nil {
+		if err := n.setProtocolDNS(p, key, c.Servers, c.Enabled); err != nil {
 			return err
 		}
 		changed = true
