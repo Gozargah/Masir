@@ -14,7 +14,6 @@ import (
 	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/extension"
-	confserial "github.com/xtls/xray-core/infra/conf/serial"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
@@ -120,7 +119,7 @@ func (o *liveObservatory) retain(p *Profile) {
 }
 
 func startObserver(inst *core.Instance, raw []byte) (extension.Observatory, error) {
-	cfg, err := confserial.LoadJSONConfig(bytes.NewReader(raw))
+	cfg, err := loadConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}

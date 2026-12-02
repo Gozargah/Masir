@@ -1,10 +1,10 @@
+diff --git a/ui/router.go b/ui/router.go
 --- a/ui/router.go
 +++ b/ui/router.go
-@@ -68,6 +68,16 @@
- 	// ms as they fade into each other (TransitionMatch).
+@@ -69,6 +69,16 @@ type Router struct {
  	Transition Transition
  	Animation  *Animation
-+
+ 
 +	// PageTransition, if set, places the two pages of a change in place of
 +	// the default transition: it is called with the page coming in and the
 +	// one going out, how far the change has come from 0 to 1, and its
@@ -14,11 +14,12 @@
 +	// ends. TransitionNone still shows pages at once, and a desktop asking
 +	// for less motion fades them, whatever it does.
 +	PageTransition func(in, out Element, progress float32, dir int)
- 
- 	entries []*routeEntry
- 	at      int
-@@ -554,6 +564,12 @@
- 		switch {
++
+ 	// SystemStack has phones show the pages as the system's own stack of
+ 	// screens: the history up to the page shown is the stack, under the
+ 	// system's navigation bar, which shows the title of the page (Route.Title)
+@@ -614,6 +624,12 @@ func (r *Router) build(c *context, box *node, v *routeView, parent *Route, fn fu
+ 			})
  		case v.leaving == nil:
  			page = r.page(c, parent, cur, fn, false)
 +		case r.PageTransition != nil && !c.rt.preferences().ReduceMotion:

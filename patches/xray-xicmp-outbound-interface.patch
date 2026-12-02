@@ -382,7 +382,7 @@ new file mode 100644
 diff --git a/proxy/tun/config.go b/proxy/tun/config.go
 --- a/proxy/tun/config.go
 +++ b/proxy/tun/config.go
-@@ -3,7 +3,10 @@
+@@ -3,7 +3,10 @@ package tun
  import (
  	"context"
  	"net"
@@ -390,12 +390,12 @@ diff --git a/proxy/tun/config.go b/proxy/tun/config.go
 +	"strings"
  	"sync"
 +	"syscall"
-
+ 
+ 	"github.com/google/uuid"
  	"github.com/xtls/xray-core/common/errors"
- )
-@@ -49,3 +52,28 @@
- 	updater.iface = got
- 	errors.LogInfo(context.Background(), "[tun] update interface ", got.Name, " ", got.Index)
+@@ -65,3 +68,28 @@ func ParseGUID(s string) ([16]byte, error) {
+ 	}
+ 	return id, nil
  }
 +
 +// BindSocket binds non-loopback sockets to their outbound interface. Darwin

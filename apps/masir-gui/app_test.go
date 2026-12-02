@@ -327,6 +327,7 @@ func newTestApp(f *fakeDaemon) *app {
 	openAtLogin = func() bool { return false } // there is no running app to ask
 	setOpenAtLogin = func(bool) error { return nil }
 	quit = func() {}
+	confirmPreparedUpdates = func() bool { return false } // confirmation tests opt in; other update mocks install immediately
 	readClipboard = func() string { return "" }
 	readService = func() service.Info { return service.Info{} }
 	serviceDefined = func() bool { return false }

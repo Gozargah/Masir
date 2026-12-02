@@ -1,7 +1,7 @@
 # Patched Xray builds
 
 `patches/xray-xicmp-outbound-interface.patch` applies to the Xray-core version
-pinned in `libs/masir-daemon/go.mod` (`676eaf66f8f0`). Like the MyGo patches, it is
+pinned in `libs/masir-daemon/go.mod` (`ded8443fee25`). Like the MyGo patches, it is
 applied to a downloaded source copy; the upstream module is not vendored.
 
 The patch applies outbound socket controllers to XICMP's IPv4 and IPv6

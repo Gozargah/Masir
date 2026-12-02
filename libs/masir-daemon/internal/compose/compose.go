@@ -336,6 +336,17 @@ func Build(in Input) (Output, error) {
 	if len(graph.scopes) > 0 {
 		config["masirProfileRoutes"] = graph.scopes
 	}
+	for i, outbound := range outbounds {
+		raw, err := json.Marshal(outbound)
+		if err != nil {
+			return Output{}, err
+		}
+		normalized, err := xray.NormalizeOutbound(raw)
+		if err != nil {
+			return Output{}, fmt.Errorf("outbound %d: %w", i+1, err)
+		}
+		outbounds[i] = normalized
+	}
 	config, err := profileBaseline(config, profiles)
 	if err != nil {
 		return Output{}, err

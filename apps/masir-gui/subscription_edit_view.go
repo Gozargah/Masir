@@ -19,15 +19,17 @@ func (a *app) openSubscriptionEdit() {
 
 func (a *app) subscriptionEditView(c *ui.Context, p palette) {
 	st := &a.subscriptionPage
-	ui.Column(c).Fill().Children(func() {
-		header := ui.Column(c).Bind(&st.editHeader).Padding(pageInset, pageInset, 0).Shrink(0)
+	page := ui.Column(c).Fill()
+	layout := ui.Local(page, "layout", func() struct{ header, content ui.Handle } { return struct{ header, content ui.Handle }{} })
+	page.Children(func() {
+		header := ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0)
 		header.Children(func() { a.pageHeader(c, p, "Edit Subscription") })
 		if a.selectedSubscription() == nil {
 			label(c, "This subscription is no longer available.", sizeBody, 18, 400, p.muted).Padding(0, pageInset)
 			return
 		}
 		ui.Scroll(c).Padding(0, pageInset, pageInset).ScrollbarInsets(0, 2, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-			form := ui.Column(c).Bind(&st.editContent).Label("Subscription edit content").Gap(10).Shrink(0)
+			form := ui.Column(c).Bind(&layout.content).Label("Subscription edit content").Gap(10).Shrink(0)
 			form.Children(func() {
 				cardBox(c, p, func() {
 					ui.Column(c).Padding(10).Gap(10).Children(func() {
@@ -50,7 +52,7 @@ func (a *app) subscriptionEditView(c *ui.Context, p palette) {
 	})
 	// Handles read committed layout in this page's own engine, independent
 	// of build order and the scroll container's deferred child build.
-	header, content := st.editHeader.Bounds(c), st.editContent.Bounds(c)
+	header, content := layout.header.Bounds(c), layout.content.Bounds(c)
 	if header.H > 0 && content.H > 0 {
 		measured := min(pageOf(subscriptionDetailsPath).height, header.H+content.H+pageInset)
 		if abs32(st.editHeight-measured) > 0.5 {

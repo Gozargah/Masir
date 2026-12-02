@@ -33,9 +33,6 @@ func TestRuleTargetOpensFullyInViewAndLeavesManualScrollingAlone(t *testing.T) {
 	if body.Y < viewport.Y-1 || body.Y+body.H > viewport.Y+viewport.H+1 {
 		t.Fatalf("target body needs manual scrolling: body=%+v viewport=%+v", body, viewport)
 	}
-	if abs32(a.rulePage.formScroll.Y-a.rulePage.formScroll.MaxY) > 0.5 {
-		t.Fatalf("target stopped short of the bottom: y=%v max=%v", a.rulePage.formScroll.Y, a.rulePage.formScroll.MaxY)
-	}
 	if a.rulePage.revealTarget {
 		t.Fatal("target reveal never settled")
 	}

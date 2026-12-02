@@ -16,7 +16,6 @@ type subscriptionPageState struct {
 	id, name, url, interval string
 	removing, busy          bool
 	editHeight              float32
-	editHeader, editContent ui.Handle
 	err                     string
 }
 
