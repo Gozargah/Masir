@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -16,21 +17,23 @@ import (
 )
 
 type service struct {
-	ID      string
-	Servers []string // configured addresses; nil means automatic, never DHCP's effective list
-	Managed bool     // enabled physical service in the current network location
+	ID       string
+	Servers  []string // configured addresses; nil means automatic, never DHCP's effective list
+	Managed  bool     // enabled physical service in the current network location
+	Disabled bool     // DNS protocol exists but is marked inactive (__INACTIVE__)
 }
 
 type backend interface {
 	// edit holds the preferences lock through read, mutation, commit and apply.
-	edit(func([]service, func(string, []string) error) error) error
+	edit(func([]service, func(string, []string, bool) error) error) error
 	watch(context.Context, chan<- struct{}) (func(), error)
 }
 
 type record struct {
 	Original  []string `json:"original"`
 	Installed []string `json:"installed"`
-	Pending   bool     `json:"pending,omitempty"` // commit/apply has not yet succeeded
+	Disabled  bool     `json:"disabled,omitempty"` // original DNS protocol was inactive
+	Pending   bool     `json:"pending,omitempty"`  // commit/apply has not yet succeeded
 }
 
 // Manager serializes preferences edits, journals before mutation, and holds a
@@ -48,6 +51,7 @@ type Manager struct {
 	done        chan struct{}
 	lock        func(string) (func(), error)
 	checkRoutes func(context.Context, string, []string) error
+	flushCache  func()
 }
 
 func New() (*Manager, error) {
@@ -55,7 +59,20 @@ func New() (*Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{b: b, dir: "/var/db/masir-dns", lock: rootLock, checkRoutes: checkRoutes}, nil
+	return &Manager{
+		b:           b,
+		dir:         "/var/db/masir-dns",
+		lock:        rootLock,
+		checkRoutes: checkRoutes,
+		flushCache:  flushDNSCache,
+	}, nil
+}
+
+func flushDNSCache() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(ctx, "/usr/bin/dscacheutil", "-flushcache").Run()
+	_ = exec.CommandContext(ctx, "/usr/bin/killall", "-HUP", "mDNSResponder").Run()
 }
 
 // Recover is also called on an idle/proxy-only daemon start. Persistent overrides
@@ -193,13 +210,22 @@ func (m *Manager) Stop() error {
 	return err
 }
 
+func matchesInstalled(s service, r record) bool {
+	return !s.Disabled && slices.Equal(s.Servers, r.Installed)
+}
+
+func matchesOriginal(s service, r record) bool {
+	return s.Disabled == r.Disabled && slices.Equal(s.Servers, r.Original)
+}
+
 func (m *Manager) reconcile() error {
 	next := map[string]record{}
-	err := m.b.edit(func(services []service, set func(string, []string) error) error {
+	changed := false
+	err := m.b.edit(func(services []service, set func(string, []string, bool) error) error {
 		for _, s := range services {
 			r, owned := m.records[s.ID]
-			if owned && !slices.Equal(s.Servers, r.Installed) &&
-				!(slices.Equal(s.Servers, r.Original) && (r.Pending || !s.Managed)) {
+			if owned && !matchesInstalled(s, r) &&
+				!(matchesOriginal(s, r) && (r.Pending || !s.Managed)) {
 				// Do not fight another VPN, an administrator, or the user. In particular,
 				// a later stop must not restore over their replacement configuration.
 				m.ignored[s.ID] = true
@@ -208,9 +234,10 @@ func (m *Manager) reconcile() error {
 			}
 			if !s.Managed {
 				if owned {
-					if err := set(s.ID, r.Original); err != nil {
+					if err := set(s.ID, r.Original, !r.Disabled); err != nil {
 						return err
 					}
+					changed = true
 				}
 				continue
 			}
@@ -218,16 +245,17 @@ func (m *Manager) reconcile() error {
 				continue
 			}
 			if !owned {
-				r = record{Original: slices.Clone(s.Servers), Installed: slices.Clone(m.servers), Pending: true}
+				r = record{Original: slices.Clone(s.Servers), Disabled: s.Disabled, Installed: slices.Clone(m.servers), Pending: true}
 				m.records[s.ID] = r
 				if err := m.save(); err != nil { // durable before preferences can change
 					return err
 				}
 			}
-			if r.Pending || !slices.Equal(s.Servers, r.Installed) {
-				if err := set(s.ID, r.Installed); err != nil {
+			if r.Pending || !matchesInstalled(s, r) {
+				if err := set(s.ID, r.Installed, true); err != nil {
 					return err
 				}
+				changed = true
 			}
 			r.Pending = false
 			next[s.ID] = r
@@ -237,22 +265,33 @@ func (m *Manager) reconcile() error {
 	if err != nil {
 		return err // retain recovery records if commit/apply failed
 	}
+	if len(next) == 0 && len(m.ignored) == 0 {
+		log.Printf("system DNS: no enabled physical network services found to override")
+	}
 	m.records = next
-	return m.save()
+	if err := m.save(); err != nil {
+		return err
+	}
+	if changed && m.flushCache != nil {
+		m.flushCache()
+	}
+	return nil
 }
 
 func (m *Manager) restore() error {
 	if len(m.records) == 0 {
 		return nil
 	}
-	if err := m.b.edit(func(services []service, set func(string, []string) error) error {
+	changed := false
+	if err := m.b.edit(func(services []service, set func(string, []string, bool) error) error {
 		for _, s := range services {
-			if r, ok := m.records[s.ID]; ok && (slices.Equal(s.Servers, r.Installed) || slices.Equal(s.Servers, r.Original)) {
+			if r, ok := m.records[s.ID]; ok && (matchesInstalled(s, r) || matchesOriginal(s, r)) {
 				// Re-apply even when preferences already show Original: a previous
 				// restore may have committed but failed to apply to the running OS.
-				if err := set(s.ID, r.Original); err != nil {
+				if err := set(s.ID, r.Original, !r.Disabled); err != nil {
 					return err
 				}
+				changed = true
 			}
 		}
 		return nil
@@ -260,7 +299,13 @@ func (m *Manager) restore() error {
 		return fmt.Errorf("restore macOS DNS: %w", err)
 	}
 	m.records = map[string]record{}
-	return m.save()
+	if err := m.save(); err != nil {
+		return err
+	}
+	if changed && m.flushCache != nil {
+		m.flushCache()
+	}
+	return nil
 }
 
 func (m *Manager) save() error {
