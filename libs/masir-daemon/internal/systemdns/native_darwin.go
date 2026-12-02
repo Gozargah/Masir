@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -13,46 +14,52 @@ import (
 // Frameworks remain loaded for the lifetime of the process. This works in the
 // CGO_ENABLED=0 CLI and the desktop's bundled daemon alike.
 type native struct {
-	release          func(uintptr)
-	stringCreate     func(uintptr, string, uint32) uintptr
-	stringLength     func(uintptr) int64
-	stringGet        func(uintptr, []byte, int64, uint32) bool
-	arrayCreate      func(uintptr, int64, uintptr) uintptr
-	arrayAppend      func(uintptr, uintptr)
-	arrayCount       func(uintptr) int64
-	arrayGet         func(uintptr, int64) uintptr
-	dictCopy         func(uintptr, int64, uintptr) uintptr
-	dictCreate       func(uintptr, int64, uintptr, uintptr) uintptr
-	dictGet          func(uintptr, uintptr) uintptr
-	dictSet          func(uintptr, uintptr, uintptr)
-	dictRemove       func(uintptr, uintptr)
-	dictCount        func(uintptr) int64
-	prefsCreate      func(uintptr, uintptr, uintptr) uintptr
-	prefsLock        func(uintptr, bool) bool
-	prefsUnlock      func(uintptr) bool
-	prefsCommit      func(uintptr) bool
-	prefsApply       func(uintptr) bool
-	servicesCopy     func(uintptr) uintptr
-	currentSet       func(uintptr) uintptr
-	setServices      func(uintptr) uintptr
-	serviceID        func(uintptr) uintptr
-	serviceEnabled   func(uintptr) bool
-	serviceInterface func(uintptr) uintptr
-	interfaceType    func(uintptr) uintptr
-	protocolGet      func(uintptr, uintptr) uintptr
-	protocolConfig   func(uintptr) uintptr
-	protocolSet      func(uintptr, uintptr) bool
-	storeCreate      func(uintptr, uintptr, uintptr, uintptr) uintptr
-	storeNotify      func(uintptr, uintptr, uintptr) bool
-	storeSource      func(uintptr, uintptr, int64) uintptr
-	loopCurrent      func() uintptr
-	loopAdd          func(uintptr, uintptr, uintptr)
-	loopRunMode      func(uintptr, float64, bool) int32
-	loopRemove       func(uintptr, uintptr, uintptr)
-	scError          func() int32
-	arrayCallbacks   uintptr
-	keyCallbacks     uintptr
-	valueCallbacks   uintptr
+	release            func(uintptr)
+	stringCreate       func(uintptr, string, uint32) uintptr
+	stringLength       func(uintptr) int64
+	stringGet          func(uintptr, []byte, int64, uint32) bool
+	arrayCreate        func(uintptr, int64, uintptr) uintptr
+	arrayAppend        func(uintptr, uintptr)
+	arrayCount         func(uintptr) int64
+	arrayGet           func(uintptr, int64) uintptr
+	dictCopy           func(uintptr, int64, uintptr) uintptr
+	dictCreate         func(uintptr, int64, uintptr, uintptr) uintptr
+	dictGet            func(uintptr, uintptr) uintptr
+	dictSet            func(uintptr, uintptr, uintptr)
+	dictRemove         func(uintptr, uintptr)
+	dictCount          func(uintptr) int64
+	prefsCreate        func(uintptr, uintptr, uintptr) uintptr
+	prefsLock          func(uintptr, bool) bool
+	prefsUnlock        func(uintptr) bool
+	prefsCommit        func(uintptr) bool
+	prefsApply         func(uintptr) bool
+	prefsSync          func(uintptr)
+	servicesCopy       func(uintptr) uintptr
+	currentSet         func(uintptr) uintptr
+	setServices        func(uintptr) uintptr
+	serviceID          func(uintptr) uintptr
+	serviceEnabled     func(uintptr) bool
+	serviceInterface   func(uintptr) uintptr
+	serviceAddProto    func(uintptr, uintptr) bool
+	interfaceType      func(uintptr) uintptr
+	interfaceSub       func(uintptr) uintptr
+	interfaceProtos    func(uintptr) uintptr
+	protocolGet        func(uintptr, uintptr) uintptr
+	protocolConfig     func(uintptr) uintptr
+	protocolSet        func(uintptr, uintptr) bool
+	protocolEnabled    func(uintptr) bool
+	protocolSetEnabled func(uintptr, bool) bool
+	storeCreate        func(uintptr, uintptr, uintptr, uintptr) uintptr
+	storeNotify        func(uintptr, uintptr, uintptr) bool
+	storeSource        func(uintptr, uintptr, int64) uintptr
+	loopCurrent        func() uintptr
+	loopAdd            func(uintptr, uintptr, uintptr)
+	loopRunMode        func(uintptr, float64, bool) int32
+	loopRemove         func(uintptr, uintptr, uintptr)
+	scError            func() int32
+	arrayCallbacks     uintptr
+	keyCallbacks       uintptr
+	valueCallbacks     uintptr
 }
 
 var nativeOnce sync.Once
@@ -94,14 +101,23 @@ func loadNative() (*native, error) {
 		{sc, map[string]any{
 			"SCPreferencesCreate": &n.prefsCreate, "SCPreferencesLock": &n.prefsLock,
 			"SCPreferencesUnlock": &n.prefsUnlock, "SCPreferencesCommitChanges": &n.prefsCommit,
-			"SCPreferencesApplyChanges": &n.prefsApply, "SCNetworkServiceCopyAll": &n.servicesCopy,
+			"SCPreferencesApplyChanges": &n.prefsApply, "SCPreferencesSynchronize": &n.prefsSync,
+			"SCNetworkServiceCopyAll": &n.servicesCopy,
 			"SCNetworkSetCopyCurrent": &n.currentSet, "SCNetworkSetCopyServices": &n.setServices,
 			"SCNetworkServiceGetServiceID": &n.serviceID, "SCNetworkServiceGetEnabled": &n.serviceEnabled,
-			"SCNetworkServiceGetInterface": &n.serviceInterface, "SCNetworkInterfaceGetInterfaceType": &n.interfaceType,
-			"SCNetworkServiceCopyProtocol": &n.protocolGet, "SCNetworkProtocolGetConfiguration": &n.protocolConfig,
-			"SCNetworkProtocolSetConfiguration": &n.protocolSet,
-			"SCDynamicStoreCreate":              &n.storeCreate, "SCDynamicStoreSetNotificationKeys": &n.storeNotify,
-			"SCDynamicStoreCreateRunLoopSource": &n.storeSource, "SCError": &n.scError,
+			"SCNetworkServiceGetInterface": &n.serviceInterface, "SCNetworkServiceAddProtocolType": &n.serviceAddProto,
+			"SCNetworkInterfaceGetInterfaceType":          &n.interfaceType,
+			"SCNetworkInterfaceGetInterface":              &n.interfaceSub,
+			"SCNetworkInterfaceGetSupportedProtocolTypes": &n.interfaceProtos,
+			"SCNetworkServiceCopyProtocol":                &n.protocolGet,
+			"SCNetworkProtocolGetConfiguration":           &n.protocolConfig,
+			"SCNetworkProtocolSetConfiguration":           &n.protocolSet,
+			"SCNetworkProtocolGetEnabled":                 &n.protocolEnabled,
+			"SCNetworkProtocolSetEnabled":                 &n.protocolSetEnabled,
+			"SCDynamicStoreCreate":                        &n.storeCreate,
+			"SCDynamicStoreSetNotificationKeys":           &n.storeNotify,
+			"SCDynamicStoreCreateRunLoopSource":           &n.storeSource,
+			"SCError":                                     &n.scError,
 		}},
 	} {
 		for name, target := range lib.funcs {
@@ -175,7 +191,112 @@ func (n *native) err(op string) error {
 	return fmt.Errorf("%s: SystemConfiguration error %d", op, n.scError())
 }
 
-func (n *native) edit(fn func([]service, func(string, []string) error) error) error {
+const (
+	scStatusPrefsBusy = 3002
+	scStatusStale     = 3005
+)
+
+func (n *native) lockPrefs(prefs uintptr) error {
+	// Never wait indefinitely for another network configuration tool, but tolerate
+	// brief lock contention with configd, airportd, or System Settings.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if n.prefsLock(prefs, false) {
+			return nil
+		}
+		code := n.scError()
+		if (code != scStatusPrefsBusy && code != scStatusStale) || !time.Now().Before(deadline) {
+			return fmt.Errorf("lock network preferences: SystemConfiguration error %d", code)
+		}
+		n.prefsSync(prefs)
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func isDirectPhysicalType(t string) bool {
+	switch t {
+	case "Ethernet", "IEEE80211", "WWAN", "Bluetooth", "FireWire", "Bond", "Bridge", "VLAN", "Modem", "Serial":
+		return true
+	}
+	return false
+}
+
+// isPhysicalInterfaceTypes classifies the chain from SCNetworkInterfaceGetInterfaceType
+// down through SCNetworkInterfaceGetInterface. Direct physical types match immediately;
+// PPP matches only when layered over a physical interface (e.g. PPPoE), never over L2TP/PPTP/VPN.
+func isPhysicalInterfaceTypes(types ...string) bool {
+	if len(types) == 0 {
+		return false
+	}
+	if isDirectPhysicalType(types[0]) {
+		return true
+	}
+	if types[0] != "PPP" {
+		return false
+	}
+	for _, t := range types[1:] {
+		if isDirectPhysicalType(t) {
+			return true
+		}
+		if t != "PPP" {
+			return false
+		}
+	}
+	return false
+}
+
+func (n *native) isPhysicalInterface(iface uintptr) bool {
+	var types []string
+	for cur, depth := iface, 0; cur != 0 && depth < 4; cur, depth = n.interfaceSub(cur), depth+1 {
+		types = append(types, n.text(n.interfaceType(cur)))
+	}
+	return isPhysicalInterfaceTypes(types...)
+}
+
+func (n *native) supportsDNS(iface uintptr) bool {
+	if iface == 0 {
+		return false
+	}
+	for _, proto := range n.strings(n.interfaceProtos(iface)) {
+		if proto == "DNS" {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *native) setProtocolDNS(p, key uintptr, servers []string, enable bool) error {
+	old := n.protocolConfig(p)
+	var cfg uintptr
+	if old != 0 {
+		cfg = n.dictCopy(0, 0, old)
+	} else {
+		cfg = n.dictCreate(0, 0, n.keyCallbacks, n.valueCallbacks)
+	}
+	defer n.release(cfg)
+	if len(servers) == 0 {
+		n.dictRemove(cfg, key)
+	} else {
+		a := n.array(servers)
+		n.dictSet(cfg, key, a)
+		n.release(a)
+	}
+	value := cfg
+	if n.dictCount(cfg) == 0 {
+		value = 0
+	}
+	if !n.protocolSet(p, value) {
+		return n.err("set service DNS")
+	}
+	if n.protocolEnabled(p) != enable {
+		if !n.protocolSetEnabled(p, enable) {
+			return n.err("set service DNS enabled")
+		}
+	}
+	return nil
+}
+
+func (n *native) edit(fn func([]service, func(string, []string, bool) error) error) error {
 	name := n.str("Masir TUN DNS")
 	defer n.release(name)
 	prefs := n.prefsCreate(0, name, 0)
@@ -183,9 +304,8 @@ func (n *native) edit(fn func([]service, func(string, []string) error) error) er
 		return n.err("create preferences")
 	}
 	defer n.release(prefs)
-	// Never wait indefinitely for another network configuration tool.
-	if !n.prefsLock(prefs, false) {
-		return n.err("lock network preferences")
+	if err := n.lockPrefs(prefs); err != nil {
+		return err
 	}
 	defer n.prefsUnlock(prefs)
 	all := n.servicesCopy(prefs)
@@ -213,6 +333,7 @@ func (n *native) edit(fn func([]service, func(string, []string) error) error) er
 	key := n.str("ServerAddresses")
 	defer n.release(key)
 	protocols := map[string]uintptr{}
+	serviceRefs := map[string]uintptr{}
 	defer func() {
 		for _, p := range protocols {
 			n.release(p)
@@ -222,52 +343,58 @@ func (n *native) edit(fn func([]service, func(string, []string) error) error) er
 	for i := int64(0); i < n.arrayCount(all); i++ {
 		s := n.arrayGet(all, i)
 		id := n.text(n.serviceID(s))
+		if id == "" {
+			continue
+		}
+		iface := n.serviceInterface(s)
+		managed := n.isPhysicalInterface(iface) && enabled[id]
 		p := n.protocolGet(s, dnsType)
 		if p == 0 {
+			// Physical services on macOS can exist without a DNS protocol entity until
+			// DNS is first configured; keep managed ones so we can add DNS on demand.
+			if !managed || !n.supportsDNS(iface) {
+				continue
+			}
+			serviceRefs[id] = s
+			services = append(services, service{ID: id, Managed: true})
 			continue
-		} // no configurable DNS protocol (e.g. some VPN services)
+		}
 		protocols[id] = p
+		serviceRefs[id] = s
+		disabled := !n.protocolEnabled(p)
 		cfg := n.protocolConfig(p)
 		var servers []string
 		if cfg != 0 {
 			servers = n.strings(n.dictGet(cfg, key))
 		}
-		physical := false
-		if iface := n.serviceInterface(s); iface != 0 {
-			switch n.text(n.interfaceType(iface)) {
-			case "Ethernet", "IEEE80211", "WWAN", "Bluetooth", "FireWire", "Bond", "Bridge", "VLAN":
-				physical = true
-			}
-		}
-		services = append(services, service{ID: id, Servers: servers, Managed: physical && enabled[id]})
+		services = append(services, service{ID: id, Servers: servers, Managed: managed, Disabled: disabled})
 	}
 	changed := false
-	err := fn(services, func(id string, servers []string) error {
+	err := fn(services, func(id string, servers []string, enable bool) error {
 		p := protocols[id]
 		if p == 0 {
-			return fmt.Errorf("DNS service %s disappeared", id)
+			if len(servers) == 0 && enable {
+				return nil // already automatic with no DNS entity; nothing to restore
+			}
+			s := serviceRefs[id]
+			if s == 0 {
+				return fmt.Errorf("DNS service %s disappeared", id)
+			}
+			if !n.serviceAddProto(s, dnsType) {
+				p = n.protocolGet(s, dnsType)
+				if p == 0 {
+					return n.err("add service DNS protocol")
+				}
+			} else {
+				p = n.protocolGet(s, dnsType)
+				if p == 0 {
+					return n.err("read added service DNS protocol")
+				}
+			}
+			protocols[id] = p
 		}
-		old := n.protocolConfig(p)
-		var cfg uintptr
-		if old != 0 {
-			cfg = n.dictCopy(0, 0, old)
-		} else {
-			cfg = n.dictCreate(0, 0, n.keyCallbacks, n.valueCallbacks)
-		}
-		defer n.release(cfg)
-		if len(servers) == 0 {
-			n.dictRemove(cfg, key)
-		} else {
-			a := n.array(servers)
-			n.dictSet(cfg, key, a)
-			n.release(a)
-		}
-		value := cfg
-		if n.dictCount(cfg) == 0 {
-			value = 0
-		}
-		if !n.protocolSet(p, value) {
-			return n.err("set service DNS")
+		if err := n.setProtocolDNS(p, key, servers, enable); err != nil {
+			return err
 		}
 		changed = true
 		return nil

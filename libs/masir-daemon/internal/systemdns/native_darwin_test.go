@@ -2,8 +2,11 @@ package systemdns
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/ebitengine/purego"
 )
 
 // Exercise the actual no-cgo ABI without changing any system preferences.
@@ -54,11 +57,129 @@ func TestNativeReadNetworkServices(t *testing.T) {
 		if n.text(n.serviceID(s)) == "" {
 			t.Fatal("empty service ID")
 		}
+		iface := n.serviceInterface(s)
+		_ = n.isPhysicalInterface(iface)
+		_ = n.supportsDNS(iface)
 		if p := n.protocolGet(s, dns); p != 0 {
+			_ = n.protocolEnabled(p)
 			if cfg := n.protocolConfig(p); cfg != 0 {
 				_ = n.strings(n.dictGet(cfg, key))
 			}
 			n.release(p)
 		}
+	}
+}
+
+// Exercise adding a missing DNS protocol, setting ServerAddresses, re-enabling
+// a disabled DNS protocol, and restoring automatic DNS on an in-memory
+// SCPreferences session without touching system preferences.
+func TestNativeAddAndConfigureMissingDNSProtocol(t *testing.T) {
+	n, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := purego.Dlopen("/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration", purego.RTLD_NOW|purego.RTLD_LOCAL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ifacesCopy func() uintptr
+	var serviceCreate func(uintptr, uintptr) uintptr
+	for sym, fn := range map[string]any{
+		"SCNetworkInterfaceCopyAll": &ifacesCopy,
+		"SCNetworkServiceCreate":    &serviceCreate,
+	} {
+		addr, err := purego.Dlsym(sc, sym)
+		if err != nil {
+			t.Fatal(err)
+		}
+		purego.RegisterFunc(fn, addr)
+	}
+
+	ifaces := ifacesCopy()
+	if ifaces == 0 || n.arrayCount(ifaces) == 0 {
+		t.Skip("no hardware network interfaces")
+	}
+	defer n.release(ifaces)
+
+	var iface uintptr
+	for i := int64(0); i < n.arrayCount(ifaces); i++ {
+		cand := n.arrayGet(ifaces, i)
+		if n.isPhysicalInterface(cand) && n.supportsDNS(cand) {
+			iface = cand
+			break
+		}
+	}
+	if iface == 0 {
+		t.Fatal("no physical interface supporting DNS found")
+	}
+
+	name := n.str("Masir in-memory DNS test")
+	defer n.release(name)
+	prefsID := n.str(filepath.Join(t.TempDir(), "prefs.plist"))
+	defer n.release(prefsID)
+	prefs := n.prefsCreate(0, name, prefsID)
+	if prefs == 0 {
+		t.Fatal(n.err("create temp preferences"))
+	}
+	defer n.release(prefs)
+
+	svc := serviceCreate(prefs, iface)
+	if svc == 0 {
+		t.Fatal(n.err("create temp network service"))
+	}
+	defer n.release(svc)
+
+	dnsType := n.str("DNS")
+	defer n.release(dnsType)
+	key := n.str("ServerAddresses")
+	defer n.release(key)
+
+	if p := n.protocolGet(svc, dnsType); p != 0 {
+		n.release(p)
+		t.Fatal("fresh service unexpectedly already has DNS protocol")
+	}
+	if !n.serviceAddProto(svc, dnsType) {
+		t.Fatal(n.err("add DNS protocol"))
+	}
+	p := n.protocolGet(svc, dnsType)
+	if p == 0 {
+		t.Fatal(n.err("copy added DNS protocol"))
+	}
+	defer n.release(p)
+
+	want := []string{"1.1.1.1", "8.8.8.8"}
+	if err := n.setProtocolDNS(p, key, want, true); err != nil {
+		t.Fatal(err)
+	}
+	if !n.protocolEnabled(p) {
+		t.Fatal("DNS protocol not enabled")
+	}
+	if got := n.strings(n.dictGet(n.protocolConfig(p), key)); !slices.Equal(got, want) {
+		t.Fatalf("ServerAddresses = %q, want %q", got, want)
+	}
+
+	// Simulate an inactive DNS protocol and verify setProtocolDNS re-enables it.
+	if !n.protocolSetEnabled(p, false) {
+		t.Fatal(n.err("disable DNS protocol"))
+	}
+	if n.protocolEnabled(p) {
+		t.Fatal("DNS protocol did not disable")
+	}
+	if err := n.setProtocolDNS(p, key, want, true); err != nil {
+		t.Fatal(err)
+	}
+	if !n.protocolEnabled(p) {
+		t.Fatal("setProtocolDNS did not re-enable disabled DNS protocol")
+	}
+
+	// Restore to automatic + disabled and verify both ServerAddresses and enabled flag.
+	if err := n.setProtocolDNS(p, key, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if n.protocolEnabled(p) {
+		t.Fatal("DNS protocol not restored to disabled")
+	}
+	if cfg := n.protocolConfig(p); cfg != 0 && len(n.strings(n.dictGet(cfg, key))) != 0 {
+		t.Fatalf("ServerAddresses not cleared on restore")
 	}
 }

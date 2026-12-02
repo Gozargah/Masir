@@ -21,11 +21,11 @@ type fakeBackend struct {
 	beforeSet  func()
 }
 
-func (b *fakeBackend) edit(fn func([]service, func(string, []string) error) error) error {
+func (b *fakeBackend) edit(fn func([]service, func(string, []string, bool) error) error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	next := slices.Clone(b.services)
-	err := fn(next, func(id string, servers []string) error {
+	err := fn(next, func(id string, servers []string, enable bool) error {
 		if b.beforeSet != nil {
 			b.beforeSet()
 		}
@@ -35,6 +35,7 @@ func (b *fakeBackend) edit(fn func([]service, func(string, []string) error) erro
 		for i := range next {
 			if next[i].ID == id {
 				next[i].Servers = slices.Clone(servers)
+				next[i].Disabled = !enable
 				return nil
 			}
 		}
@@ -58,7 +59,13 @@ func (b *fakeBackend) watch(ctx context.Context, events chan<- struct{}) (func()
 }
 func testManager(t *testing.T, b *fakeBackend) *Manager {
 	t.Helper()
-	m := &Manager{b: b, dir: t.TempDir(), checkRoutes: func(context.Context, string, []string) error { return nil }, lock: func(dir string) (func(), error) { return lockDirectory(dir, os.Geteuid()) }}
+	m := &Manager{
+		b:           b,
+		dir:         t.TempDir(),
+		checkRoutes: func(context.Context, string, []string) error { return nil },
+		lock:        func(dir string) (func(), error) { return lockDirectory(dir, os.Geteuid()) },
+		flushCache:  func() {},
+	}
 	t.Cleanup(func() {
 		if err := m.Stop(); err != nil {
 			t.Error(err)
@@ -268,5 +275,112 @@ func TestNetworkNotificationCapturesNewService(t *testing.T) {
 	defer b.mu.Unlock()
 	if !slices.Equal(b.services[1].Servers, captureDNS) {
 		t.Fatal("new Ethernet service not captured")
+	}
+}
+
+func TestDisabledDNSProtocolIsEnabledAndRestored(t *testing.T) {
+	b := &fakeBackend{services: []service{
+		{ID: "wifi", Servers: []string{"1.1.1.1"}, Managed: true, Disabled: true},
+		{ID: "eth", Servers: nil, Managed: true, Disabled: true},
+	}}
+	m := testManager(t, b)
+	start(t, m)
+	for _, s := range b.services {
+		if s.Disabled || !slices.Equal(s.Servers, captureDNS) {
+			t.Fatalf("service %s not enabled with capture DNS: %+v", s.ID, s)
+		}
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !b.services[0].Disabled || !slices.Equal(b.services[0].Servers, []string{"1.1.1.1"}) {
+		t.Fatalf("wifi disabled state/servers not restored: %+v", b.services[0])
+	}
+	if !b.services[1].Disabled || b.services[1].Servers != nil {
+		t.Fatalf("eth disabled state/servers not restored: %+v", b.services[1])
+	}
+}
+
+func TestExternalDisableOfDNSProtocolIsLeftAlone(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
+	m := testManager(t, b)
+	start(t, m)
+	b.services[0].Disabled = true
+	m.mu.Lock()
+	err := m.reconcile()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.ignored["wifi"] {
+		t.Fatal("external disable not detected")
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !b.services[0].Disabled {
+		t.Fatal("external disable overwritten on stop")
+	}
+}
+
+func TestCacheFlushRunsOnApplyAndRestoreOnlyWhenChanged(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
+	m := testManager(t, b)
+	flushes := 0
+	m.flushCache = func() { flushes++ }
+	start(t, m)
+	if flushes != 1 {
+		t.Fatalf("flushes after start = %d, want 1", flushes)
+	}
+	// A no-op reconcile should not flush again.
+	m.mu.Lock()
+	err := m.reconcile()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flushes != 1 {
+		t.Fatalf("flushes after no-op reconcile = %d, want 1", flushes)
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if flushes != 2 {
+		t.Fatalf("flushes after stop = %d, want 2", flushes)
+	}
+}
+
+func TestPhysicalInterfaceClassification(t *testing.T) {
+	cases := []struct {
+		types []string
+		want  bool
+	}{
+		{[]string{"IEEE80211"}, true},
+		{[]string{"Ethernet"}, true},
+		{[]string{"Bridge"}, true},
+		{[]string{"WWAN"}, true},
+		{[]string{"Bluetooth"}, true},
+		{[]string{"FireWire"}, true},
+		{[]string{"Bond"}, true},
+		{[]string{"VLAN"}, true},
+		{[]string{"Modem"}, true},
+		{[]string{"Serial"}, true},
+		{[]string{"PPP", "Ethernet"}, true},
+		{[]string{"PPP", "IEEE80211"}, true},
+		{[]string{"PPP", "Modem"}, true},
+		{[]string{"PPP", "L2TP", "IPv4"}, false},
+		{[]string{"PPP", "PPTP", "IPv4"}, false},
+		{[]string{"PPP"}, false},
+		{[]string{"VPN"}, false},
+		{[]string{"IPSec"}, false},
+		{[]string{"L2TP"}, false},
+		{[]string{"6to4"}, false},
+		{[]string{"IPv4"}, false},
+		{nil, false},
+	}
+	for _, tc := range cases {
+		if got := isPhysicalInterfaceTypes(tc.types...); got != tc.want {
+			t.Errorf("isPhysicalInterfaceTypes(%q) = %v, want %v", tc.types, got, tc.want)
+		}
 	}
 }
