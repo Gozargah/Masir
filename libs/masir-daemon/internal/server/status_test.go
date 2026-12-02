@@ -142,6 +142,36 @@ func TestBackgroundFailureIsReportedAndRetried(t *testing.T) {
 	}
 }
 
+func TestSuccessfulChangeClearsStaleError(t *testing.T) {
+	ctx := context.Background()
+	s := newTestServer(t)
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := busy.Addr().(*net.TCPAddr).Port
+
+	// As if a background apply failed on a port that was busy at boot.
+	s.mu.Lock()
+	s.state.Settings.Power = true
+	s.state.Settings.ProxyPort = port
+	_ = s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	if st := statusOf(t, s); st.LastError == "" {
+		t.Fatal("setup: want the failed background apply reported")
+	}
+
+	busy.Close()
+	// An attended change that succeeds (what `masir connect` does) makes what
+	// runs match the saved state, so the earlier message no longer describes it.
+	if _, err := s.SetPower(ctx, &pb.SetPowerRequest{On: true}); err != nil {
+		t.Fatal(err)
+	}
+	if st := statusOf(t, s); st.LastError != "" || !st.ProxyRunning {
+		t.Fatalf("status after a successful change = %+v, want the stale error cleared", st)
+	}
+}
+
 func dialInProcess(t *testing.T, s *Server) pb.DaemonServiceClient {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)

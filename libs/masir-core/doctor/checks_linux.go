@@ -85,12 +85,23 @@ func checkAVC(ctx context.Context, env Env) Result {
 	if !selinuxEnforcing() {
 		return Result{State: Skip, Detail: "SELinux is not enforcing on this system."}
 	}
-	out, err := runCommand(ctx, "journalctl", "-q", "--no-pager", "_TRANSPORT=audit", "--since", "-10 min")
+	// No -q here: journalctl's warning that this account cannot read the system
+	// journal goes to stderr, and that warning is the difference between "no
+	// denials" and "denials I was not allowed to see".
+	out, err := runCommand(ctx, "journalctl", "--no-pager", "_TRANSPORT=audit", "--since", "-10 min")
 	if err != nil {
 		return Result{State: Skip, Detail: "The audit log is not readable here."}
 	}
+	text := string(out)
+	if strings.Contains(text, "not seeing messages from other users") {
+		return Result{
+			State:  Skip,
+			Detail: "This account cannot read the system journal, so SELinux denials cannot be confirmed.",
+			Fix:    "Run it as a user in the `adm`, `systemd-journal` or `wheel` group.",
+		}
+	}
 	denials := 0
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if strings.Contains(line, "denied") && strings.Contains(line, "masir") {
 			denials++
 		}
@@ -101,6 +112,13 @@ func checkAVC(ctx context.Context, env Env) Result {
 			Detail: fmt.Sprintf("%d SELinux denials mention masir in the last 10 minutes.", denials),
 			Fix:    "If masir cannot connect or open its tunnel, relabel its service binary (`masir daemon label`) and restart it.",
 		}
+	}
+	// An empty audit stream is also what a journal without the audit transport
+	// looks like. Only say "none" when the journal demonstrably carries audit
+	// records; otherwise denials could exist outside what this user can read.
+	probe, perr := runCommand(ctx, "journalctl", "-q", "--no-pager", "-n", "1", "_TRANSPORT=audit")
+	if perr != nil || strings.TrimSpace(string(probe)) == "" {
+		return Result{State: Skip, Detail: "The journal carries no audit records here, so SELinux denials cannot be confirmed."}
 	}
 	return Result{State: OK, Detail: "No SELinux denials mention masir in the last 10 minutes."}
 }
@@ -279,25 +297,33 @@ func firstLine(out []byte) string {
 	return line
 }
 
-// checkChurn counts Xray builds: a UI that polls `masir status` with checks
-// rebuilds Xray twice per poll, which looks like instability from outside.
+// churnWindow is how far back checkChurn counts starts.
+const churnWindow = 10 * time.Minute
+
+// checkChurn counts the Xray starts the daemon recorded in its log history: a
+// core that keeps restarting (a config that fails at start, an app or script
+// toggling masir, or a supervisor retrying) looks like instability from outside.
 func checkChurn(ctx context.Context, env Env) Result {
-	out, err := runCommand(ctx, "journalctl", "-q", "--no-pager", "-u", "masird", "--since", "-10 min")
-	if err != nil {
-		return Result{State: Skip, Detail: "The service journal is not readable here."}
+	if !env.DaemonRunning {
+		return Result{State: Skip, Detail: "The daemon is not running, so there are no Xray starts to count."}
 	}
+	if env.StatusError != "" || env.LogsError != "" {
+		return Result{State: Skip, Detail: "The daemon's log could not be read, so Xray's starts cannot be counted."}
+	}
+	cutoff := time.Now().Add(-churnWindow)
 	starts := 0
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.Contains(line, "Xray") && strings.Contains(line, "started") {
+	for _, at := range env.XrayStarts {
+		if at.After(cutoff) {
 			starts++
 		}
 	}
+	minutes := int(churnWindow.Minutes())
 	if starts > 6 {
 		return Result{
 			State:  Warn,
-			Detail: fmt.Sprintf("Xray was started %d times in the last 10 minutes.", starts),
-			Fix:    "Something polls `masir status` in a loop, and every check rebuilds Xray. Poll with `masir status --no-check` and run the full check less often.",
+			Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes),
+			Fix:    "Something keeps restarting Xray: a config that fails at start, an app or script toggling masir, or a supervisor retrying. `masir logs --level error` names the reason.",
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("Xray was started %d times in the last 10 minutes.", starts)}
+	return Result{State: OK, Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes)}
 }

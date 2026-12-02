@@ -34,6 +34,9 @@ func TestDaemonError(t *testing.T) {
 	if r := checkDaemonError(context.Background(), Env{DaemonRunning: true, LastError: "proxy: bind: address already in use"}); r.State != Warn {
 		t.Fatalf("idle with error = %+v, want Warn", r)
 	}
+	if r := checkDaemonError(context.Background(), Env{DaemonRunning: true, AlwaysOnProxy: true, LastError: "proxy: bind: address already in use"}); r.State != Fail {
+		t.Fatalf("always-on proxy with error = %+v, want Fail", r)
+	}
 	if r := checkDaemonError(context.Background(), Env{DaemonRunning: true, LastError: "proxy: bind: address already in use"}); !strings.Contains(r.Detail, "address already in use") {
 		t.Fatalf("the daemon's own words must appear: %+v", r)
 	}
@@ -46,6 +49,14 @@ func TestXrayIdleAndBroken(t *testing.T) {
 	}
 	if r := checkXray(context.Background(), Env{DaemonRunning: true, Power: true, XrayRunning: false}); r.State != Fail {
 		t.Fatalf("connected without Xray = %+v, want Fail", r)
+	}
+	// Always-on proxy keeps Xray running while masir itself is off, so a
+	// missing core there is a failure, not an idle daemon.
+	if r := checkXray(context.Background(), Env{DaemonRunning: true, AlwaysOnProxy: true}); r.State != Fail {
+		t.Fatalf("always-on proxy without Xray = %+v, want Fail", r)
+	}
+	if r := checkXray(context.Background(), Env{DaemonRunning: true, AlwaysOnProxy: true, XrayRunning: true}); r.State != OK {
+		t.Fatalf("always-on proxy running = %+v, want OK", r)
 	}
 	if r := checkXray(context.Background(), Env{DaemonRunning: true, Power: true, XrayRunning: true, XrayVersion: "26.1.1"}); r.State != OK {
 		t.Fatalf("running = %+v, want OK", r)
@@ -153,6 +164,18 @@ func TestProxyReach(t *testing.T) {
 	if r := checkProxyReach(context.Background(), Env{DaemonRunning: true, ProxyAddress: "127.0.0.1:10808", XrayRunning: true}); r.State != OK || !strings.Contains(r.Detail, "120 ms") {
 		t.Fatalf("good request = %+v, want OK with the timing", r)
 	}
+	// allowLan reports 0.0.0.0, which is not a destination a client can dial.
+	probed := ""
+	probeProxy = func(addr string) (int, time.Duration, error) {
+		probed = addr
+		return 204, 120 * time.Millisecond, nil
+	}
+	if r := checkProxyReach(context.Background(), Env{DaemonRunning: true, ProxyAddress: "0.0.0.0:10808", XrayRunning: true}); r.State != OK || probed != "127.0.0.1:10808" {
+		t.Fatalf("allowLan probe = %+v via %q, want 127.0.0.1", r, probed)
+	}
+	if got := probeHost("[::]:10808"); got != "127.0.0.1:10808" {
+		t.Fatalf("probeHost([::]:10808) = %q", got)
+	}
 }
 
 func TestDNS(t *testing.T) {
@@ -238,8 +261,8 @@ func TestRunOrderPanicAndWorst(t *testing.T) {
 	if reports[1].State != Fail || !strings.Contains(reports[1].Detail, "crashed") {
 		t.Fatalf("panic guard = %+v", reports[1])
 	}
-	if reports[2].State != Fail || !strings.Contains(reports[2].Detail, "did not finish") {
-		t.Fatalf("stuck check = %+v, want a timeout failure", reports[2])
+	if reports[2].State != Skip || !strings.Contains(reports[2].Detail, "did not finish") {
+		t.Fatalf("stuck check = %+v, want a skip, not a failure", reports[2])
 	}
 	if got := Worst(reports); got != Fail {
 		t.Fatalf("worst = %v, want Fail", got)

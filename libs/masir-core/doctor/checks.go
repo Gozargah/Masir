@@ -131,7 +131,7 @@ func checkDaemonError(ctx context.Context, env Env) Result {
 		return Result{State: OK, Detail: "The daemon reports no error."}
 	}
 	detail := fmt.Sprintf("The daemon reports: %s.", strings.TrimSuffix(msg, "."))
-	if !env.Power {
+	if !env.Power && !env.AlwaysOnProxy {
 		return Result{
 			State:  Warn,
 			Detail: detail + " (from its last attempt; it is idle now)",
@@ -152,8 +152,8 @@ func checkXray(ctx context.Context, env Env) Result {
 	if env.StatusError != "" {
 		return Result{State: Skip, Detail: "The daemon's status is unknown, so Xray cannot be checked."}
 	}
-	if !env.Power {
-		return Result{State: Skip, Detail: "masir is idle (started but not connected), so Xray is off by design.", Fix: ""}
+	if !env.Power && !env.AlwaysOnProxy {
+		return Result{State: Skip, Detail: "masir is idle (started but not connected), so Xray is off by design."}
 	}
 	if !env.XrayRunning {
 		return Result{
@@ -239,7 +239,7 @@ func checkProxyReach(ctx context.Context, env Env) Result {
 	if !statusKnown(env) {
 		return Result{State: Skip, Detail: "masir's own state is unknown, so a successful request could belong to another client on the port."}
 	}
-	status, took, err := probeProxy(addr)
+	status, took, err := probeProxy(probeHost(addr))
 	if err != nil {
 		return Result{
 			State:  Warn,
@@ -255,6 +255,20 @@ func checkProxyReach(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("A request through the proxy succeeded in %d ms.", took.Milliseconds())}
+}
+
+// probeHost turns the address the daemon reports into one a client can dial.
+// Status.ProxyAddress is 0.0.0.0:<port> while allowLan is on, and connecting to
+// an unspecified address fails on Windows instead of reaching this machine.
+func probeHost(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || port == "" {
+		return addr
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		return net.JoinHostPort("127.0.0.1", port)
+	}
+	return addr
 }
 
 func checkDNS(ctx context.Context, env Env) Result {

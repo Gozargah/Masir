@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // linuxSeams restores the Linux-only seams after the test.
@@ -90,21 +91,23 @@ func TestCheckMTUCases(t *testing.T) {
 
 func TestCheckChurn(t *testing.T) {
 	linuxSeams(t)
-	runCommand = func(context.Context, string, ...string) ([]byte, error) {
-		return []byte(strings.Repeat("Xray 26.11.9 started\n", 8)), nil
+	now := time.Now()
+	starts := make([]time.Time, 8)
+	for i := range starts {
+		starts[i] = now.Add(-time.Duration(i) * time.Minute)
 	}
-	if r := checkChurn(context.Background(), Env{}); r.State != Warn || !strings.Contains(r.Detail, "8 times") {
+	if r := checkChurn(context.Background(), Env{DaemonRunning: true, XrayStarts: starts}); r.State != Warn || !strings.Contains(r.Detail, "8 times") {
 		t.Fatalf("churn = %+v, want Warn with the count", r)
 	}
-	runCommand = func(context.Context, string, ...string) ([]byte, error) { return []byte(""), nil }
-	if r := checkChurn(context.Background(), Env{}); r.State != OK {
-		t.Fatalf("quiet journal = %+v, want OK", r)
-	}
-	runCommand = func(context.Context, string, ...string) ([]byte, error) {
-		return nil, errors.New("journalctl: not found")
+	// Starts outside the window are history, not churn.
+	if r := checkChurn(context.Background(), Env{DaemonRunning: true, XrayStarts: []time.Time{now.Add(-time.Hour)}}); r.State != OK {
+		t.Fatalf("old starts = %+v, want OK", r)
 	}
 	if r := checkChurn(context.Background(), Env{}); r.State != Skip {
-		t.Fatalf("unreadable journal = %+v, want Skip", r)
+		t.Fatalf("daemon down = %+v, want Skip", r)
+	}
+	if r := checkChurn(context.Background(), Env{DaemonRunning: true, LogsError: "unavailable"}); r.State != Skip {
+		t.Fatalf("unreadable log = %+v, want Skip", r)
 	}
 }
 
@@ -161,9 +164,30 @@ func TestCheckAVC(t *testing.T) {
 	if r := checkAVC(context.Background(), Env{}); r.State != Warn || !strings.Contains(r.Detail, "1 SELinux denials") {
 		t.Fatalf("denials = %+v, want Warn with the count", r)
 	}
-	runCommand = func(context.Context, string, ...string) ([]byte, error) { return []byte(""), nil }
+	// A clean window only proves "no denials" when the journal actually carries
+	// audit records; the probe asks for the latest one.
+	runCommand = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		for _, a := range args {
+			if a == "-n" {
+				return []byte("type=USER msg=audit(1.2:3): user pid=1 uid=0\n"), nil
+			}
+		}
+		return []byte(""), nil
+	}
 	if r := checkAVC(context.Background(), Env{}); r.State != OK {
 		t.Fatalf("clean = %+v, want OK", r)
+	}
+	// journald's hint says the rest of the system journal was unreadable.
+	runCommand = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("Hint: You are currently not seeing messages from other users and the system.\n"), nil
+	}
+	if r := checkAVC(context.Background(), Env{}); r.State != Skip || !strings.Contains(r.Detail, "cannot read") {
+		t.Fatalf("unreadable system journal = %+v, want Skip naming the reason", r)
+	}
+	// An empty audit stream without the audit transport is not a clean result.
+	runCommand = func(context.Context, string, ...string) ([]byte, error) { return []byte(""), nil }
+	if r := checkAVC(context.Background(), Env{}); r.State != Skip || !strings.Contains(r.Detail, "no audit records") {
+		t.Fatalf("absent audit transport = %+v, want Skip", r)
 	}
 }
 

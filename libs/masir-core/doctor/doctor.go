@@ -61,11 +61,16 @@ type Env struct {
 	XrayRunning   bool
 	TunRunning    bool
 	Power         bool // masir is connected (not idle)
+	AlwaysOnProxy bool // Xray runs even while masir is off
 	StatusError   string
 	LastError     string
 	ProxyAddress  string
 	TunGateway    string
 	LatestVersion string
+	// XrayStarts are the times the daemon recorded an Xray start, from its log
+	// history. An empty slice with LogsError empty means the history had none.
+	XrayStarts []time.Time
+	LogsError  string
 }
 
 // Report pairs a check with its result.
@@ -82,16 +87,23 @@ func Checks() []Check {
 	return append(baseChecks(), platformChecks()...)
 }
 
-// checkTimeout bounds the whole run; a var so tests can shorten it.
+// checkTimeout bounds one check; a var so tests can shorten it.
 var checkTimeout = 3 * time.Second
+
+// runGrace is how long Run waits past checkTimeout for a check that ignores its
+// context to return. A check that never returns is reported as skipped, not
+// failed: running slow says nothing about the machine being diagnosed.
+var runGrace = 500 * time.Millisecond
 
 // registry is Checks; tests replace it to inject failing checks.
 var registry = Checks
 
 // Run executes every check concurrently and returns reports in registration
-// order. The whole run is bounded by checkTimeout: a check that ignores its
-// context or blocks in a syscall cannot hang the command, it is reported as
-// having run out of time instead.
+// order. Each check gets its own deadline, so a probe that takes the full
+// timeout returns the Warn or Skip it was written to return instead of being
+// cut off by another check running slow. A check that ignores its context
+// cannot hang the command either: it is reported as skipped once the run's
+// grace period is over.
 func Run(ctx context.Context, env Env) []Report {
 	checks := registry()
 	reports := make([]Report, len(checks))
@@ -100,35 +112,57 @@ func Run(ctx context.Context, env Env) []Report {
 		result Result
 	}
 	done := make(chan outcome, len(checks))
-	cctx, cancel := context.WithTimeout(ctx, checkTimeout)
-	defer cancel()
 
 	for i, c := range checks {
 		go func(i int, c Check) {
+			cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+			defer cancel()
 			done <- outcome{i, safeRun(cctx, c, env)}
 		}(i, c)
 	}
 
 	seen := make([]bool, len(checks))
+	record := func(o outcome) {
+		seen[o.index] = true
+		reports[o.index] = Report{ID: checks[o.index].ID, Title: checks[o.index].Title, Group: checks[o.index].Group, Result: o.result}
+	}
+	// drain takes results that arrived at the deadline but have not been read yet.
+	drain := func() {
+		for {
+			select {
+			case o := <-done:
+				record(o)
+			default:
+				return
+			}
+		}
+	}
+	giveUp := func(detail string) []Report {
+		for i, c := range checks {
+			if seen[i] {
+				continue
+			}
+			reports[i] = Report{ID: c.ID, Title: c.Title, Group: c.Group, Result: Result{
+				State:  Skip,
+				Detail: detail,
+				Fix:    "Please report it with `masir version` output.",
+			}}
+		}
+		return reports
+	}
+
+	grace := time.NewTimer(checkTimeout + runGrace)
+	defer grace.Stop()
 	for range checks {
 		select {
 		case o := <-done:
-			seen[o.index] = true
-			reports[o.index] = Report{ID: checks[o.index].ID, Title: checks[o.index].Title, Group: checks[o.index].Group, Result: o.result}
-		case <-cctx.Done():
-			// Whatever has not reported by now is not coming back: fill the rest
-			// in and return instead of waiting on it.
-			for i, c := range checks {
-				if seen[i] {
-					continue
-				}
-				reports[i] = Report{ID: c.ID, Title: c.Title, Group: c.Group, Result: Result{
-					State:  Fail,
-					Detail: fmt.Sprintf("This check did not finish within %s.", checkTimeout),
-					Fix:    "Please report it with `masir version` output.",
-				}}
-			}
-			return reports
+			record(o)
+		case <-ctx.Done():
+			drain()
+			return giveUp("The run was cancelled, so this check has no result.")
+		case <-grace.C:
+			drain()
+			return giveUp(fmt.Sprintf("This check did not finish within %s; its result is unknown.", checkTimeout))
 		}
 	}
 	return reports

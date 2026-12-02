@@ -136,6 +136,9 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 			mode = "tun"
 		}
 		s.trackLocked(st, "xray_started", map[string]any{"mode": mode})
+		// The log stream carries this with a timestamp, which is what `masir
+		// doctor` counts to spot a core that keeps restarting.
+		s.Log("info", "xray started ("+mode+")")
 	} else if wasRunning && !runs {
 		s.trackLocked(st, "xray_stopped", map[string]any{"reason": "state"})
 	}
@@ -155,6 +158,9 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 			s.Log("warn", "write xray.json: "+err.Error())
 		}
 	}
+	// What runs now matches what is saved, so an error from an earlier background
+	// apply no longer describes this daemon.
+	s.lastErr = ""
 	return nil
 }
 
@@ -172,8 +178,8 @@ func (s *Server) tunName() string {
 // subscription refreshes, retries). A failure is kept in lastErr for the status and the
 // retry loop, since nothing else would report it. Expects s.mu held.
 func (s *Server) reconcileLocked(ctx context.Context) error {
-	err := s.applyLocked(ctx, s.state, false)
 	prev := s.lastErr
+	err := s.applyLocked(ctx, s.state, false)
 	s.lastErr = ""
 	if err != nil {
 		s.lastErr = status.Convert(err).Message()

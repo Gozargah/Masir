@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/doctor"
@@ -34,9 +37,18 @@ func cmdDoctor(a args) error {
 			if s := st.GetSettings(); s != nil {
 				env.TunGateway = s.GetTunGateway()
 				env.Power = s.GetPower()
+				env.AlwaysOnProxy = s.GetAlwaysOnProxy()
 			}
 		} else {
 			env.StatusError = "the status reply was empty"
+		}
+		if env.StatusError == "" {
+			starts, err := xrayStartTimes(ctx, c)
+			if err != nil {
+				env.LogsError = err.Error()
+			} else {
+				env.XrayStarts = starts
+			}
 		}
 	}
 
@@ -77,6 +89,33 @@ func cmdDoctor(a args) error {
 		exitStatus = 1
 	}
 	return nil
+}
+
+// xrayStartTimes reads the daemon's own record of Xray starts from its log
+// history. The daemon logs each start with a timestamp, so the count does not
+// depend on Xray's own log level or on the service journal being readable.
+func xrayStartTimes(ctx context.Context, c pb.DaemonServiceClient) ([]time.Time, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	stream, err := c.StreamLogs(ctx, &pb.StreamLogsRequest{MinLevel: "info"})
+	if err != nil {
+		return nil, err
+	}
+	var starts []time.Time
+	for {
+		res, err := stream.Recv()
+		if err == io.EOF {
+			return starts, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		e := res.GetEntry()
+		if e == nil || !strings.Contains(strings.ToLower(e.GetMessage()), "xray started") {
+			continue
+		}
+		starts = append(starts, time.UnixMilli(e.GetTimestampMs()))
+	}
 }
 
 // configuredProxyAddress reads the saved settings, for the case where the

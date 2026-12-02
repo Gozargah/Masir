@@ -238,6 +238,7 @@ masir settings reset mixedPort
 | `masir connect [--proxy]` | Turn masir on: TUN mode, or proxy mode only with `--proxy` |
 | `masir disconnect` | Turn masir off; the daemon keeps running |
 | `masir status [--no-check] [--json]` | Daemon, Xray and live connectivity |
+| `masir doctor [--json] [--verbose]` | Read-only health checks that name the cause and the fix |
 | `masir use [id] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
 | `masir sub` | List subscriptions with traffic and expiry; `add`, `update`, `rm`, `list --nodes` |
