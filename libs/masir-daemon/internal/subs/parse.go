@@ -33,6 +33,11 @@ type Config struct {
 	Latency    *Latency         `json:"latency,omitempty"`
 }
 
+type balancerSummary struct {
+	strategy string
+	members  uint32
+}
+
 // OutboundProfile preserves a server's dial dependencies or the provider's routing graph.
 type OutboundProfile struct {
 	Base             map[string]json.RawMessage `json:"base,omitempty"`
@@ -42,6 +47,8 @@ type OutboundProfile struct {
 	BurstObservatory json.RawMessage            `json:"burstObservatory,omitempty"`
 	Ingress          []ProfileIngress           `json:"ingress,omitempty"`
 	DefaultBalancer  string                     `json:"defaultBalancer,omitempty"`
+
+	summary *balancerSummary
 }
 
 // ProfileIngress describes a provider rule's inbound context without listener settings.
@@ -142,11 +149,6 @@ func parseJSONObject(raw json.RawMessage) ([]namedOutbound, error) {
 	if !ok {
 		return nil, errors.New("subscription JSON has no outbounds")
 	}
-	var outs []map[string]json.RawMessage
-	if err := json.Unmarshal(outsRaw, &outs); err != nil {
-		return nil, fmt.Errorf("subscription JSON outbounds: %w", err)
-	}
-
 	// Runtime settings make this a full config. Provider-only metadata still
 	// accompanies an outbound list without changing how servers are selected.
 	fullConfig := false
@@ -159,7 +161,13 @@ func parseJSONObject(raw json.RawMessage) ([]namedOutbound, error) {
 	if !fullConfig {
 		var entries []json.RawMessage
 		if err := json.Unmarshal(outsRaw, &entries); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("subscription JSON outbounds: %w", err)
+		}
+		outs := make([]map[string]json.RawMessage, len(entries))
+		for i, entry := range entries {
+			if err := json.Unmarshal(entry, &outs[i]); err != nil {
+				return nil, fmt.Errorf("subscription JSON outbounds: %w", err)
+			}
 		}
 		var list []namedOutbound
 		for i, o := range outs {
@@ -176,6 +184,10 @@ func parseJSONObject(raw json.RawMessage) ([]namedOutbound, error) {
 			}
 		}
 		return list, nil
+	}
+	var outs []map[string]json.RawMessage
+	if err := json.Unmarshal(outsRaw, &outs); err != nil {
+		return nil, fmt.Errorf("subscription JSON outbounds: %w", err)
 	}
 
 	main := pickMainOutbound(outs)
@@ -293,12 +305,14 @@ func newConfig(n namedOutbound) (Config, error) {
 		c.ID = configID(encoded)
 	}
 	c.Address, c.Port = serverAddress(o["settings"])
-	var stream struct {
-		Network  string `json:"network"`
-		Security string `json:"security"`
+	if streamRaw := o["streamSettings"]; len(streamRaw) > 0 {
+		var stream struct {
+			Network  string `json:"network"`
+			Security string `json:"security"`
+		}
+		_ = json.Unmarshal(streamRaw, &stream)
+		c.Network, c.Security = stream.Network, stream.Security
 	}
-	_ = json.Unmarshal(o["streamSettings"], &stream)
-	c.Network, c.Security = stream.Network, stream.Security
 	if c.Network == "" || c.Network == "raw" { // xray renamed tcp to raw; users know it as tcp
 		c.Network = "tcp"
 	}
@@ -312,8 +326,12 @@ func newConfig(n namedOutbound) (Config, error) {
 }
 
 func stripDialerProxy(o map[string]json.RawMessage) {
+	rawStream := o["streamSettings"]
+	if len(rawStream) == 0 || !containsFoldASCII(rawStream, "dialerproxy") {
+		return
+	}
 	var stream map[string]json.RawMessage
-	if json.Unmarshal(o["streamSettings"], &stream) != nil {
+	if json.Unmarshal(rawStream, &stream) != nil {
 		return
 	}
 	var sockopt map[string]json.RawMessage
@@ -391,25 +409,52 @@ func anyInt(v any) int {
 
 func sourceID(raw json.RawMessage) string { return fmt.Sprintf("%x", sha256.Sum256(raw)) }
 
+var runtimeFieldMap = map[string]string{
+	"protocol":         "protocol",
+	"remarks":          "remarks",
+	"inbounds":         "inbounds",
+	"outbounds":        "outbounds",
+	"routing":          "routing",
+	"log":              "log",
+	"dns":              "dns",
+	"policy":           "policy",
+	"api":              "api",
+	"metrics":          "metrics",
+	"stats":            "stats",
+	"reverse":          "reverse",
+	"fakedns":          "fakedns",
+	"observatory":      "observatory",
+	"burstobservatory": "burstObservatory",
+	"transport":        "transport",
+	"env":              "env",
+	"version":          "version",
+	"geodata":          "geodata",
+}
+
 // Normalize only recognized config fields. Provider metadata and dictionary
 // keys are not Xray struct fields and retain their original spelling.
 func normalizeRuntimeKeys(object map[string]json.RawMessage) error {
-	fields := []string{"protocol", "remarks", "inbounds", "outbounds", "routing", "log", "dns", "policy", "api", "metrics", "stats", "reverse", "fakedns", "observatory", "burstObservatory", "transport", "env", "version", "geodata"}
-	for _, field := range fields {
-		var found string
-		for key := range object {
-			if !strings.EqualFold(key, field) {
-				continue
-			}
-			if found != "" {
-				return fmt.Errorf("subscription repeats %s field", field)
-			}
-			found = key
+	var seen map[string]string
+	var renames [][2]string
+	for key := range object {
+		canonical, ok := runtimeFieldMap[strings.ToLower(key)]
+		if !ok {
+			continue
 		}
-		if found != "" && found != field {
-			object[field] = object[found]
-			delete(object, found)
+		if seen == nil {
+			seen = make(map[string]string, 4)
 		}
+		if _, dup := seen[canonical]; dup {
+			return fmt.Errorf("subscription repeats %s field", canonical)
+		}
+		seen[canonical] = key
+		if key != canonical {
+			renames = append(renames, [2]string{key, canonical})
+		}
+	}
+	for _, r := range renames {
+		object[r[1]] = object[r[0]]
+		delete(object, r[0])
 	}
 	return nil
 }

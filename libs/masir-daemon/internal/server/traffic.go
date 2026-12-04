@@ -36,9 +36,8 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 		case <-s.stopped:
 			return nil
 		case now := <-tick.C:
-			s.collectTraffic(stream.Context())
-			cur, ok, err := s.xray.Traffic(stream.Context())
-			if err != nil || !ok { // Xray is down or restarting: start counting again once it is back
+			cur, ok := s.collectTrafficWithInbound(stream.Context())
+			if !ok { // Xray is down or restarting: start counting again once it is back
 				prev, prevTime = TrafficReading{}, time.Time{}
 				continue
 			}
@@ -53,13 +52,32 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 	}
 }
 
-// collectTraffic queries outbound stats from Xray and accumulates them into
-// per-outbound and per-server counters that survive Xray restarts.
-func (s *Server) collectTraffic(ctx context.Context) {
+// collectTrafficWithInbound queries both inbound and outbound stats in a single
+// pass over Xray's stats manager, updates cumulative attribution, and returns the
+// current inbound reading.
+func (s *Server) collectTrafficWithInbound(ctx context.Context) (TrafficReading, bool) {
+	activeSub, activeCfg, tagToServer, locked := s.acquireTrafficSnapshot(ctx)
+	if !locked {
+		return TrafficReading{}, false
+	}
+	defer s.collectMu.Unlock()
+
+	in, raw, gen, ok, err := s.xray.TrafficSnapshot(ctx)
+	if err != nil {
+		return TrafficReading{}, false
+	}
+	s.updateTraffic(raw, gen, ok, activeSub, activeCfg, tagToServer)
+	if !ok {
+		return TrafficReading{}, false
+	}
+	return TrafficReading{Up: in.Up, Down: in.Down, Valid: true}, true
+}
+
+func (s *Server) acquireTrafficSnapshot(ctx context.Context) (activeSub, activeCfg string, tagToServer map[string]string, ok bool) {
 	// Do not hold mu while waiting for another query: status also needs mu.
 	for {
 		if ctx.Err() != nil {
-			return
+			return "", "", nil, false
 		}
 		s.mu.Lock()
 		if s.collectMu.TryLock() {
@@ -69,8 +87,18 @@ func (s *Server) collectTraffic(ctx context.Context) {
 		s.collectMu.Lock()
 		s.collectMu.Unlock()
 	}
-	activeSub, activeCfg, tagToServer := s.trafficAttributionLocked()
+	activeSub, activeCfg, tagToServer = s.trafficAttributionLocked()
 	s.mu.Unlock()
+	return activeSub, activeCfg, tagToServer, true
+}
+
+// collectTraffic queries outbound stats from Xray and accumulates them into
+// per-outbound and per-server counters that survive Xray restarts.
+func (s *Server) collectTraffic(ctx context.Context) {
+	activeSub, activeCfg, tagToServer, ok := s.acquireTrafficSnapshot(ctx)
+	if !ok {
+		return
+	}
 	defer s.collectMu.Unlock()
 
 	s.collectTrafficReading(ctx, activeSub, activeCfg, tagToServer)
@@ -200,11 +228,10 @@ func (s *Server) GetOutboundTraffic(ctx context.Context, _ *pb.GetOutboundTraffi
 
 	servers := make([]*pb.ServerTraffic, 0, len(s.cumulativeServer))
 	for key, tr := range s.cumulativeServer {
-		parts := strings.SplitN(key, "/", 2)
-		if len(parts) == 2 {
+		if subID, cfgID, ok := strings.Cut(key, "/"); ok {
 			servers = append(servers, &pb.ServerTraffic{
-				SubscriptionId: parts[0],
-				ConfigId:       parts[1],
+				SubscriptionId: subID,
+				ConfigId:       cfgID,
 				UploadBytes:    tr.Up,
 				DownloadBytes:  tr.Down,
 			})

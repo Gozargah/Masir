@@ -5,15 +5,17 @@ import (
 	"archive/zip"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/Gozargah/Masir/libs/masir-core/fileops"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/fileops"
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 
@@ -572,6 +574,7 @@ func unpack(archive, dir string) error {
 		if err != nil {
 			return err
 		}
+		defer gz.Close()
 		tr := tar.NewReader(gz)
 		for {
 			h, err := tr.Next()
@@ -675,12 +678,8 @@ func prepareReplacement(src, dst string) (string, error) {
 		return "", fmt.Errorf("%s is inside an app bundle, which the app updater owns", dst)
 	}
 	tmp := dst + ".new"
-	if err := copyFile(src, tmp, 0o755); err != nil {
-		return "", err
-	}
-	want, err := fileSHA256(src)
+	want, err := copyFileHashed(src, tmp, 0o755)
 	if err != nil {
-		os.Remove(tmp)
 		return "", err
 	}
 	got, err := fileSHA256(tmp)
@@ -720,29 +719,35 @@ func publishReplacement(tmp, dst string) error {
 // so it is created exclusively (never following a link planted there) and given its mode
 // through the open file, not the path.
 func copyFile(src, dst string, mode os.FileMode) error {
+	_, err := copyFileHashed(src, dst, mode)
+	return err
+}
+
+func copyFileHashed(src, dst string, mode os.FileMode) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
 	os.Remove(dst) // a stale copy, or a link: removing it doesn't touch what it points to
 	out, err := geopack.CreateInstalledFile(dst, mode)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	h := sha256.New()
+	if _, err := io.Copy(out, io.TeeReader(in, h)); err != nil {
 		out.Close()
 		os.Remove(dst)
-		return err
+		return "", err
 	}
 	if err := out.Chmod(mode); err != nil {
 		out.Close()
 		os.Remove(dst)
-		return err
+		return "", err
 	}
 	if err := out.Close(); err != nil {
 		os.Remove(dst)
-		return err
+		return "", err
 	}
-	return nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }

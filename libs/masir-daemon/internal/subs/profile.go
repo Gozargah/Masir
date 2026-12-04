@@ -54,6 +54,7 @@ func parseOutboundProfile(obj map[string]json.RawMessage, outbounds json.RawMess
 		return nil, err
 	}
 	profile.DefaultBalancer = defaultBalancer(layout.RuleList, profile.Ingress)
+	profile.initSummary()
 	return profile, nil
 }
 
@@ -62,30 +63,68 @@ func validateProfileRouting(profile *OutboundProfile, layout *conf.RouterConfig)
 		return fmt.Errorf("subscription profile uses a routing script")
 	}
 	tags := make(map[string]bool, len(profile.Outbounds))
+	byTag := make(map[string]int, len(profile.Outbounds))
 	outbounds := make([]map[string]json.RawMessage, len(profile.Outbounds))
+	refsByIdx := make([][]string, len(profile.Outbounds))
 	for i, raw := range profile.Outbounds {
 		if err := json.Unmarshal(raw, &outbounds[i]); err != nil {
 			return fmt.Errorf("invalid subscription profile outbound %d", i+1)
 		}
-	}
-	for i, raw := range profile.Outbounds {
-		if _, err := dialerProfile(outbounds[i], outbounds); err != nil {
-			return err
+		var tag string
+		if tagRaw, ok := outbounds[i]["tag"]; ok {
+			if err := json.Unmarshal(tagRaw, &tag); err != nil {
+				return fmt.Errorf("invalid subscription profile outbound %d", i+1)
+			}
 		}
-		var outbound struct {
-			Tag string `json:"tag"`
-		}
-		if err := json.Unmarshal(raw, &outbound); err != nil {
-			return fmt.Errorf("invalid subscription profile outbound %d", i+1)
-		}
-		if outbound.Tag != "" {
-			if tags[outbound.Tag] {
+		if tag != "" {
+			if tags[tag] {
 				return fmt.Errorf("subscription profile outbound %d repeats a tag", i+1)
 			}
-			tags[outbound.Tag] = true
+			tags[tag] = true
+			byTag[tag] = i
 		}
+		refs, err := dialerTargets(outbounds[i])
+		if err != nil {
+			return err
+		}
+		refsByIdx[i] = refs
 		if err := xray.ValidateOutbound(raw); err != nil {
 			return fmt.Errorf("invalid subscription profile outbound %d", i+1)
+		}
+	}
+	// Verify every dialerProxy chain is acyclic and targets a known outbound in O(N).
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make([]uint8, len(profile.Outbounds))
+	var visitChain func(int) error
+	visitChain = func(idx int) error {
+		switch state[idx] {
+		case visiting:
+			return fmt.Errorf("subscription has a cyclic dialerProxy chain")
+		case visited:
+			return nil
+		}
+		state[idx] = visiting
+		for _, ref := range refsByIdx[idx] {
+			nextIdx, ok := byTag[ref]
+			if !ok {
+				return fmt.Errorf("subscription dialerProxy targets unknown outbound %q", ref)
+			}
+			if err := visitChain(nextIdx); err != nil {
+				return err
+			}
+		}
+		state[idx] = visited
+		return nil
+	}
+	for i := range profile.Outbounds {
+		if len(refsByIdx[i]) > 0 && state[i] == unvisited {
+			if err := visitChain(i); err != nil {
+				return err
+			}
 		}
 	}
 	balancers := make(map[string]bool, len(layout.Balancers))
@@ -134,6 +173,12 @@ func validateProfileRouting(profile *OutboundProfile, layout *conf.RouterConfig)
 // defaultBalancer finds the provider's default for ordinary client ingress.
 // Destination-specific rules remain in the profile and are evaluated before
 // that default. Different client defaults are left for scoped routing.
+type parsedDefaultRule struct {
+	balancer string
+	inbound  conf.StringList
+	network  conf.StringList
+}
+
 func defaultBalancer(rules []json.RawMessage, ingress []ProfileIngress) string {
 	var aliases []string
 	for _, in := range ingress {
@@ -147,10 +192,52 @@ func defaultBalancer(rules []json.RawMessage, ingress []ProfileIngress) string {
 	if len(aliases) == 0 {
 		aliases = []string{""}
 	}
+	parsed := make([]parsedDefaultRule, 0, len(rules))
+	for _, raw := range rules {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		onlyDefaultFields := true
+		for field := range fields {
+			switch strings.ToLower(field) {
+			case "type", "ruletag", "outboundtag", "balancertag", "inboundtag", "network":
+			default:
+				onlyDefaultFields = false
+			}
+			if !onlyDefaultFields {
+				break
+			}
+		}
+		if !onlyDefaultFields {
+			continue
+		}
+		var rule struct {
+			Balancer string          `json:"balancerTag"`
+			Inbound  conf.StringList `json:"inboundTag"`
+			Network  conf.StringList `json:"network"`
+		}
+		if json.Unmarshal(raw, &rule) != nil {
+			continue
+		}
+		parsed = append(parsed, parsedDefaultRule{
+			balancer: rule.Balancer,
+			inbound:  rule.Inbound,
+			network:  rule.Network,
+		})
+	}
 	var selected string
 	for _, alias := range aliases {
 		for _, network := range []string{"tcp", "udp"} {
-			target := defaultRuleBalancer(rules, alias, network)
+			target := ""
+			for _, rule := range parsed {
+				if (len(rule.inbound) != 0 && !slices.Contains(rule.inbound, alias)) ||
+					(len(rule.network) != 0 && !slices.Contains(rule.network, network)) {
+					continue
+				}
+				target = rule.balancer
+				break
+			}
 			if target == "" || (selected != "" && selected != target) {
 				return ""
 			}
@@ -160,34 +247,11 @@ func defaultBalancer(rules []json.RawMessage, ingress []ProfileIngress) string {
 	return selected
 }
 
-func defaultRuleBalancer(rules []json.RawMessage, alias, network string) string {
-	for _, raw := range rules {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil {
-			continue
-		}
-		for field := range fields {
-			switch strings.ToLower(field) {
-			case "type", "ruletag", "outboundtag", "balancertag", "inboundtag", "network":
-				delete(fields, field)
-			}
-		}
-		if len(fields) != 0 {
-			continue
-		}
-		var rule struct {
-			Balancer string          `json:"balancerTag"`
-			Inbound  conf.StringList `json:"inboundTag"`
-			Network  conf.StringList `json:"network"`
-		}
-		if json.Unmarshal(raw, &rule) != nil ||
-			(len(rule.Inbound) != 0 && !slices.Contains(rule.Inbound, alias)) ||
-			(len(rule.Network) != 0 && !slices.Contains(rule.Network, network)) {
-			continue
-		}
-		return rule.Balancer
+func (p *OutboundProfile) initSummary() {
+	if p != nil && p.summary == nil {
+		s := p.computeBalancerSummary()
+		p.summary = &s
 	}
-	return ""
 }
 
 // BalancerSummary describes the default pool, or all declared pools when
@@ -196,9 +260,17 @@ func (p *OutboundProfile) BalancerSummary() (string, uint32) {
 	if p == nil {
 		return "", 0
 	}
+	if p.summary != nil {
+		return p.summary.strategy, p.summary.members
+	}
+	s := p.computeBalancerSummary()
+	return s.strategy, s.members
+}
+
+func (p *OutboundProfile) computeBalancerSummary() balancerSummary {
 	var routing conf.RouterConfig
 	if json.Unmarshal(p.Routing, &routing) != nil {
-		return "", 0
+		return balancerSummary{}
 	}
 	var selectors []string
 	var strategy string
@@ -233,7 +305,7 @@ func (p *OutboundProfile) BalancerSummary() (string, uint32) {
 			}
 		}
 	}
-	return strategy, members
+	return balancerSummary{strategy: strategy, members: members}
 }
 
 var xrayConfigFields = func() map[string]bool {

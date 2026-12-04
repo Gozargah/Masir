@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Clients reach the internet directly, then through the running proxy when direct
@@ -134,7 +135,9 @@ func downloadSized(ctx context.Context, c Clients, url, path string, progress fu
 		default:
 			return &statusError{lastPart(url), resp.Status}
 		}
-		_, err = io.Copy(f, &progressReader{r: resp.Body, progress: progress})
+		pr := &progressReader{r: resp.Body, progress: progress}
+		_, err = io.Copy(f, pr)
+		pr.flush()
 		return err
 	})
 }
@@ -142,14 +145,37 @@ func downloadSized(ctx context.Context, c Clients, url, path string, progress fu
 type progressReader struct {
 	r        io.Reader
 	progress func(int64)
+	pending  int64
+	lastEmit time.Time
 }
+
+const (
+	progressFlushBytes    = 256 << 10
+	progressFlushInterval = 50 * time.Millisecond
+)
 
 func (p *progressReader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.progress(int64(n))
+		p.pending += int64(n)
+		now := time.Now()
+		if p.pending >= progressFlushBytes || p.lastEmit.IsZero() || now.Sub(p.lastEmit) >= progressFlushInterval {
+			p.progress(p.pending)
+			p.pending = 0
+			p.lastEmit = now
+		}
+	}
+	if err != nil {
+		p.flush()
 	}
 	return n, err
+}
+
+func (p *progressReader) flush() {
+	if p.pending > 0 {
+		p.progress(p.pending)
+		p.pending = 0
+	}
 }
 
 // fetchSmall reads a small file, such as a checksum list, into memory.

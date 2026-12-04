@@ -3,6 +3,7 @@ package xray
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -24,32 +25,43 @@ func CheckNoLocalFiles(config []byte) error {
 	if err := json.Unmarshal(config, &v); err != nil {
 		return err
 	}
-	return walk(v, "")
+	if segs, msg := walk(v); msg != "" {
+		return fmt.Errorf("%s %s", formatPath(segs), msg)
+	}
+	return nil
 }
 
-func walk(v any, path string) error {
+func formatPath(segs []string) string {
+	var b strings.Builder
+	for i := len(segs) - 1; i >= 0; i-- {
+		b.WriteByte('/')
+		b.WriteString(segs[i])
+	}
+	return b.String()
+}
+
+func walk(v any) ([]string, string) {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, child := range t {
-			here := path + "/" + k
 			if why, bad := localFileKeys[strings.ToLower(k)]; bad {
-				return fmt.Errorf("%s %s, which masir doesn't allow while it runs with root rights", here, why)
+				return []string{k}, why + ", which masir doesn't allow while it runs with root rights"
 			}
 			if strings.EqualFold(k, "listen") {
 				if s, ok := child.(string); ok && strings.HasPrefix(s, "/") {
-					return fmt.Errorf("%s listens on a socket file, which masir doesn't allow while it runs with root rights", here)
+					return []string{k}, "listens on a socket file, which masir doesn't allow while it runs with root rights"
 				}
 			}
-			if err := walk(child, here); err != nil {
-				return err
+			if segs, msg := walk(child); msg != "" {
+				return append(segs, k), msg
 			}
 		}
 	case []any:
 		for i, child := range t {
-			if err := walk(child, fmt.Sprintf("%s/%d", path, i)); err != nil {
-				return err
+			if segs, msg := walk(child); msg != "" {
+				return append(segs, strconv.Itoa(i)), msg
 			}
 		}
 	}
-	return nil
+	return nil, ""
 }

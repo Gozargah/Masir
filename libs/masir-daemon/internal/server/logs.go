@@ -93,7 +93,9 @@ func ValidLogLevel(level string) bool {
 type hub struct {
 	mu      sync.Mutex
 	subs    map[chan *pb.LogEntry]struct{}
-	history []*pb.LogEntry
+	history [logHistory]*pb.LogEntry
+	head    int // next write slot
+	count   int
 }
 
 func newHub() *hub { return &hub{subs: map[chan *pb.LogEntry]struct{}{}} }
@@ -104,7 +106,16 @@ func (h *hub) subscribeWithHistory() ([]*pb.LogEntry, <-chan *pb.LogEntry, func(
 	ch := make(chan *pb.LogEntry, 64)
 	h.mu.Lock()
 	h.subs[ch] = struct{}{}
-	history := append([]*pb.LogEntry(nil), h.history...)
+	var history []*pb.LogEntry
+	if h.count > 0 {
+		history = make([]*pb.LogEntry, h.count)
+		start := (h.head - h.count + logHistory) % logHistory
+		first := min(h.count, logHistory-start)
+		copy(history, h.history[start:start+first])
+		if first < h.count {
+			copy(history[first:], h.history[:h.count-first])
+		}
+	}
 	h.mu.Unlock()
 	return history, ch, func() {
 		h.mu.Lock()
@@ -116,9 +127,10 @@ func (h *hub) subscribeWithHistory() ([]*pb.LogEntry, <-chan *pb.LogEntry, func(
 func (h *hub) publish(e *pb.LogEntry) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.history = append(h.history, e)
-	if len(h.history) > logHistory {
-		h.history = h.history[len(h.history)-logHistory:]
+	h.history[h.head] = e
+	h.head = (h.head + 1) % logHistory
+	if h.count < logHistory {
+		h.count++
 	}
 	for ch := range h.subs {
 		select {

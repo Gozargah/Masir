@@ -39,9 +39,13 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 			FallbackTag string          `json:"fallbackTag"`
 			Strategy    json.RawMessage `json:"strategy"`
 		} `json:"balancers"`
+		Script string `json:"script"`
 	}
 	if err := json.Unmarshal(p.Routing, &routing); err != nil {
 		return profileTarget{}, nil, err
+	}
+	if routing.Script != "" {
+		return profileTarget{}, nil, fmt.Errorf("balanced profile routing cannot run scripts")
 	}
 
 	prefix := namespace + "/"
@@ -52,21 +56,6 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 	loopbacks := make(map[string]string)
 	var firstOutbound string
 	for i, raw := range p.Outbounds {
-		var outbound struct {
-			Tag      string `json:"tag"`
-			Protocol string `json:"protocol"`
-		}
-		if err := json.Unmarshal(raw, &outbound); err != nil {
-			return profileTarget{}, nil, err
-		}
-		tag := prefix + outbound.Tag
-		tags[outbound.Tag] = true
-		if outbound.Tag != "" {
-			tagOrder = append(tagOrder, outbound.Tag)
-		}
-		if outbound.Tag == "" {
-			tag = fmt.Sprintf("%suntagged/%d", namespace, i)
-		}
 		var o map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &o); err != nil || o == nil {
 			return profileTarget{}, nil, fmt.Errorf("invalid balanced profile outbound %d", i+1)
@@ -74,10 +63,29 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 		if err := canonicalFields(o, "tag", "protocol", "streamSettings", "settings"); err != nil {
 			return profileTarget{}, nil, err
 		}
+		var outTag, outProto string
+		if len(o["tag"]) > 0 {
+			if err := json.Unmarshal(o["tag"], &outTag); err != nil {
+				return profileTarget{}, nil, err
+			}
+		}
+		if len(o["protocol"]) > 0 {
+			if err := json.Unmarshal(o["protocol"], &outProto); err != nil {
+				return profileTarget{}, nil, err
+			}
+		}
+		tag := prefix + outTag
+		tags[outTag] = true
+		if outTag != "" {
+			tagOrder = append(tagOrder, outTag)
+		}
+		if outTag == "" {
+			tag = fmt.Sprintf("%suntagged/%d", namespace, i)
+		}
 		if i == 0 {
 			firstOutbound = tag
 		}
-		if strings.EqualFold(outbound.Protocol, "loopback") {
+		if strings.EqualFold(outProto, "loopback") {
 			var settings struct {
 				InboundTag string `json:"inboundTag"`
 				Sniffing   struct {
@@ -96,7 +104,7 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 		// Rewrite all stream dialers, including XHTTP download streams.
 		if stream := o["streamSettings"]; len(stream) > 0 {
 			settings, err := subs.RewriteDialers(stream, func(chain string) (string, error) {
-				chains[outbound.Tag] = append(chains[outbound.Tag], chain)
+				chains[outTag] = append(chains[outTag], chain)
 				return prefix + chain, nil
 			})
 			if err != nil {
@@ -203,16 +211,6 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 	scopedRules, err := scopeRules(routing.Rules, p.Ingress, prefix, loopbacks)
 	if err != nil {
 		return profileTarget{}, nil, err
-	}
-	var policy struct {
-		DomainStrategy string `json:"domainStrategy"`
-		Script         string `json:"script"`
-	}
-	if err := json.Unmarshal(p.Routing, &policy); err != nil {
-		return profileTarget{}, nil, err
-	}
-	if policy.Script != "" {
-		return profileTarget{}, nil, fmt.Errorf("balanced profile routing cannot run scripts")
 	}
 	if g.scopes == nil {
 		g.scopes = make(map[string]obj)

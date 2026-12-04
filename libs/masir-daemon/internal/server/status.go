@@ -148,7 +148,7 @@ func (g *signal) notify() {
 
 // bundled reports whether this daemon runs from inside the desktop app's bundle. That
 // copy belongs to the app updater, so an update it starts must not replace it.
-func bundled() bool {
+var bundled = sync.OnceValue(func() bool {
 	exe, err := os.Executable()
 	if err != nil {
 		return false
@@ -172,4 +172,4 @@ func bundled() bool {
 			return false
 		}
 	}
-}
+})

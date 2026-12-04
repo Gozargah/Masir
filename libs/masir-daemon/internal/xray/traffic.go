@@ -17,19 +17,59 @@ var internalInbounds = map[string]bool{
 // through Xray's inbounds since Xray started.
 type Traffic struct{ Up, Down uint64 }
 
+// cutCounter parses "<prefix>>>><tag>>>>traffic>>><dir>" with zero allocations.
+func cutCounter(name string) (kind, tag, dir string, ok bool) {
+	var rest string
+	kind, rest, ok = strings.Cut(name, ">>>")
+	if !ok {
+		return "", "", "", false
+	}
+	tag, rest, ok = strings.Cut(rest, ">>>")
+	if !ok {
+		return "", "", "", false
+	}
+	metric, dir, ok := strings.Cut(rest, ">>>")
+	if !ok || metric != "traffic" {
+		return "", "", "", false
+	}
+	return kind, tag, dir, true
+}
+
 // Traffic reads the counters. ok is false while Xray isn't running.
 func (c *Core) Traffic(ctx context.Context) (t Traffic, ok bool, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	stats := c.stats
-	if stats == nil {
+	mgr := c.stats
+	if mgr == nil {
 		return Traffic{}, false, nil
 	}
-	names, err := readCounters(ctx, stats, "inbound>>>")
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return Traffic{}, false, err
 	}
-	return sumTraffic(names), true, nil
+	mgr.VisitCounters(func(name string, counter stats.Counter) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		kind, tag, dir, matched := cutCounter(name)
+		if !matched || kind != "inbound" || internalInbounds[tag] {
+			return true
+		}
+		v := counter.Value()
+		if v < 0 {
+			return true
+		}
+		switch dir {
+		case "uplink":
+			t.Up += uint64(v)
+		case "downlink":
+			t.Down += uint64(v)
+		}
+		return true
+	})
+	if err := ctx.Err(); err != nil {
+		return Traffic{}, false, err
+	}
+	return t, true, nil
 }
 
 // sumTraffic adds up the per-inbound counters, named like "inbound>>>tun-in>>>traffic>>>uplink".
@@ -37,11 +77,11 @@ func (c *Core) Traffic(ctx context.Context) (t Traffic, ok bool, err error) {
 func sumTraffic(counters map[string]int64) Traffic {
 	var t Traffic
 	for name, v := range counters {
-		parts := strings.Split(name, ">>>")
-		if len(parts) != 4 || parts[0] != "inbound" || parts[2] != "traffic" || internalInbounds[parts[1]] || v < 0 {
+		kind, tag, dir, ok := cutCounter(name)
+		if !ok || kind != "inbound" || internalInbounds[tag] || v < 0 {
 			continue
 		}
-		switch parts[3] {
+		switch dir {
 		case "uplink":
 			t.Up += uint64(v)
 		case "downlink":
@@ -54,18 +94,71 @@ func sumTraffic(counters map[string]int64) Traffic {
 // OutboundTraffic returns traffic per outbound tag since Xray started,
 // the generation of the running instance, and whether Xray is currently running.
 func (c *Core) OutboundTraffic(ctx context.Context) (map[string]Traffic, uint64, bool, error) {
+	_, out, gen, ok, err := c.trafficSnapshot(ctx, false)
+	return out, gen, ok, err
+}
+
+// TrafficSnapshot reads both inbound totals and per-outbound counters in a single
+// stats traversal under one Core.mu read lock.
+func (c *Core) TrafficSnapshot(ctx context.Context) (in Traffic, out map[string]Traffic, gen uint64, ok bool, err error) {
+	return c.trafficSnapshot(ctx, true)
+}
+
+func (c *Core) trafficSnapshot(ctx context.Context, wantInbound bool) (in Traffic, out map[string]Traffic, gen uint64, ok bool, err error) {
 	c.mu.RLock()
-	stats := c.stats
-	gen := c.generation
+	mgr := c.stats
+	gen = c.generation
 	defer c.mu.RUnlock()
-	if stats == nil {
-		return nil, 0, false, nil
+	if mgr == nil {
+		return Traffic{}, nil, 0, false, nil
 	}
-	names, err := readCounters(ctx, stats, "outbound>>>")
-	if err != nil {
-		return nil, 0, false, err
+	if err := ctx.Err(); err != nil {
+		return Traffic{}, nil, 0, false, err
 	}
-	return parseOutboundTraffic(names), gen, true, nil
+	out = make(map[string]Traffic)
+	mgr.VisitCounters(func(name string, counter stats.Counter) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		kind, tag, dir, matched := cutCounter(name)
+		if !matched {
+			return true
+		}
+		switch kind {
+		case "outbound":
+			v := counter.Value()
+			if v < 0 {
+				return true
+			}
+			t := out[tag]
+			switch dir {
+			case "uplink":
+				t.Up += uint64(v)
+			case "downlink":
+				t.Down += uint64(v)
+			}
+			out[tag] = t
+		case "inbound":
+			if !wantInbound || internalInbounds[tag] {
+				return true
+			}
+			v := counter.Value()
+			if v < 0 {
+				return true
+			}
+			switch dir {
+			case "uplink":
+				in.Up += uint64(v)
+			case "downlink":
+				in.Down += uint64(v)
+			}
+		}
+		return true
+	})
+	if err := ctx.Err(); err != nil {
+		return Traffic{}, nil, 0, false, err
+	}
+	return in, out, gen, true, nil
 }
 
 // parseOutboundTraffic groups the per-outbound counters by tag.
@@ -73,13 +166,12 @@ func (c *Core) OutboundTraffic(ctx context.Context) (map[string]Traffic, uint64,
 func parseOutboundTraffic(counters map[string]int64) map[string]Traffic {
 	out := make(map[string]Traffic)
 	for name, v := range counters {
-		parts := strings.Split(name, ">>>")
-		if len(parts) != 4 || parts[0] != "outbound" || parts[2] != "traffic" || v < 0 {
+		kind, tag, dir, ok := cutCounter(name)
+		if !ok || kind != "outbound" || v < 0 {
 			continue
 		}
-		tag := parts[1]
 		t := out[tag]
-		switch parts[3] {
+		switch dir {
 		case "uplink":
 			t.Up += uint64(v)
 		case "downlink":
@@ -88,23 +180,4 @@ func parseOutboundTraffic(counters map[string]int64) map[string]Traffic {
 		out[tag] = t
 	}
 	return out
-}
-
-// readCounters mirrors QueryStats filtering and never resets cumulative counters.
-// The caller holds Core.mu for the manager's lifetime.
-func readCounters(ctx context.Context, manager stats.Manager, pattern string) (map[string]int64, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	names := make(map[string]int64)
-	manager.VisitCounters(func(name string, counter stats.Counter) bool {
-		if ctx.Err() != nil {
-			return false
-		}
-		if strings.Contains(name, pattern) {
-			names[name] = counter.Value()
-		}
-		return true
-	})
-	return names, ctx.Err()
 }

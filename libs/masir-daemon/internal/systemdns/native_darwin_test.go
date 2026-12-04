@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -29,6 +30,51 @@ func TestNativeCoreFoundationAndNetworkNotifications(t *testing.T) {
 	}
 	cancel()
 	end()
+}
+
+func TestNativeWatchCancelBeforeRunLoopActivation(t *testing.T) {
+	api, err := newNative()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the actual CF run loop, but hold it between the context check and
+	// activation so both stop calls are guaranteed to land in that gap.
+	n := *api
+	entered := make(chan struct{})
+	activate := make(chan struct{})
+	stopped := make(chan struct{}, 2)
+	n.loopRunMode = func(mode uintptr, seconds float64, once bool) int32 {
+		close(entered)
+		<-activate
+		// Bound test cleanup even if production asks CF to sleep indefinitely.
+		return api.loopRunMode(mode, min(seconds, 2), once)
+	}
+	n.loopStop = func(loop uintptr) {
+		api.loopStop(loop)
+		stopped <- struct{}{}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	end, err := n.watch(ctx, make(chan struct{}, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	cancel()
+	<-stopped // cancellation callback has stopped the inactive loop
+	done := make(chan struct{})
+	go func() {
+		end()
+		close(done)
+	}()
+	<-stopped // end has also stopped the inactive loop
+	close(activate)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		<-done
+		t.Fatal("DNS watcher did not exit after cancellation before run-loop activation")
+	}
 }
 
 func TestNativeReadNetworkServices(t *testing.T) {

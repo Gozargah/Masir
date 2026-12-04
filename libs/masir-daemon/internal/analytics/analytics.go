@@ -33,6 +33,13 @@ type enqueuer interface {
 	Close() error
 }
 
+type outboxItem struct {
+	name string
+	id   string
+	size int64
+	at   time.Time
+}
+
 // Client wraps PostHog. A nil or disabled client is safe to use: every method is a no-op.
 type Client struct {
 	deliveryMu       sync.Mutex
@@ -48,6 +55,10 @@ type Client struct {
 	desired          bool // the user's setting: on, once the notice has been shown
 	enabled          bool // the PostHog client is open
 	api              enqueuer
+	outboxReady      bool
+	outboxIndexed    bool
+	outboxItems      []outboxItem
+	outboxTotalBytes int64
 }
 
 // newPostHog is a variable so tests can substitute a fake without a network.
@@ -165,6 +176,12 @@ func (c *Client) SetEnabled(on bool) {
 	_ = userfs.RemoveAll(filepath.Join(c.dir, outboxDir))
 	_ = userfs.Remove(filepath.Join(c.dir, pendingUpdateFile))
 	_ = userfs.Remove(filepath.Join(c.dir, identityFile)) // opting out forgets the install ID
+	c.mu.Lock()
+	c.outboxReady = false
+	c.outboxIndexed = false
+	c.outboxItems = nil
+	c.outboxTotalBytes = 0
+	c.mu.Unlock()
 }
 
 // Track records one anonymous event. Person profiles are explicitly disabled.
@@ -225,10 +242,12 @@ func (c *Client) TrackError(event string, err error, props map[string]any, unexp
 	if props == nil {
 		props = map[string]any{}
 	}
+	kind := ErrorKind(err)
+	sanitized := coreanalytics.SanitizeMessage(err.Error())
 	props["success"] = false
 	props["outcome"] = "failure"
-	props["error_kind"] = ErrorKind(err)
-	props["error_fingerprint"] = coreanalytics.Fingerprint(err.Error())
+	props["error_kind"] = kind
+	props["error_fingerprint"] = coreanalytics.Fingerprint(sanitized)
 	if code := GRPCCode(err); code != "" {
 		props["grpc_code"] = code
 	}
@@ -236,16 +255,16 @@ func (c *Client) TrackError(event string, err error, props map[string]any, unexp
 		props["error_reason"] = reason
 	}
 	if props["error_reason"] == nil {
-		props["error_reason"] = ErrorKind(err)
+		props["error_reason"] = kind
 	}
 	if code := HTTPStatus(err); code != 0 {
 		props["http_status"] = code
 	}
 	if unexpected {
-		props["error_message"] = coreanalytics.SanitizeMessage(err.Error())
+		props["error_message"] = sanitized
 	}
 	c.Track(event, props)
-	if unexpected && (strings.Contains(event, "panic") || ErrorKind(err) == "other" || ErrorKind(err) == "internal") {
+	if unexpected && (strings.Contains(event, "panic") || kind == "other" || kind == "internal") {
 		c.trackException(event, err, props)
 	}
 }

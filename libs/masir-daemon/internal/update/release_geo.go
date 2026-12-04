@@ -108,14 +108,11 @@ func installReleaseGeo(staged, assets string, preserve ...bool) (func() error, e
 
 func replaceGeoFile(src, dst string) error {
 	tmp := dst + ".new"
-	if err := copyFile(src, tmp, 0o644); err != nil {
-		return err
-	}
-	defer os.Remove(tmp)
-	want, err := fileSHA256(src)
+	want, err := copyFileHashed(src, tmp, 0o644)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp)
 	got, err := fileSHA256(tmp)
 	if err != nil {
 		return err

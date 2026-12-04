@@ -20,14 +20,50 @@ type Category struct {
 }
 
 var cache struct {
-	sync.Mutex
+	sync.RWMutex
 	entries map[string]cached
 }
 
 type cached struct {
-	mod  time.Time
-	size int64
-	cats []Category
+	mod   time.Time
+	size  int64
+	cats  []Category
+	codes map[string]struct{}
+}
+
+func loadCached(path string) (cached, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return cached{}, err
+	}
+	cache.RLock()
+	if c, ok := cache.entries[path]; ok && c.mod.Equal(fi.ModTime()) && c.size == fi.Size() {
+		cache.RUnlock()
+		return c, nil
+	}
+	cache.RUnlock()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return cached{}, err
+	}
+	cats, err := scan(b)
+	if err != nil {
+		return cached{}, err
+	}
+	codes := make(map[string]struct{}, len(cats))
+	for _, cat := range cats {
+		codes[cat.Code] = struct{}{}
+	}
+	entry := cached{mod: fi.ModTime(), size: fi.Size(), cats: cats, codes: codes}
+
+	cache.Lock()
+	if cache.entries == nil {
+		cache.entries = map[string]cached{}
+	}
+	cache.entries[path] = entry
+	cache.Unlock()
+	return entry, nil
 }
 
 // Categories lists the categories in the geo file at path, in file order. Both files
@@ -35,28 +71,20 @@ type cached struct {
 // Only codes are decoded and items counted, so a large file scans quickly; results are
 // cached until the file changes.
 func Categories(path string) ([]Category, error) {
-	fi, err := os.Stat(path)
+	c, err := loadCached(path)
 	if err != nil {
 		return nil, err
 	}
-	cache.Lock()
-	defer cache.Unlock()
-	if c, ok := cache.entries[path]; ok && c.mod.Equal(fi.ModTime()) && c.size == fi.Size() {
-		return c.cats, nil
-	}
-	b, err := os.ReadFile(path)
+	return c.cats, nil
+}
+
+// CodeSet returns a read-only set of lowercase category codes in the geo file at path.
+func CodeSet(path string) (map[string]struct{}, error) {
+	c, err := loadCached(path)
 	if err != nil {
 		return nil, err
 	}
-	cats, err := scan(b)
-	if err != nil {
-		return nil, err
-	}
-	if cache.entries == nil {
-		cache.entries = map[string]cached{}
-	}
-	cache.entries[path] = cached{mod: fi.ModTime(), size: fi.Size(), cats: cats}
-	return cats, nil
+	return c.codes, nil
 }
 
 var errMalformed = errors.New("not a valid geo data file")

@@ -1,11 +1,11 @@
 package server
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -113,20 +113,21 @@ func toPBProblems(problems []rulecheck.Problem, suspended map[string]bool) []*pb
 func (s *Server) CheckRules(ctx context.Context, _ *pb.CheckRulesRequest) (*pb.CheckRulesResponse, error) {
 	saved := s.rulesNextStartWillLoad()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if !sameRules(saved, s.state.Rules) {
+	current := slices.Clone(s.state.Rules)
+	suspended := maps.Clone(s.suspended)
+	geo := s.geoData()
+	s.mu.Unlock()
+	if !sameRules(saved, current) {
 		// Someone edited the file while the daemon ran. What counts is what the next start
 		// will load, so that is what is checked, and the caller is told it isn't what runs.
-		return &pb.CheckRulesResponse{Problems: toPBProblems(rulecheck.Check(saved, s.geoData()), nil), SavedDiffers: true}, nil
+		return &pb.CheckRulesResponse{Problems: toPBProblems(rulecheck.Check(saved, geo), nil), SavedDiffers: true}, nil
 	}
-	return &pb.CheckRulesResponse{Problems: toPBProblems(rulecheck.Check(s.state.Rules, s.geoData()), s.suspended)}, nil
+	return &pb.CheckRulesResponse{Problems: toPBProblems(rulecheck.Check(current, geo), suspended)}, nil
 }
 
 // sameRules reports whether two rule lists are the same rules, in the same order.
 func sameRules(a, b []store.Rule) bool {
-	x, err1 := json.Marshal(a)
-	y, err2 := json.Marshal(b)
-	return err1 == nil && err2 == nil && bytes.Equal(x, y)
+	return store.RulesEqual(a, b)
 }
 
 func (s *Server) SetRuleEnabled(ctx context.Context, req *pb.SetRuleEnabledRequest) (*pb.SetRuleEnabledResponse, error) {
@@ -136,17 +137,16 @@ func (s *Server) SetRuleEnabled(ctx context.Context, req *pb.SetRuleEnabledReque
 	if req.Enabled {
 		// Say which categories are missing, rather than Xray's own message.
 		s.mu.Lock()
-		var picked []store.Rule
+		picked := make([]store.Rule, 0, len(req.RuleTags))
 		for _, r := range s.state.Rules {
-			for _, tag := range req.RuleTags {
-				if r.Tag == tag {
-					r.Disabled = false
-					picked = append(picked, r)
-				}
+			if slices.Contains(req.RuleTags, r.Tag) {
+				r.Disabled = false
+				picked = append(picked, r)
 			}
 		}
-		problems := rulecheck.Check(picked, s.geoData())
+		geo := s.geoData()
 		s.mu.Unlock()
+		problems := rulecheck.Check(picked, geo)
 		if len(problems) > 0 {
 			var lines []string
 			for _, p := range problems {

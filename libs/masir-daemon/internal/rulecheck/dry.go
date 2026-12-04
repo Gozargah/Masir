@@ -3,7 +3,6 @@ package rulecheck
 import (
 	"encoding/json"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 
@@ -57,15 +56,7 @@ func Dry(in io.Reader, out io.Writer) error {
 		if broken[r.Tag] {
 			continue
 		}
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(r.Match, &m); err != nil {
-			problems = append(problems, Report{Tag: r.Tag, Message: "not a JSON object"})
-			continue
-		}
-		m = maps.Clone(m)
-		m["outboundTag"] = json.RawMessage(`"direct"`)
-		full, _ := json.Marshal(m)
-		if err := xray.ValidateRule(full); err != nil {
+		if err := xray.ValidateRuleMatch(r.Match); err != nil {
 			problems = append(problems, Report{Tag: r.Tag, Message: err.Error()})
 		}
 	}
