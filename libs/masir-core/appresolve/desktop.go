@@ -6,7 +6,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 )
+
+var desktopScanBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 4*1024)
+		return &b
+	},
+}
 
 // Desktop is the routing-relevant part of a desktop entry.
 type Desktop struct {
@@ -45,7 +53,7 @@ func (d Desktop) Listed() bool {
 	if d.Type != "" && d.Type != "Application" {
 		return false
 	}
-	for _, desktop := range strings.Split(os.Getenv("XDG_CURRENT_DESKTOP"), ":") {
+	for desktop := range strings.SplitSeq(os.Getenv("XDG_CURRENT_DESKTOP"), ":") {
 		if desktop == "" {
 			continue
 		}
@@ -67,35 +75,70 @@ func FromDesktop(path string) (Desktop, error) {
 	}
 	defer f.Close()
 	d := Desktop{path: path}
-	section := ""
+	inEntry := false
+	seenEntry := false
+	bufPtr := desktopScanBufPool.Get().(*[]byte)
+	defer func() {
+		if cap(*bufPtr) <= 64*1024 {
+			*bufPtr = (*bufPtr)[:0]
+			desktopScanBufPool.Put(bufPtr)
+		}
+	}()
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sc.Buffer(*bufPtr, 1024*1024)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
-		if strings.HasPrefix(line, "[") {
-			section = line
+		if len(line) == 0 || line[0] == '#' {
 			continue
 		}
-		if section != "[Desktop Entry]" {
+		if line[0] == '[' {
+			if line == "[Desktop Entry]" {
+				inEntry = true
+				seenEntry = true
+			} else {
+				if seenEntry {
+					break
+				}
+				inEntry = false
+			}
 			continue
 		}
-		switch {
-		case d.Name == "" && strings.HasPrefix(line, "Name="):
-			d.Name = strings.TrimSpace(strings.TrimPrefix(line, "Name="))
-		case d.Exec == "" && strings.HasPrefix(line, "Exec="):
-			d.Exec = strings.TrimSpace(strings.TrimPrefix(line, "Exec="))
-		case d.Type == "" && strings.HasPrefix(line, "Type="):
-			d.Type = strings.TrimSpace(strings.TrimPrefix(line, "Type="))
-		case strings.HasPrefix(line, "OnlyShowIn="):
-			d.OnlyShowIn = strings.Split(strings.TrimPrefix(line, "OnlyShowIn="), ";")
-		case strings.HasPrefix(line, "NotShowIn="):
-			d.NotShowIn = strings.Split(strings.TrimPrefix(line, "NotShowIn="), ";")
-		case !d.NoDisplay && strings.HasPrefix(line, "NoDisplay="):
-			d.NoDisplay = strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(line, "NoDisplay=")), "true")
-		case !d.Hidden && strings.HasPrefix(line, "Hidden="):
-			d.Hidden = strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(line, "Hidden=")), "true")
-		case d.Flatpak == "" && strings.HasPrefix(line, "X-Flatpak="):
-			d.Flatpak = strings.TrimSpace(strings.TrimPrefix(line, "X-Flatpak="))
+		if !inEntry {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "Name":
+			if d.Name == "" {
+				d.Name = strings.TrimSpace(val)
+			}
+		case "Exec":
+			if d.Exec == "" {
+				d.Exec = strings.TrimSpace(val)
+			}
+		case "Type":
+			if d.Type == "" {
+				d.Type = strings.TrimSpace(val)
+			}
+		case "OnlyShowIn":
+			d.OnlyShowIn = strings.Split(val, ";")
+		case "NotShowIn":
+			d.NotShowIn = strings.Split(val, ";")
+		case "NoDisplay":
+			if !d.NoDisplay {
+				d.NoDisplay = strings.EqualFold(strings.TrimSpace(val), "true")
+			}
+		case "Hidden":
+			if !d.Hidden {
+				d.Hidden = strings.EqualFold(strings.TrimSpace(val), "true")
+			}
+		case "X-Flatpak":
+			if d.Flatpak == "" {
+				d.Flatpak = strings.TrimSpace(val)
+			}
 		}
 	}
 	return d, sc.Err()

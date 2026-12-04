@@ -95,11 +95,17 @@ func (p *pending) caughtUp() {
 	p.gateway.caughtUp()
 	p.subInterval.caughtUp()
 	p.analytics.caughtUp()
-	for _, o := range p.ruleEnabled {
+	for k, o := range p.ruleEnabled {
 		o.caughtUp()
+		if !o.on {
+			delete(p.ruleEnabled, k)
+		}
 	}
-	for _, o := range p.ruleRemoved {
+	for k, o := range p.ruleRemoved {
 		o.caughtUp()
+		if !o.on {
+			delete(p.ruleRemoved, k)
+		}
 	}
 }
 
@@ -215,11 +221,16 @@ func (a *app) activeKey() (serverKey, bool) {
 // ruleList is the rules as shown: the daemon's, less those being removed, with those
 // being switched on or off showing it already.
 func (a *app) ruleList() []*pb.RoutingRule {
+	if len(a.pend.ruleRemoved) == 0 && len(a.pend.ruleEnabled) == 0 {
+		return a.rules.rules
+	}
 	out := make([]*pb.RoutingRule, 0, len(a.rules.rules))
 	for _, r := range a.rules.rules {
 		if o := a.pend.ruleRemoved[r.RuleTag]; o != nil {
 			if gone, ok := o.get(); ok && gone {
 				continue
+			} else if !o.on {
+				delete(a.pend.ruleRemoved, r.RuleTag)
 			}
 		}
 		if o := a.pend.ruleEnabled[r.RuleTag]; o != nil {
@@ -227,6 +238,8 @@ func (a *app) ruleList() []*pb.RoutingRule {
 				c := proto.Clone(r).(*pb.RoutingRule) // a copy: the daemon's rule is not touched
 				c.Disabled = !on
 				r = c
+			} else if !o.on {
+				delete(a.pend.ruleEnabled, r.RuleTag)
 			}
 		}
 		out = append(out, r)
@@ -239,6 +252,10 @@ func (a *app) ruleList() []*pb.RoutingRule {
 // mutate asks the daemon for a change that already shows. If the daemon accepts it, the
 // change is held until the status carries it; if not, revert puts the screen back.
 func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx context.Context) error) {
+	a.mutateWithRefresh(failPrefix, true, settle, revert, call)
+}
+
+func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert func(), call func(ctx context.Context) error) {
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
@@ -254,14 +271,16 @@ func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx con
 			if settle != nil {
 				settle()
 			}
-			a.refreshLists()
+			if refresh {
+				a.refreshLists()
+			}
 		})
 	})
 }
 
 func (a *app) setFallback(f pb.Fallback) {
 	a.pend.fallback.set(f)
-	a.mutate("Couldn't change the mode: ", a.pend.fallback.done, a.pend.fallback.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't change the mode: ", false, a.pend.fallback.done, a.pend.fallback.revert, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
@@ -273,7 +292,7 @@ func (a *app) selectServer(s server) {
 	a.query = ""
 	a.requestHeight() // the list folds away, and the window with it
 	a.pend.active.set(s.key)
-	a.mutate("Couldn't select that server: ", a.pend.active.done, a.pend.active.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't select that server: ", false, a.pend.active.done, a.pend.active.revert, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})
@@ -288,19 +307,35 @@ func (a *app) setRulesEnabled(on bool) {
 }
 
 func (a *app) setRuleEnabled(tag string, on bool) {
+	a.rulePendingRev++
 	o := perRule(a.pend.ruleEnabled, tag)
 	o.set(on)
-	a.mutate("Couldn't change that rule: ", o.done, o.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't change that rule: ", func() {
+		o.done()
+		a.rulePendingRev++
+	}, func() {
+		o.revert()
+		delete(a.pend.ruleEnabled, tag)
+		a.rulePendingRev++
+	}, func(ctx context.Context) error {
 		_, err := a.d.SetRuleEnabled(ctx, &pb.SetRuleEnabledRequest{RuleTags: []string{tag}, Enabled: on})
 		return err
 	})
 }
 
 func (a *app) removeRule(tag string) {
+	a.rulePendingRev++
 	o := perRule(a.pend.ruleRemoved, tag)
 	o.set(true)
 	delete(a.swipes, tag)
-	a.mutate("Couldn't remove that rule: ", o.done, o.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't remove that rule: ", func() {
+		o.done()
+		a.rulePendingRev++
+	}, func() {
+		o.revert()
+		delete(a.pend.ruleRemoved, tag)
+		a.rulePendingRev++
+	}, func(ctx context.Context) error {
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		return err
 	})
@@ -308,7 +343,7 @@ func (a *app) removeRule(tag string) {
 
 func (a *app) setAlwaysOnProxy(on bool) {
 	a.pend.alwaysOn.set(on)
-	a.mutate("Couldn't save the setting: ", a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AlwaysOnProxy: &on})
 		return err
 	})
@@ -316,7 +351,7 @@ func (a *app) setAlwaysOnProxy(on bool) {
 
 func (a *app) setAllowLAN(on bool) {
 	a.pend.allowLAN.set(on)
-	a.mutate("Couldn't save the setting: ", a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AllowLan: &on})
 		return err
 	})
@@ -324,7 +359,7 @@ func (a *app) setAllowLAN(on bool) {
 
 func (a *app) setDoH(url string) {
 	a.pend.doh.set(url)
-	a.mutate("Couldn't save the setting: ", a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{DohDns: &url})
 		return err
 	})
@@ -332,7 +367,7 @@ func (a *app) setDoH(url string) {
 
 func (a *app) setLogLevel(level string) {
 	a.pend.logLevel.set(level)
-	a.mutate("Couldn't save the setting: ", a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{XrayLogLevel: &level})
 		return err
 	})
@@ -340,7 +375,7 @@ func (a *app) setLogLevel(level string) {
 
 func (a *app) setGateway(gateway string) {
 	a.pend.gateway.set(gateway)
-	a.mutate("Couldn't save the setting: ", a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{TunGateway: &gateway})
 		return err
 	})
@@ -348,7 +383,7 @@ func (a *app) setGateway(gateway string) {
 
 func (a *app) setSubInterval(minutes uint32) {
 	a.pend.subInterval.set(minutes)
-	a.mutate("Couldn't save the setting: ", a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{SubIntervalMinutes: &minutes})
 		return err
 	})
@@ -356,7 +391,7 @@ func (a *app) setSubInterval(minutes uint32) {
 
 func (a *app) setAnalytics(on bool) {
 	a.pend.analytics.set(on)
-	a.mutate("Couldn't save the setting: ", a.pend.analytics.done, a.pend.analytics.revert, func(ctx context.Context) error {
+	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.analytics.done, a.pend.analytics.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{Analytics: &on})
 		return err
 	})

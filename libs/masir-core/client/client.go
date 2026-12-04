@@ -84,21 +84,34 @@ func DialWithSource(source string) (*grpc.ClientConn, pb.DaemonServiceClient, er
 	if err != nil {
 		return nil, nil, err
 	}
-	conn, err := grpc.NewClient("passthrough:///masir-daemon",
+	opts := []grpc.DialOption{
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			sock, ok := LiveSocket()
-			if !ok {
-				sock = userSock
+			if socks, err := sockets(); err == nil {
+				var lastErr error
+				for _, s := range socks {
+					conn, err := transport.DialContext(ctx, s)
+					if err == nil {
+						return conn, nil
+					}
+					lastErr = err
+					if ctx.Err() != nil {
+						return nil, err
+					}
+				}
+				if lastErr != nil {
+					return nil, lastErr
+				}
 			}
-			return transport.DialContext(ctx, sock)
+			return transport.DialContext(ctx, userSock)
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, opts ...grpc.CallOption) error {
-			if source == "gui" || source == "cli" {
-				ctx = metadata.AppendToOutgoingContext(ctx, "masir-client", source)
-			}
-			return invoke(ctx, method, req, reply, cc, opts...)
+	}
+	if source == "gui" || source == "cli" {
+		opts = append(opts, grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {
+			return invoke(metadata.AppendToOutgoingContext(ctx, "masir-client", source), method, req, reply, cc, callOpts...)
 		}))
+	}
+	conn, err := grpc.NewClient("passthrough:///masir-daemon", opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -193,15 +206,26 @@ var startTimeout = 10 * time.Second
 // WaitFor polls ok until it holds, ctx ends, or timeout passes, in which case it fails
 // with the failure text.
 func WaitFor(ctx context.Context, ok func() bool, timeout time.Duration, failure string) error {
-	deadline := time.Now().Add(timeout)
-	for !ok() {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return errors.New(failure)
-		}
-		time.Sleep(150 * time.Millisecond)
+	if ok() {
+		return nil
 	}
-	return nil
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			if ok() {
+				return nil
+			}
+			return errors.New(failure)
+		case <-tick.C:
+			if ok() {
+				return nil
+			}
+		}
+	}
 }

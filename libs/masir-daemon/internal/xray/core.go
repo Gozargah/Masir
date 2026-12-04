@@ -292,7 +292,7 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 		}
 	}
 
-	if !bytes.Equal(marshal(old.scopes), marshal(next.scopes)) {
+	if (len(old.scopes) > 0 || len(next.scopes) > 0) && !bytes.Equal(marshal(old.scopes), marshal(next.scopes)) {
 		if err := configureScopes(c.inst, next); err != nil {
 			return err
 		}
@@ -304,7 +304,7 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 		scoped.publication.Unlock()
 	}
 
-	if !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
+	if (len(old.observers) > 0 || len(next.observers) > 0) && !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
 		slot := c.inst.GetFeature(extension.ObservatoryType()).(*liveObservatory)
 		if err := slot.configure(c.inst, next); err != nil {
 			return err
@@ -315,16 +315,21 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 		return err
 	}
 
+	retiredAny := false
 	for _, o := range old.outbounds {
 		if _, keep := nextOut[o.Tag]; !keep {
 			if isProfileOutbound(o.Tag) {
-				c.retireOutbound(o)
+				c.retireOutboundDeferred(o)
+				retiredAny = true
 				continue
 			}
 			if err := c.removeOutbound(ctx, o.Tag); err != nil {
 				return err
 			}
 		}
+	}
+	if retiredAny {
+		c.reapRetired()
 	}
 	return nil
 }

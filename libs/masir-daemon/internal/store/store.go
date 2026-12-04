@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -111,13 +112,7 @@ func (s *State) SetRuleEnabled(tag string, enabled bool, reason string) error {
 		return fmt.Errorf("rule %q: %w", tag, ErrNotFound)
 	}
 	if enabled {
-		check := map[string]json.RawMessage{}
-		if err := json.Unmarshal(s.Rules[i].Match, &check); err != nil {
-			return fmt.Errorf("rule %q: %w", tag, ErrInvalid)
-		}
-		check["outboundTag"] = json.RawMessage(`"direct"`)
-		full, _ := json.Marshal(check)
-		if err := xray.ValidateRule(full); err != nil {
+		if err := xray.ValidateRuleMatch(s.Rules[i].Match); err != nil {
 			return fmt.Errorf("rule %q can't be enabled: %v: %w", tag, err, ErrInvalid)
 		}
 		s.Rules[i].Disabled, s.Rules[i].DisabledReason = false, ""
@@ -362,19 +357,44 @@ func Load(dir string) (State, error) {
 
 // Save writes every part. Each file is replaced atomically.
 func Save(dir string, st State) error {
-	rules := st.Rules
-	if rules == nil {
-		rules = []Rule{}
+	return saveFiles(dir, st, true, true, true, true)
+}
+
+// SaveDiff writes only the state files whose contents differ from prev.
+func SaveDiff(dir string, prev, next State) error {
+	return saveFiles(
+		dir,
+		next,
+		!settingsEqual(prev.Settings, next.Settings),
+		!rulesEqual(prev.Rules, next.Rules),
+		!itemsEqual(prev.Inbounds, next.Inbounds),
+		!itemsEqual(prev.Outbounds, next.Outbounds),
+	)
+}
+
+func saveFiles(dir string, st State, writeSettings, writeRules, writeInbounds, writeOutbounds bool) error {
+	type part struct {
+		write bool
+		name  string
+		v     any
 	}
-	for _, f := range []struct {
-		name string
-		v    any
-	}{
-		{settingsFile, st.Settings},
-		{routingFile, map[string]any{"rules": rules}},
-		{inboundsFile, nonNil(st.Inbounds)},
-		{outboundsFile, nonNil(st.Outbounds)},
+	var rules any
+	if writeRules {
+		r := st.Rules
+		if r == nil {
+			r = []Rule{}
+		}
+		rules = map[string]any{"rules": r}
+	}
+	for _, f := range []part{
+		{writeSettings, settingsFile, st.Settings},
+		{writeRules, routingFile, rules},
+		{writeInbounds, inboundsFile, nonNil(st.Inbounds)},
+		{writeOutbounds, outboundsFile, nonNil(st.Outbounds)},
 	} {
+		if !f.write {
+			continue
+		}
 		raw, err := json.MarshalIndent(f.v, "", "  ")
 		if err != nil {
 			return err
@@ -384,6 +404,66 @@ func Save(dir string, st State) error {
 		}
 	}
 	return nil
+}
+
+func settingsEqual(a, b Settings) bool {
+	return a.Power == b.Power &&
+		a.Tun == b.Tun &&
+		a.AlwaysOnProxy == b.AlwaysOnProxy &&
+		a.Fallback == b.Fallback &&
+		a.AllowLAN == b.AllowLAN &&
+		a.ProxyPort == b.ProxyPort &&
+		a.DoHDNS == b.DoHDNS &&
+		slices.Equal(a.DNSServers, b.DNSServers) &&
+		slices.Equal(a.TunDNS, b.TunDNS) &&
+		a.TunGateway == b.TunGateway &&
+		a.SubIntervalMinutes == b.SubIntervalMinutes &&
+		a.XrayLogLevel == b.XrayLogLevel &&
+		a.Analytics == b.Analytics &&
+		a.RulesEnabled == b.RulesEnabled
+}
+
+func RulesEqual(a, b []Rule) bool {
+	return rulesEqual(a, b)
+}
+
+func rulesEqual(a, b []Rule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Tag != b[i].Tag ||
+			a[i].Target != b[i].Target ||
+			a[i].Disabled != b[i].Disabled ||
+			a[i].DisabledReason != b[i].DisabledReason ||
+			!jsonEqual(a[i].Match, b[i].Match) {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonEqual(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	var ca, cb bytes.Buffer
+	if json.Compact(&ca, a) != nil || json.Compact(&cb, b) != nil {
+		return false
+	}
+	return bytes.Equal(ca.Bytes(), cb.Bytes())
+}
+
+func itemsEqual(a, b []Item) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Tag != b[i].Tag || !bytes.Equal(a[i].Config, b[i].Config) {
+			return false
+		}
+	}
+	return true
 }
 
 func nonNil(items []Item) []Item {

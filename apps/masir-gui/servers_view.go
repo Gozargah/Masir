@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -13,8 +14,9 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	folds := &a.mainServerFolds
 	folds.update(query)
-	servers := a.serversMatching(query)
-	groups := orderedGroups(servers)
+	active, _ := a.activeKey()
+	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
+	a.serverItems = items
 
 	panelBar(c, p, func() { searchInput(c, "server-search", &a.query, "Search servers…", p) }, func() {
 		ui.Row(c).Gap(tw(1)).AlignItems(ui.Center).Children(func() {
@@ -28,26 +30,13 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 	if height <= 0 {
 		height = maxMainListHeight
 	}
-	if len(servers) == 0 {
+	if !hasServers {
 		ui.Column(c.Key("server-empty")).Height(height).AlignItems(ui.Center).Justify(ui.Center).Gap(tw(1)).Children(func() {
 			label(c, "No matching servers", sizeSubhead, 18, 500, p.muted)
 			label(c, "Try a different search term", sizeMicro, 14, 400, p.tertiary)
 		})
 		return
 	}
-	active, _ := a.activeKey()
-	items := make([]serverListItem, 0, len(servers)+len(groups))
-	for i := range groups {
-		g := &groups[i]
-		items = append(items, serverListItem{group: g})
-		collapsed := folds.collapsed(a, g.id)
-		for _, s := range g.servers {
-			if !collapsed || s.key == active {
-				items = append(items, serverListItem{srv: s})
-			}
-		}
-	}
-	a.serverItems = items
 	queryCleared := a.query == "" && a.lastServerQuery != ""
 	a.lastServerQuery = a.query
 	if a.scrollToSubID != "" && len(items) > 0 {
@@ -84,10 +73,8 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 			}
 			ui.Column(c).Background(p.listHeader).Children(func() {
 				a.groupHeader(c, p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
-				for _, sub := range a.subscriptions.subscriptions {
-					if sub.Id == g.id && sub.LastError != "" {
-						label(c, "Refresh failed: "+sub.LastError, sizeCaption, 15, 400, p.errorC).Padding(0, tw(2), tw(1)).MaxLines(2)
-					}
+				if errMsg := a.subscriptionLastError(g.id); errMsg != "" {
+					label(c, "Refresh failed: "+errMsg, sizeCaption, 15, 400, p.errorC).Padding(0, tw(2), tw(1)).MaxLines(2)
 				}
 			})
 			return
@@ -110,11 +97,75 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 			if first < len(a.serverItems) {
 				a.serverScrollKey = serverItemKey(a.serverItems[first])
 			}
-			a.saveGUISettings()
+			a.saveGUISettingsDebounced()
 		} else if a.lastServerTop < 0 {
 			a.lastServerTop = first
 		}
 	}
+}
+
+func (a *app) subscriptionLastError(id string) string {
+	if a.subscriptions.errors != nil {
+		return a.subscriptions.errors[id]
+	}
+	for _, sub := range a.subscriptions.subscriptions {
+		if sub.Id == id && sub.LastError != "" {
+			return sub.LastError
+		}
+	}
+	return ""
+}
+
+// serverListModel caches the grouped/filtered server list rows and measured height
+// across frames until subscriptions, search query, active selection, or folds change.
+type serverListModel struct {
+	items   []serverListItem
+	height  float32
+	hasAny  bool
+	built   bool
+	rev     uint64
+	query   string
+	active  serverKey
+	foldRev uint64
+	src     []server
+}
+
+func (m *serverListModel) update(a *app, query string, active serverKey, keepActive bool, folds *serverSearchFolds) ([]serverListItem, float32, bool) {
+	foldState := a.serverFoldRev
+	if query != "" {
+		foldState = folds.rev
+	}
+	sameSrc := slices.EqualFunc(m.src, a.subscriptions.servers, func(x, y server) bool { return x.key == y.key })
+	if m.built && m.rev == a.subsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
+		return m.items, m.height, m.hasAny
+	}
+	servers := a.serversMatching(query)
+	groups := orderedGroups(servers)
+	items := make([]serverListItem, 0, len(servers)+len(groups))
+	height := float32(8)
+	for i := range groups {
+		g := &groups[i]
+		items = append(items, serverListItem{group: g})
+		height += 30
+		collapsed := folds.collapsed(a, g.id)
+		for _, s := range g.servers {
+			if !collapsed || (keepActive && s.key == active) {
+				items = append(items, serverListItem{srv: s})
+				height += 38
+			}
+		}
+	}
+	height += float32(max(0, len(items)-1)) * 3
+	m.items = items
+	m.height = height
+	m.hasAny = len(servers) > 0
+	m.built = true
+	m.rev = a.subsRev
+	m.query = query
+	m.active = active
+	m.foldRev = foldState
+	m.src = a.subscriptions.servers
+	return m.items, m.height, m.hasAny
 }
 
 func serverItemKey(it serverListItem) string {
@@ -193,12 +244,14 @@ func orderedGroups(servers []server) []serverGroup {
 type serverSearchFolds struct {
 	query  string
 	groups map[string]bool
+	rev    uint64
 }
 
 func (f *serverSearchFolds) update(query string) {
 	if f.query != query {
 		f.query = query
 		f.groups = nil
+		f.rev++
 	}
 }
 
@@ -218,6 +271,7 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 		f.groups = make(map[string]bool)
 	}
 	f.groups[id] = !f.groups[id]
+	f.rev++
 }
 
 func (a *app) groupHeader(c *ui.Context, p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
@@ -317,7 +371,7 @@ func (a *app) serverListRow(c *ui.Context, p palette, s server, action string, s
 
 // serverIdentity gives server rows a common flag and title layout.
 func serverIdentity(c *ui.Context, p palette, s server) {
-	flag, title, detail := serverTitle(s.cfg.Name)
+	flag, title, detail := serverDisplay(s)
 	ui.Row(c).Gap(tw(2.5)).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).MarginEnd(tw(2)).Children(func() {
 		iconTile(c, p, func() { flagElement(c, flag, 18) })
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
@@ -340,8 +394,10 @@ func (a *app) serverRow(c *ui.Context, p palette) {
 	}
 	tint(row, bg)
 	row.Children(func() {
-		flag, title, detail := serverTitle(s.cfg.GetName())
-		if !ok {
+		var flag, title, detail string
+		if ok {
+			flag, title, detail = serverDisplay(s)
+		} else {
 			flag, title, detail = "🌐", "Select a server", ""
 		}
 		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {

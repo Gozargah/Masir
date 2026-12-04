@@ -5,4 +5,3 @@ package updatebundle
 func LegacyDarwinVersion(_ string) string {
 	return ""
 }
-

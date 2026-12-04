@@ -80,9 +80,26 @@ func (c *Client) enqueue(m posthog.Message) bool {
 		raw, err := json.Marshal(q)
 		if err == nil && len(raw) <= maxSpoolEventBytes {
 			dir := filepath.Join(c.dir, outboxDir)
-			if userfs.MkdirAll(dir) == nil {
+			if !c.outboxReady {
+				if userfs.MkdirAll(dir) == nil {
+					c.outboxReady = true
+				}
+			}
+			if c.outboxReady {
 				c.pruneOutbox(dir, len(raw))
-				persisted = userfs.Write(filepath.Join(dir, id+".json"), raw) == nil
+				name := id + ".json"
+				if userfs.Write(filepath.Join(dir, name), raw) == nil {
+					persisted = true
+					if c.outboxIndexed {
+						c.outboxItems = append(c.outboxItems, outboxItem{
+							name: name,
+							id:   id,
+							size: int64(len(raw)),
+							at:   time.Now(),
+						})
+						c.outboxTotalBytes += int64(len(raw))
+					}
+				}
 			}
 		}
 	}
@@ -205,51 +222,88 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 			c.Failure(m.APIfy(), err)
 		}
 	}
+	c.outboxIndexed = false // DrainOutbox may have deleted acknowledged/corrupt files
 }
-func (c *Client) pruneOutbox(dir string, adding int) {
+func (c *Client) loadOutboxIndex(dir string) {
 	entries, _ := userfs.ReadDir(dir)
-	type item struct {
-		name string
-		size int64
-		at   time.Time
-	}
-	var files []item
-	var total int64
+	c.outboxItems = make([]outboxItem, 0, len(entries))
+	c.outboxTotalBytes = 0
 	for _, e := range entries {
-		id := strings.TrimSuffix(e.Name(), ".json")
-		c.deliveryMu.Lock()
-		ack := c.deliveries[id]
-		c.deliveryMu.Unlock()
-		if ack {
-			_ = userfs.Remove(filepath.Join(dir, e.Name()))
-			c.deliveryMu.Lock()
-			delete(c.deliveries, id)
-			c.deliveryMu.Unlock()
-			continue
-		}
-		if e.IsDir() {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 			continue
 		}
 		i, err := e.Info()
 		if err != nil {
 			continue
 		}
-		files = append(files, item{e.Name(), i.Size(), i.ModTime()})
-		total += i.Size()
+		c.outboxItems = append(c.outboxItems, outboxItem{
+			name: e.Name(),
+			id:   strings.TrimSuffix(e.Name(), ".json"),
+			size: i.Size(),
+			at:   i.ModTime(),
+		})
+		c.outboxTotalBytes += i.Size()
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].at.Before(files[j].at) })
-	for _, f := range files {
-		if len(files) < maxOutboxEvents && total+int64(adding) <= maxOutboxBytes && time.Since(f.at) <= maxSpoolAge {
+	sort.Slice(c.outboxItems, func(i, j int) bool { return c.outboxItems[i].at.Before(c.outboxItems[j].at) })
+	c.outboxIndexed = true
+}
+
+func (c *Client) pruneOutbox(dir string, adding int) {
+	if !c.outboxIndexed {
+		c.loadOutboxIndex(dir)
+	}
+	var acked []string
+	c.deliveryMu.Lock()
+	for _, it := range c.outboxItems {
+		if c.deliveries[it.id] {
+			acked = append(acked, it.id)
+			delete(c.deliveries, it.id)
+		}
+	}
+	c.deliveryMu.Unlock()
+
+	if len(acked) > 0 {
+		ackSet := make(map[string]struct{}, len(acked))
+		for _, id := range acked {
+			ackSet[id] = struct{}{}
+		}
+		kept := c.outboxItems[:0]
+		for _, it := range c.outboxItems {
+			if _, ok := ackSet[it.id]; ok {
+				_ = userfs.Remove(filepath.Join(dir, it.name))
+				c.outboxTotalBytes -= it.size
+				continue
+			}
+			kept = append(kept, it)
+		}
+		c.outboxItems = kept
+	}
+
+	var dropped int
+	var droppedIDs []string
+	now := time.Now()
+	idx := 0
+	for idx < len(c.outboxItems) {
+		remaining := len(c.outboxItems) - idx
+		f := c.outboxItems[idx]
+		if remaining < maxOutboxEvents && c.outboxTotalBytes+int64(adding) <= maxOutboxBytes && now.Sub(f.at) <= maxSpoolAge {
 			break
 		}
 		_ = userfs.Remove(filepath.Join(dir, f.name))
+		c.outboxTotalBytes -= f.size
+		dropped++
+		droppedIDs = append(droppedIDs, f.id)
+		idx++
+	}
+	if idx > 0 {
+		c.outboxItems = append(c.outboxItems[:0], c.outboxItems[idx:]...)
+	}
+	if dropped > 0 {
 		c.deliveryMu.Lock()
-		c.queueDrops++
-		c.deliveryMu.Unlock()
-		total -= f.size
-		files = files[1:]
-		c.deliveryMu.Lock()
-		delete(c.deliveries, strings.TrimSuffix(f.name, ".json"))
+		c.queueDrops += uint64(dropped)
+		for _, id := range droppedIDs {
+			delete(c.deliveries, id)
+		}
 		c.deliveryMu.Unlock()
 	}
 }

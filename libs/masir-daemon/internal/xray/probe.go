@@ -31,6 +31,7 @@ var probeSlot = make(chan struct{}, maxProbeWorkers)
 const probeTunMissingExit = 3
 
 var errProbeTunMissing = errors.New("probe TUN interface disappeared")
+var executablePath = sync.OnceValues(os.Executable)
 
 type probeRequest struct {
 	Config  []byte
@@ -170,7 +171,7 @@ func runProbeWorker(ctx context.Context, req probeRequest, count int, report fun
 	if len(data) > maxProbeInput {
 		return errors.New("probe configuration is too large")
 	}
-	self, err := os.Executable()
+	self, err := executablePath()
 	if err != nil {
 		return fmt.Errorf("locate probe executable: %w", err)
 	}

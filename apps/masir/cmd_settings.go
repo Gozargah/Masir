@@ -287,7 +287,7 @@ func cmdSettings(a args) error {
 		opts := make([]ui.Option[string], 0, len(settingsTable)+1)
 		for _, s := range settingsTable {
 			v := s.get(res.Settings)
-			hint := stripANSI(displayValue(s, v))
+			hint := ui.StripANSI(displayValue(s, v))
 			if v == s.get(res.Defaults) {
 				hint += " (default)"
 			}
@@ -316,8 +316,8 @@ func editSetting(s setting, res *pb.GetSettingsResponse) error {
 	cur, def := s.get(res.Settings), s.get(res.Defaults)
 	if cur != def {
 		what, err := ui.Select(s.label, []ui.Option[string]{
-			{Label: "Change it", Hint: "now " + stripANSI(displayValue(s, cur)), Value: "change"},
-			{Label: "Reset to default", Hint: "follow the default again: " + stripANSI(displayValue(s, def)), Value: "reset"},
+			{Label: "Change it", Hint: "now " + ui.StripANSI(displayValue(s, cur)), Value: "change"},
+			{Label: "Reset to default", Hint: "follow the default again: " + ui.StripANSI(displayValue(s, def)), Value: "reset"},
 			{Label: "Back", Value: "back"},
 		}, "change")
 		if err != nil || what == "back" {

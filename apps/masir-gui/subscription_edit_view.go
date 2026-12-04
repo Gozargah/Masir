@@ -33,7 +33,7 @@ func (a *app) subscriptionEditView(c *ui.Context, p palette) {
 			form.Children(func() {
 				cardBox(c, p, func() {
 					ui.Column(c).Padding(10).Gap(10).Children(func() {
-						field(c, p, "edit-sub-name", "Name", &st.name, "Name", iconTag, p.muted, nil)
+						labeledInput(c, p, "edit-sub-name", "Name", &st.name, "Name", iconTag, p.muted, inputHeight, nil).AutoFocus()
 						field(c, p, "edit-sub-url", "URL", &st.url, "https://…", iconLink, p.muted, nil)
 						field(c, p, "edit-sub-interval", "Interval (minutes; 0 = automatic)", &st.interval, "0", iconClock, p.muted, nil)
 					})
@@ -53,17 +53,13 @@ func (a *app) subscriptionEditView(c *ui.Context, p palette) {
 	// Handles read committed layout in this page's own engine, independent
 	// of build order and the scroll container's deferred child build.
 	header, content := layout.header.Bounds(c), layout.content.Bounds(c)
-	if header.H > 0 && content.H > 0 {
-		measured := min(pageOf(subscriptionDetailsPath).height, header.H+content.H+pageInset)
-		if abs32(st.editHeight-measured) > 0.5 {
-			st.editHeight = measured
-			c.AnimationFrame()
-		}
-		if a.path == editSubscriptionPath {
-			a.toHeight = st.editHeight
-		}
-	} else if a.selectedSubscription() != nil {
-		c.AnimationFrame()
+	ready := header.H > 0 && content.H > 0
+	var measured float32
+	if ready {
+		measured = min(pageOf(subscriptionDetailsPath).height, header.H+content.H+pageInset)
+	}
+	if ready || a.selectedSubscription() != nil {
+		a.syncSubpageHeight(c, editSubscriptionPath, &st.editHeight, measured, ready)
 	}
 	if a.path == editSubscriptionPath {
 		a.settleHeight()

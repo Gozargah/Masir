@@ -6,6 +6,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -17,15 +18,15 @@ func completeRules(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shel
 	if !ok {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	ctx, cancel := rpc()
+	ctx, cancel := context.WithTimeout(appCtx, rpcTimeoutShort)
 	defer cancel()
 	res, err := c.ListRoutingRules(ctx, &pb.ListRoutingRulesRequest{})
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	var out []string
+	out := make([]string, 0, len(res.Rules))
 	for _, r := range res.Rules {
-		out = append(out, r.RuleTag+"\t→ "+stripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)))
+		out = append(out, r.RuleTag+"\t→ "+ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
@@ -35,15 +36,15 @@ func completeSubs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 	if !ok {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	ctx, cancel := rpc()
+	ctx, cancel := context.WithTimeout(appCtx, rpcTimeoutShort)
 	defer cancel()
 	res, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{})
 	if err != nil {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	var out []string
+	out := make([]string, 0, len(res.Subscriptions))
 	for _, s := range res.Subscriptions {
-		out = append(out, s.Name+"\t"+stripANSI(subHint(s)))
+		out = append(out, s.Name+"\t"+ui.StripANSI(subHint(s)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }

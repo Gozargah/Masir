@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -14,11 +15,11 @@ import (
 // seams restores every package-level seam after the test.
 func seams(t *testing.T) {
 	t.Helper()
-	oldListen, oldDial, oldLookup, oldRead := listen, dial, lookupHost, readFile
+	oldListen, oldLookup, oldRead := listen, lookupHost, readFile
 	oldConfig, oldProbe := configDir, probeProxy
 	oldRegistry, oldTimeout := registry, checkTimeout
 	t.Cleanup(func() {
-		listen, dial, lookupHost, readFile = oldListen, oldDial, oldLookup, oldRead
+		listen, lookupHost, readFile = oldListen, oldLookup, oldRead
 		configDir, probeProxy, registry, checkTimeout = oldConfig, oldProbe, oldRegistry, oldTimeout
 	})
 }
@@ -154,19 +155,19 @@ func TestStatusUnknown(t *testing.T) {
 
 func TestProxyReach(t *testing.T) {
 	seams(t)
-	probeProxy = func(string) (int, time.Duration, error) {
+	probeProxy = func(context.Context, string) (int, time.Duration, error) {
 		return 0, 50 * time.Millisecond, errors.New("connection refused")
 	}
 	if r := checkProxyReach(context.Background(), Env{DaemonRunning: true, ProxyAddress: "127.0.0.1:10808", XrayRunning: true}); r.State != Warn {
 		t.Fatalf("failed request = %+v, want Warn", r)
 	}
-	probeProxy = func(string) (int, time.Duration, error) { return 204, 120 * time.Millisecond, nil }
+	probeProxy = func(context.Context, string) (int, time.Duration, error) { return 204, 120 * time.Millisecond, nil }
 	if r := checkProxyReach(context.Background(), Env{DaemonRunning: true, ProxyAddress: "127.0.0.1:10808", XrayRunning: true}); r.State != OK || !strings.Contains(r.Detail, "120 ms") {
 		t.Fatalf("good request = %+v, want OK with the timing", r)
 	}
 	// allowLan reports 0.0.0.0, which is not a destination a client can dial.
 	probed := ""
-	probeProxy = func(addr string) (int, time.Duration, error) {
+	probeProxy = func(_ context.Context, addr string) (int, time.Duration, error) {
 		probed = addr
 		return 204, 120 * time.Millisecond, nil
 	}
@@ -233,6 +234,29 @@ func TestRouting(t *testing.T) {
 			t.Errorf("%s = %+v, want Fail", broken, r)
 		}
 	}
+}
+
+func TestRunCancelledDoesNotReadMutableTimeout(t *testing.T) {
+	seams(t)
+	var workers sync.WaitGroup
+	registry = func() []Check {
+		checks := make([]Check, 64)
+		workers.Add(len(checks))
+		for i := range checks {
+			checks[i] = Check{Run: func(context.Context, Env) Result {
+				defer workers.Done()
+				return Result{State: OK}
+			}}
+		}
+		return checks
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	Run(ctx, Env{})
+	// A cancelled run can return before its workers start. Restoring a test
+	// seam must not race with those workers reading the run's configuration.
+	checkTimeout = time.Millisecond
+	workers.Wait()
 }
 
 func TestRunOrderPanicAndWorst(t *testing.T) {

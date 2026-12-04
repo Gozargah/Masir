@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -56,7 +57,7 @@ func applyServiceDefinition(path, text string, _ bool) error {
 	if string(old) == text {
 		return nil
 	}
-	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+	if err := writeFileAtomicDarwin(path, []byte(text), 0o644); err != nil {
 		return err
 	}
 	// A provenance xattr makes launchd refuse the job; see installService.
@@ -67,6 +68,18 @@ func applyServiceDefinition(path, text string, _ bool) error {
 	return bootstrap()
 }
 
+func writeFileAtomicDarwin(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 func serviceDefinitionPath() string { return service.DefinitionPath() }
 
 func installService(bin, user string) error {
@@ -75,7 +88,7 @@ func installService(bin, user string) error {
 		return fail("the service's user must be a uid, not %q", user)
 	}
 	bootout() // replace an earlier install
-	if err := os.WriteFile(service.DefinitionPath(), []byte(servicePlist(bin, uid)), 0o644); err != nil {
+	if err := writeFileAtomicDarwin(service.DefinitionPath(), []byte(servicePlist(bin, uid)), 0o644); err != nil {
 		return err
 	}
 	// A provenance xattr on a file written from a sandboxed or copied context makes
@@ -93,9 +106,18 @@ func bootout() {
 		return // not loaded
 	}
 	_ = exec.Command("launchctl", "bootout", target).Run()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {
+	ctx, cancel := context.WithTimeout(appCtx, 15*time.Second)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
 		if exec.Command("launchctl", "print", target).Run() != nil {
 			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
 		}
 	}
 }
@@ -106,12 +128,21 @@ func bootstrap() error {
 	var out []byte
 	var err error
 	for i := 0; i < 20; i++ {
+		if appCtx.Err() != nil {
+			return appCtx.Err()
+		}
 		out, err = exec.Command("launchctl", "bootstrap", "system", service.DefinitionPath()).CombinedOutput()
 		var exit *exec.ExitError
 		if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 5 {
 			break
 		}
-		time.Sleep(500 * time.Millisecond)
+		t := time.NewTimer(500 * time.Millisecond)
+		select {
+		case <-appCtx.Done():
+			t.Stop()
+			return appCtx.Err()
+		case <-t.C:
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("launchctl bootstrap: %s", strings.TrimSpace(string(out)))
@@ -128,5 +159,8 @@ func uninstallService() error {
 }
 
 func restartService() error {
+	if elevated() {
+		return run("launchctl", "kickstart", "-k", "system/"+service.Label)
+	}
 	return sudo("launchctl", "kickstart", "-k", "system/"+service.Label)
 }

@@ -247,6 +247,7 @@ func (m *Manager) reconcile() error {
 	next := map[string]record{}
 	changed := false
 	err := m.b.edit(func(services []service, set func(string, change) error) error {
+		pendingNew := false
 		for _, s := range services {
 			r, owned := m.records[s.ID]
 			if owned && !matchesInstalled(s, r) &&
@@ -272,10 +273,20 @@ func (m *Manager) reconcile() error {
 			if !owned {
 				r = record{Original: slices.Clone(s.Servers), Disabled: s.Disabled, Added: s.Missing, Installed: slices.Clone(m.servers), Pending: true}
 				m.records[s.ID] = r
-				if err := m.save(); err != nil { // durable before preferences can change
-					return err
-				}
+				pendingNew = true
 			}
+			next[s.ID] = r
+		}
+		if pendingNew {
+			if err := m.save(); err != nil { // durable before preferences can change
+				return err
+			}
+		}
+		for _, s := range services {
+			if !s.Managed || m.ignored[s.ID] {
+				continue
+			}
+			r := next[s.ID]
 			if r.Pending || !matchesInstalled(s, r) {
 				if err := set(s.ID, change{Servers: r.Installed, Enabled: true}); err != nil {
 					return err

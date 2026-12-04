@@ -14,6 +14,7 @@ import (
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 func cmdSubAdd(a args) error {
@@ -31,7 +32,7 @@ func cmdSubAdd(a args) error {
 		return err
 	}
 
-	all, err := loadNodes()
+	all, err := loadSubs()
 	if err != nil {
 		return err
 	}
@@ -84,16 +85,13 @@ func cmdSubAdd(a args) error {
 	if err != nil || !yes {
 		return err
 	}
-	all, err = loadNodes()
+	gr, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetSubscriptionResponse, error) {
+		return c.GetSubscription(ctx, &pb.GetSubscriptionRequest{Id: sub.Id})
+	})
 	if err != nil {
 		return err
 	}
-	var only []subNodes
-	for _, s := range all {
-		if s.sub.Id == sub.Id {
-			only = append(only, s)
-		}
-	}
+	only := []subNodes{{sub: gr.Subscription, configs: gr.Configs}}
 	key, err := pickNode(only, "Select active outbound config", active)
 	if err != nil {
 		return err
@@ -102,11 +100,21 @@ func cmdSubAdd(a args) error {
 }
 
 func cmdSubList(a args) error {
-	all, err := loadNodes()
+	asJSON := a.boolean("json", false)
+	showNodes := a.boolean("nodes", false)
+	var (
+		all []subNodes
+		err error
+	)
+	if asJSON || showNodes {
+		all, err = loadNodes()
+	} else {
+		all, err = loadSubs()
+	}
 	if err != nil {
 		return err
 	}
-	if a.boolean("json", false) {
+	if asJSON {
 		active, err := activeKeyErr()
 		if err != nil {
 			return err
@@ -124,6 +132,18 @@ func cmdSubList(a args) error {
 	}
 	active := activeKey()
 	activeSub, activeCfg := splitKey(active)
+	if !showNodes && activeSub != "" && activeCfg != "" {
+		if gr, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetSubscriptionResponse, error) {
+			return c.GetSubscription(ctx, &pb.GetSubscriptionRequest{Id: activeSub})
+		}); err == nil {
+			for i := range all {
+				if all[i].sub.Id == activeSub {
+					all[i].configs = gr.Configs
+					break
+				}
+			}
+		}
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n%s\n", ui.Bold(fmt.Sprintf("Subscriptions (%d)", len(all))))
@@ -168,7 +188,7 @@ func cmdSubList(a args) error {
 			rows = append(rows, [2]string{"Expires", expires})
 		}
 		b.WriteString(indent(ui.Tree(rows), "  ") + "\n")
-		if a.boolean("nodes", false) {
+		if showNodes {
 			b.WriteString(nodeTable(s, activeCfg) + "\n")
 		}
 	}
@@ -185,22 +205,11 @@ func cmdSubList(a args) error {
 func marshalSubList(all []subNodes, active string) ([]byte, error) {
 	subs := make([]json.RawMessage, 0, len(all))
 	for _, s := range all {
-		raw, err := protojson.Marshal(s.sub)
-		if err != nil {
-			return nil, err
+		cloned := proto.Clone(s.sub).(*pb.Subscription)
+		for _, c := range cloned.Configs {
+			c.OutboundJson = ""
 		}
-		var m map[string]any
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return nil, err
-		}
-		if cfgs, ok := m["configs"].([]any); ok {
-			for _, c := range cfgs {
-				if cm, ok := c.(map[string]any); ok {
-					delete(cm, "outboundJson")
-				}
-			}
-		}
-		out, err := json.Marshal(m)
+		out, err := protojson.Marshal(cloned)
 		if err != nil {
 			return nil, err
 		}
@@ -214,7 +223,7 @@ func marshalSubList(all []subNodes, active string) ([]byte, error) {
 }
 
 func cmdSubUpdate(a args) error {
-	all, err := loadNodes()
+	all, err := loadSubs()
 	if err != nil {
 		return err
 	}
@@ -364,11 +373,16 @@ func cmdSubTest(a args) error {
 		if appCtx.Err() != nil {
 			break
 		}
-		byID := map[string]*pb.SubscriptionConfig{}
+		type indexedCfg struct {
+			cfg     *pb.SubscriptionConfig
+			visName string
+		}
+		byID := make(map[string]indexedCfg, len(s.configs))
 		w := 0
 		for _, cfg := range s.configs {
-			byID[cfg.Id] = cfg
-			w = max(w, ui.Width(ui.Visual(cfg.Name)))
+			vis := ui.Visual(cfg.Name)
+			byID[cfg.Id] = indexedCfg{cfg: cfg, visName: vis}
+			w = max(w, ui.Width(vis))
 		}
 		if !asJSON {
 			fmt.Printf("\n%s %s %s\n", ui.Green("●"), ui.Bold(ui.Visual(s.sub.Name)),
@@ -376,9 +390,11 @@ func cmdSubTest(a args) error {
 		}
 		ctx, cancel := context.WithTimeout(appCtx, subTestTimeout)
 		err := probe(ctx, c, s.sub.Id, nil, func(cfgID string, l *pb.LatencyResult) {
-			rawName, proto := cfgID, ""
-			if cfg := byID[cfgID]; cfg != nil {
-				rawName, proto = cfg.Name, cfg.Protocol
+			rawName, protoName, visName := cfgID, "", cfgID
+			if entry, ok := byID[cfgID]; ok {
+				rawName, protoName, visName = entry.cfg.Name, entry.cfg.Protocol, entry.visName
+			} else {
+				visName = ui.Visual(cfgID)
 			}
 			if asJSON {
 				rows = append(rows, verdict{
@@ -387,8 +403,8 @@ func cmdSubTest(a args) error {
 				})
 				return
 			}
-			line := fmt.Sprintf("    %s %s  %s  %s", ui.Dim(cfgID), ui.Pad(ui.Visual(rawName), w),
-				ui.Dim(proto), latencyText(l))
+			line := fmt.Sprintf("    %s %s  %s  %s", ui.Dim(cfgID), ui.Pad(visName, w),
+				ui.Dim(protoName), latencyText(l))
 			if age := testAge(l.TestedAtMs); age != "" {
 				line += " " + age
 			}
@@ -422,7 +438,7 @@ func cmdSubTest(a args) error {
 }
 
 func cmdSubRemove(a args) error {
-	all, err := loadNodes()
+	all, err := loadSubs()
 	if err != nil {
 		return err
 	}
@@ -517,17 +533,20 @@ func indent(s, prefix string) string {
 
 // nodeTable lists a subscription's configs with the ids `masir use <id>` takes.
 func nodeTable(s subNodes, activeCfg string) string {
+	visNames := make([]string, len(s.configs))
 	w := 0
-	for _, c := range s.configs {
-		w = max(w, ui.Width(ui.Visual(c.Name)))
+	for i, c := range s.configs {
+		vis := ui.Visual(c.Name)
+		visNames[i] = vis
+		w = max(w, ui.Width(vis))
 	}
-	var lines []string
-	for _, c := range s.configs {
+	lines := make([]string, len(s.configs))
+	for i, c := range s.configs {
 		mark := " "
 		if c.Id == activeCfg {
 			mark = ui.Green("●")
 		}
-		lines = append(lines, fmt.Sprintf("    %s %s  %s  %s  %s", mark, ui.Dim(c.Id), ui.Pad(ui.Visual(c.Name), w), ui.Dim(c.Protocol), latencyText(c.Latency)))
+		lines[i] = fmt.Sprintf("    %s %s  %s  %s  %s", mark, ui.Dim(c.Id), ui.Pad(visNames[i], w), ui.Dim(c.Protocol), latencyText(c.Latency))
 	}
 	return strings.Join(lines, "\n")
 }

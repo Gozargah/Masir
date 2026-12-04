@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 )
 
 type connectionState struct {
@@ -34,14 +34,8 @@ func (a *app) connectionIdentity() connectionIdentity {
 	return connectionIdentity{st.GetStartedAtMs(), st.GetActiveSubscriptionId(), st.GetActiveConfigId(), st.GetProxyAddress(), st.GetSettings().GetPower(), st.GetTunRunning(), st.GetProxyRunning(), st.GetSettings().GetFallback()}
 }
 
-func connectionButton(c *ui.Context, key, text string, p palette, disabled bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Padding(6, 8).Radius(6).Background(p.subdued).Cursor(ui.CursorPointer).Disabled(disabled)
-	b.Children(func() { label(c, text, sizeCaption, 16, 500, p.accent) })
-	return b.Clicked() && !disabled
-}
-
 func (a *app) connectionWarnings(c *ui.Context, p palette) {
-	for i, warning := range a.connectionHealth(time.Now()) {
+	for i, warning := range a.connectionHealth(c.Now()) {
 		ui.Column(c.Key(fmt.Sprintf("connection-warning-%d", i))).Padding(8).Gap(4).Radius(cardRadius).Background(p.errorSurface).Children(func() {
 			label(c, warning, sizeCaption, 15, 500, p.errorC)
 		})

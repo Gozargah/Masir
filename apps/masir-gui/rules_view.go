@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,12 +72,12 @@ func (a *app) rulesPanel(c *ui.Context, p palette) {
 			if first < len(a.ruleItems) {
 				a.ruleScrollKey = ruleItemKey(a.ruleItems[first])
 			}
-			a.saveGUISettings()
+			a.saveGUISettingsDebounced()
 		}
 	}
 	a.lastRuleTop, a.lastRuleEnd = first, last
 
-	a.ruleItems = a.ruleListItems(a.filteredRules())
+	a.ruleItems = a.cachedRuleListItems()
 	height := a.ruleListH
 	if height <= 0 {
 		height = maxMainListHeight
@@ -126,6 +127,28 @@ func (a *app) rulesPanel(c *ui.Context, p palette) {
 	if !enabled {
 		list.Opacity(0.5)
 	}
+}
+
+// cachedRuleListItems reuses the built rule list items when neither rules, search,
+// collapse state, nor optimistic rule overrides have changed.
+func (a *app) cachedRuleListItems() []ruleListItem {
+	pendingEmpty := len(a.pend.ruleEnabled) == 0 && len(a.pend.ruleRemoved) == 0
+	if pendingEmpty && a.ruleItems != nil && a.cachedRuleRev == a.rulesRev &&
+		a.cachedRuleQuery == a.ruleQuery && a.cachedRuleCol == a.ruleCollapseRev &&
+		a.cachedRulePend == a.rulePendingRev && slices.Equal(a.cachedRuleSrc, a.rules.rules) {
+		return a.ruleItems
+	}
+	items := a.ruleListItems(a.filteredRules())
+	if pendingEmpty {
+		a.cachedRuleRev = a.rulesRev
+		a.cachedRuleQuery = a.ruleQuery
+		a.cachedRuleCol = a.ruleCollapseRev
+		a.cachedRulePend = a.rulePendingRev
+		a.cachedRuleSrc = a.rules.rules
+	} else {
+		a.cachedRuleSrc = nil
+	}
+	return items
 }
 
 // ruleListItems turns the grouped rules into the flat rows the list builds: a header for
@@ -185,26 +208,34 @@ func (a *app) swipeFor(tag string) *swipe {
 // the buttons behind it, and a right-click menu.
 func (a *app) ruleRow(c *ui.Context, p palette, r *pb.RoutingRule) {
 	now := c.Now()
-	sw := a.swipeFor(r.RuleTag)
-	switch {
-	case sw.open && a.openSwipe != r.RuleTag && sw.mode != swipeTracking && a.openSwipe != "":
-		sw.close(now) // only one row is open
-	case sw.open:
-		a.openSwipe = r.RuleTag
-	case a.openSwipe == r.RuleTag && sw.mode == swipeIdle:
-		a.openSwipe = ""
-	}
-	if sw.advance(now) {
-		c.Invalidate()
+	sw := a.swipes[r.RuleTag]
+	var swX float32
+	var swOpen bool
+	if sw != nil {
+		switch {
+		case sw.open && a.openSwipe != r.RuleTag && sw.mode != swipeTracking && a.openSwipe != "":
+			sw.close(now) // only one row is open
+		case sw.open:
+			a.openSwipe = r.RuleTag
+		case a.openSwipe == r.RuleTag && sw.mode == swipeIdle:
+			a.openSwipe = ""
+		}
+		if sw.advance(now) {
+			c.Invalidate()
+		}
+		swX, swOpen = sw.x, sw.open
 	}
 
 	box := ui.Box(c.Key("rule-" + r.RuleTag)).MinHeight(tw(10)).Radius(tw(2)).Clip().Shrink(0)
 	box.Children(func() {
-		if sw.x != 0 {
+		if sw != nil && swX != 0 {
 			a.swipeButtons(c, p, r, sw, now)
 		}
 		row := ui.Row(c.Key("rule-row")).Padding(tw(1.5), tw(1), tw(1.5), tw(1.5)).
-			AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Translate(sw.x, 0)
+			AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0)
+		if swX != 0 {
+			row.Translate(swX, 0)
+		}
 		bg := ui.Color{}
 		if row.Hovered() || (a.menu.open && a.menu.tag == r.RuleTag) {
 			bg = p.cardHover
@@ -222,7 +253,14 @@ func (a *app) ruleRow(c *ui.Context, p palette, r *pb.RoutingRule) {
 			if ev.Kind != ui.InputScroll || !ev.Precise {
 				return false
 			}
-			return sw.scroll(ev.DX, ev.DY, ev.Time)
+			cur := a.swipes[r.RuleTag]
+			if cur == nil {
+				if abs32(ev.DY) > abs32(ev.DX) || ev.DX > -0.3 {
+					return false
+				}
+				cur = a.swipeFor(r.RuleTag)
+			}
+			return cur.scroll(ev.DX, ev.DY, ev.Time)
 		})
 		handled := false
 		row.Children(func() {
@@ -233,11 +271,13 @@ func (a *app) ruleRow(c *ui.Context, p palette, r *pb.RoutingRule) {
 				handled = true
 				b := row.Bounds()
 				a.menu = ruleMenu{open: true, tag: r.RuleTag, x: b.X + b.W - menuWidth - tw(2), y: b.Y + b.H}
-				sw.close(now)
+				if sw != nil {
+					sw.close(now)
+				}
 			}
 		})
 		if row.Clicked() && !handled {
-			if sw.open {
+			if swOpen {
 				sw.close(now)
 			} else {
 				a.openRule(r)
@@ -247,7 +287,9 @@ func (a *app) ruleRow(c *ui.Context, p palette, r *pb.RoutingRule) {
 			px, py, _ := row.PointerPosition()
 			b := row.Bounds()
 			a.menu = ruleMenu{open: true, tag: r.RuleTag, x: b.X + px, y: b.Y + py}
-			sw.close(now)
+			if sw != nil {
+				sw.close(now)
+			}
 		}
 	})
 }
@@ -257,8 +299,7 @@ func (a *app) ruleContent(c *ui.Context, p palette, r *pb.RoutingRule) {
 	info := a.metaFor(r).info
 	var icon *ui.Bitmap
 	if info.appPath != "" {
-		meta := a.apps.lookup(info.appPath, a.async, func() { a.post(func() {}) })
-		info.title, icon = a.apps.read(meta)
+		info.title, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() {}) })
 	} else if info.flag == "" && info.domain != "" {
 		icon = a.favicons.lookup(info.domain, a.async, func() { a.post(func() {}) })
 	}
@@ -362,9 +403,13 @@ func (a *app) destinationBadge(c *ui.Context, p palette, target string) {
 // pinnedServer is the flag and country of the server a "sub/cfg" target points at.
 func (a *app) pinnedServer(ref string) (flag, name string) {
 	sub, cfg, _ := strings.Cut(ref, "/")
+	if s, ok := a.subscriptions.byKey[serverKey{sub, cfg}]; ok {
+		f, t, _ := serverDisplay(s)
+		return f, t
+	}
 	for _, s := range a.subscriptions.servers {
 		if s.key.sub == sub && s.key.cfg == cfg {
-			f, t, _ := serverTitle(s.cfg.Name)
+			f, t, _ := serverDisplay(s)
 			return f, t
 		}
 	}

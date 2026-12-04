@@ -35,7 +35,7 @@ func cmdRulesEdit(a args) error {
 		}
 		opts := make([]ui.Option[string], len(rules))
 		for i, r := range rules {
-			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + stripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)), Value: r.RuleTag}
+			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)), Value: r.RuleTag}
 		}
 		if name, err = ui.Select("Which rule?", opts, ""); err != nil {
 			return err
@@ -51,18 +51,34 @@ func cmdRulesEdit(a args) error {
 		return err
 	}
 	orig := ruleDraft{name: r.RuleTag, match: m, target: r.Target, index: idx}
-	all := loadNodesQuiet()
+	var cachedNodes []subNodes
+	var loadedNodes bool
+	getNodes := func() ([]subNodes, error) {
+		if !loadedNodes {
+			cachedNodes = loadNodesQuiet()
+			loadedNodes = true
+		}
+		return cachedNodes, nil
+	}
+	var all []subNodes
+	if strings.HasPrefix(r.Target, "config:") {
+		all, _ = getNodes()
+	}
 
 	if flagEdits(a) {
-		draft, err := draftFromFlags(a, orig, all)
+		draft, err := draftFromFlagsLazy(a, orig, getNodes)
 		if err != nil {
 			return err
+		}
+		if strings.HasPrefix(draft.target, "config:") {
+			all, _ = getNodes()
 		}
 		return saveRule(orig, draft, rules, all)
 	}
 	if !ui.Interactive() {
 		return advised("Without a terminal, changes must be passed as flags.", "See them:", "masir rules edit --help")
 	}
+	all, _ = getNodes()
 	return editMenu(orig, rules, all)
 }
 
@@ -81,6 +97,10 @@ func flagEdits(a args) bool {
 }
 
 func draftFromFlags(a args, orig ruleDraft, all []subNodes) (ruleDraft, error) {
+	return draftFromFlagsLazy(a, orig, func() ([]subNodes, error) { return all, nil })
+}
+
+func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, error)) (ruleDraft, error) {
 	d := orig
 	d.match = orig.match.clone()
 	if a.has("json") {
@@ -91,12 +111,15 @@ func draftFromFlags(a args, orig ruleDraft, all []subNodes) (ruleDraft, error) {
 		d.match = m
 	}
 	for _, k := range a.list("unset") {
+		if mapped, ok := flagKeys[k]; ok {
+			k = mapped
+		}
 		delete(d.match, k)
 	}
 	if _, err := matchFromFlags(a, d.match, a.boolean("append", false)); err != nil {
 		return d, err
 	}
-	if t, ok, err := targetFromFlags(a, all); err != nil {
+	if t, ok, err := targetFromFlagsLazy(a, getNodes); err != nil {
 		return d, err
 	} else if ok {
 		d.target = t
@@ -165,7 +188,7 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 			}
 			d.target = t
 		case "position":
-			i, err := pickPosition(d, rules)
+			i, err := pickPosition(orig.name, rules)
 			if ui.IsCancel(err) {
 				continue
 			}
@@ -194,10 +217,10 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 }
 
 // pickPosition returns the rule's index after moving: first, last, or before another rule.
-func pickPosition(d ruleDraft, rules []*pb.RoutingRule) (int, error) {
+func pickPosition(origName string, rules []*pb.RoutingRule) (int, error) {
 	var others []*pb.RoutingRule
 	for _, r := range rules {
-		if r.RuleTag != d.name && r.RuleTag != rules[d.index].RuleTag {
+		if r.RuleTag != origName {
 			others = append(others, r)
 		}
 	}
@@ -209,7 +232,8 @@ func pickPosition(d ruleDraft, rules []*pb.RoutingRule) (int, error) {
 }
 
 func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
-	if sameDraft(orig, d) {
+	origJSON, dJSON := orig.match.json(), d.match.json()
+	if orig.name == d.name && orig.target == d.target && orig.index == d.index && origJSON == dJSON {
 		ui.Info("Nothing changed.")
 		return nil
 	}
@@ -219,9 +243,8 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 		}
 	}
 	req := &pb.AlterRoutingRequest{RuleTag: orig.name}
-	if d.match.json() != orig.match.json() {
-		j := d.match.json()
-		req.RuleJson = &j
+	if dJSON != origJSON {
+		req.RuleJson = &dJSON
 	}
 	if d.target != orig.target {
 		req.Target = &d.target
@@ -253,9 +276,9 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 		}
 	}
 	line("name", orig.name, d.name)
-	line("goes to", stripANSI(targetText(orig.target, "", false, all)), stripANSI(targetText(d.target, "", false, all)))
+	line("goes to", ui.StripANSI(targetText(orig.target, "", false, all)), ui.StripANSI(targetText(d.target, "", false, all)))
 	line("position", fmt.Sprintf("#%d", orig.index+1), fmt.Sprintf("#%d", d.index+1))
-	line("matches", orig.match.json(), d.match.json())
+	line("matches", origJSON, dJSON)
 	ui.Note(ui.Visual(strings.Join(diff, "\n")), "Rule updated")
 	return nil
 }

@@ -5,4 +5,3 @@ package updatebundle
 func LegacyWindowsVersion(_ string) string {
 	return ""
 }
-

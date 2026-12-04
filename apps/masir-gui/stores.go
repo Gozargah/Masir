@@ -7,6 +7,8 @@ import (
 type subscriptionStore struct {
 	subscriptions []*pb.Subscription
 	servers       []server
+	byKey         map[serverKey]server
+	errors        map[string]string
 }
 
 type ruleStore struct {

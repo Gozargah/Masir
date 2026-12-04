@@ -4,10 +4,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
-	"golang.org/x/text/language"
-	"golang.org/x/text/language/display"
 )
 
 // ---- text ----
@@ -316,11 +315,16 @@ func searchInput(c *ui.Context, key string, value *string, placeholder string, p
 
 // flagOf splits a leading flag emoji (two regional indicators) from a name.
 func flagOf(name string) (flag, rest string) {
-	r := []rune(name)
-	if len(r) >= 2 && isRegional(r[0]) && isRegional(r[1]) {
-		return string(r[:2]), strings.TrimSpace(string(r[2:]))
+	r0, w0 := utf8.DecodeRuneInString(name)
+	if w0 == 0 || !isRegional(r0) {
+		return "", name
 	}
-	return "", name
+	r1, w1 := utf8.DecodeRuneInString(name[w0:])
+	if w1 == 0 || !isRegional(r1) {
+		return "", name
+	}
+	end := w0 + w1
+	return name[:end], strings.TrimSpace(name[end:])
 }
 
 // isRegional reports whether r is one of the regional indicator symbols a flag emoji is
@@ -330,11 +334,16 @@ func isRegional(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
 // emojiCode is the two-letter country code a flag emoji stands for, or "" for anything
 // else.
 func emojiCode(flag string) string {
-	r := []rune(flag)
-	if len(r) != 2 || !isRegional(r[0]) || !isRegional(r[1]) {
+	r0, w0 := utf8.DecodeRuneInString(flag)
+	if w0 == 0 || !isRegional(r0) {
 		return ""
 	}
-	return string([]rune{r[0] - 0x1F1E6 + 'A', r[1] - 0x1F1E6 + 'A'})
+	r1, w1 := utf8.DecodeRuneInString(flag[w0:])
+	if w1 == 0 || w0+w1 != len(flag) || !isRegional(r1) {
+		return ""
+	}
+	buf := [2]byte{byte(r0 - 0x1F1E6 + 'A'), byte(r1 - 0x1F1E6 + 'A')}
+	return string(buf[:])
 }
 
 // flagCode is the code to draw a flag by: the one its emoji stands for, or itself when it
@@ -343,12 +352,22 @@ func flagCode(flag string) string {
 	if code := emojiCode(flag); code != "" {
 		return code
 	}
-	r := []rune(flag)
-	if len(r) == 2 && ((r[0] >= 'A' && r[0] <= 'Z') || (r[0] >= 'a' && r[0] <= 'z')) &&
-		((r[1] >= 'A' && r[1] <= 'Z') || (r[1] >= 'a' && r[1] <= 'z')) {
-		return strings.ToUpper(flag)
+	if len(flag) == 2 && isASCIILetter(flag[0]) && isASCIILetter(flag[1]) {
+		buf := [2]byte{asciiUpperByte(flag[0]), asciiUpperByte(flag[1])}
+		return string(buf[:])
 	}
 	return ""
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func asciiUpperByte(b byte) byte {
+	if b >= 'a' && b <= 'z' {
+		return b - ('a' - 'A')
+	}
+	return b
 }
 
 // countryOf is the English name of the country a flag emoji stands for, or "" when it
@@ -358,11 +377,7 @@ func countryOf(flag string) string {
 	if code == "" {
 		return ""
 	}
-	region, err := language.ParseRegion(code)
-	if err != nil {
-		return ""
-	}
-	return display.English.Regions().Name(region)
+	return countryName(code)
 }
 
 // serverTitle is what a server is called in the panel: its country when the name starts
@@ -388,17 +403,5 @@ func speed(bps uint64) string {
 		return fmt.Sprintf("%.1fMB/s", float64(bps)/(1<<20))
 	default:
 		return fmt.Sprintf("%.0fKB/s", float64(bps)/1024)
-	}
-}
-
-// duration formats how long masir has been on: "Just connected", "5m", "1h 12m".
-func duration(d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return "Just connected"
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d.Minutes()))
-	default:
-		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 }

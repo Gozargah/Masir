@@ -3,6 +3,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -83,8 +84,21 @@ func RememberBinaryLabel(bin string) {
 	// which the next restorecon would then apply over the chcon above. -m repairs that
 	// rule in place. Both are best effort: without semanage the chcon alone holds.
 	if err := runLabelCommand("semanage", "fcontext", "-a", "-t", "bin_t", bin); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return
+		}
 		_ = runLabelCommand("semanage", "fcontext", "-m", "-t", "bin_t", bin)
 	}
+}
+
+// BinaryLabel reads the security.selinux xattr of bin, returning "" if unavailable.
+func BinaryLabel(bin string) string {
+	buf := make([]byte, 256)
+	n, err := syscall.Getxattr(bin, "security.selinux", buf)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimRight(string(buf[:n]), "\x00")
 }
 
 // LabelOK reports whether bin already carries the label the service needs to start
@@ -95,10 +109,5 @@ func LabelOK(bin string) bool {
 	if !selinuxPresent() {
 		return true
 	}
-	buf := make([]byte, 256)
-	n, err := syscall.Getxattr(bin, "security.selinux", buf)
-	if err != nil {
-		return false
-	}
-	return strings.Contains(string(buf[:n]), ":bin_t:")
+	return strings.Contains(BinaryLabel(bin), ":bin_t:")
 }

@@ -33,7 +33,7 @@ func (s *Server) change(ctx context.Context, msg string, fn func(*store.State) e
 	if err := s.applyLocked(ctx, next, true); err != nil {
 		return err
 	}
-	if err := store.Save(s.dir, next); err != nil {
+	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
 		_ = s.applyLocked(context.WithoutCancel(ctx), s.state, false) // keep what runs and what's saved in agreement
 		return status.Error(codes.Internal, "save state: "+err.Error())
 	}
@@ -106,7 +106,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 		// Xray reports a taken port only after its API feature has started, and a Close
 		// right then races xray-core's commander. Checking ports first turns that crash
 		// into the error the person would have seen.
-		if err := s.handoverPatience(st, probePorts(st)); err != nil {
+		if err := s.handoverPatience(ctx, st, probePorts(st)); err != nil {
 			mode := "proxy"
 			if tun {
 				mode = "tun"
@@ -268,7 +268,7 @@ var handoverWait = 5 * time.Second
 // It only waits when this daemon holds the proxy, i.e. it starts it: a config change made
 // later (a new port typed into Settings, an inbound added) reports a busy port at once,
 // because then there is no previous daemon to blame and a wait would only hide it.
-func (s *Server) handoverPatience(st store.State, err error) error {
+func (s *Server) handoverPatience(ctx context.Context, st store.State, err error) error {
 	if err == nil || !s.heldPorts.Load() {
 		return err
 	}
@@ -276,7 +276,7 @@ func (s *Server) handoverPatience(st store.State, err error) error {
 	// apply (a retry, a settings change) must report it instead of sitting through five
 	// more seconds of it.
 	s.heldPorts.Store(false)
-	if waitErr := ports.WaitFree(st, handoverWait); waitErr != nil {
+	if waitErr := ports.WaitFreeContext(ctx, st, handoverWait); waitErr != nil {
 		return errors.Join(err, fmt.Errorf("still taken after %s: %w", handoverWait, waitErr))
 	}
 	s.Log("info", "the daemon this one replaced let go of its ports")

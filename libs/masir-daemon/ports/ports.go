@@ -9,6 +9,7 @@
 package ports
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -100,16 +101,30 @@ func singlePort(raw json.RawMessage) (int, bool) {
 // supervisor is not the same as a process that has closed its listeners: launchd's
 // bootout and systemd's stop return while the old daemon is still tearing Xray down, so
 // whoever starts the replacement has to wait for the ports, not for the job to vanish.
+// WaitFree waits until Busy reports nothing, or timeout passes.
 func WaitFree(st store.State, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
+	return WaitFreeContext(context.Background(), st, timeout)
+}
+
+// WaitFreeContext waits until Busy reports nothing, ctx is cancelled, or timeout passes.
+func WaitFreeContext(ctx context.Context, st store.State, timeout time.Duration) error {
+	if err := Busy(st); err == nil {
+		return nil
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 	for {
-		err := Busy(st)
-		if err == nil {
-			return nil
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return Busy(st)
+		case <-tick.C:
+			if err := Busy(st); err == nil {
+				return nil
+			}
 		}
-		if time.Now().After(deadline) {
-			return err
-		}
-		time.Sleep(100 * time.Millisecond)
 	}
 }

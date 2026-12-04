@@ -1,6 +1,7 @@
 package geopack
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"github.com/Gozargah/Masir/libs/masir-core/fileops"
 )
 
 const InstalledName = "installed-geo.json"
@@ -26,28 +29,7 @@ func Managed(dir string) (bool, error) {
 		}
 		return false, err
 	}
-	return matchesPair(dir, m), nil
-}
-
-func matchesPair(dir string, m manifest) bool {
-	for _, name := range names {
-		want := m.Files[name]
-		fi, err := os.Lstat(filepath.Join(dir, name))
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() != want.Size {
-			return false
-		}
-		f, err := os.Open(filepath.Join(dir, name))
-		if err != nil {
-			return false
-		}
-		h := sha256.New()
-		n, err := io.Copy(h, io.LimitReader(f, want.Size+1))
-		f.Close()
-		if err != nil || n != want.Size || hex.EncodeToString(h.Sum(nil)) != want.SHA256 {
-			return false
-		}
-	}
-	return true
+	return verifyDir(dir, m, nil), nil
 }
 
 // Record is called only after Masir installs a complete, verified pair.
@@ -90,7 +72,7 @@ func writeRecord(dir, name string, data []byte) error {
 	if err := errors.Join(e, f.Close()); err != nil {
 		return err
 	}
-	return os.Rename(filepath.Join(stage, name), filepath.Join(dir, name))
+	return fileops.Rename(filepath.Join(stage, name), filepath.Join(dir, name))
 }
 
 func rememberCache(base, dir string) error {
@@ -99,36 +81,43 @@ func rememberCache(base, dir string) error {
 
 // Keep the previously selected pair across bundle versions if it was changed.
 // Scan legacy caches only when no pointer exists, preserving pre-migration edits.
-func customCache(base string) (string, error) {
+// Also reports whether the active pointer already matches a valid destBase so
+// Cached avoids hashing the pair twice or rewriting active-geo on a hit.
+func inspectCache(base, destBase string, destData []byte) (custom string, activeMatchesCustom bool, activeIsDest bool, err error) {
 	var candidates []string
+	var activeName string
 	f, err := os.Open(filepath.Join(base, activeCacheName))
 	if err == nil {
 		b, e := io.ReadAll(io.LimitReader(f, 65))
 		f.Close()
 		if e != nil {
-			return "", e
+			return "", false, false, e
 		}
 		s := string(b)
-		decoded, e := hex.DecodeString(s)
-		if e != nil || len(s) != 64 || len(decoded) != 32 {
-			return "", errors.New("invalid active geo cache")
+		if len(s) != 64 {
+			return "", false, false, errors.New("invalid active geo cache")
 		}
+		if _, e := hex.DecodeString(s); e != nil {
+			return "", false, false, errors.New("invalid active geo cache")
+		}
+		activeName = s
 		candidates = []string{s}
 	} else if !os.IsNotExist(err) {
-		return "", err
+		return "", false, false, err
 	} else {
 		entries, e := os.ReadDir(base)
 		if e != nil {
-			return "", e
+			return "", false, false, e
 		}
 		for _, entry := range entries {
 			s := entry.Name()
-			if _, e := hex.DecodeString(s); e == nil && len(s) == 64 {
-				candidates = append(candidates, s)
+			if len(s) == 64 {
+				if _, e := hex.DecodeString(s); e == nil {
+					candidates = append(candidates, s)
+				}
 			}
 		}
 	}
-	custom := ""
 	for _, name := range candidates {
 		dir := filepath.Join(base, name)
 		fi, e := os.Lstat(dir)
@@ -136,19 +125,22 @@ func customCache(base string) (string, error) {
 			continue
 		}
 		if e != nil {
-			return "", e
+			return "", false, false, e
 		}
 		if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-			return "", errors.New("invalid geo cache directory")
+			return "", false, false, errors.New("invalid geo cache directory")
 		}
-		m, _, e := readRecord(dir, CacheMarker)
-		if e == nil && matchesPair(dir, m) {
+		m, rawMarker, e := readRecord(dir, CacheMarker)
+		if e == nil && verifyDir(dir, m, nil) {
+			if activeName != "" && name == destBase && bytes.Equal(rawMarker, destData) {
+				activeIsDest = true
+			}
 			continue
 		}
 		if custom != "" {
-			return "", errors.New("multiple modified geo caches; cannot safely choose a pair")
+			return "", false, false, errors.New("multiple modified geo caches; cannot safely choose a pair")
 		}
 		custom = dir
 	}
-	return custom, nil
+	return custom, activeName != "" && custom != "" && filepath.Base(custom) == activeName, activeIsDest, nil
 }

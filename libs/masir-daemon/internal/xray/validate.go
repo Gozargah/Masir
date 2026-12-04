@@ -106,6 +106,21 @@ func ValidateRule(raw json.RawMessage) error {
 	return err
 }
 
+// ValidateRuleMatch validates a saved rule match object (without target fields)
+// by temporarily attaching a dummy outboundTag for Xray's rule builder.
+func ValidateRuleMatch(match json.RawMessage) error {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(match, &m); err != nil || m == nil {
+		return errors.New("not a JSON object")
+	}
+	m["outboundTag"] = json.RawMessage(`"direct"`)
+	full, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	return ValidateRule(full)
+}
+
 // Xray's condition builder assumes attribute expressions are valid.
 func validateRuleAttributes(cfg *router.Config) error {
 	for i, rule := range cfg.Rule {

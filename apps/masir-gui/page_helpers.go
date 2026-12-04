@@ -188,11 +188,25 @@ func labeledInput(c *ui.Context, p palette, key, title string, value *string, pl
 	ui.Column(c.Key(key)).Gap(inputLabelGap).Shrink(0).Children(func() {
 		inputLabel(c, p, title)
 		in = textEntry(c, p, key, title, value, placeholder, icon, iconColor, height, trailing).Input
-		if key == "sub-name" || key == "edit-sub-name" {
-			in.AutoFocus()
-		}
 	})
 	return in
+}
+
+func (a *app) syncSubpageHeight(c *ui.Context, page pagePath, dst *float32, measured float32, ready bool) bool {
+	changed := false
+	if ready {
+		if abs32(*dst-measured) > 0.5 {
+			*dst = measured
+			changed = true
+			c.AnimationFrame()
+		}
+		if a.path == page {
+			a.toHeight = *dst
+		}
+	} else {
+		c.AnimationFrame()
+	}
+	return changed
 }
 
 func field(c *ui.Context, p palette, key, title string, value *string, placeholder string, icon *ui.SVG, iconColor ui.Color, trailing func()) bool {

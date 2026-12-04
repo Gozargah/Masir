@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 )
 
@@ -34,7 +33,10 @@ var snapUUID = regexp.MustCompile(`-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 // one record per hierarchy — <id>:<controllers>:<path> — and cgroup-v1 hosts
 // carry several records, so each is parsed on its own.
 func ScopeOf(cgroup string) Scope {
-	for _, line := range strings.Split(strings.TrimSpace(cgroup), "\n") {
+	if !strings.Contains(cgroup, ".scope") {
+		return Scope{}
+	}
+	for line := range strings.SplitSeq(strings.TrimSpace(cgroup), "\n") {
 		_, rest, ok := strings.Cut(line, ":")
 		if !ok {
 			continue
@@ -51,7 +53,7 @@ func ScopeOf(cgroup string) Scope {
 }
 
 func scopeInPath(path string) Scope {
-	for _, segment := range strings.Split(path, "/") {
+	for segment := range strings.SplitSeq(path, "/") {
 		// Only an application scope names an app. On cgroup-v1 hosts snapd also
 		// uses a package-wide freezer group (/snap.<instance>, no .scope): it
 		// must not end the search before the application scope is read.
@@ -82,7 +84,8 @@ func scopeInPath(path string) Scope {
 		// a snap with several apps is addressed as <instance>.<app>. An instance
 		// is named <snap>_<key>, so the app "firefox" of "firefox_firefox" is
 		// still its default app.
-		if !found || app == name || app == strings.SplitN(name, "_", 2)[0] {
+		base, _, _ := strings.Cut(name, "_")
+		if !found || app == name || app == base {
 			return Scope{Kind: "snap", ID: name}
 		}
 		return Scope{Kind: "snap", ID: name + "." + app}
@@ -118,7 +121,11 @@ func observedApps(procRoot string) map[Scope][]string {
 	counts := map[Scope]map[string]int{}
 	for _, e := range entries {
 		pid := e.Name()
-		if _, err := strconv.Atoi(pid); err != nil {
+		if !isDigits(pid) {
+			continue
+		}
+		exe, err := os.Readlink(filepath.Join(procRoot, pid, "exe"))
+		if err != nil || !insideSandbox(exe) {
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(procRoot, pid, "cgroup"))
@@ -127,10 +134,6 @@ func observedApps(procRoot string) map[Scope][]string {
 		}
 		scope := ScopeOf(string(data))
 		if !scope.Valid() {
-			continue
-		}
-		exe, err := os.Readlink(filepath.Join(procRoot, pid, "exe"))
-		if err != nil || !insideSandbox(exe) {
 			continue
 		}
 		name := strings.TrimSuffix(exe, " (deleted)")

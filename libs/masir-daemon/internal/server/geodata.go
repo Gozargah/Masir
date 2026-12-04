@@ -10,7 +10,6 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/geodata"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -80,7 +79,7 @@ func (s *Server) ListGeoCategories(_ context.Context, req *pb.ListGeoCategoriesR
 func cloneCategories(cats []*pb.GeoCategory) []*pb.GeoCategory {
 	out := make([]*pb.GeoCategory, len(cats))
 	for i, cat := range cats {
-		out[i] = proto.Clone(cat).(*pb.GeoCategory)
+		out[i] = &pb.GeoCategory{Code: cat.Code, Entries: cat.Entries}
 	}
 	return out
 }

@@ -103,28 +103,41 @@ func newFaviconStore() *faviconStore {
 	}
 }
 
-func (s *faviconStore) dir() string {
+// dirLocked resolves and caches the favicon directory. Expects s.mu held.
+func (s *faviconStore) dirLocked() string {
 	if s.cacheDir != "" {
 		return s.cacheDir
 	}
 	if mygo.App.IsReady() {
 		if dir, err := mygo.App.Path(mygo.PathCache); err == nil && dir != "" {
-			return filepath.Join(dir, "favicons")
+			s.cacheDir = filepath.Join(dir, "favicons")
+			return s.cacheDir
 		}
 	}
 	if dir, err := os.UserCacheDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "masir", "favicons")
+		s.cacheDir = filepath.Join(dir, "masir", "favicons")
+		return s.cacheDir
 	}
-	return filepath.Join(os.TempDir(), "masir-favicons")
+	s.cacheDir = filepath.Join(os.TempDir(), "masir-favicons")
+	return s.cacheDir
+}
+
+func (s *faviconStore) dir() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dirLocked()
+}
+
+func diskPathFor(dir, domain string) string {
+	sum := sha1.Sum([]byte(strings.ToLower(domain)))
+	return filepath.Join(dir, hex.EncodeToString(sum[:])+".png")
 }
 
 func (s *faviconStore) diskPath(domain string) string {
-	sum := sha1.Sum([]byte(strings.ToLower(domain)))
-	return filepath.Join(s.dir(), hex.EncodeToString(sum[:])+".png")
+	return diskPathFor(s.dir(), domain)
 }
 
-func (s *faviconStore) readDisk(domain string) (*ui.Bitmap, time.Time, bool) {
-	path := s.diskPath(domain)
+func readFaviconDisk(path string) (*ui.Bitmap, time.Time, bool) {
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, time.Time{}, false
@@ -140,26 +153,25 @@ func (s *faviconStore) readDisk(domain string) (*ui.Bitmap, time.Time, bool) {
 	return bmp, fi.ModTime(), true
 }
 
-func (s *faviconStore) saveDisk(domain string, data []byte) {
-	dir := s.dir()
+func saveFaviconDisk(dir, path string, data []byte) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
 	}
-	path := s.diskPath(domain)
 	_ = os.WriteFile(path, data, 0o644)
+}
+
+var faviconHTTPClient = &http.Client{
+	Timeout: 10 * time.Second,
 }
 
 func defaultFaviconFetch(domain string, sz int) ([]byte, error) {
 	apiURL := fmt.Sprintf("https://www.google.com/s2/favicons?domain=%s&sz=%d", url.QueryEscape(domain), sz)
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-	}
 	req, err := http.NewRequest(http.MethodGet, apiURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "Mozilla/5.0")
-	resp, err := client.Do(req)
+	resp, err := faviconHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -184,8 +196,8 @@ func (s *faviconStore) fetch(domain string) ([]byte, error) {
 	return defaultFaviconFetch(domain, s.size)
 }
 
-// lookup returns what is known of the domain favicon (or loads it from disk cache),
-// and queues background fetch/revalidation if missing or stale (SWR).
+// lookup returns what is known of the domain favicon immediately without disk I/O
+// on the calling thread, and queues background disk/network resolution if missing or stale (SWR).
 func (s *faviconStore) lookup(domain string, async func(func()), done func()) *ui.Bitmap {
 	if domain == "" {
 		return nil
@@ -195,10 +207,6 @@ func (s *faviconStore) lookup(domain string, async func(func()), done func()) *u
 	entry, ok := s.known[domain]
 	if !ok {
 		entry = &faviconEntry{}
-		if bmp, modTime, ok := s.readDisk(domain); ok {
-			entry.bitmap = bmp
-			entry.cachedAt = modTime
-		}
 		s.known[domain] = entry
 	}
 
@@ -217,31 +225,85 @@ func (s *faviconStore) lookup(domain string, async func(func()), done func()) *u
 
 	if start {
 		s.work(async, done)
+		if bmp == nil {
+			// Picks up synchronous updates when async executes inline (unit tests).
+			s.mu.Lock()
+			if e := s.known[domain]; e != nil {
+				bmp = e.bitmap
+			}
+			s.mu.Unlock()
+		}
 	}
 	return bmp
 }
 
-// work processes queued favicon lookups in the background.
+// work processes queued favicon lookups in the background, keeping disk/network I/O and
+// image decoding outside s.mu.
 func (s *faviconStore) work(async func(func()), done func()) {
 	async(func() {
 		for {
 			s.mu.Lock()
 			if len(s.queue) == 0 {
+				s.queue = nil
 				s.loading = false
 				s.mu.Unlock()
 				return
 			}
 			domain := s.queue[0]
+			s.queue[0] = ""
 			s.queue = s.queue[1:]
+			if len(s.queue) == 0 {
+				s.queue = s.queue[:0]
+			}
 			delete(s.queued, domain)
+			dir := s.dirLocked()
+			ttl, retry := s.ttl, s.retryInterval
+			e := s.known[domain]
+			hasInMem := e != nil && e.bitmap != nil
 			s.mu.Unlock()
+
+			diskPath := diskPathFor(dir, domain)
+			if !hasInMem {
+				if diskBmp, modTime, ok := readFaviconDisk(diskPath); ok {
+					now := time.Now()
+					s.mu.Lock()
+					entry := s.known[domain]
+					if entry == nil {
+						entry = &faviconEntry{}
+						s.known[domain] = entry
+					}
+					if entry.bitmap == nil {
+						entry.bitmap = diskBmp
+						entry.cachedAt = modTime
+					}
+					needsFetch := entry.shouldRevalidate(ttl, retry, now)
+					s.mu.Unlock()
+					if !needsFetch {
+						if done != nil {
+							done()
+						}
+						continue
+					}
+				}
+			}
 
 			data, err := s.fetch(domain)
 			var bmp *ui.Bitmap
 			if err == nil {
 				bmp, err = ui.DecodeBitmap(data)
 			}
+			if err == nil && bmp != nil {
+				saveFaviconDisk(dir, diskPath, data)
+			}
 
+			var diskFallback *ui.Bitmap
+			var diskMod time.Time
+			var hasFallback bool
+			if err != nil || bmp == nil {
+				diskFallback, diskMod, hasFallback = readFaviconDisk(diskPath)
+			}
+
+			now := time.Now()
 			s.mu.Lock()
 			entry := s.known[domain]
 			if entry == nil {
@@ -251,22 +313,17 @@ func (s *faviconStore) work(async func(func()), done func()) {
 
 			updated := false
 			if err == nil && bmp != nil {
-				// Succeeded: update cache in memory and on disk
 				entry.bitmap = bmp
-				entry.cachedAt = time.Now()
+				entry.cachedAt = now
 				entry.failedAt = time.Time{}
-				s.saveDisk(domain, data)
 				updated = true
 			} else {
-				// Failed: fallback to prev stored favicon for the website
-				if entry.bitmap == nil {
-					if diskBmp, modTime, ok := s.readDisk(domain); ok {
-						entry.bitmap = diskBmp
-						entry.cachedAt = modTime
-						updated = true
-					}
+				if entry.bitmap == nil && hasFallback {
+					entry.bitmap = diskFallback
+					entry.cachedAt = diskMod
+					updated = true
 				}
-				entry.failedAt = time.Now()
+				entry.failedAt = now
 			}
 			s.mu.Unlock()
 

@@ -1,6 +1,7 @@
 package systemdns
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"runtime"
@@ -56,6 +57,7 @@ type native struct {
 	loopCurrent        func() uintptr
 	loopAdd            func(uintptr, uintptr, uintptr)
 	loopRunMode        func(uintptr, float64, bool) int32
+	loopStop           func(uintptr)
 	loopRemove         func(uintptr, uintptr, uintptr)
 	scError            func() int32
 	arrayCallbacks     uintptr
@@ -97,7 +99,8 @@ func loadNative() (*native, error) {
 			"CFDictionaryGetValue": &n.dictGet, "CFDictionarySetValue": &n.dictSet,
 			"CFDictionaryRemoveValue": &n.dictRemove, "CFDictionaryGetCount": &n.dictCount,
 			"CFRunLoopGetCurrent": &n.loopCurrent, "CFRunLoopAddSource": &n.loopAdd,
-			"CFRunLoopRunInMode": &n.loopRunMode, "CFRunLoopRemoveSource": &n.loopRemove,
+			"CFRunLoopRunInMode": &n.loopRunMode, "CFRunLoopStop": &n.loopStop,
+			"CFRunLoopRemoveSource": &n.loopRemove,
 		}},
 		{sc, map[string]any{
 			"SCPreferencesCreate": &n.prefsCreate, "SCPreferencesLock": &n.prefsLock,
@@ -163,10 +166,8 @@ func (n *native) text(s uintptr) string {
 	if !n.stringGet(s, buf, int64(len(buf)), utf8) {
 		return ""
 	}
-	for i, b := range buf {
-		if b == 0 {
-			return string(buf[:i])
-		}
+	if i := bytes.IndexByte(buf, 0); i >= 0 {
+		return string(buf[:i])
 	}
 	return ""
 }
@@ -420,7 +421,10 @@ func (n *native) edit(fn func([]service, func(string, change) error) error) erro
 }
 
 func (n *native) watch(ctx context.Context, events chan<- struct{}) (func(), error) {
-	type result struct{ err error }
+	type result struct {
+		loop uintptr
+		err  error
+	}
 	ready := make(chan result, 1)
 	done := make(chan struct{})
 	go func() {
@@ -457,8 +461,10 @@ func (n *native) watch(ctx context.Context, events chan<- struct{}) (func(), err
 		defer watchers.Delete(store)
 		n.loopAdd(loop, source, mode)
 		defer n.loopRemove(loop, source, mode)
-		ready <- result{}
+		ready <- result{loop: loop}
 		for ctx.Err() == nil {
+			// CFRunLoopStop affects only an active run. Bound the wait in case
+			// cancellation lands between the context check and activation.
 			n.loopRunMode(mode, 0.25, false)
 		}
 	}()
@@ -467,7 +473,10 @@ func (n *native) watch(ctx context.Context, events chan<- struct{}) (func(), err
 		<-done
 		return nil, r.err
 	}
-	// A bounded run-loop wait makes cancellation safe even before its first run.
-	// Network state itself is event-driven; this timeout only bounds shutdown.
-	return func() { <-done }, nil
+	stopLoop := context.AfterFunc(ctx, func() { n.loopStop(r.loop) })
+	return func() {
+		stopLoop()
+		n.loopStop(r.loop)
+		<-done
+	}, nil
 }

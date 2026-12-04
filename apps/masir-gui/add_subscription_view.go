@@ -23,7 +23,8 @@ func (a *app) addSubscriptionView(c *ui.Context, p palette) {
 			content.Children(func() {
 				cardBox(c, p, func() {
 					ui.Column(c).Label("Subscription link fields").Padding(tw(2.5), tw(3)).Gap(tw(2.5)).Children(func() {
-						nameSubmitted := field(c, p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, nil)
+						nameIn := labeledInput(c, p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, inputHeight, nil).AutoFocus()
+						nameSubmitted := nameIn.Submitted()
 						enter := field(c, p, "sub-url", "Subscription URL", &a.subURL, "https://example.com/sub/...", iconLink, p.muted, func() {
 							if iconButton(c, "paste", iconClipboard, "Paste from clipboard", p, iconXS, variantSubtle, 14) {
 								if s := readClipboard(); s != "" {
@@ -60,21 +61,15 @@ func (a *app) addSubscriptionView(c *ui.Context, p palette) {
 	// grows the page up to the normal detail-page limit; beyond it the form
 	// scrolls while Import stays fixed and reachable.
 	header, content, footer := a.importHeader.Bounds(c), a.importContent.Bounds(c), a.importFooter.Bounds(c)
-	if header.H > 0 && content.H > 0 && footer.H > 0 {
+	ready := header.H > 0 && content.H > 0 && footer.H > 0
+	var measured float32
+	if ready {
 		// Include the outer surface border and round outward so neither a
 		// native integer resize nor a PNG capture cuts off the last pixel.
 		natural := header.H + content.H + footer.H + 2*panelBorderWidth(c)
-		measured := max(float32(addSubscriptionHeight), min(pageOf(subscriptionDetailsPath).height, float32(math.Ceil(float64(natural)))))
-		if abs32(a.importHeight-measured) > 0.5 {
-			a.importHeight = measured
-			c.AnimationFrame()
-		}
-		if a.path == addSubscriptionPath {
-			a.toHeight = a.importHeight
-		}
-	} else {
-		c.AnimationFrame()
+		measured = max(float32(addSubscriptionHeight), min(pageOf(subscriptionDetailsPath).height, float32(math.Ceil(float64(natural)))))
 	}
+	a.syncSubpageHeight(c, addSubscriptionPath, &a.importHeight, measured, ready)
 	if a.path == addSubscriptionPath {
 		a.settleHeight()
 	}

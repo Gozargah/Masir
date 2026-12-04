@@ -3,6 +3,8 @@
 package geopack
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,6 +47,7 @@ func EnsureInstalledDirectory(path string) error { return ensureInstalledDirecto
 type fileInfo struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
+	sum    [sha256.Size]byte
 }
 
 type manifest struct {
@@ -80,10 +83,15 @@ func Pack(source, dest string) error {
 			in.Close()
 			return err
 		}
-		z, _ := gzip.NewWriterLevel(out, gzip.BestCompression)
+		bw := bufio.NewWriterSize(out, 64<<10)
+		z, err := gzip.NewWriterLevel(bw, gzip.BestCompression)
+		if err != nil {
+			_ = errors.Join(in.Close(), out.Close())
+			return err
+		}
 		h := sha256.New()
 		n, copyErr := io.Copy(io.MultiWriter(z, h), io.LimitReader(in, MaxFileSize+1))
-		err = errors.Join(copyErr, in.Close(), z.Close(), out.Close())
+		err = errors.Join(copyErr, in.Close(), z.Close(), bw.Flush(), out.Close())
 		if err != nil {
 			return err
 		}
@@ -129,6 +137,8 @@ func readRecord(dir, name string) (manifest, []byte, error) {
 		if f.Size <= 0 || f.Size > MaxFileSize || err != nil || len(h) != sha256.Size {
 			return m, nil, fmt.Errorf("invalid geo metadata: %s", name)
 		}
+		copy(f.sum[:], h)
+		m.Files[name] = f
 	}
 	return m, data, nil
 }
@@ -147,6 +157,10 @@ func Open(dir, name string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openPacked(dir, name, m.Files[name])
+}
+
+func openPacked(dir, name string, want fileInfo) (io.ReadCloser, error) {
 	f, err := os.Open(filepath.Join(dir, name+".gz"))
 	if err != nil {
 		return nil, err
@@ -161,7 +175,6 @@ func Open(dir, name string) (io.ReadCloser, error) {
 		f.Close()
 		return nil, err
 	}
-	want := m.Files[name]
 	return &verifiedReader{reader: io.LimitReader(z, want.Size+1), gzip: z, file: f, hash: sha256.New(), want: want}, nil
 }
 
@@ -181,8 +194,12 @@ func (r *verifiedReader) Read(p []byte) (int, error) {
 	if r.size > r.want.Size {
 		return n, errors.New("geo resource exceeds its declared size")
 	}
-	if err == io.EOF && (r.size != r.want.Size || hex.EncodeToString(r.hash.Sum(nil)) != r.want.SHA256) {
-		return n, errors.New("geo resource hash or size mismatch")
+	if err == io.EOF {
+		var got [sha256.Size]byte
+		r.hash.Sum(got[:0])
+		if r.size != r.want.Size || got != r.want.sum {
+			return n, errors.New("geo resource hash or size mismatch")
+		}
 	}
 	return n, err
 }
@@ -202,13 +219,26 @@ func CopyRawPair(source, dest string) error {
 }
 
 func copyPair(source, dest string, raw bool) error {
+	var m manifest
+	packed := !raw && Packed(source)
+	if packed {
+		var err error
+		m, _, err = readManifest(source)
+		if err != nil {
+			return err
+		}
+	}
+	return copyPairResolved(source, dest, packed, m)
+}
+
+func copyPairResolved(source, dest string, packed bool, m manifest) error {
 	for _, name := range names {
 		var in io.ReadCloser
 		var err error
-		if raw {
-			in, err = os.Open(filepath.Join(source, name))
+		if packed {
+			in, err = openPacked(source, name, m.Files[name])
 		} else {
-			in, err = Open(source, name)
+			in, err = os.Open(filepath.Join(source, name))
 		}
 		if err != nil {
 			return err
@@ -229,6 +259,47 @@ func copyPair(source, dest string, raw bool) error {
 	return nil
 }
 
+func verifyDir(dir string, m manifest, markerData []byte) bool {
+	fi, err := os.Lstat(dir)
+	if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	for _, name := range names {
+		want := m.Files[name]
+		fi, err := root.Lstat(name)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() != want.Size {
+			return false
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return false
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, io.LimitReader(f, want.Size+1))
+		f.Close()
+		var got [sha256.Size]byte
+		h.Sum(got[:0])
+		if err != nil || n != want.Size || got != want.sum {
+			return false
+		}
+	}
+	if len(markerData) == 0 {
+		return true
+	}
+	f, err := root.Open(CacheMarker)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	marker, err := io.ReadAll(io.LimitReader(f, int64(len(markerData))+1))
+	return err == nil && bytes.Equal(marker, markerData)
+}
+
 // Cached expands once per packed pair, outside the app bundle. Every reuse checks
 // the complete cached bytes. Publish only a fully verified pair, and leave no partial
 // cache after failure. base must be private to the daemon's process identity.
@@ -240,47 +311,22 @@ func Cached(source, base string) (string, error) {
 		return "", err
 	}
 	sum := sha256.Sum256(data)
-	dest := filepath.Join(base, hex.EncodeToString(sum[:]))
-	if custom, err := customCache(base); err != nil {
+	destBase := hex.EncodeToString(sum[:])
+	dest := filepath.Join(base, destBase)
+	custom, activeMatched, activeIsDest, err := inspectCache(base, destBase, data)
+	if err != nil {
 		return "", err
-	} else if custom != "" {
+	}
+	if custom != "" {
+		if activeMatched {
+			return custom, nil
+		}
 		return custom, rememberCache(base, custom)
 	}
-	valid := func(dir string) bool {
-		fi, err := os.Lstat(dir)
-		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-			return false
-		}
-		root, err := os.OpenRoot(dir)
-		if err != nil {
-			return false
-		}
-		defer root.Close()
-		for _, name := range names {
-			fi, err := root.Lstat(name)
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() != m.Files[name].Size {
-				return false
-			}
-			f, err := root.Open(name)
-			if err != nil {
-				return false
-			}
-			h := sha256.New()
-			n, err := io.Copy(h, io.LimitReader(f, m.Files[name].Size+1))
-			f.Close()
-			if err != nil || n != m.Files[name].Size || hex.EncodeToString(h.Sum(nil)) != m.Files[name].SHA256 {
-				return false
-			}
-		}
-		f, err := root.Open(CacheMarker)
-		if err != nil {
-			return false
-		}
-		defer f.Close()
-		marker, err := io.ReadAll(io.LimitReader(f, int64(len(data))+1))
-		return err == nil && string(marker) == string(data)
+	if activeIsDest {
+		return dest, nil
 	}
-	if valid(dest) {
+	if verifyDir(dest, m, data) {
 		return dest, rememberCache(base, dest)
 	}
 	stage, err := makeStage(base)
@@ -288,7 +334,7 @@ func Cached(source, base string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(stage)
-	if err := Expand(source, stage); err != nil {
+	if err := copyPairResolved(source, stage, true, m); err != nil {
 		return "", err
 	}
 	marker, err := createResource(filepath.Join(stage, CacheMarker), 0o600)
@@ -299,17 +345,17 @@ func Cached(source, base string) (string, error) {
 	if err := errors.Join(writeErr, marker.Close()); err != nil {
 		return "", err
 	}
-	if !valid(stage) {
+	if !verifyDir(stage, m, data) {
 		return "", errors.New("bundled geo resources changed during extraction")
 	}
-	if valid(dest) { // another starter finished while this one unpacked
+	if verifyDir(dest, m, data) { // another starter finished while this one unpacked
 		return dest, nil
 	}
 	if err := os.RemoveAll(dest); err != nil {
 		return "", err
 	}
 	if err := os.Rename(stage, dest); err != nil {
-		if valid(dest) {
+		if verifyDir(dest, m, data) {
 			return dest, nil
 		}
 		return "", err

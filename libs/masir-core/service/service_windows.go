@@ -26,45 +26,44 @@ func Supported() bool { return true }
 // Installed asks the Service Control Manager, with query-only access, so it works
 // without Administrator rights.
 func Installed() bool {
-	h, _, ok := openService(windows.SERVICE_QUERY_STATUS)
+	h, ok := openServiceHandle(windows.SERVICE_QUERY_STATUS)
 	if ok {
 		windows.CloseServiceHandle(h)
 	}
 	return ok
 }
 
-// Status reports whether the service exists and is running. Windows has no separate
+// queryStatus reports whether the service exists and is running. Windows has no separate
 // "enabled" a user can toggle in the same way, so an installed automatic service counts
 // as enabled.
-func Status() Info {
-	h, st, ok := openService(windows.SERVICE_QUERY_STATUS)
+func queryStatus() Info {
+	h, ok := openServiceHandle(windows.SERVICE_QUERY_STATUS)
 	if !ok {
 		return Info{}
 	}
 	defer windows.CloseServiceHandle(h)
-	return Info{Installed: true, Running: st == windows.SERVICE_RUNNING, Enabled: true}
+	var status windows.SERVICE_STATUS
+	if err := windows.QueryServiceStatus(h, &status); err != nil {
+		return Info{}
+	}
+	return Info{Installed: true, Running: status.CurrentState == windows.SERVICE_RUNNING, Enabled: true}
 }
 
-// openService opens the SCM and the masir service. The returned handle is the service;
-// the SCM is closed before returning.
-func openService(access uint32) (windows.Handle, uint32, bool) {
+// openServiceHandle opens the SCM and the masir service. The returned handle is the
+// service; the SCM is closed before returning.
+func openServiceHandle(access uint32) (windows.Handle, bool) {
 	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
 	if err != nil {
-		return 0, 0, false
+		return 0, false
 	}
 	defer windows.CloseServiceHandle(scm)
 	name, err := windows.UTF16PtrFromString(WindowsName)
 	if err != nil {
-		return 0, 0, false
+		return 0, false
 	}
 	h, err := windows.OpenService(scm, name, access)
 	if err != nil {
-		return 0, 0, false
+		return 0, false
 	}
-	var status windows.SERVICE_STATUS
-	if err := windows.QueryServiceStatus(h, &status); err != nil {
-		windows.CloseServiceHandle(h)
-		return 0, 0, false
-	}
-	return h, status.CurrentState, true
+	return h, true
 }

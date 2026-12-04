@@ -35,6 +35,12 @@ var matcherKinds = []matcherKind{
 // listKeys hold arrays in xray's rule format; the rest are strings.
 var listKeys = map[string]bool{"domain": true, "ip": true, "protocol": true, "process": true, "source": true}
 
+// orderedFlags lists matcher flags in deterministic application order, with
+// "process" before "app" so --process and --app combine rather than overwrite.
+var orderedFlags = []string{
+	"domain", "ip", "port", "network", "protocol", "process", "app", "source", "source-port",
+}
+
 // flagKeys maps matcher flags to rule keys.
 var flagKeys = map[string]string{
 	"domain": "domain", "ip": "ip", "port": "port", "network": "network", "protocol": "protocol",
@@ -57,7 +63,7 @@ func (m ruleMatch) values(key string) []string {
 	case string:
 		return splitList(v)
 	case []any:
-		var out []string
+		out := make([]string, 0, len(v))
 		for _, x := range v {
 			if s, ok := x.(string); ok {
 				out = append(out, s)
@@ -65,7 +71,7 @@ func (m ruleMatch) values(key string) []string {
 		}
 		return out
 	case []string:
-		return v
+		return slices.Clone(v)
 	case float64:
 		return []string{fmt.Sprint(int(v))}
 	}
@@ -90,9 +96,16 @@ func (m ruleMatch) json() string {
 }
 
 func (m ruleMatch) clone() ruleMatch {
-	out := ruleMatch{}
+	out := make(ruleMatch, len(m))
 	for k, v := range m {
-		out[k] = v
+		switch s := v.(type) {
+		case []string:
+			out[k] = slices.Clone(s)
+		case []any:
+			out[k] = slices.Clone(s)
+		default:
+			out[k] = v
+		}
 	}
 	return out
 }
@@ -126,7 +139,7 @@ func (m ruleMatch) describe() [][2]string {
 func (m ruleMatch) firstFriendly() string {
 	for _, k := range matcherKinds {
 		if vals := m.values(k.key); len(vals) > 0 {
-			return stripANSI(friendly(vals[0]))
+			return ui.StripANSI(friendly(vals[0]))
 		}
 	}
 	return "rule"
@@ -136,7 +149,8 @@ func (m ruleMatch) firstFriendly() string {
 // with appendMode.
 func matchFromFlags(a args, m ruleMatch, appendMode bool) (bool, error) {
 	changed := false
-	for flag, key := range flagKeys {
+	for _, flag := range orderedFlags {
+		key := flagKeys[flag]
 		if !a.has(flag) {
 			continue
 		}
@@ -321,6 +335,10 @@ func pickTarget(all []subNodes, current string) (string, error) {
 // targetFromFlags reads -o/--outbound and --via: proxy, direct, block, outbound:<tag>,
 // or a proxy id, which pins the rule to that config.
 func targetFromFlags(a args, all []subNodes) (string, bool, error) {
+	return targetFromFlagsLazy(a, func() ([]subNodes, error) { return all, nil })
+}
+
+func targetFromFlagsLazy(a args, getNodes func() ([]subNodes, error)) (string, bool, error) {
 	v := a.str("outbound")
 	if a.has("via") {
 		v = a.str("via")
@@ -331,6 +349,10 @@ func targetFromFlags(a args, all []subNodes) (string, bool, error) {
 	case v == "proxy" || v == "direct" || v == "block" || strings.HasPrefix(v, "outbound:") || strings.HasPrefix(v, "config:"):
 		return v, true, nil
 	}
+	all, err := getNodes()
+	if err != nil {
+		return "", false, err
+	}
 	s, cfg, ok := findNode(all, v)
 	if !ok {
 		return "", false, advised(fmt.Sprintf("There is no proxy with id %q.", v), "See the list:", "masir use")
@@ -339,13 +361,23 @@ func targetFromFlags(a args, all []subNodes) (string, bool, error) {
 }
 
 func cmdRulesAdd(a args) error {
-	all, err := loadNodes()
-	if err != nil {
-		return err
-	}
 	rules, err := listRules()
 	if err != nil {
 		return err
+	}
+
+	var cachedNodes []subNodes
+	var loadedNodes bool
+	getNodes := func() ([]subNodes, error) {
+		if !loadedNodes {
+			var nerr error
+			cachedNodes, nerr = loadNodes()
+			if nerr != nil {
+				return nil, nerr
+			}
+			loadedNodes = true
+		}
+		return cachedNodes, nil
 	}
 
 	match := ruleMatch{}
@@ -358,7 +390,7 @@ func cmdRulesAdd(a args) error {
 	if err != nil {
 		return err
 	}
-	target, haveTarget, err := targetFromFlags(a, all)
+	target, haveTarget, err := targetFromFlagsLazy(a, getNodes)
 	if err != nil {
 		return err
 	}
@@ -378,10 +410,18 @@ func cmdRulesAdd(a args) error {
 	if !haveTarget {
 		target = "proxy"
 		if interactive {
+			all, err := getNodes()
+			if err != nil {
+				return err
+			}
 			if target, err = pickTarget(all, "proxy"); err != nil {
 				return err
 			}
 		}
+	}
+	var all []subNodes
+	if strings.HasPrefix(target, "config:") {
+		all, _ = getNodes()
 	}
 
 	name := a.str("name")
@@ -440,7 +480,7 @@ func cmdRulesList(a args) error {
 		m, _ := parseMatch(r.RuleJson)
 		name, target := ui.Bold(r.RuleTag), targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)
 		if r.Disabled {
-			name, target = ui.Dim(r.RuleTag+" (off)"), ui.Dim(stripANSI(target))
+			name, target = ui.Dim(r.RuleTag+" (off)"), ui.Dim(ui.StripANSI(target))
 		}
 		fmt.Fprintf(&b, "\n%s %s %s %s\n", ui.Dim(fmt.Sprintf("%d.", i+1)), name, ui.Dim("→"), target)
 		if r.Disabled {
@@ -489,7 +529,7 @@ func cmdRulesRemove(a args) error {
 		all := nodesIfPinned(rules)
 		opts := make([]ui.Option[string], len(rules))
 		for i, r := range rules {
-			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + stripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)), Value: r.RuleTag}
+			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)), Value: r.RuleTag}
 		}
 		if names, err = ui.MultiSelect("Select rules to remove", opts, nil, true); err != nil {
 			return err
@@ -545,9 +585,13 @@ func cmdRulesTest(a args) error {
 		return err
 	}
 	st, _ := currentStatus()
+	var nodes []subNodes
+	if strings.HasPrefix(res.OutboundTag, "sub-") {
+		nodes = loadNodesQuiet()
+	}
 	ui.Note(ui.Visual(strings.Join([]string{
 		fmt.Sprintf("%s  %s:%d (%s)", ui.Dim("Destination"), dest, port, network),
-		fmt.Sprintf("%s  %s", ui.Dim("Goes to    "), outboundText(res.OutboundTag, st, loadNodesQuiet())),
+		fmt.Sprintf("%s  %s", ui.Dim("Goes to    "), outboundText(res.OutboundTag, st, nodes)),
 	}, "\n")), "Route for "+kind)
 	return nil
 }
@@ -644,7 +688,7 @@ func targetWord(target string, all []subNodes) string {
 var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 
 func slug(s string) string {
-	s = nonSlug.ReplaceAllString(strings.ToLower(stripANSI(s)), "-")
+	s = nonSlug.ReplaceAllString(strings.ToLower(ui.StripANSI(s)), "-")
 	s = strings.Trim(s, "-")
 	if len(s) > 40 {
 		s = strings.Trim(s[:40], "-")
@@ -691,8 +735,8 @@ func splitList(v string) []string {
 }
 
 func dedupe(vals []string) []string {
-	seen := map[string]bool{}
-	var out []string
+	seen := make(map[string]bool, len(vals))
+	out := make([]string, 0, len(vals))
 	for _, v := range vals {
 		if !seen[v] {
 			seen[v] = true
@@ -701,7 +745,3 @@ func dedupe(vals []string) []string {
 	}
 	return out
 }
-
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*m`)
-
-func stripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }

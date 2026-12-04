@@ -32,7 +32,7 @@ func loadConfig(reader io.Reader) (*core.Config, error) {
 	}
 	compats := make([]*outboundAccountCompat, len(cfg.OutboundConfigs))
 	for i := range cfg.OutboundConfigs {
-		compat, err := flattenOutbound(&cfg.OutboundConfigs[i])
+		compat, _, err := flattenOutbound(&cfg.OutboundConfigs[i])
 		if err != nil {
 			return nil, fmt.Errorf("outbound %q: %w", cfg.OutboundConfigs[i].Tag, err)
 		}
@@ -53,7 +53,7 @@ func loadConfig(reader io.Reader) (*core.Config, error) {
 }
 
 func buildOutboundCompat(out *conf.OutboundDetourConfig) (*core.OutboundHandlerConfig, error) {
-	compat, err := flattenOutbound(out)
+	compat, _, err := flattenOutbound(out)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +86,7 @@ func lookupField(m map[string]json.RawMessage, name string) (string, json.RawMes
 
 // Xray removed vnext/servers in November 2026. Convert only the single endpoint
 // and user the previous version accepted; never silently choose among several.
-func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, error) {
+func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, bool, error) {
 	protoName := strings.ToLower(out.Protocol)
 	var key string
 	var userRequired, userOptional bool
@@ -98,28 +98,29 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, er
 	case "socks", "http":
 		key, userOptional = "servers", true
 	default:
-		return nil, nil
+		return nil, false, nil
 	}
 	if out.Settings == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	var settings map[string]json.RawMessage
 	if err := json.Unmarshal(*out.Settings, &settings); err != nil {
-		return nil, err
+		return nil, false, err
 	}
+	changed := false
 	hasLegacyUser := false
 	_, address, hasAddress := lookupField(settings, "address")
 	if !hasAddress || len(address) == 0 || string(address) == "null" {
 		keyName, raw, ok := lookupField(settings, key)
 		if !ok {
-			return nil, nil
+			return nil, false, nil
 		}
 		var endpoints []map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &endpoints); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if len(endpoints) != 1 || endpoints[0] == nil {
-			return nil, fmt.Errorf("%s settings require exactly one %s endpoint", out.Protocol, key)
+			return nil, false, fmt.Errorf("%s settings require exactly one %s endpoint", out.Protocol, key)
 		}
 		endpoint := endpoints[0]
 		if protoName == "http" || protoName == "socks" {
@@ -137,17 +138,17 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, er
 			var users []map[string]json.RawMessage
 			if _, usersRaw, hasUsers := lookupField(endpoint, "users"); hasUsers && len(usersRaw) > 0 {
 				if err := json.Unmarshal(usersRaw, &users); err != nil {
-					return nil, err
+					return nil, false, err
 				}
 			}
 			if len(users) > 1 || userRequired && (len(users) != 1 || users[0] == nil) {
-				return nil, fmt.Errorf("%s settings require a single user", out.Protocol)
+				return nil, false, fmt.Errorf("%s settings require a single user", out.Protocol)
 			}
 			if len(users) == 1 {
 				hasLegacyUser = true
 				if protoName == "vless" {
 					if _, rev, ok := lookupField(users[0], "reverse"); ok && len(rev) > 0 && string(rev) != "null" {
-						return nil, fmt.Errorf("VLESS reverse requires flat settings")
+						return nil, false, fmt.Errorf("VLESS reverse requires flat settings")
 					}
 				}
 				for k, v := range users[0] {
@@ -163,10 +164,11 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, er
 		delete(settings, keyName)
 		converted, err := json.Marshal(settings)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		convertedRaw := json.RawMessage(converted)
 		out.Settings = &convertedRaw
+		changed = true
 	}
 	if protoName == "http" || protoName == "socks" {
 		var creds struct {
@@ -182,10 +184,10 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, er
 				pass:     creds.Pass,
 				level:    creds.Level,
 				email:    creds.Email,
-			}, nil
+			}, changed, nil
 		}
 	}
-	return nil, nil
+	return nil, changed, nil
 }
 
 // applyAccountCompat restores HTTP/SOCKS accounts whose username is empty. Xray's flat
@@ -233,14 +235,11 @@ func NormalizeOutbound(raw json.RawMessage) (json.RawMessage, error) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, err
 	}
-	compat, err := flattenOutbound(&out)
+	compat, changed, err := flattenOutbound(&out)
 	if err != nil {
 		return nil, err
 	}
-	if compat != nil && compat.user == "" && compat.pass == "" {
-		return raw, nil
-	}
-	if out.Settings == nil {
+	if !changed || (compat != nil && compat.user == "" && compat.pass == "") || out.Settings == nil {
 		return raw, nil
 	}
 	var fields map[string]json.RawMessage

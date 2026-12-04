@@ -35,9 +35,24 @@ func (a *app) selectedSubscription() *pb.Subscription {
 }
 
 func subscriptionProvider(s *pb.Subscription) string {
-	u, err := url.Parse(s.GetUrl())
-	if err == nil && u.Hostname() != "" {
-		return u.Hostname()
+	raw := strings.TrimSpace(s.GetUrl())
+	if _, rest, ok := strings.Cut(raw, "://"); ok {
+		if end := strings.IndexAny(rest, "/?#"); end >= 0 {
+			rest = rest[:end]
+		}
+		if at := strings.LastIndexByte(rest, '@'); at >= 0 {
+			rest = rest[at+1:]
+		}
+		if strings.HasPrefix(rest, "[") {
+			if closeIdx := strings.IndexByte(rest, ']'); closeIdx > 1 {
+				return rest[1:closeIdx]
+			}
+		} else if host, _, hasPort := strings.Cut(rest, ":"); hasPort {
+			rest = host
+		}
+		if rest != "" {
+			return rest
+		}
 	}
 	return "Provider not specified"
 }
@@ -96,6 +111,12 @@ func (a *app) subscriptionsView(c *ui.Context, p palette) {
 		if len(subs) == 0 {
 			label(c, "No subscriptions yet. Add a subscription to import servers.", sizeBody, 18, 400, p.muted).Padding(0, pageInset, pageInset)
 			return
+		}
+		a.subscriptionList.Key = func(i int) any {
+			if i < 0 || i >= len(a.subscriptions.subscriptions) {
+				return nil
+			}
+			return a.subscriptions.subscriptions[i].Id
 		}
 		containListScroll(ui.List(c, &a.subscriptionList, len(subs), func(i int) {
 			s := a.subscriptions.subscriptions[i]
@@ -231,8 +252,8 @@ func (a *app) subscriptionCard(c *ui.Context, p palette, s *pb.Subscription) {
 						}
 					})
 				}
+				now := c.Now()
 				if ms := u.GetExpireAtMs(); ms > 0 {
-					now := time.Now()
 					color := p.muted
 					if ms <= now.UnixMilli() {
 						color = p.errorC
@@ -244,7 +265,7 @@ func (a *app) subscriptionCard(c *ui.Context, p palette, s *pb.Subscription) {
 				ui.Column(c).Gap(4).Children(func() {
 					ui.Box(c).Height(0.5).Background(p.borderSubtle)
 					ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-						label(c, subscriptionUpdated(s.UpdatedAtMs, time.Now()), sizeMicro, 14, 400, p.tertiary).SingleLine().Grow(1).Basis(0).MinWidth(0)
+						label(c, subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).SingleLine().Grow(1).Basis(0).MinWidth(0)
 						label(c, subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).SingleLine().Shrink(0)
 						handled = a.subscriptionRefreshButton(c, p, s)
 					})

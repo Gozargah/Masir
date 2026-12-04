@@ -91,8 +91,13 @@ func (p *Progress) Set(done, total int64) {
 	p.done, p.total = done, total
 	now := time.Now()
 	p.samples = append(p.samples, sample{at: now, bytes: done})
-	for len(p.samples) > 1 && now.Sub(p.samples[0].at) > 5*time.Second {
-		p.samples = p.samples[1:]
+	drop := 0
+	for len(p.samples)-drop > 1 && now.Sub(p.samples[drop].at) > 5*time.Second {
+		drop++
+	}
+	if drop > 0 {
+		n := copy(p.samples, p.samples[drop:])
+		p.samples = p.samples[:n]
 	}
 }
 
@@ -119,10 +124,11 @@ func (p *Progress) finish(failed bool, msg string) {
 	p.mu.Unlock()
 	if active {
 		<-p.stopped
-		os.Stdout.WriteString("\r\x1b[K")
-		os.Stdout.WriteString("\x1b[?25h")
 	}
 	if !styled {
+		if active {
+			os.Stdout.WriteString("\r\x1b[K\x1b[?25h")
+		}
 		if failed {
 			Error(msg)
 		} else {
@@ -135,6 +141,10 @@ func (p *Progress) finish(failed bool, msg string) {
 		symbol = Red(symbols.STEP_ERROR)
 		msg = Red(Visual(msg))
 	}
+	if active {
+		os.Stdout.WriteString("\r\x1b[K\x1b[?25h" + symbol + " " + msg + "\n")
+		return
+	}
 	os.Stdout.WriteString(symbol + " " + msg + "\n")
 }
 
@@ -142,14 +152,16 @@ func (p *Progress) finish(failed bool, msg string) {
 func (p *Progress) drawLocked() {
 	line := p.lineLocked()
 	if p.lines > 0 {
-		os.Stdout.WriteString("\r\x1b[K")
+		os.Stdout.WriteString("\x1b[?2026h\r\x1b[K" + line + "\x1b[?2026l")
+	} else {
+		os.Stdout.WriteString("\x1b[?2026h" + line + "\x1b[?2026l")
 	}
-	os.Stdout.WriteString(line)
 	p.lines = 1
 }
 
 func (p *Progress) lineLocked() string {
-	stats := progressStats(p.done, p.total, p.speedLocked(), p.etaLocked())
+	speed := p.speedLocked()
+	stats := progressStats(p.done, p.total, speed, p.etaLocked(speed))
 	bar := progressBar(p.done, p.total, 12, p.frame)
 	label := Truncate(p.label, max(TermWidth()-Width(stats)-Width(bar)-5, 8))
 	if label != "" {
@@ -198,12 +210,13 @@ func progressStats(done, total int64, speed float64, eta time.Duration) string {
 	return s
 }
 
+var byteUnits = [5]string{"B", "KB", "MB", "GB", "TB"}
+
 // compactBytes is Bytes with less precision, for the narrow progress line.
 func compactBytes(n int64) string {
-	units := []string{"B", "KB", "MB", "GB", "TB"}
 	f := float64(n)
 	i := 0
-	for f >= 1024 && i < len(units)-1 {
+	for f >= 1024 && i < len(byteUnits)-1 {
 		f /= 1024
 		i++
 	}
@@ -211,9 +224,9 @@ func compactBytes(n int64) string {
 	case i == 0:
 		return fmt.Sprintf("%d B", n)
 	case f >= 100:
-		return fmt.Sprintf("%.0f %s", f, units[i])
+		return fmt.Sprintf("%.0f %s", f, byteUnits[i])
 	default:
-		return fmt.Sprintf("%.1f %s", f, units[i])
+		return fmt.Sprintf("%.1f %s", f, byteUnits[i])
 	}
 }
 
@@ -232,12 +245,8 @@ func (p *Progress) speedLocked() float64 {
 }
 
 // etaLocked estimates the time left at the current average speed. Expects p.mu held.
-func (p *Progress) etaLocked() time.Duration {
-	if p.total <= p.done {
-		return 0
-	}
-	speed := p.speedLocked()
-	if speed <= 0 {
+func (p *Progress) etaLocked(speed float64) time.Duration {
+	if p.total <= p.done || speed <= 0 {
 		return 0
 	}
 	return time.Duration(float64(p.total-p.done) / speed * float64(time.Second))
@@ -245,17 +254,16 @@ func (p *Progress) etaLocked() time.Duration {
 
 // Bytes formats a byte count the way masir shows downloads.
 func Bytes(n int64) string {
-	units := []string{"B", "KB", "MB", "GB", "TB"}
 	f := float64(n)
 	i := 0
-	for f >= 1024 && i < len(units)-1 {
+	for f >= 1024 && i < len(byteUnits)-1 {
 		f /= 1024
 		i++
 	}
 	if i == 0 {
 		return fmt.Sprintf("%d B", n)
 	}
-	return fmt.Sprintf("%.2f %s", f, units[i])
+	return fmt.Sprintf("%.2f %s", f, byteUnits[i])
 }
 
 // shortDuration is a rough time left: seconds, or minutes and hours for long ones.

@@ -100,25 +100,33 @@ func privilegedUpdateDirs(uid int, target string) []string {
 	return []string{install, updates, user, filepath.Join(user, target)}
 }
 
-func (s *Server) clients() update.Clients {
+var directUpdateClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		Proxy:                 nil,
+	},
+}
+
+func (s *Server) clients() (update.Clients, func()) {
 	// No overall timeout: a download may rightly take long. Connecting and the first
 	// response byte are bounded instead.
-	transport := func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) *http.Transport {
-		return &http.Transport{
-			DialContext:           dial,
-			TLSHandshakeTimeout:   15 * time.Second,
-			ResponseHeaderTimeout: 30 * time.Second,
-			Proxy:                 nil,
-		}
-	}
 	c := update.Clients{
-		Direct:    &http.Client{Transport: transport((&net.Dialer{Timeout: 15 * time.Second}).DialContext)},
+		Direct:    directUpdateClient,
 		UserAgent: "masir/" + Version,
 	}
-	if s.xray.Running() {
-		c.Proxy = &http.Client{Transport: transport(s.xray.Dial)}
+	if !s.xray.Running() {
+		return c, func() {}
 	}
-	return c
+	proxyTr := &http.Transport{
+		DialContext:           s.xray.Dial,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
+		Proxy:                 nil,
+	}
+	c.Proxy = &http.Client{Transport: proxyTr}
+	return c, proxyTr.CloseIdleConnections
 }
 
 func (s *Server) runner(t pb.UpdateTarget) (*update.Runner, error) {
@@ -136,19 +144,23 @@ func (s *Server) masirTask(force bool, clientBinary, trigger string, deferRestar
 	if deferRestart {
 		restart = nil
 	}
-	return s.wrapUpdate("masir", force, trigger, update.Masir{
-		Clients:       s.clients(),
-		Current:       Version,
-		Force:         force,
-		Binary:        executable(),
-		ServiceBinary: s.serviceBinary(),
-		ClientBinary:  s.clientBinary(clientBinary),
-		Privileged:    s.id.Privileged,
-		WorkDir:       s.updateDir(s.dir, "masir"),
-		AssetDir:      s.xray.AssetDir(),
-		PreflightGeo:  s.checkWithNewVersionAndGeo,
-		Restart:       restart,
-	}.Run)
+	clients, closeClients := s.clients()
+	return s.wrapUpdate("masir", force, trigger, func(ctx context.Context, r *update.Reporter) error {
+		defer closeClients()
+		return update.Masir{
+			Clients:       clients,
+			Current:       Version,
+			Force:         force,
+			Binary:        executable(),
+			ServiceBinary: s.serviceBinary(),
+			ClientBinary:  s.clientBinary(clientBinary),
+			Privileged:    s.id.Privileged,
+			WorkDir:       s.updateDir(s.dir, "masir"),
+			AssetDir:      s.xray.AssetDir(),
+			PreflightGeo:  s.checkWithNewVersionAndGeo,
+			Restart:       restart,
+		}.Run(ctx, r)
+	})
 }
 
 // clientBinary accepts the CLI's path only when this daemon has the rights to replace
@@ -210,20 +222,24 @@ func sameBinary(a, b string) bool {
 // built with it: an update that would break rules is blocked, and only a user who has
 // agreed (disableBroken) gets those rules turned off so it can go ahead.
 func (s *Server) geoTask(force bool, trigger string, disableBroken bool) update.Task {
-	return s.wrapUpdate("geo", force, trigger, update.Geo{
-		Clients:       s.clients(),
-		AssetDir:      s.xray.AssetDir(),
-		WorkDir:       s.updateDir(s.dir, "geo"),
-		Force:         force,
-		Preflight:     s.geoPreflight,
-		DisableBroken: disableBroken,
-		Disable:       s.disableForGeo,
-		Reload: func() error {
-			err := xray.ReloadGeodata()
-			s.recheckRules()
-			return err
-		},
-	}.Run)
+	clients, closeClients := s.clients()
+	return s.wrapUpdate("geo", force, trigger, func(ctx context.Context, r *update.Reporter) error {
+		defer closeClients()
+		return update.Geo{
+			Clients:       clients,
+			AssetDir:      s.xray.AssetDir(),
+			WorkDir:       s.updateDir(s.dir, "geo"),
+			Force:         force,
+			Preflight:     s.geoPreflight,
+			DisableBroken: disableBroken,
+			Disable:       s.disableForGeo,
+			Reload: func() error {
+				err := xray.ReloadGeodata()
+				s.recheckRules()
+				return err
+			},
+		}.Run(ctx, r)
+	})
 }
 
 // geoPreflight returns the enabled rules the staged geo files can't build.
@@ -432,7 +448,9 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 			s.track("release_check_finished", props)
 		}
 	}()
-	rel, freshETag, notModified, err := latestRelease(ctx, s.clients(), update.ReleaseRepo, etag)
+	clients, closeClients := s.clients()
+	defer closeClients()
+	rel, freshETag, notModified, err := latestRelease(ctx, clients, update.ReleaseRepo, etag)
 	if err != nil {
 		return nil, false, err
 	}

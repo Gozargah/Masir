@@ -36,7 +36,7 @@ func TestBootWaitsForThePortThePreviousDaemonIsReleasing(t *testing.T) {
 	// Released after the wait has started, as an exiting Xray closes its listener.
 	time.AfterFunc(150*time.Millisecond, release)
 	done := make(chan error, 1)
-	go func() { done <- s.handoverPatience(st, probePorts(st)) }()
+	go func() { done <- s.handoverPatience(context.Background(), st, probePorts(st)) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -60,7 +60,7 @@ func TestABusyPortDuringAChangeIsReportedAtOnce(t *testing.T) {
 	st.Settings.ProxyPort = port
 
 	start := time.Now()
-	err := s.handoverPatience(st, probePorts(st))
+	err := s.handoverPatience(context.Background(), st, probePorts(st))
 	if err == nil {
 		t.Fatal("a busy port during a change was accepted")
 	}
@@ -84,14 +84,14 @@ func TestTheHandoverWaitIsUsedUpOnce(t *testing.T) {
 	var st store.State
 	st.Settings.ProxyPort = port
 
-	if err := s.handoverPatience(st, probePorts(st)); err == nil {
+	if err := s.handoverPatience(context.Background(), st, probePorts(st)); err == nil {
 		t.Fatal("a port nobody released was accepted")
 	}
 	if s.heldPorts.Load() {
 		t.Fatal("the daemon would wait again on the next apply")
 	}
 	start := time.Now()
-	if err := s.handoverPatience(st, probePorts(st)); err == nil {
+	if err := s.handoverPatience(context.Background(), st, probePorts(st)); err == nil {
 		t.Fatal("the second apply accepted the port")
 	}
 	if elapsed := time.Since(start); elapsed > 100*time.Millisecond {
@@ -107,7 +107,7 @@ func TestAFreePortDoesNotWait(t *testing.T) {
 	st.Settings.ProxyPort = freePort(t)
 
 	start := time.Now()
-	if err := s.handoverPatience(st, probePorts(st)); err != nil {
+	if err := s.handoverPatience(context.Background(), st, probePorts(st)); err != nil {
 		t.Fatal(err)
 	}
 	if elapsed := time.Since(start); elapsed > time.Second {
@@ -133,7 +133,7 @@ func TestAHandoverThatNeverFinishesNamesThePort(t *testing.T) {
 	var st store.State
 	st.Settings.ProxyPort = port
 
-	err := s.handoverPatience(st, probePorts(st))
+	err := s.handoverPatience(context.Background(), st, probePorts(st))
 	if err == nil {
 		t.Fatal("a port held by someone else was accepted")
 	}

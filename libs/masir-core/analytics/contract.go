@@ -16,8 +16,17 @@ func EventID() string {
 	}
 	b[6] = (b[6] & 15) | 64
 	b[8] = (b[8] & 63) | 128
-	s := hex.EncodeToString(b[:])
-	return s[:8] + "-" + s[8:12] + "-" + s[12:16] + "-" + s[16:20] + "-" + s[20:]
+	var out [36]byte
+	hex.Encode(out[0:8], b[0:4])
+	out[8] = '-'
+	hex.Encode(out[9:13], b[4:6])
+	out[13] = '-'
+	hex.Encode(out[14:18], b[6:8])
+	out[18] = '-'
+	hex.Encode(out[19:23], b[8:10])
+	out[23] = '-'
+	hex.Encode(out[24:36], b[10:16])
+	return string(out[:])
 }
 
 // Operation supplies a common denominator and correlation ID for one attempt.
@@ -43,4 +52,4 @@ func (o Operation) Props(outcome string) map[string]any {
 }
 
 // ValidEventID checks the canonical UUID spelling accepted by the wire contract.
-func ValidEventID(id string) bool { return eventUUID.MatchString(id) }
+func ValidEventID(id string) bool { return isValidEventUUID(id) }

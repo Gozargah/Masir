@@ -8,6 +8,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+var (
+	networkChoices  = []string{"", "tcp", "udp"}
+	protocolChoices = []string{"http", "tls", "quic", "bittorrent"}
+)
+
 func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 	st := &a.rulePage
 	switch d.key {
@@ -20,15 +25,15 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 			index = 2
 		}
 		if ruleSegments(c, "network", &index, p, "Any", "TCP", "UDP") {
-			st.values[d.key] = []string{"", "tcp", "udp"}[index]
+			st.values[d.key] = networkChoices[index]
 		}
 		label(c, "Any includes both TCP and UDP traffic.", sizeMicro, 15, 400, p.muted)
 	case "protocol":
 		label(c, "Match one or more detected protocols. Requires protocol sniffing.", sizeMicro, 15, 400, p.muted)
 		t := c.Theme()
+		entries := st.entriesFor(d.key)
 		ui.Row(c).Label("Application protocols").Padding(t.Space(0.5)).Gap(t.Space(0.5)).Radius(t.Radius).Background(ruleFieldColor(p)).Border(1, t.Border).Shrink(0).Children(func() {
-			for _, value := range []string{"http", "tls", "quic", "bittorrent"} {
-				entries := ruleEntries(d.key, st.values[d.key])
+			for _, value := range protocolChoices {
 				selected := slices.Contains(entries, value)
 				title := strings.ToUpper(value)
 				if value == "bittorrent" {
@@ -77,7 +82,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 					a.ruleEntryEditor(c, p, d, "Domain or pattern", "example.com, full:www.example.org")
 				})
 			}
-			count := len(ruleEntries(d.key, st.values[d.key]))
+			count := len(st.entriesFor(d.key))
 			ruleSelectionStatusRow(c, p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", count, st.busy, true, func() {
 				st.values[d.key] = ""
 				st.err = ""
@@ -98,7 +103,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 			} else {
 				ui.Column(c).Padding(8, 10, 4).Gap(8).Children(func() { a.ruleIPInput(c, p, d) })
 			}
-			count := len(ruleEntries(d.key, st.values[d.key]))
+			count := len(st.entriesFor(d.key))
 			ruleSelectionStatusRow(c, p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", count, st.busy, true, func() {
 				st.values[d.key] = ""
 				st.err = ""
@@ -109,7 +114,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 		a.ruleIPInput(c, p, d)
 	}
 
-	if count := len(ruleEntries(d.key, st.values[d.key])); count > 0 {
+	if count := len(st.entriesFor(d.key)); count > 0 {
 		ruleSelectionStatusRow(c, p, "", "any-"+d.key, "", "", count, st.busy, false, func() {
 			st.values[d.key] = ""
 			st.err = ""
@@ -148,7 +153,7 @@ func ruleSelectionStatusRow(c *ui.Context, p palette, rowLabel, resetKey, resetL
 // Editing manual IPs preserves independently selected GeoIP categories.
 func (a *app) ruleIPInput(c *ui.Context, p palette, d ruleCondition) {
 	var manual, categories []string
-	for _, v := range ruleEntries(d.key, a.rulePage.values[d.key]) {
+	for _, v := range a.rulePage.entriesFor(d.key) {
 		if d.key == "ip" && strings.HasPrefix(v, "geoip:") {
 			categories = append(categories, v)
 		} else {
@@ -199,9 +204,9 @@ func (a *app) addRuleConditionEntry(key string) {
 
 func (a *app) ruleConditionEntries(c *ui.Context, p palette, d ruleCondition) {
 	st := &a.rulePage
-	entries := ruleEntries(d.key, st.values[d.key])
+	entries := st.entriesFor(d.key)
 	if d.key == "domain" {
-		entries = slices.DeleteFunc(entries, func(v string) bool { return strings.HasPrefix(v, "geosite:") })
+		entries = slices.DeleteFunc(slices.Clone(entries), func(v string) bool { return strings.HasPrefix(v, "geosite:") })
 	}
 	if len(entries) == 0 {
 		return
@@ -216,7 +221,7 @@ func (a *app) ruleConditionEntries(c *ui.Context, p palette, d ruleCondition) {
 			label(c, value, sizeCaption, 16, 400, p.text).Grow(1).Basis(0).MinWidth(0).SingleLine()
 			if ui.Button(c.Key("remove-entry"), "Remove").Label("Remove " + value).Clicked() {
 				var next []string
-				for _, v := range ruleEntries(d.key, st.values[d.key]) {
+				for _, v := range st.entriesFor(d.key) {
 					if v != value {
 						next = append(next, v)
 					}

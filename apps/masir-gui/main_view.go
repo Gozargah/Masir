@@ -247,13 +247,13 @@ func (a *app) onSectionClosed(s section) {
 		a.serverScrollRestored = false
 		a.lastServerTop = -1
 		a.lastServerQuery = ""
-		a.flushGUISettings()
+		a.saveGUISettingsDebounced()
 	case sectionRules:
 		a.ruleScrollRestored = false
 		a.lastRuleTop = -1
 		a.lastRuleEnd = -1
 		a.lastRuleQuery = ""
-		a.flushGUISettings()
+		a.saveGUISettingsDebounced()
 	}
 }
 

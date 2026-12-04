@@ -21,10 +21,17 @@ import (
 // first interactive command. It is skipped when analytics is off. The daemon sends
 // nothing until this has been shown, so this is what switches analytics on.
 func maybeAnalyticsNotice() {
-	if !ui.Interactive() || !analyticsEnabledCLI() {
+	if !ui.Interactive() {
 		return
 	}
-	dir, err := paths.ConfigDir()
+	dir, err := paths.ConfigDirNoCreate()
+	if err != nil || analytics.NoticeShown(dir) {
+		return
+	}
+	if !analyticsEnabledCLI() {
+		return
+	}
+	dir, err = paths.ConfigDir()
 	if err != nil || analytics.NoticeShown(dir) {
 		return
 	}
@@ -99,7 +106,7 @@ func analyticsAllowedCLI() bool {
 	if !analyticsEnabledCLI() {
 		return false
 	}
-	dir, err := paths.ConfigDir()
+	dir, err := paths.ConfigDirNoCreate()
 	return err == nil && analytics.NoticeShown(dir)
 }
 
@@ -110,7 +117,7 @@ func analyticsEnabledCLI() bool {
 	}
 	// Read the user's setting first: an explicit opt-out always wins.
 	setting := true
-	if dir, err := paths.ConfigDir(); err == nil {
+	if dir, err := paths.ConfigDirNoCreate(); err == nil {
 		if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
 			var s struct {
 				Analytics *bool `json:"analytics"`

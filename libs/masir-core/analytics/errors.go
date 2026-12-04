@@ -14,23 +14,34 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+func masirErrorInfo(err error) *errdetails.ErrorInfo {
+	for _, d := range status.Convert(err).Details() {
+		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == "masir" {
+			return info
+		}
+	}
+	return nil
+}
+
 // ErrorKind names a failure in a small, stable vocabulary, so dashboards don't have to
 // parse messages.
 func ErrorKind(err error) string {
 	if err == nil {
 		return ""
 	}
+	return errorKindWithInfo(err, masirErrorInfo(err))
+}
+
+func errorKindWithInfo(err error, info *errdetails.ErrorInfo) string {
 	var tagged interface{ DiagnosticReason() string }
 	if errors.As(err, &tagged) && tagged.DiagnosticReason() != "" {
 		if k := diagnosticKind(tagged.DiagnosticReason()); k != "" {
 			return k
 		}
 	}
-	for _, d := range status.Convert(err).Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == "masir" {
-			if k := info.Metadata["error_kind"]; k != "" {
-				return k
-			}
+	if info != nil {
+		if k := info.Metadata["error_kind"]; k != "" {
+			return k
 		}
 	}
 	var dnsErr *net.DNSError
@@ -52,8 +63,8 @@ func ErrorKind(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	}
-	if st, ok := status.FromError(err); ok && st.Code().String() != "OK" {
-		if kind := grpcKind(st.Code().String()); kind != "" {
+	if st, ok := status.FromError(err); ok && st.Code() != codes.OK {
+		if kind := grpcKind(st.Code()); kind != "" {
 			return kind
 		}
 	}
@@ -97,29 +108,29 @@ func ErrorKind(err error) string {
 	return "other"
 }
 
-func grpcKind(code string) string {
+func grpcKind(code codes.Code) string {
 	switch code {
-	case "InvalidArgument":
+	case codes.InvalidArgument:
 		return "invalid"
-	case "NotFound":
+	case codes.NotFound:
 		return "not_found"
-	case "AlreadyExists":
+	case codes.AlreadyExists:
 		return "already_exists"
-	case "PermissionDenied":
+	case codes.PermissionDenied:
 		return "permission_denied"
-	case "Unauthenticated":
+	case codes.Unauthenticated:
 		return "unauthenticated"
-	case "FailedPrecondition":
+	case codes.FailedPrecondition:
 		return "precondition"
-	case "Unavailable":
+	case codes.Unavailable:
 		return "unavailable"
-	case "DeadlineExceeded":
+	case codes.DeadlineExceeded:
 		return "timeout"
-	case "Canceled":
+	case codes.Canceled:
 		return "cancelled"
-	case "ResourceExhausted":
+	case codes.ResourceExhausted:
 		return "rate_limited"
-	case "Internal":
+	case codes.Internal:
 		return "internal"
 	}
 	return ""
@@ -131,10 +142,7 @@ func GRPCCode(err error) string {
 		return ""
 	}
 	st, ok := status.FromError(err)
-	if !ok {
-		return ""
-	}
-	if st.Code().String() == "OK" {
+	if !ok || st.Code() == codes.OK {
 		return ""
 	}
 	return st.Code().String()
@@ -145,14 +153,16 @@ func ErrorReason(err error) string {
 	if err == nil {
 		return ""
 	}
+	return errorReasonWithInfo(err, masirErrorInfo(err))
+}
+
+func errorReasonWithInfo(err error, info *errdetails.ErrorInfo) string {
 	var tagged interface{ DiagnosticReason() string }
 	if errors.As(err, &tagged) {
 		return tagged.DiagnosticReason()
 	}
-	for _, d := range status.Convert(err).Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == "masir" {
-			return info.Reason
-		}
+	if info != nil {
+		return info.Reason
 	}
 	return ""
 }
@@ -173,15 +183,17 @@ func diagnosticKind(reason string) string {
 
 // HTTPStatus is structured diagnostic context, never parsed from private messages.
 func HTTPStatus(err error) int {
+	return httpStatusWithInfo(err, masirErrorInfo(err))
+}
+
+func httpStatusWithInfo(err error, info *errdetails.ErrorInfo) int {
 	var tagged interface{ DiagnosticHTTPStatus() int }
 	if errors.As(err, &tagged) {
 		return tagged.DiagnosticHTTPStatus()
 	}
-	for _, d := range status.Convert(err).Details() {
-		if info, ok := d.(*errdetails.ErrorInfo); ok && info.Domain == "masir" {
-			n, _ := strconv.Atoi(info.Metadata["http_status"])
-			return n
-		}
+	if info != nil {
+		n, _ := strconv.Atoi(info.Metadata["http_status"])
+		return n
 	}
 	return 0
 }
@@ -192,12 +204,14 @@ func RPCError(err error) error {
 	if err == nil {
 		return nil
 	}
-	reason := ErrorReason(err)
+	info := masirErrorInfo(err)
+	kind := errorKindWithInfo(err, info)
+	reason := errorReasonWithInfo(err, info)
 	if reason == "" {
-		reason = "release_" + ErrorKind(err)
+		reason = "release_" + kind
 	}
-	meta := map[string]string{"error_kind": ErrorKind(err)}
-	if code := HTTPStatus(err); code != 0 {
+	meta := map[string]string{"error_kind": kind}
+	if code := httpStatusWithInfo(err, info); code != 0 {
 		meta["http_status"] = strconv.Itoa(code)
 	}
 	st, e := status.New(codes.Unknown, err.Error()).WithDetails(&errdetails.ErrorInfo{Domain: "masir", Reason: reason, Metadata: meta})

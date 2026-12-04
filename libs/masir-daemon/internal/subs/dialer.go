@@ -9,8 +9,51 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
-// RewriteDialers visits socket dialers, including nested XHTTP download streams.
-func RewriteDialers(raw json.RawMessage, rewrite func(string) (string, error)) (json.RawMessage, error) {
+// containsFoldASCII reports whether data contains lowerNeedle (which must be
+// lowercase ASCII) ignoring ASCII case, with zero allocations.
+func containsFoldASCII(data []byte, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return true
+	}
+	if len(data) < n {
+		return false
+	}
+	limit := len(data) - n
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		c := data[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		matched := true
+		for j := 1; j < n; j++ {
+			b := data[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
+}
+
+func walkDialers(raw json.RawMessage, rewrite func(string) (string, error), mutate bool) (json.RawMessage, error) {
+	if !containsFoldASCII(raw, "sockopt") {
+		if !mutate {
+			return nil, nil
+		}
+		return raw, nil
+	}
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, err
@@ -48,7 +91,9 @@ func RewriteDialers(raw json.RawMessage, rewrite func(string) (string, error)) (
 							if err != nil {
 								return err
 							}
-							socket[field] = next
+							if mutate {
+								socket[field] = next
+							}
 						}
 					}
 				}
@@ -68,7 +113,15 @@ func RewriteDialers(raw json.RawMessage, rewrite func(string) (string, error)) (
 	if err := visit(value); err != nil {
 		return nil, err
 	}
+	if !mutate {
+		return nil, nil
+	}
 	return json.Marshal(value)
+}
+
+// RewriteDialers visits socket dialers, including nested XHTTP download streams.
+func RewriteDialers(raw json.RawMessage, rewrite func(string) (string, error)) (json.RawMessage, error) {
+	return walkDialers(raw, rewrite, true)
 }
 
 func dialerTargets(o map[string]json.RawMessage) ([]string, error) {
@@ -77,8 +130,7 @@ func dialerTargets(o map[string]json.RawMessage) ([]string, error) {
 		if !strings.EqualFold(key, "streamSettings") {
 			continue
 		}
-		_, err := RewriteDialers(raw, func(tag string) (string, error) { refs = append(refs, tag); return tag, nil })
-		if err != nil {
+		if _, err := walkDialers(raw, func(tag string) (string, error) { refs = append(refs, tag); return tag, nil }, false); err != nil {
 			return nil, err
 		}
 	}

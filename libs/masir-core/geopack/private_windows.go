@@ -6,20 +6,30 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
-func privateAttributes() (*windows.SecurityAttributes, error) {
-	// Ownership matters as well as the DACL: UAC's limited token has the same
-	// account SID and can rewrite permissions on objects owned by that SID.
-	sd, err := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
-	if err != nil {
-		return nil, err
-	}
-	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
-}
+var (
+	privateAttributes = sync.OnceValues(func() (*windows.SecurityAttributes, error) {
+		// Ownership matters as well as the DACL: UAC's limited token has the same
+		// account SID and can rewrite permissions on objects owned by that SID.
+		sd, err := windows.SecurityDescriptorFromString("O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+		if err != nil {
+			return nil, err
+		}
+		return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+	})
+	installedSecurity = sync.OnceValues(func() (*windows.SecurityAttributes, error) {
+		sd, err := windows.SecurityDescriptorFromString(installedSDDL)
+		if err != nil {
+			return nil, err
+		}
+		return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
+	})
+)
 
 func makeStage(base string) (string, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
@@ -49,14 +59,7 @@ func makeStage(base string) (string, error) {
 	return "", errors.New("could not create protected geo staging")
 }
 
-func createResource(path string, mode os.FileMode) (*os.File, error) {
-	if !windows.GetCurrentProcessToken().IsElevated() {
-		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-	}
-	sa, err := privateAttributes()
-	if err != nil {
-		return nil, err
-	}
+func createFileWithSecurity(path string, sa *windows.SecurityAttributes) (*os.File, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -68,34 +71,31 @@ func createResource(path string, mode os.FileMode) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 
+func createResource(path string, mode os.FileMode) (*os.File, error) {
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	}
+	sa, err := privateAttributes()
+	if err != nil {
+		return nil, err
+	}
+	return createFileWithSecurity(path, sa)
+}
+
 // Installed assets are public but must never be owned by the UAC limited token.
 const installedSDDL = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)"
 
-func installedSecurity() (*windows.SecurityAttributes, error) {
-	sd, e := windows.SecurityDescriptorFromString(installedSDDL)
-	if e != nil {
-		return nil, e
-	}
-	return &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}, nil
-}
 func createInstalledResource(path string, mode os.FileMode) (*os.File, error) {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return createResource(path, mode)
 	}
-	sa, e := installedSecurity()
-	if e != nil {
-		return nil, e
+	sa, err := installedSecurity()
+	if err != nil {
+		return nil, err
 	}
-	p, e := windows.UTF16PtrFromString(path)
-	if e != nil {
-		return nil, e
-	}
-	h, e := windows.CreateFile(p, windows.GENERIC_WRITE, 0, sa, windows.CREATE_NEW, windows.FILE_ATTRIBUTE_NORMAL, 0)
-	if e != nil {
-		return nil, e
-	}
-	return os.NewFile(uintptr(h), path), nil
+	return createFileWithSecurity(path, sa)
 }
+
 func ensureInstalledDirectory(path string) error {
 	if !windows.GetCurrentProcessToken().IsElevated() {
 		return os.MkdirAll(path, 0755)
@@ -111,8 +111,8 @@ func ensureInstalledDirectory(path string) error {
 	if e := windows.CreateDirectory(p, sa); e != nil && e != windows.ERROR_ALREADY_EXISTS {
 		return e
 	}
-	// Never follow a junction while applying administrator ownership.
-	h, e := windows.CreateFile(p, windows.READ_CONTROL|windows.WRITE_DAC|windows.WRITE_OWNER, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+	// Never follow a junction while inspecting owner and DACL.
+	h, e := windows.CreateFile(p, windows.READ_CONTROL, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if e != nil {
 		return e
 	}

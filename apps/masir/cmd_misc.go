@@ -49,6 +49,15 @@ func cmdLogs(a args) error {
 		fmt.Fprintln(os.Stderr, ui.Dim("Following the masir daemon's log. Ctrl-C to stop."))
 	}
 	jsonOut := a.boolean("json", false)
+	var enc *json.Encoder
+	type jsonLogLine struct {
+		Time    string `json:"time"`
+		Level   string `json:"level"`
+		Message string `json:"message"`
+	}
+	if jsonOut {
+		enc = json.NewEncoder(os.Stdout)
+	}
 	shown := 0
 	for {
 		res, err := stream.Recv()
@@ -61,12 +70,11 @@ func cmdLogs(a args) error {
 		e := res.Entry
 		shown++
 		if jsonOut {
-			line, _ := json.Marshal(map[string]any{
-				"time":    time.UnixMilli(e.TimestampMs).Format(time.RFC3339),
-				"level":   e.Level,
-				"message": e.Message,
+			_ = enc.Encode(jsonLogLine{
+				Time:    time.UnixMilli(e.TimestampMs).Format(time.RFC3339),
+				Level:   e.Level,
+				Message: e.Message,
 			})
-			fmt.Println(string(line))
 			continue
 		}
 		fmt.Printf("%s %s %s\n", ui.Dim(time.UnixMilli(e.TimestampMs).Format("15:04:05")), levelText(e.Level), ui.Visual(e.Message))
@@ -118,8 +126,9 @@ func logLines(lines string) (int, error) {
 }
 
 func levelText(level string) string {
-	l := fmt.Sprintf("[%s]", strings.ToLower(level))
-	switch strings.ToLower(level) {
+	lower := strings.ToLower(level)
+	l := "[" + lower + "]"
+	switch lower {
 	case "error":
 		return ui.Red(l)
 	case "warn", "warning":

@@ -126,6 +126,9 @@ func cmdRulesCheck(a args) error {
 	if err != nil {
 		return err
 	}
+	if res.SavedDiffers {
+		return reportSavedFileDiffers(res.Problems)
+	}
 	rules, err := listRules()
 	if err != nil {
 		return err
@@ -135,9 +138,6 @@ func cmdRulesCheck(a args) error {
 		if !r.Disabled {
 			enabled++
 		}
-	}
-	if res.SavedDiffers {
-		return reportSavedFileDiffers(res.Problems)
 	}
 	if len(res.Problems) == 0 {
 		ui.Success(fmt.Sprintf("All %s can run with the installed geo data.", counted(enabled, "enabled rule")))

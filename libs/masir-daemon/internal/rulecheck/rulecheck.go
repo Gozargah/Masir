@@ -139,7 +139,7 @@ func dedupe(in []string) []string {
 type catalog struct {
 	loaded bool
 	err    error
-	codes  map[string]bool
+	codes  map[string]struct{}
 }
 
 func (c *catalog) load(path string) error {
@@ -147,19 +147,19 @@ func (c *catalog) load(path string) error {
 		return c.err
 	}
 	c.loaded = true
-	cats, err := geodata.Categories(path)
+	codes, err := geodata.CodeSet(path)
 	if err != nil {
 		c.err = err
 		return err
 	}
-	c.codes = make(map[string]bool, len(cats))
-	for _, cat := range cats {
-		c.codes[strings.ToLower(cat.Code)] = true
-	}
+	c.codes = codes
 	return nil
 }
 
-func (c *catalog) has(code string) bool { return c.codes[code] }
+func (c *catalog) has(code string) bool {
+	_, ok := c.codes[code]
+	return ok
+}
 
 // suggest returns the category the user most likely meant, or "" when it can't tell. It
 // only corrects typing: a code that differs from an existing one by case or "_" for "-",
@@ -169,7 +169,7 @@ func (c *catalog) has(code string) bool { return c.codes[code] }
 // rule could widen what it matches.
 func (c *catalog) suggest(code string) string {
 	norm := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(code)), "_", "-")
-	if norm != code && c.codes[norm] {
+	if norm != code && c.has(norm) {
 		return norm
 	}
 	if len(code) < 5 {
@@ -195,16 +195,21 @@ func oneEditApart(a, b string) bool {
 	}
 	switch len(a) - len(b) {
 	case 0:
-		var diffs []int
+		var diffs [2]int
+		n := 0
 		for i := range a {
 			if a[i] != b[i] {
-				diffs = append(diffs, i)
+				if n == 2 {
+					return false
+				}
+				diffs[n] = i
+				n++
 			}
 		}
-		if len(diffs) == 1 {
+		if n == 1 {
 			return true
 		}
-		return len(diffs) == 2 && diffs[1] == diffs[0]+1 && a[diffs[0]] == b[diffs[1]] && a[diffs[1]] == b[diffs[0]]
+		return n == 2 && diffs[1] == diffs[0]+1 && a[diffs[0]] == b[diffs[1]] && a[diffs[1]] == b[diffs[0]]
 	case 1:
 		return deletesOne(a, b)
 	case -1:

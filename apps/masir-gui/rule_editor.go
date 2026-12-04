@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"path/filepath"
@@ -48,8 +49,38 @@ type rulePageState struct {
 	revealStartY, revealTargetY        float32
 	revealLastVH                       float32
 	entryList, destinations            *ui.ListState
+	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
 	busy, more, removing               bool
+}
+
+type cachedRuleEntries struct {
+	raw     string
+	entries []string
+}
+
+func (st *rulePageState) entriesFor(key string) []string {
+	v := st.values[key]
+	if st.entriesCache != nil {
+		if ce, ok := st.entriesCache[key]; ok && ce.raw == v {
+			return ce.entries
+		}
+	} else {
+		st.entriesCache = map[string]cachedRuleEntries{}
+	}
+	e := ruleEntries(key, v)
+	st.entriesCache[key] = cachedRuleEntries{raw: v, entries: e}
+	return e
+}
+
+func (st rulePageState) clone() rulePageState {
+	c := st
+	c.loaded = maps.Clone(st.loaded)
+	c.raw = maps.Clone(st.raw)
+	c.values = maps.Clone(st.values)
+	c.extra = maps.Clone(st.extra)
+	c.entriesCache = nil
+	return c
 }
 
 func decodeRule(r *pb.RoutingRule) rulePageState {
@@ -63,6 +94,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 		st.err = "This rule cannot be edited because its match data is invalid."
 		return st
 	}
+	st.raw = maps.Clone(st.extra)
 	for _, d := range ruleConditions {
 		raw, ok := st.extra[d.key]
 		if !ok {
@@ -79,12 +111,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 		}
 		delete(st.extra, d.key)
 	}
-	st.loaded = map[string]string{}
-	st.raw = map[string]json.RawMessage{}
-	for k, v := range st.values {
-		st.loaded[k] = v
-	}
-	_ = json.Unmarshal([]byte(r.RuleJson), &st.raw)
+	st.loaded = maps.Clone(st.values)
 	return st
 }
 func (a *app) newRule() {
@@ -100,9 +127,10 @@ func (a *app) editRule(r *pb.RoutingRule) {
 	a.openPage(ruleEditPath)
 }
 func (a *app) openRule(r *pb.RoutingRule) {
-	a.ruleReview = decodeRule(r)
-	a.ruleReview.more = true
-	a.rulePage = decodeRule(r)
+	st := decodeRule(r)
+	a.rulePage = st.clone()
+	st.more = true
+	a.ruleReview = st
 	a.openPage(ruleDetailsPath)
 }
 
@@ -333,7 +361,14 @@ func (a *app) deleteSelectedRule() {
 }
 
 func conditionSummary(key, value string) string {
-	entries := ruleEntries(key, value)
+	return summarizeEntries(key, ruleEntries(key, value))
+}
+
+func (st *rulePageState) conditionSummary(key string) string {
+	return summarizeEntries(key, st.entriesFor(key))
+}
+
+func summarizeEntries(key string, entries []string) string {
 	if len(entries) == 0 {
 		return "Any"
 	}
@@ -362,7 +397,7 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 				if i > 0 {
 					cardDivider(c, p)
 				}
-				subscriptionInfoRow(c, p, d.icon, d.title, conditionSummary(d.key, st.values[d.key]))
+				subscriptionInfoRow(c, p, d.icon, d.title, st.conditionSummary(d.key))
 			}
 		})
 		return
@@ -571,19 +606,14 @@ func (a *app) ruleEditView(c *ui.Context, p palette) {
 		})
 	})
 	header, content, footer := layout.header.Bounds(c), layout.content.Bounds(c), layout.footer.Bounds(c)
-	if header.H > 0 && content.H > 0 && footer.H > 0 {
-		measured := min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth(c)))))
-		heightChanged := abs32(st.editHeight-measured) > 0.5
-		if heightChanged {
-			st.editHeight = measured
-			c.AnimationFrame()
-		}
-		if a.path == ruleEditPath {
-			a.toHeight = st.editHeight
-		}
+	ready := header.H > 0 && content.H > 0 && footer.H > 0
+	var measured float32
+	if ready {
+		measured = min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth(c)))))
+	}
+	heightChanged := a.syncSubpageHeight(c, ruleEditPath, &st.editHeight, measured, ready)
+	if ready {
 		a.finishReveal(c, st, layout, header, content, footer, heightChanged)
-	} else {
-		c.AnimationFrame()
 	}
 	if a.path == ruleEditPath {
 		a.settleHeight()
@@ -663,8 +693,7 @@ func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) 
 			if !filepath.IsAbs(path) {
 				break
 			}
-			meta := a.apps.lookup(strings.TrimSuffix(path, "/"), a.async, func() { a.post(func() {}) })
-			_, bitmap := a.apps.read(meta)
+			_, bitmap := a.apps.lookupRead(strings.TrimSuffix(path, "/"), a.async, func() { a.post(func() {}) })
 			if bitmap == nil {
 				break
 			}

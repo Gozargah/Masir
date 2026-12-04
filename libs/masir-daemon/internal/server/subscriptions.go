@@ -56,6 +56,7 @@ func (s *Server) AddSubscription(ctx context.Context, req *pb.AddSubscriptionReq
 	if err != nil {
 		return nil, toStatus(err)
 	}
+	s.refreshSubscriptionCounts()
 	s.track("subscription_added", map[string]any{
 		"config_count": len(sub.Configs),
 	})

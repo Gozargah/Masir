@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -26,26 +27,75 @@ var (
 // SanitizeMessage removes things that could identify a person or a private setup from
 // an error message before it is sent. It keeps enough text to debug the category.
 func SanitizeMessage(s string) string {
-	s = quotedRe.ReplaceAllString(s, "<str>")
-	s = urlRe.ReplaceAllString(s, "<url>")
-	s = uuidRe.ReplaceAllString(s, "<id>")
-	s = emailRe.ReplaceAllString(s, "<email>")
-	s = winPath.ReplaceAllString(s, "<path>")
-	s = unixPath.ReplaceAllString(s, "<path>")
-	s = domainRe.ReplaceAllString(s, "<domain>")
-	s = ipv4Re.ReplaceAllString(s, "<ip>")
-	s = ipv6Re.ReplaceAllString(s, "<ip>")
-	s = tokenRe.ReplaceAllString(s, "<token>")
-	s = spaceRe.ReplaceAllString(s, " ")
+	if strings.ContainsAny(s, "\"`") {
+		s = quotedRe.ReplaceAllString(s, "<str>")
+	}
+	if strings.Contains(s, "://") {
+		s = urlRe.ReplaceAllString(s, "<url>")
+	}
+	if len(s) >= 36 && strings.IndexByte(s, '-') >= 0 {
+		s = uuidRe.ReplaceAllString(s, "<id>")
+	}
+	if strings.IndexByte(s, '@') >= 0 {
+		s = emailRe.ReplaceAllString(s, "<email>")
+	}
+	if strings.Contains(s, ":\\") {
+		s = winPath.ReplaceAllString(s, "<path>")
+	}
+	if strings.IndexByte(s, '/') >= 0 {
+		s = unixPath.ReplaceAllString(s, "<path>")
+	}
+	if strings.IndexByte(s, '.') >= 0 {
+		s = domainRe.ReplaceAllString(s, "<domain>")
+		if strings.IndexByte(s, '.') >= 0 {
+			s = ipv4Re.ReplaceAllString(s, "<ip>")
+		}
+	}
+	if strings.IndexByte(s, ':') >= 0 {
+		s = ipv6Re.ReplaceAllString(s, "<ip>")
+	}
+	if len(s) >= 32 {
+		s = tokenRe.ReplaceAllString(s, "<token>")
+	}
+	if needsSpaceCollapse(s) {
+		s = spaceRe.ReplaceAllString(s, " ")
+	}
 	s = strings.TrimSpace(s)
 	if len(s) > 200 {
-		s = s[:200] + "…"
+		cut := 200
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
 	}
 	return s
 }
 
+func needsSpaceCollapse(s string) bool {
+	prevSpace := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == ' ' {
+			if prevSpace {
+				return true
+			}
+			prevSpace = true
+			continue
+		}
+		if c == '\t' || c == '\n' || c == '\r' || c == '\f' {
+			return true
+		}
+		prevSpace = false
+	}
+	return false
+}
+
 // Fingerprint groups repeated errors without keeping their text.
 func Fingerprint(s string) string {
-	sum := sha256.Sum256([]byte(SanitizeMessage(s)))
+	return fingerprintSanitized(SanitizeMessage(s))
+}
+
+func fingerprintSanitized(s string) string {
+	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:6])
 }

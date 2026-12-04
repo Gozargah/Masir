@@ -33,26 +33,24 @@ type palette struct {
 	dark                      bool
 }
 
-func paletteFor(c *ui.Context) palette {
-	if c.Theme().Dark {
-		return palette{
-			dark: true,
-			text: ui.Hex("#f5f5f7"), muted: ui.RGBA(255, 255, 255, 0.65), tertiary: ui.RGBA(255, 255, 255, 0.56), quaternary: ui.RGBA(255, 255, 255, 0.25),
-			card: ui.RGBA(255, 255, 255, 0.07), cardHover: ui.RGBA(255, 255, 255, 0.05), cardActive: ui.RGBA(255, 255, 255, 0.08),
-			elevated: ui.RGBA(30, 30, 30, 0.85), popup: ui.Hex("#232325"), subdued: ui.RGBA(0, 0, 0, 0.25), inset: ui.RGBA(255, 255, 255, 0.06),
-			listHeader:   ui.Hex("#1f1f21"),
-			borderSubtle: ui.RGBA(255, 255, 255, 0.05), borderDefault: ui.RGBA(255, 255, 255, 0.10), borderFocus: ui.Hex("#0a84ff"),
-			switchOn: ui.Hex("#00d688"), healthy: ui.Hex("#00d688"), healthySurface: ui.RGBA(0, 192, 120, 0.16),
-			degraded: ui.Hex("#ff9f0a"), degradedSurface: ui.RGBA(255, 149, 0, 0.16),
-			errorC: ui.Hex("#ff453a"), errorSurface: ui.RGBA(255, 69, 58, 0.16), errorBorder: ui.RGBA(255, 69, 58, 0.25),
-			neutral: ui.Hex("#8e8e93"), neutralSurface: ui.RGBA(255, 255, 255, 0.08),
-			direct: ui.Hex("#94a3b8"), directSurface: ui.RGBA(148, 163, 184, 0.15),
-			pinned: ui.Hex("#a9d4ff"), pinnedSurface: ui.RGBA(20, 53, 84, 0.88),
-			accent: ui.Hex("#0a84ff"), accentHover: ui.Hex("#0066d6"), accentSurface: ui.RGBA(10, 132, 255, 0.15),
-			scrollbar: ui.RGBA(255, 255, 255, 0.28), scrollbarHover: ui.RGBA(255, 255, 255, 0.45),
-		}
+var (
+	darkPalette = palette{
+		dark: true,
+		text: ui.Hex("#f5f5f7"), muted: ui.RGBA(255, 255, 255, 0.65), tertiary: ui.RGBA(255, 255, 255, 0.56), quaternary: ui.RGBA(255, 255, 255, 0.25),
+		card: ui.RGBA(255, 255, 255, 0.07), cardHover: ui.RGBA(255, 255, 255, 0.05), cardActive: ui.RGBA(255, 255, 255, 0.08),
+		elevated: ui.RGBA(30, 30, 30, 0.85), popup: ui.Hex("#232325"), subdued: ui.RGBA(0, 0, 0, 0.25), inset: ui.RGBA(255, 255, 255, 0.06),
+		listHeader:   ui.Hex("#1f1f21"),
+		borderSubtle: ui.RGBA(255, 255, 255, 0.05), borderDefault: ui.RGBA(255, 255, 255, 0.10), borderFocus: ui.Hex("#0a84ff"),
+		switchOn: ui.Hex("#00d688"), healthy: ui.Hex("#00d688"), healthySurface: ui.RGBA(0, 192, 120, 0.16),
+		degraded: ui.Hex("#ff9f0a"), degradedSurface: ui.RGBA(255, 149, 0, 0.16),
+		errorC: ui.Hex("#ff453a"), errorSurface: ui.RGBA(255, 69, 58, 0.16), errorBorder: ui.RGBA(255, 69, 58, 0.25),
+		neutral: ui.Hex("#8e8e93"), neutralSurface: ui.RGBA(255, 255, 255, 0.08),
+		direct: ui.Hex("#94a3b8"), directSurface: ui.RGBA(148, 163, 184, 0.15),
+		pinned: ui.Hex("#a9d4ff"), pinnedSurface: ui.RGBA(20, 53, 84, 0.88),
+		accent: ui.Hex("#0a84ff"), accentHover: ui.Hex("#0066d6"), accentSurface: ui.RGBA(10, 132, 255, 0.15),
+		scrollbar: ui.RGBA(255, 255, 255, 0.28), scrollbarHover: ui.RGBA(255, 255, 255, 0.45),
 	}
-	return palette{
+	lightPalette = palette{
 		text: ui.Hex("#20242b"), muted: ui.RGBA(20, 24, 32, 0.76), tertiary: ui.RGBA(20, 24, 32, 0.68), quaternary: ui.RGBA(20, 24, 32, 0.4),
 		card: ui.RGBA(255, 255, 255, 0.60), cardHover: ui.RGBA(20, 24, 32, 0.06), cardActive: ui.RGBA(20, 24, 32, 0.10),
 		elevated: ui.RGBA(250, 251, 253, 0.94), popup: ui.Hex("#f8f9fb"), subdued: ui.RGBA(20, 24, 32, 0.045), inset: ui.RGBA(20, 24, 32, 0.05),
@@ -67,6 +65,13 @@ func paletteFor(c *ui.Context) palette {
 		accent: ui.Hex("#0066d6"), accentHover: ui.Hex("#0059bd"), accentSurface: ui.RGBA(0, 100, 210, 0.12),
 		scrollbar: ui.RGBA(20, 24, 32, 0.32), scrollbarHover: ui.RGBA(20, 24, 32, 0.48),
 	}
+)
+
+func paletteFor(c *ui.Context) palette {
+	if c.Theme().Dark {
+		return darkPalette
+	}
+	return lightPalette
 }
 
 // Sizes of the panel, in DIPs.
