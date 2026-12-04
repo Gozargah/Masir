@@ -1,9 +1,11 @@
 package client
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,12 +67,18 @@ func startTail(path string, n int) []string {
 	if err != nil {
 		return nil
 	}
+	if offset > 0 {
+		if nl := bytes.IndexByte(b, '\n'); nl >= 0 {
+			b = b[nl+1:]
+		}
+	}
 	lines := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 	tail := make([]string, 0, n)
 	for i := len(lines) - 1; i >= 0 && len(tail) < n; i-- {
 		if line := strings.TrimSpace(lines[i]); line != "" {
-			tail = append([]string{line}, tail...)
+			tail = append(tail, line)
 		}
 	}
+	slices.Reverse(tail)
 	return tail
 }

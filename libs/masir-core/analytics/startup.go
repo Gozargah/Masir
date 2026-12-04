@@ -14,10 +14,11 @@ func StartupFailure(dir, version, component, stage string, err error) {
 	if err == nil || !Allowed(dir, version) {
 		return
 	}
+	msg := SanitizeMessage(err.Error())
 	_ = WriteSpool(dir, Event{Event: "daemon_start_failed", Properties: map[string]any{
 		"origin_component": component, "origin_app_version": version, "source": component,
-		"stage": stage, "outcome": "failure", "success": false, "error_message": SanitizeMessage(err.Error()),
-		"error_fingerprint": Fingerprint(err.Error()),
+		"stage": stage, "outcome": "failure", "success": false, "error_message": msg,
+		"error_fingerprint": fingerprintSanitized(msg),
 	}, CreatedAt: time.Now().UTC()})
 }
 

@@ -3,6 +3,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net"
@@ -10,10 +11,16 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/service"
+)
+
+var (
+	mtuRe             = regexp.MustCompile(`mtu\s*[= ]\s*(\d+)`)
+	deniedBytes       = []byte("denied")
+	masirBytes        = []byte("masir")
+	journalPermMarker = []byte("not seeing messages from other users")
 )
 
 // Seams: the tests replace these instead of touching the real machine.
@@ -60,7 +67,7 @@ func checkSELinux(ctx context.Context, env Env) Result {
 		return Result{State: OK, Detail: fmt.Sprintf("The service binary %s carries the label it needs.", bin)}
 	}
 	detail := fmt.Sprintf("The service binary %s does not carry the bin_t label", bin)
-	if label := labelText(bin); label != "" {
+	if label := service.BinaryLabel(bin); label != "" {
 		detail += fmt.Sprintf(" (it is %s)", label)
 	}
 	return Result{
@@ -68,17 +75,6 @@ func checkSELinux(ctx context.Context, env Env) Result {
 		Detail: detail + ", so the next service start runs in a confined domain with no network.",
 		Fix:    fmt.Sprintf("Relabel it and restart: `sudo restorecon -F %s` then `masir daemon restart` (`masir daemon label` does both).", bin),
 	}
-}
-
-// labelText reads security.selinux for the message; an empty string when the
-// filesystem does not carry labels.
-func labelText(bin string) string {
-	buf := make([]byte, 256)
-	n, err := syscall.Getxattr(bin, "security.selinux", buf)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimRight(string(buf[:n]), "\x00")
 }
 
 func checkAVC(ctx context.Context, env Env) Result {
@@ -92,8 +88,7 @@ func checkAVC(ctx context.Context, env Env) Result {
 	if err != nil {
 		return Result{State: Skip, Detail: "The audit log is not readable here."}
 	}
-	text := string(out)
-	if strings.Contains(text, "not seeing messages from other users") {
+	if bytes.Contains(out, journalPermMarker) {
 		return Result{
 			State:  Skip,
 			Detail: "This account cannot read the system journal, so SELinux denials cannot be confirmed.",
@@ -101,8 +96,8 @@ func checkAVC(ctx context.Context, env Env) Result {
 		}
 	}
 	denials := 0
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, "denied") && strings.Contains(line, "masir") {
+	for line := range bytes.SplitSeq(out, []byte("\n")) {
+		if bytes.Contains(line, deniedBytes) && bytes.Contains(line, masirBytes) {
 			denials++
 		}
 	}
@@ -156,7 +151,7 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 	if i := strings.IndexByte(gw, '/'); i >= 0 {
 		gw = gw[:i]
 	}
-	tun := interfaceFor(gw)
+	tun, _ := interfaceFor(gw)
 	if tun == "" {
 		return Result{State: Skip, Detail: "The tunnel interface could not be identified."}
 	}
@@ -168,27 +163,6 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("The IPv4 default route goes through the tunnel (%s, metric %d).", tun, bestMetric)}
-}
-
-// interfaceFor finds the interface that carries an address.
-func interfaceFor(ip string) string {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return ""
-	}
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			got, _, err := net.ParseCIDR(a.String())
-			if err == nil && got.String() == ip {
-				return iface.Name
-			}
-		}
-	}
-	return ""
 }
 
 // checkIPv6 tests the path the tunnel takes for IPv6 traffic: a route that
@@ -228,8 +202,13 @@ func hasGlobalIPv6() bool {
 			continue
 		}
 		for _, a := range addrs {
-			ip, _, err := net.ParseCIDR(a.String())
-			if err != nil || ip.To4() != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+			var ip net.IP
+			if ipNet, ok := a.(*net.IPNet); ok {
+				ip = ipNet.IP
+			} else if parsed, _, err := net.ParseCIDR(a.String()); err == nil {
+				ip = parsed
+			}
+			if ip == nil || ip.To4() != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
 				continue
 			}
 			return true
@@ -276,7 +255,7 @@ func localMTURejection(output string) string {
 		if !strings.Contains(text, marker) {
 			continue
 		}
-		if m := regexp.MustCompile(`mtu\s*[= ]\s*(\d+)`).FindStringSubmatch(text); m != nil {
+		if m := mtuRe.FindStringSubmatch(text); m != nil {
 			return "mtu " + m[1]
 		}
 		return "rejected locally"

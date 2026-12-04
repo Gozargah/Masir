@@ -106,6 +106,9 @@ var registry = Checks
 // grace period is over.
 func Run(ctx context.Context, env Env) []Report {
 	checks := registry()
+	// Workers may outlive Run after cancellation or the grace period. Capture
+	// the configuration before starting them so they never read a restored seam.
+	timeout := checkTimeout
 	reports := make([]Report, len(checks))
 	type outcome struct {
 		index  int
@@ -115,7 +118,7 @@ func Run(ctx context.Context, env Env) []Report {
 
 	for i, c := range checks {
 		go func(i int, c Check) {
-			cctx, cancel := context.WithTimeout(ctx, checkTimeout)
+			cctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			done <- outcome{i, safeRun(cctx, c, env)}
 		}(i, c)
@@ -151,7 +154,7 @@ func Run(ctx context.Context, env Env) []Report {
 		return reports
 	}
 
-	grace := time.NewTimer(checkTimeout + runGrace)
+	grace := time.NewTimer(timeout + runGrace)
 	defer grace.Stop()
 	for range checks {
 		select {
@@ -162,7 +165,7 @@ func Run(ctx context.Context, env Env) []Report {
 			return giveUp("The run was cancelled, so this check has no result.")
 		case <-grace.C:
 			drain()
-			return giveUp(fmt.Sprintf("This check did not finish within %s; its result is unknown.", checkTimeout))
+			return giveUp(fmt.Sprintf("This check did not finish within %s; its result is unknown.", timeout))
 		}
 	}
 	return reports

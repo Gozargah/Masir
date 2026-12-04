@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/fileops"
 )
 
 const (
@@ -36,10 +38,10 @@ func WriteSpool(configDir string, e Event) error {
 	if e.ID == "" {
 		e.ID = EventID()
 	}
-	if e.Properties == nil {
-		e.Properties = map[string]any{}
-	}
-	e.Properties["event_id"] = e.ID
+	props := make(map[string]any, len(e.Properties)+1)
+	maps.Copy(props, e.Properties)
+	props["event_id"] = e.ID
+	e.Properties = props
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now()
 	}
@@ -47,7 +49,6 @@ func WriteSpool(configDir string, e Event) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	pruneSpool(dir)
 	raw, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -69,7 +70,7 @@ func pruneSpool(dir string) {
 		name string
 		size int64
 	}
-	var files []item
+	files := make([]item, 0, len(entries))
 	var total int64
 	for _, ent := range entries {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
@@ -82,7 +83,7 @@ func pruneSpool(dir string) {
 		files = append(files, item{ent.Name(), info.Size()})
 		total += info.Size()
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].name < files[j].name })
+	// os.ReadDir already returns entries sorted lexicographically by name.
 	for len(files) > maxSpoolEvents || total > maxSpoolBytes {
 		if len(files) == 0 {
 			break
@@ -98,7 +99,13 @@ func writeAtomic(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	tmpName := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = os.Remove(tmpName)
+		}
+	}()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
@@ -106,7 +113,11 @@ func writeAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), path)
+	if err := fileops.Rename(tmpName, path); err != nil {
+		return err
+	}
+	keep = true
+	return nil
 }
 
 func randSuffix() string {

@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -18,7 +19,6 @@ import (
 // Seams: the tests replace these instead of touching the real machine.
 var (
 	listen        = net.Listen
-	dial          = net.DialTimeout
 	lookupHost    = net.DefaultResolver.LookupHost
 	readFile      = os.ReadFile
 	configDir     = paths.ConfigDirNoCreate
@@ -33,17 +33,23 @@ var (
 func statusKnown(env Env) bool { return env.DaemonRunning && env.StatusError == "" }
 
 // httpProbe fetches proxyProbeURL through the proxy and reports what happened.
-func httpProbe(addr string) (int, time.Duration, error) {
+func httpProbe(ctx context.Context, addr string) (int, time.Duration, error) {
 	u, err := url.Parse("http://" + addr)
 	if err != nil {
 		return 0, 0, err
 	}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   3 * time.Second,
-		Transport: &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true},
+		Transport: tr,
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, proxyProbeURL, nil)
+	if err != nil {
+		return 0, 0, err
 	}
 	start := time.Now()
-	resp, err := client.Get(proxyProbeURL)
+	resp, err := client.Do(req)
 	took := time.Since(start)
 	if err != nil {
 		return 0, took, err
@@ -239,7 +245,7 @@ func checkProxyReach(ctx context.Context, env Env) Result {
 	if !statusKnown(env) {
 		return Result{State: Skip, Detail: "masir's own state is unknown, so a successful request could belong to another client on the port."}
 	}
-	status, took, err := probeProxy(probeHost(addr))
+	status, took, err := probeProxy(ctx, probeHost(addr))
 	if err != nil {
 		return Result{
 			State:  Warn,
@@ -307,8 +313,8 @@ func checkRouting(ctx context.Context, env Env) Result {
 		}
 	}
 	for i, raw := range routing.Rules {
-		var rule map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &rule); err != nil {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || trimmed[0] != '{' {
 			return Result{
 				State:  Fail,
 				Detail: fmt.Sprintf("Routing rule %d is not an object, so the rule list cannot load.", i+1),
@@ -317,6 +323,35 @@ func checkRouting(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("The saved routing rules load (%d rules).", len(routing.Rules))}
+}
+
+// interfaceFor finds the network interface carrying ip.
+func interfaceFor(ip string) (string, error) {
+	target := net.ParseIP(ip)
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if ipNet, ok := a.(*net.IPNet); ok {
+				if target != nil {
+					if ipNet.IP.Equal(target) {
+						return iface.Name, nil
+					}
+				} else if ipNet.IP.String() == ip {
+					return iface.Name, nil
+				}
+			} else if got, _, err := net.ParseCIDR(a.String()); err == nil && got.String() == ip {
+				return iface.Name, nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func checkTunnel(ctx context.Context, env Env) Result {
@@ -330,21 +365,12 @@ func checkTunnel(ctx context.Context, env Env) Result {
 	if gw == "" {
 		return Result{State: Skip, Detail: "The daemon did not report the tunnel's gateway."}
 	}
-	ifaces, err := net.Interfaces()
+	name, err := interfaceFor(gw)
 	if err != nil {
 		return Result{State: Skip, Detail: "Network interfaces could not be listed."}
 	}
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ip, _, err := net.ParseCIDR(a.String())
-			if err == nil && ip.String() == gw {
-				return Result{State: OK, Detail: fmt.Sprintf("The tunnel interface %s carries %s.", iface.Name, gw)}
-			}
-		}
+	if name != "" {
+		return Result{State: OK, Detail: fmt.Sprintf("The tunnel interface %s carries %s.", name, gw)}
 	}
 	return Result{
 		State:  Fail,

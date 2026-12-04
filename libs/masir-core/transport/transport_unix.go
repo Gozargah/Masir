@@ -68,7 +68,9 @@ func Listen(endpoint string, peer Peer) (net.Listener, error) {
 
 type peerChecked struct {
 	net.Listener
-	allow func(uid int) bool
+	allow      func(uid int) bool
+	lastLog    time.Time
+	suppressed int
 }
 
 // Accept drops connections from other users instead of returning an error, which
@@ -83,7 +85,18 @@ func (l *peerChecked) Accept() (net.Conn, error) {
 		if err == nil && l.allow(uid) {
 			return conn, nil
 		}
-		log.Printf("rejected connection from uid %d: %v", uid, err)
+		now := time.Now()
+		if l.lastLog.IsZero() || now.Sub(l.lastLog) >= time.Second {
+			if l.suppressed > 0 {
+				log.Printf("rejected connection from uid %d (%d suppressed): %v", uid, l.suppressed, err)
+				l.suppressed = 0
+			} else {
+				log.Printf("rejected connection from uid %d: %v", uid, err)
+			}
+			l.lastLog = now
+		} else {
+			l.suppressed++
+		}
 		conn.Close()
 	}
 }

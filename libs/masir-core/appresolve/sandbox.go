@@ -67,7 +67,12 @@ func snapExecutable(mount, name string) (string, error) {
 		app, _, _ = strings.Cut(instance, "_")
 	}
 	root := filepath.Join(mount, instance, "current")
-	data, err := os.ReadFile(filepath.Join(root, "meta", "snap.yaml"))
+	f, err := os.Open(filepath.Join(root, "meta", "snap.yaml"))
+	if err != nil {
+		return "", ErrUnresolvable
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 256<<10))
+	f.Close()
 	if err != nil {
 		return "", ErrUnresolvable
 	}
@@ -106,15 +111,15 @@ func packagedExecutable(root, relative string) (string, error) {
 	if err != nil || !filepath.IsLocal(actual) {
 		return "", ErrUnresolvable
 	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		return "", ErrUnresolvable
-	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", ErrUnresolvable
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		return "", ErrUnresolvable
+	}
 	var magic [4]byte
 	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "\x7fELF" {
 		return "", ErrUnresolvable

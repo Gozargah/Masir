@@ -45,11 +45,11 @@ func Sockets() ([]string, error) { return SocketsFor(os.Getuid()) }
 // process that is root looks for root's own sockets, and a daemon serving somebody else
 // answers in a place this list doesn't name.
 func SocketsFor(uid int) ([]string, error) {
-	user, err := SocketPath()
+	dir, err := ConfigDirNoCreate()
 	if err != nil {
 		return nil, err
 	}
-	return []string{PrivilegedSocketPath(uid), user}, nil
+	return []string{PrivilegedSocketPath(uid), SocketPathIn(dir)}, nil
 }
 
 // EnsureRootDir makes dir exist, owned by owner, with nobody else able to write to it.
@@ -60,11 +60,12 @@ func EnsureRootDir(dir string, owner int, mode os.FileMode) error {
 	}
 	fi, err := os.Lstat(dir)
 	if os.IsNotExist(err) {
-		if err := os.Mkdir(dir, mode); err != nil {
+		if err := os.Mkdir(dir, mode); err != nil && !os.IsExist(err) {
 			return err
-		}
-		if err := os.Chmod(dir, mode); err != nil { // not narrowed by the umask
-			return err
+		} else if err == nil {
+			if err := os.Chmod(dir, mode); err != nil { // not narrowed by the umask
+				return err
+			}
 		}
 		fi, err = os.Lstat(dir)
 	}

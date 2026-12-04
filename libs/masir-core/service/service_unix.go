@@ -3,12 +3,12 @@
 package service
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -56,29 +56,7 @@ func Installed() bool {
 	return err == nil
 }
 
-// statusCache keeps the UI's status stream from starting a subprocess for every change.
-// The answer changes only when the person or the service manager acts, and a few seconds
-// of staleness is invisible.
-var statusCache struct {
-	mu   sync.Mutex
-	at   time.Time
-	info Info
-}
-
-const statusTTL = 2 * time.Second
-
-// Status reports what the OS service manager knows. It never returns Running or Enabled
-// for an OS without a service.
-func Status() Info {
-	statusCache.mu.Lock()
-	defer statusCache.mu.Unlock()
-	if !statusCache.at.IsZero() && time.Since(statusCache.at) < statusTTL {
-		return statusCache.info
-	}
-	info := queryStatus()
-	statusCache.at, statusCache.info = time.Now(), info
-	return info
-}
+const statusQueryTimeout = 2 * time.Second
 
 func queryStatus() Info {
 	switch runtime.GOOS {
@@ -102,9 +80,11 @@ func darwinStatus() Info {
 		return Info{}
 	}
 	info := Info{Installed: true, Enabled: true}
-	out, err := exec.Command("launchctl", "print", "system/"+Label).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), statusQueryTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "launchctl", "print", "system/"+Label).Output()
 	info.Running = err == nil && strings.Contains(string(out), "state = running")
-	if disabled, err := exec.Command("launchctl", "print-disabled", "system").Output(); err == nil {
+	if disabled, err := exec.CommandContext(ctx, "launchctl", "print-disabled", "system").Output(); err == nil {
 		if strings.Contains(string(disabled), `"`+Label+`" => disabled`) {
 			info.Enabled = false
 		}
@@ -112,8 +92,7 @@ func darwinStatus() Info {
 	return info
 }
 
-// linuxStatus asks systemd. is-active and is-enabled exit non-zero for inactive or
-// disabled units, so their status is the answer.
+// linuxStatus asks systemd in a single call for ActiveState and UnitFileState.
 func linuxStatus() Info {
 	p := DefinitionPath()
 	if p == "" {
@@ -122,9 +101,29 @@ func linuxStatus() Info {
 	if _, err := os.Stat(p); err != nil {
 		return Info{}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), statusQueryTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", "--value", "masird.service").Output()
+	if err != nil {
+		return Info{Installed: true}
+	}
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	var activeState, unitState string
+	if len(lines) >= 1 {
+		activeState = strings.TrimSpace(lines[0])
+	}
+	if len(lines) >= 2 {
+		unitState = strings.TrimSpace(lines[1])
+	}
+	running := activeState == "active" || activeState == "reloading"
+	enabled := false
+	switch unitState {
+	case "enabled", "enabled-runtime", "static", "indirect", "generated", "alias":
+		enabled = true
+	}
 	return Info{
 		Installed: true,
-		Running:   exec.Command("systemctl", "is-active", "--quiet", "masird.service").Run() == nil,
-		Enabled:   exec.Command("systemctl", "is-enabled", "--quiet", "masird.service").Run() == nil,
+		Running:   running,
+		Enabled:   enabled,
 	}
 }
