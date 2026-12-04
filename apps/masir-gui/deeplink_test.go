@@ -309,4 +309,3 @@ func TestStartImportSubscription_ScrollsToNewSubscription(t *testing.T) {
 		t.Fatalf("expected new subscription group header 'TOKYO SUB' to be visible, got texts: %v", tt.Texts())
 	}
 }
-

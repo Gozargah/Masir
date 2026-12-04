@@ -134,10 +134,8 @@ func (a *app) settingToggle(c *ui.Context, p palette, key, title, hint string, o
 // choice is one option of a drop-down: the value saved, and how it reads.
 type choice struct{ value, label string }
 
-// gatewayChoices is the addresses v1 offered, plus this version's default. The current
-// value is kept as an option of its own when it came from the command line.
-func gatewayChoices(current string) []choice {
-	out := []choice{
+var (
+	defaultGatewayChoices = []choice{
 		{"10.10.20.1/24", "10.10.20.1/24"},
 		{"10.10.10.1/24", "10.10.10.1/24"},
 		{"10.0.0.1/24", "10.0.0.1/24"},
@@ -145,20 +143,7 @@ func gatewayChoices(current string) []choice {
 		{"192.168.127.1/24", "192.168.127.1/24"},
 		{"198.18.0.1/24", "198.18.0.1/24"},
 	}
-	for _, o := range out {
-		if o.value == current {
-			return out
-		}
-	}
-	if current != "" {
-		out = append([]choice{{current, current}}, out...)
-	}
-	return out
-}
-
-// intervalChoices is the subscription refresh interval, in minutes.
-func intervalChoices(current uint32) []choice {
-	out := []choice{
+	defaultIntervalChoices = []choice{
 		{"15", "Every 15 minutes"},
 		{"30", "Every 30 minutes"},
 		{"60", "Every hour"},
@@ -166,12 +151,48 @@ func intervalChoices(current uint32) []choice {
 		{"720", "Every 12 hours"},
 		{"1440", "Every 24 hours"},
 	}
-	for _, o := range out {
-		if o.value == strconv.Itoa(int(current)) {
-			return out
+	defaultLogLevelChoices = []choice{
+		{"none", "Off"},
+		{"error", "Error"},
+		{"warning", "Warning"},
+		{"info", "Info"},
+		{"debug", "Debug"},
+	}
+	defaultDohChoices = []choice{
+		{"https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query"},
+		{"https://dns.google/dns-query", "https://dns.google/dns-query"},
+		{"https://dns.quad9.net/dns-query", "https://dns.quad9.net/dns-query"},
+		{"https://dns.adguard-dns.com/dns-query", "https://dns.adguard-dns.com/dns-query"},
+	}
+)
+
+// gatewayChoices is the addresses v1 offered, plus this version's default. The current
+// value is kept as an option of its own when it came from the command line.
+func gatewayChoices(current string) []choice {
+	for _, o := range defaultGatewayChoices {
+		if o.value == current {
+			return defaultGatewayChoices
 		}
 	}
-	return append([]choice{{strconv.Itoa(int(current)), intervalLabel(current)}}, out...)
+	if current != "" {
+		out := make([]choice, 0, len(defaultGatewayChoices)+1)
+		out = append(out, choice{current, current})
+		return append(out, defaultGatewayChoices...)
+	}
+	return defaultGatewayChoices
+}
+
+// intervalChoices is the subscription refresh interval, in minutes.
+func intervalChoices(current uint32) []choice {
+	s := strconv.Itoa(int(current))
+	for _, o := range defaultIntervalChoices {
+		if o.value == s {
+			return defaultIntervalChoices
+		}
+	}
+	out := make([]choice, 0, len(defaultIntervalChoices)+1)
+	out = append(out, choice{s, intervalLabel(current)})
+	return append(out, defaultIntervalChoices...)
 }
 
 // intervalLabel reads a refresh interval as the choice row shows it.
@@ -189,44 +210,22 @@ func intervalLabel(minutes uint32) string {
 }
 
 // logLevelChoices is Xray's log level, quietest first.
-func logLevelChoices() []choice {
-	return []choice{
-		{"none", "Off"},
-		{"error", "Error"},
-		{"warning", "Warning"},
-		{"info", "Info"},
-		{"debug", "Debug"},
-	}
-}
+func logLevelChoices() []choice { return defaultLogLevelChoices }
 
 // dohChoices is the DNS-over-HTTPS resolvers the app offers; a resolver set from the
 // command line is kept as an option of its own.
 func dohChoices(current string) []choice {
-	out := []choice{
-		{"https://1.1.1.1/dns-query", "https://1.1.1.1/dns-query"},
-		{"https://dns.google/dns-query", "https://dns.google/dns-query"},
-		{"https://dns.quad9.net/dns-query", "https://dns.quad9.net/dns-query"},
-		{"https://dns.adguard-dns.com/dns-query", "https://dns.adguard-dns.com/dns-query"},
-	}
-	for _, o := range out {
+	for _, o := range defaultDohChoices {
 		if o.value == current {
-			return out
+			return defaultDohChoices
 		}
 	}
 	if current != "" {
-		out = append([]choice{{current, current}}, out...)
+		out := make([]choice, 0, len(defaultDohChoices)+1)
+		out = append(out, choice{current, current})
+		return append(out, defaultDohChoices...)
 	}
-	return out
-}
-
-// settingHead is the title and hint at the top of a settings row.
-func settingHead(c *ui.Context, p palette, title, hint string) ui.Element {
-	return ui.Column(c).Gap(tw(0.5)).Children(func() {
-		label(c, title, sizeSubhead, 18, 500, p.text)
-		if hint != "" {
-			label(c, hint, sizeCaption, 14.85, 400, p.muted)
-		}
-	})
+	return defaultDohChoices
 }
 
 // labelOf is the label of a choice, or the value itself when it isn't one of them.
@@ -244,10 +243,6 @@ func labelOf(opts []choice, value string) string {
 // value too wide to share the line.
 func (a *app) selectRow(c *ui.Context, p palette, key, title, hint, current string, opts []choice, inline bool, set func(string)) {
 	selected := labelOf(opts, current)
-	byLabel := make(map[string]string, len(opts))
-	for _, o := range opts {
-		byLabel[o.label] = o.value
-	}
 	draw := func() {
 		sel := ui.SelectBase(c, &selected)
 		sel.Trigger.Label(title).Cursor(ui.CursorPointer).Height(inputHeight).Padding(0, 10).
@@ -301,7 +296,12 @@ func (a *app) selectRow(c *ui.Context, p palette, key, title, hint, current stri
 			}
 		})
 		if sel.Trigger.Changed() {
-			set(byLabel[selected])
+			for _, o := range opts {
+				if o.label == selected {
+					set(o.value)
+					break
+				}
+			}
 		}
 	}
 	ui.Column(c.Key("select-"+key)).Padding(tw(2.5), tw(3)).Gap(inputLabelGap).Shrink(0).Children(func() {

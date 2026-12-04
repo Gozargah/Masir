@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
@@ -95,7 +94,7 @@ func (a *app) subscriptionOverview(c *ui.Context, p palette, s *pb.Subscription)
 				ui.Column(c).Padding(0, 10, 8).Children(func() { subscriptionUsageBar(c, p, fraction) })
 			}
 			cardDivider(c, p)
-			subscriptionInfoRow(c, p, iconCalendar, "Expiry", subscriptionExpiry(s, time.Now()))
+			subscriptionInfoRow(c, p, iconCalendar, "Expiry", subscriptionExpiry(s, c.Now()))
 		})
 		message := s.LastError
 		if a.subscriptionPage.err != "" {

@@ -93,26 +93,11 @@ func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
 	query := strings.ToLower(strings.TrimSpace(a.ruleDestinationQuery))
 	folds := &a.ruleServerFolds
 	folds.update(query)
-	groups := orderedGroups(a.serversMatching(query))
-	var items []serverListItem
-	height := float32(8)
-	for i := range groups {
-		g := &groups[i]
-		items = append(items, serverListItem{group: g})
-		height += 30
-		if folds.collapsed(a, g.id) {
-			continue
-		}
-		for _, s := range g.servers {
-			items = append(items, serverListItem{srv: s})
-			height += 38
-		}
-	}
+	items, height, _ := a.ruleDestModel.update(a, query, serverKey{}, false, folds)
 	if len(items) == 0 {
 		label(c, "No matching servers.", sizeCaption, 16, 400, p.muted).Padding(12, 8)
 		return
 	}
-	height += float32(max(0, len(items)-1)) * 3
 	if a.rulePage.destinations == nil {
 		a.rulePage.destinations = new(ui.ListState)
 	}
@@ -122,7 +107,8 @@ func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
 		if items[i].group != nil {
 			return items[i].group.name
 		}
-		return items[i].srv.cfg.Name
+		_, title, _ := serverDisplay(items[i].srv)
+		return title
 	}
 	containListScroll(ui.List(c, a.rulePage.destinations, len(items), func(i int) {
 		it := items[i]

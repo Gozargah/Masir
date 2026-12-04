@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/text/language"
@@ -22,6 +23,8 @@ var geoBrands = map[string]string{
 	"spotify": "Spotify", "telegram": "Telegram", "twitter": "X (Twitter)",
 }
 
+var countryNameCache sync.Map // string(2 lowercase ASCII) -> string
+
 // countryName returns the English name of a two-letter country code.
 func countryName(code string) string {
 	code = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(code), "!"))
@@ -31,14 +34,15 @@ func countryName(code string) string {
 	if len(code) != 2 {
 		return ""
 	}
+	if cached, ok := countryNameCache.Load(code); ok {
+		return cached.(string)
+	}
 	region, err := language.ParseRegion(code)
-	if err != nil {
-		return ""
+	name := ""
+	if err == nil {
+		name = display.English.Regions().Name(region)
 	}
-	name := display.English.Regions().Name(region)
-	if name == "" {
-		return ""
-	}
+	countryNameCache.Store(code, name)
 	return name
 }
 

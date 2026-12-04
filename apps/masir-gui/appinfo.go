@@ -39,6 +39,24 @@ func newAppInfos() *appInfos {
 // lookup returns what is known of the application at path, and queues it to be read the
 // first time. done is called on the main thread after each icon is read.
 func (in *appInfos) lookup(path string, async func(func()), done func()) *appMeta {
+	m, _, _, start := in.lookupLocked(path)
+	if start {
+		in.work(async, done)
+	}
+	return m
+}
+
+// lookupRead returns the current name and icon under a single lock and queues loading
+// on a cache miss.
+func (in *appInfos) lookupRead(path string, async func(func()), done func()) (string, *ui.Bitmap) {
+	_, name, icon, start := in.lookupLocked(path)
+	if start {
+		in.work(async, done)
+	}
+	return name, icon
+}
+
+func (in *appInfos) lookupLocked(path string) (*appMeta, string, *ui.Bitmap, bool) {
 	in.mu.Lock()
 	m, ok := in.known[path]
 	if !ok {
@@ -53,11 +71,9 @@ func (in *appInfos) lookup(path string, async func(func()), done func()) *appMet
 	if start {
 		in.loading = true
 	}
+	name, icon := m.name, m.icon
 	in.mu.Unlock()
-	if start {
-		in.work(async, done)
-	}
-	return m
+	return m, name, icon, start
 }
 
 // work reads the queued applications one by one, in the background.
@@ -66,12 +82,17 @@ func (in *appInfos) work(async func(func()), done func()) {
 		for {
 			in.mu.Lock()
 			if len(in.queue) == 0 {
+				in.queue = nil
 				in.loading = false
 				in.mu.Unlock()
 				return
 			}
 			path := in.queue[0]
+			in.queue[0] = ""
 			in.queue = in.queue[1:]
+			if len(in.queue) == 0 {
+				in.queue = in.queue[:0]
+			}
 			delete(in.queued, path)
 			in.mu.Unlock()
 

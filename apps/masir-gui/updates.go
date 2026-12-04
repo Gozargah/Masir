@@ -88,6 +88,7 @@ type updateState struct {
 	appInstallDone  chan struct{}
 	installReady    func()
 	watchCancel     context.CancelFunc
+	watchGen        uint64
 	ignoreBusy      bool
 	attached        bool
 	attaching       bool
@@ -612,12 +613,22 @@ func (a *app) startDaemonUpdate() {
 
 // watchDaemonUpdate follows the daemon's job until it ends or the daemon restarts.
 func (a *app) watchDaemonUpdate() {
+	if a.updates.state.watchCancel != nil {
+		a.updates.state.watchCancel()
+	}
+	a.updates.state.watchGen++
+	gen := a.updates.state.watchGen
 	ctx, cancel := context.WithCancel(context.Background())
 	a.updates.state.watchCancel = cancel
 	a.async(func() {
 		stream, err := a.d.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 		if err != nil {
+			cancel()
 			a.post(func() {
+				if a.updates.state.watchGen != gen {
+					return
+				}
+				a.updates.state.watchCancel = nil
 				attaching := a.updates.state.attaching
 				a.updates.state.attaching = false
 				if a.updates.state.bundleSync || a.updates.state.pkgSync || a.updates.state.appSync {
@@ -639,9 +650,18 @@ func (a *app) watchDaemonUpdate() {
 				break
 			}
 			job := res.GetJob()
-			a.post(func() { a.applyJob(job) })
+			a.post(func() {
+				if a.updates.state.watchGen != gen {
+					return
+				}
+				a.applyJob(job)
+			})
 		}
+		cancel()
 		a.post(func() {
+			if a.updates.state.watchGen != gen {
+				return
+			}
 			a.updates.state.watchCancel = nil
 			a.daemonWatchEnded()
 		})
@@ -747,8 +767,9 @@ func (a *app) daemonWatchEnded() {
 // awaitDaemon waits for the restarted daemon to report the version the update installed,
 // and for the tunnel to come back when it was on before the update.
 func (a *app) awaitDaemon(version string) {
+	tunWasOn := a.updates.state.tunWasOn
 	a.async(func() {
-		if err := a.waitForDaemon(version, daemonWaitTimeout); err != nil {
+		if err := a.waitForDaemonWithTun(version, daemonWaitTimeout, tunWasOn); err != nil {
 			msg := err.Error()
 			if service.Installed() {
 				msg += "; run `masir daemon rollback` to put the previous version back"
@@ -768,12 +789,20 @@ func (a *app) awaitDaemon(version string) {
 // before the update, has it up again. It never treats a daemon without the tunnel as
 // installed.
 func (a *app) waitForDaemon(version string, timeout time.Duration) error {
+	return a.waitForDaemonWithTun(version, timeout, a.updates.state.tunWasOn)
+}
+
+func (a *app) waitForDaemonWithTun(version string, timeout time.Duration, tunWasOn bool) error {
+	if timeout <= 0 {
+		return errors.New("the daemon didn't come back after the update")
+	}
 	deadline := time.Now().Add(timeout)
+	pollTimeout := min(timeout, 2*time.Second)
 	sawVersion := false
 	// A cached pre-update version is not evidence of what is running after restart.
 	lastVersion := ""
-	for time.Now().Before(deadline) {
-		ctx, cancel := rpc()
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), pollTimeout)
 		res, err := a.d.GetStatus(ctx, &pb.GetStatusRequest{})
 		cancel()
 		if err == nil {
@@ -783,12 +812,16 @@ func (a *app) waitForDaemon(version string, timeout time.Duration) error {
 			// a failed update; an older or cached one is.
 			if version == "" || sameVersion(st.GetVersion(), version) || newerRelease(st.GetVersion(), version) {
 				sawVersion = true
-				if !a.updates.state.tunWasOn || st.GetTunRunning() {
+				if !tunWasOn || st.GetTunRunning() {
 					return nil
 				}
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		time.Sleep(min(rem, 500*time.Millisecond))
 	}
 	if sawVersion {
 		return errors.New("the daemon came back without the tunnel; it will be back when masir reconnects")
@@ -1256,9 +1289,6 @@ func (a *app) updateLabel() string {
 	case updateAppInstalling:
 		return "Installing..."
 	case updateFailed:
-		if a.updates.state.err != "" {
-			return "Update failed"
-		}
 		return "Update failed"
 	}
 	return ""
@@ -1280,6 +1310,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 	a.updates.state.err = ""
 	packageRestart := a.updates.state.pkgSync
 	relaunch := a.updates.state.relaunchAfterRestart
+	tunWasOn := a.updates.state.tunWasOn
 	a.async(func() {
 		if request {
 			ctx, cancel := rpc()
@@ -1291,7 +1322,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 				cancel()
 			}
 		}
-		if err := a.waitForDaemon(version, daemonWaitTimeout); err != nil {
+		if err := a.waitForDaemonWithTun(version, daemonWaitTimeout, tunWasOn); err != nil {
 			msg := err.Error()
 			if service.Installed() {
 				msg += "; run `masir daemon rollback` to put the previous version back"

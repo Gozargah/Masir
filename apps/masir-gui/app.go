@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,9 @@ type server struct {
 	key     serverKey
 	subName string
 	cfg     *pb.SubscriptionConfig
+	flag    string // precomputed display flag/globe
+	title   string // precomputed display title
+	detail  string // precomputed display subtitle
 	search  string // lowercased text the search matches, including the flag's country
 }
 
@@ -120,12 +124,16 @@ type app struct {
 	// (the OS call is not free).
 	loginOn            bool
 	loginChecked       bool
+	loginChecking      bool
 	loginNeedsApproval bool // the system has the item but needs the person to allow it
 
 	// GUI settings.
 	guiSettingsFile   string
 	guiSettingsMu     sync.Mutex
 	guiSettingsWrites atomic.Uint64
+	guiSettingsDirty  bool
+	guiSettingsTimer  *time.Timer
+	guiSettingsSnap   guiSettings
 	disconnectQuit    bool
 
 	// Scroll positions for server picker and rules list.
@@ -152,7 +160,8 @@ type app struct {
 	trafficCancel context.CancelFunc
 	since         time.Time // when masir last turned on, as far as this app saw
 
-	trayOn bool // the tray shows the connected icon
+	trayOn      bool // the tray shows the connected icon
+	lastTooltip string
 
 	// Transitions and the window's height. The springs say how far each part is open; the
 	// view steps them from the frame's clock, and the window is resized every frame while
@@ -184,21 +193,33 @@ type app struct {
 
 	// Rules: the swipe of each row, which row is open, the right-click menu, the app names
 	// and icons, and where the list was last scrolled to.
-	swipes         map[string]*swipe
-	openSwipe      string
-	menu           ruleMenu
-	apps           *appInfos
-	favicons       *faviconStore
-	rulesMetas     map[string]ruleMeta
-	rulesList      ui.ListState
-	ruleItems      []ruleListItem
-	lastRuleTop    int
-	lastRuleEnd    int
-	serversList    ui.ListState
-	serverItems    []serverListItem
-	pickerParent   func() *mygo.Window
-	openRuleDialog func(mygo.OpenDialogOptions) ([]string, error)
-	onHeight       func(float32) // tells the window how tall the content is at rest
+	swipes          map[string]*swipe
+	openSwipe       string
+	menu            ruleMenu
+	apps            *appInfos
+	favicons        *faviconStore
+	rulesMetas      map[string]ruleMeta
+	rulesList       ui.ListState
+	ruleItems       []ruleListItem
+	rulesRev        uint64
+	ruleCollapseRev uint64
+	rulePendingRev  uint64
+	cachedRuleRev   uint64
+	cachedRuleQuery string
+	cachedRuleCol   uint64
+	cachedRulePend  uint64
+	cachedRuleSrc   []*pb.RoutingRule
+	lastRuleTop     int
+	lastRuleEnd     int
+	serversList     ui.ListState
+	serverItems     []serverListItem
+	subsRev         uint64
+	serverFoldRev   uint64
+	mainServerModel serverListModel
+	ruleDestModel   serverListModel
+	pickerParent    func() *mygo.Window
+	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
+	onHeight        func(float32) // tells the window how tall the content is at rest
 
 	version string
 	palette palette // the colors of the frame being built, for helpers that format text
@@ -273,7 +294,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		if it.group != nil {
 			return it.group.name
 		}
-		_, title, _ := serverTitle(it.srv.cfg.GetName())
+		_, title, _ := serverDisplay(it.srv)
 		return title
 	}
 	return a
@@ -351,6 +372,7 @@ func (a *app) setUnreachable() {
 func (a *app) refreshLists() {
 	a.listRefresh++
 	refresh := a.listRefresh
+	prevMetas := maps.Clone(a.rulesMetas)
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
@@ -365,36 +387,79 @@ func (a *app) refreshLists() {
 			})
 			return
 		}
-		var servers []server
-		for _, s := range subsRes.GetSubscriptions() {
+		subs := subsRes.GetSubscriptions()
+		totalServers := 0
+		subErrors := make(map[string]string)
+		for _, s := range subs {
+			totalServers += len(s.GetConfigs())
+			if s.LastError != "" {
+				subErrors[s.Id] = s.LastError
+			}
+		}
+		servers := make([]server, 0, totalServers)
+		byKey := make(map[serverKey]server, totalServers)
+		for _, s := range subs {
 			for _, cfg := range s.GetConfigs() {
-				servers = append(servers, server{
-					key:     serverKey{s.Id, cfg.Id},
+				k := serverKey{s.Id, cfg.Id}
+				flag, title, detail := serverTitle(cfg.GetName())
+				srv := server{
+					key:     k,
 					subName: s.Name,
 					cfg:     cfg,
-					search:  serverSearchText(cfg.GetName(), s.Name, cfg),
-				})
+					flag:    flag,
+					title:   title,
+					detail:  detail,
+					search:  serverSearchTextParts(cfg.GetName(), s.Name, cfg, flag, title, detail),
+				}
+				servers = append(servers, srv)
+				byKey[k] = srv
 			}
 		}
 
 		rulesRes, rerr := callRPCContext(ctx, func(ctx context.Context) (*pb.ListRoutingRulesResponse, error) {
 			return a.d.ListRoutingRules(ctx, &pb.ListRoutingRulesRequest{})
 		})
+		var rules []*pb.RoutingRule
+		var metas map[string]ruleMeta
+		if rerr == nil {
+			rules = rulesRes.GetRules()
+			metas = make(map[string]ruleMeta, len(rules))
+			for _, r := range rules {
+				if m, ok := prevMetas[r.RuleTag]; ok && m.json == r.RuleJson {
+					metas[r.RuleTag] = m
+				} else {
+					metas[r.RuleTag] = buildRuleMeta(r)
+				}
+			}
+		}
 
 		a.post(func() {
 			if refresh != a.listRefresh {
 				return
 			}
-			a.subscriptions.subscriptions = subsRes.GetSubscriptions()
+			a.subscriptions.subscriptions = subs
 			a.subscriptions.servers = servers
+			a.subscriptions.byKey = byKey
+			a.subscriptions.errors = subErrors
+			a.subsRev++
 			for _, s := range servers {
 				if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
 					a.recordLatency(s.key, r)
 				}
 			}
 			if rerr == nil {
-				a.rules.rules = rulesRes.GetRules()
-				a.indexRules()
+				a.rules.rules = rules
+				a.rulesMetas = metas
+				a.rulesRev++
+				if r := a.ruleByTag(a.ruleReview.original); r != nil {
+					a.ruleReview = decodeRule(r)
+					a.ruleReview.more = true
+				}
+				for tag := range a.swipes {
+					if _, ok := metas[tag]; !ok {
+						delete(a.swipes, tag)
+					}
+				}
 				a.prefetchAppIcons()
 				a.prefetchFavicons()
 			}

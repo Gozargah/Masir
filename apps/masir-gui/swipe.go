@@ -107,8 +107,14 @@ func (s *swipe) scroll(dx, dy float32, now time.Time) bool {
 
 	s.raw = clamp32(s.raw+dx*swipeSensitivity, swipeMinRaw, swipeMaxRaw)
 	s.hist = append(s.hist, swipeSample{s.raw, now})
-	for len(s.hist) > 2 && now.Sub(s.hist[0].at) > swipeHistoryTime {
-		s.hist = s.hist[1:]
+	if drop := 0; len(s.hist) > 2 {
+		for drop < len(s.hist)-2 && now.Sub(s.hist[drop].at) > swipeHistoryTime {
+			drop++
+		}
+		if drop > 0 {
+			copy(s.hist, s.hist[drop:])
+			s.hist = s.hist[:len(s.hist)-drop]
+		}
 	}
 	s.x = swipeVisual(s.raw)
 
@@ -191,7 +197,7 @@ func (s *swipe) advance(now time.Time) bool {
 		}
 		return true
 	case swipeSettling:
-		dt := float32(now.Sub(s.last).Seconds())
+		dt := min(float32(now.Sub(s.last).Seconds()), float32(0.1))
 		s.last = now
 		for dt > 0 { // small steps keep the spring stable
 			h := float32(math.Min(float64(dt), 0.001))

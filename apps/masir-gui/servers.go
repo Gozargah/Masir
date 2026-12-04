@@ -12,6 +12,15 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+// serverDisplay returns the precomputed flag, title, and detail for s, computing
+// on demand only when s was built without refreshLists (e.g. in tests).
+func serverDisplay(s server) (flag, title, detail string) {
+	if s.title != "" || s.flag != "" {
+		return s.flag, s.title, s.detail
+	}
+	return serverTitle(s.cfg.GetName())
+}
+
 // active is the selected server, if the lists have it.
 func (a *app) active() (server, bool) {
 	st := a.status
@@ -19,13 +28,17 @@ func (a *app) active() (server, bool) {
 	if !ok {
 		return server{}, false
 	}
+	if s, found := a.subscriptions.byKey[k]; found {
+		return s, true
+	}
 	for _, s := range a.subscriptions.servers {
 		if s.key == k {
 			return s, true
 		}
 	}
 	// The selection is gone from its subscription: the daemon keeps running a copy.
-	return server{key: k, subName: "", cfg: &pb.SubscriptionConfig{Id: k.cfg, Name: st.GetActiveConfigName()}}, true
+	flag, title, detail := serverTitle(st.GetActiveConfigName())
+	return server{key: k, subName: "", cfg: &pb.SubscriptionConfig{Id: k.cfg, Name: st.GetActiveConfigName()}, flag: flag, title: title, detail: detail}, true
 }
 
 // serverSearchText is everything the picker's search matches: the provider's own name,
@@ -33,6 +46,10 @@ func (a *app) active() (server, bool) {
 // It is built when the lists load, not on every frame of typing.
 func serverSearchText(name, sub string, cfg *pb.SubscriptionConfig) string {
 	flag, title, detail := serverTitle(name)
+	return serverSearchTextParts(name, sub, cfg, flag, title, detail)
+}
+
+func serverSearchTextParts(name, sub string, cfg *pb.SubscriptionConfig, flag, title, detail string) string {
 	parts := []string{name, title, detail, sub, cfg.GetProtocol(), cfg.GetAddress()}
 	if code := emojiCode(flag); code != "" {
 		parts = append(parts, code)
@@ -190,42 +207,6 @@ func (a *app) savedLatencies(parent context.Context, id string) map[string]*pb.L
 	return results
 }
 
-func (a *app) removeSubscription(id string) {
-	var subName string
-	for _, s := range a.subscriptions.subscriptions {
-		if s.Id == id {
-			subName = subscriptionName(s)
-			break
-		}
-	}
-	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
-		_, err := a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
-		a.post(func() {
-			a.refreshLists()
-			if err != nil {
-				a.fail("Couldn't remove the subscription: ", err)
-				return
-			}
-			for a.path != mainPath && a.router.CanGoBack() {
-				a.goBack()
-			}
-			if a.scrollToSubID == id {
-				a.scrollToSubID = ""
-			}
-			if a.collapsedSubs != nil {
-				delete(a.collapsedSubs, id)
-			}
-			msg := "Subscription deleted"
-			if subName != "" {
-				msg = fmt.Sprintf("Subscription %q deleted", subName)
-			}
-			a.notify(msg)
-		})
-	})
-}
-
 // Refresh state is per subscription, so cards and Details share progress without
 // coupling background completions to whichever page is currently open.
 func (a *app) refreshSubscription(id string) {
@@ -312,5 +293,6 @@ func (a *app) toggleGroupCollapse(subID string) {
 		a.collapsedSubs = map[string]bool{}
 	}
 	a.collapsedSubs[subID] = !a.collapsedSubs[subID]
+	a.serverFoldRev++
 	a.saveGUISettings()
 }

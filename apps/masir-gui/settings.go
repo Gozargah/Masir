@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
@@ -207,12 +208,11 @@ func (a *app) restoreDefaults() {
 	})
 }
 
-// loginEnabled is whether the app starts at login. The system is asked once, not once a
-// frame: the answer comes from the OS and is not instant.
+// loginEnabled is whether the app starts at login. On first read it triggers an
+// asynchronous check instead of stalling a frame on an OS call.
 func (a *app) loginEnabled() bool {
-	if !a.loginChecked {
-		a.loginChecked = true
-		a.loginOn = openAtLogin()
+	if !a.loginChecked && !a.loginChecking {
+		a.refreshLoginState()
 	}
 	return a.loginOn
 }
@@ -220,9 +220,14 @@ func (a *app) loginEnabled() bool {
 // refreshLoginState asks the system for the login item in the background, so the settings
 // page draws at once and catches up if it changed elsewhere.
 func (a *app) refreshLoginState() {
+	if a.loginChecking {
+		return
+	}
+	a.loginChecking = true
 	a.async(func() {
 		on := openAtLogin()
 		a.post(func() {
+			a.loginChecking = false
 			if on {
 				a.loginNeedsApproval = false
 			}
@@ -382,33 +387,68 @@ func (a *app) loadGUISettings() {
 	}
 }
 
+const guiSettingsDebounce = 400 * time.Millisecond
+
 func (a *app) saveGUISettings() {
 	if a.guiSettingsFile == "" {
 		return
 	}
-	path := a.guiSettingsFile
 	s := a.currentGUISettings()
 	n := a.guiSettingsWrites.Add(1)
+	a.guiSettingsMu.Lock()
+	if a.guiSettingsTimer != nil {
+		a.guiSettingsTimer.Stop()
+		a.guiSettingsTimer = nil
+	}
+	a.guiSettingsDirty = false
+	a.guiSettingsSnap = s
+	path := a.guiSettingsFile
+	a.guiSettingsMu.Unlock()
+
 	a.async(func() {
 		a.guiSettingsMu.Lock()
 		defer a.guiSettingsMu.Unlock()
 		if a.guiSettingsWrites.Load() != n {
 			return
 		}
-		data, err := json.MarshalIndent(s, "", "  ")
-		if err != nil {
-			log.Printf("gui settings: %v", err)
-			return
-		}
-		data = append(data, '\n')
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			log.Printf("gui settings: %v", err)
-			return
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
+		if err := writeGUISettingsFile(path, s); err != nil {
 			log.Printf("gui settings: %v", err)
 		}
 	})
+}
+
+func (a *app) saveGUISettingsDebounced() {
+	if a.guiSettingsFile == "" {
+		return
+	}
+	s := a.currentGUISettings()
+	n := a.guiSettingsWrites.Add(1)
+	a.guiSettingsMu.Lock()
+	a.guiSettingsDirty = true
+	a.guiSettingsSnap = s
+	if a.guiSettingsTimer != nil {
+		a.guiSettingsTimer.Stop()
+	}
+	a.guiSettingsTimer = time.AfterFunc(guiSettingsDebounce, func() {
+		a.writePendingGUISettings(n)
+	})
+	a.guiSettingsMu.Unlock()
+}
+
+func (a *app) writePendingGUISettings(gen uint64) {
+	a.guiSettingsMu.Lock()
+	if !a.guiSettingsDirty || a.guiSettingsWrites.Load() != gen || a.guiSettingsFile == "" {
+		a.guiSettingsMu.Unlock()
+		return
+	}
+	path := a.guiSettingsFile
+	s := a.guiSettingsSnap
+	a.guiSettingsDirty = false
+	a.guiSettingsMu.Unlock()
+
+	if err := writeGUISettingsFile(path, s); err != nil {
+		log.Printf("gui settings: %v", err)
+	}
 }
 
 func (a *app) flushGUISettings() {
@@ -416,19 +456,30 @@ func (a *app) flushGUISettings() {
 		return
 	}
 	a.guiSettingsWrites.Add(1)
-	path := a.guiSettingsFile
 	s := a.currentGUISettings()
 	a.guiSettingsMu.Lock()
-	defer a.guiSettingsMu.Unlock()
+	if a.guiSettingsTimer != nil {
+		a.guiSettingsTimer.Stop()
+		a.guiSettingsTimer = nil
+	}
+	a.guiSettingsDirty = false
+	a.guiSettingsSnap = s
+	path := a.guiSettingsFile
+	a.guiSettingsMu.Unlock()
+
+	_ = writeGUISettingsFile(path, s)
+}
+
+func writeGUISettingsFile(path string, s guiSettings) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
-		return
+		return err
 	}
 	data = append(data, '\n')
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(path, data, 0o600)
+	return os.WriteFile(path, data, 0o600)
 }
 
 func (a *app) disconnectOnQuitEnabled() bool {

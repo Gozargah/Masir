@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"math"
 	"runtime"
+	"sync"
 
 	"github.com/egoist/mygo"
 
@@ -27,7 +28,11 @@ func (a *app) updateTray(t *mygo.Tray) {
 			_ = t.SetIcon(icon, runtime.GOOS == "darwin" && !on)
 		}
 	}
-	t.SetToolTip(a.tooltip())
+	tip := a.tooltip()
+	if tip != a.lastTooltip {
+		a.lastTooltip = tip
+		t.SetToolTip(tip)
+	}
 }
 
 func (a *app) tooltip() string {
@@ -38,7 +43,7 @@ func (a *app) tooltip() string {
 	if a.connected() {
 		s := fmt.Sprintf("Masir: Connected · %s", mode)
 		if srv, ok := a.active(); ok {
-			_, name, _ := serverTitle(srv.cfg.GetName())
+			_, name, _ := serverDisplay(srv)
 			s += " (" + name + ")"
 		}
 		return s
@@ -53,10 +58,22 @@ var trayGreen = color.NRGBA{R: 0, G: 214, B: 136, A: 255}
 // which shows on the light and the dark taskbars alike.
 var trayBlue = color.NRGBA{R: 10, G: 132, B: 255, A: 255}
 
-// trayIcon draws the Masir logo: 45° angled parallel lines with rounded caps.
+var (
+	trayIconOffOnce = sync.OnceValues(func() ([]byte, error) { return renderTrayIcon(false) })
+	trayIconOnOnce  = sync.OnceValues(func() ([]byte, error) { return renderTrayIcon(true) })
+)
+
+// trayIcon returns the cached PNG bytes for the Masir menu-bar logo.
 // Off: black on transparent for macOS to tint, and accent blue on other systems.
 // On: green, matching the status dot.
 func trayIcon(on bool) ([]byte, error) {
+	if on {
+		return trayIconOnOnce()
+	}
+	return trayIconOffOnce()
+}
+
+func renderTrayIcon(on bool) ([]byte, error) {
 	const size, ss = 32, 4 // pixels, and samples per pixel side
 	// Follow the white mark in resources/icon.png, with slightly heavier strokes
 	// for menu-bar legibility. Give the outer strokes a little extra separation

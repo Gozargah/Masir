@@ -19,7 +19,19 @@ import (
 
 type ruleApp struct {
 	Name, Path, Icon string
+	nameLower        string
+	searchLower      string
 	Running          bool
+}
+
+func (v ruleApp) withSearch() ruleApp {
+	if v.nameLower == "" {
+		v.nameLower = strings.ToLower(v.Name)
+	}
+	if v.searchLower == "" {
+		v.searchLower = strings.ToLower(v.Name + " " + v.Path)
+	}
+	return v
 }
 
 const (
@@ -42,6 +54,7 @@ type ruleAppState struct {
 	count                            int
 	all, filtered, chosen            []ruleApp
 	items                            []ruleAppItem
+	listHeight                       float32
 	query, lastQuery, err, lastMatch string
 	tab, lastTab                     int
 	loading, picking                 bool
@@ -77,12 +90,13 @@ func (a *app) syncRuleAppSelection() {
 	if st.selected != nil && st.lastMatch == match {
 		return
 	}
-	st.selected = map[string]bool{}
-	for _, path := range ruleEntries("process", match) {
+	entries := a.rulePage.entriesFor("process")
+	st.selected = make(map[string]bool, len(entries))
+	for _, path := range entries {
 		st.selected[path] = true
 	}
 	st.lastMatch = match
-	st.count = len(ruleEntries("process", match))
+	st.count = len(entries)
 	st.dirty = true
 }
 
@@ -93,7 +107,7 @@ func (a *app) filterRuleApps() {
 	q := strings.ToLower(strings.TrimSpace(st.query))
 	known := map[string]bool{}
 	add := func(v ruleApp) {
-		if q == "" || strings.Contains(strings.ToLower(v.Name+" "+v.Path), q) {
+		if q == "" || strings.Contains(v.withSearch().searchLower, q) {
 			st.filtered = append(st.filtered, v)
 		}
 	}
@@ -111,12 +125,13 @@ func (a *app) filterRuleApps() {
 		}
 		v, ok := st.custom[path]
 		if !ok {
-			v = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}
+			v = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}.withSearch()
 		}
 		st.chosen = append(st.chosen, v)
 	}
 	sortApps := func(a, b ruleApp) int {
-		if n := strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)); n != 0 {
+		al, bl := a.withSearch().nameLower, b.withSearch().nameLower
+		if n := strings.Compare(al, bl); n != 0 {
 			return n
 		}
 		return strings.Compare(a.Path, b.Path)
@@ -124,18 +139,24 @@ func (a *app) filterRuleApps() {
 	slices.SortFunc(st.filtered, sortApps)
 	slices.SortFunc(st.chosen, sortApps)
 	st.items = nil
+	height := float32(8)
 	if len(st.chosen) > 0 {
 		st.items = append(st.items, ruleAppItem{group: "Selected"})
+		height += 25
 		for _, v := range st.chosen {
 			st.items = append(st.items, ruleAppItem{app: v, selectedGroup: true})
+			height += 48
 		}
 	}
 	if len(st.filtered) > 0 {
 		st.items = append(st.items, ruleAppItem{group: "Apps"})
+		height += 25
 		for _, v := range st.filtered {
 			st.items = append(st.items, ruleAppItem{app: v})
+			height += 48
 		}
 	}
+	st.listHeight = height
 	st.lastQuery, st.lastTab = st.query, st.tab
 	st.dirty = false
 	if resetScroll {
@@ -182,7 +203,7 @@ func (a *app) addPickedRuleApps(paths []string, directory bool) {
 			path = strings.TrimRight(path, "/\\") + "/"
 		}
 		st.selected[path] = true
-		st.custom[path] = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}
+		st.custom[path] = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}.withSearch()
 	}
 	if len(paths) > 0 {
 		st.tab = ruleAppsAll
@@ -281,13 +302,9 @@ func (a *app) ruleAppsEditor(c *ui.Context, p palette) {
 				}
 				label(c, message, sizeCaption, 16, 400, p.muted).Padding(12, 10)
 			}
-			height := float32(8)
-			for _, item := range st.items {
-				if item.group != "" {
-					height += 25
-				} else {
-					height += 48
-				}
+			height := st.listHeight
+			if height <= 0 {
+				height = 8
 			}
 			containListScroll(ui.List(c, &st.list, len(st.items), func(i int) {
 				item := st.items[i]
@@ -318,8 +335,7 @@ func (a *app) ruleAppRow(c *ui.Context, p palette, v ruleApp) {
 		row.Background(p.cardHover)
 	}
 	row.Children(func() {
-		meta := a.apps.lookup(v.Icon, a.async, func() { a.post(func() {}) })
-		_, icon := a.apps.read(meta)
+		_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.post(func() {}) })
 		iconTile(c, p, func() {
 			if icon != nil {
 				ui.Image(c, icon).Size(tw(7), tw(7)).Radius(4).MarginY(-4).Label("Picker application icon")
@@ -433,9 +449,9 @@ func mergeInstalledRuleApps(installed, running []ruleApp, platform string) []rul
 		if !v.Running && key != "" && !strings.ContainsAny(key, `/\`) {
 			v.Running = activeBase[key]
 		}
-		out = append(out, v)
+		out = append(out, v.withSearch())
 	}
-	slices.SortFunc(out, func(a, b ruleApp) int { return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)) })
+	slices.SortFunc(out, func(a, b ruleApp) int { return strings.Compare(a.nameLower, b.nameLower) })
 	return out
 }
 
