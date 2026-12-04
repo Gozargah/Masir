@@ -59,14 +59,21 @@ var (
 	}
 )
 
-// friendly names a matcher value for display: a catalog label, an app's name, or itself.
-func friendly(v string) string {
+// friendlyCatalog maps known catalog geo entries to display labels for O(1) lookup.
+var friendlyCatalog = func() map[string]string {
+	m := make(map[string]string, len(siteCountries)+len(siteServices)+len(ipCountries)+len(ipOther))
 	for _, list := range [][]geoEntry{siteCountries, siteServices, ipCountries, ipOther} {
 		for _, e := range list {
-			if e.value == v {
-				return e.label
-			}
+			m[e.value] = e.label
 		}
+	}
+	return m
+}()
+
+// friendly names a matcher value for display: a catalog label, an app's name, or itself.
+func friendly(v string) string {
+	if label, ok := friendlyCatalog[v]; ok {
+		return label
 	}
 	if strings.HasSuffix(v, ".app/") {
 		return strings.TrimSuffix(filepath.Base(strings.TrimSuffix(v, "/")), ".app") + ui.Dim(" (app)")
@@ -132,15 +139,26 @@ func validateDomain(v string) error {
 			return nil
 		}
 	}
-	if domainRe.MatchString(strings.ToLower(v)) {
+	if domainRe.MatchString(asciiLower(v)) {
 		return nil
 	}
 	return fail("not a domain (or geosite:, domain:, full:, keyword:, regexp:)")
 }
 
+func asciiLower(s string) string {
+	for i := range len(s) {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func validateIP(v string) error {
-	if strings.HasPrefix(v, "geoip:") || strings.HasPrefix(v, "ext:") {
-		return nil
+	for _, p := range []string{"geoip:", "ext:"} {
+		if strings.HasPrefix(v, p) && len(v) > len(p) {
+			return nil
+		}
 	}
 	if net.ParseIP(v) != nil {
 		return nil

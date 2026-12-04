@@ -175,21 +175,37 @@ func cmdUpdateStatus(a args) error {
 		targets = []pb.UpdateTarget{t}
 	}
 	for _, t := range targets {
-		job, err := currentJob(t)
-		if err != nil {
+		if err := watchStatusTarget(t); err != nil {
 			return err
-		}
-		switch job.State {
-		case pb.UpdateState_UPDATE_STATE_DOWNLOADING, pb.UpdateState_UPDATE_STATE_CHECKING,
-			pb.UpdateState_UPDATE_STATE_VERIFYING, pb.UpdateState_UPDATE_STATE_INSTALLING:
-			if err := watchUpdate(t); err != nil {
-				return err
-			}
-		default:
-			ui.Info(fmt.Sprintf("%s: %s", capitalize(updateWord(t)), jobSummary(job)))
 		}
 	}
 	return nil
+}
+
+func watchStatusTarget(t pb.UpdateTarget) error {
+	c, err := daemon()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(appCtx)
+	defer cancel()
+	stream, err := c.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: t})
+	if err != nil {
+		return err
+	}
+	res, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	switch res.Job.State {
+	case pb.UpdateState_UPDATE_STATE_DOWNLOADING, pb.UpdateState_UPDATE_STATE_CHECKING,
+		pb.UpdateState_UPDATE_STATE_VERIFYING, pb.UpdateState_UPDATE_STATE_INSTALLING:
+		return followUpdateStream(t, stream, res.Job)
+	default:
+		cancel()
+		ui.Info(fmt.Sprintf("%s: %s", capitalize(updateWord(t)), jobSummary(res.Job)))
+		return nil
+	}
 }
 
 // updateTarget is the target a control command names, or the only job in progress.
@@ -265,8 +281,27 @@ func watchUpdate(target pb.UpdateTarget) error {
 	if err != nil {
 		return err
 	}
+	return followUpdateStream(target, stream, nil)
+}
+
+func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpdateClient, initial *pb.UpdateJob) error {
 	pr := ui.NewProgress("Starting the " + updateWord(target) + " update")
-	var job *pb.UpdateJob
+	job := initial
+	applyJob := func(j *pb.UpdateJob) {
+		switch j.State {
+		case pb.UpdateState_UPDATE_STATE_DOWNLOADING:
+			pr.SetLabel("Downloading " + j.File)
+			pr.Set(j.BytesDone, j.BytesTotal)
+		case pb.UpdateState_UPDATE_STATE_CHECKING, pb.UpdateState_UPDATE_STATE_VERIFYING, pb.UpdateState_UPDATE_STATE_INSTALLING:
+			pr.SetLabel(stateText(j))
+			pr.Set(0, 0)
+		default:
+			pr.SetLabel(stateText(j))
+		}
+	}
+	if job != nil {
+		applyJob(job)
+	}
 	for {
 		res, err := stream.Recv()
 		if err != nil {
@@ -284,16 +319,7 @@ func watchUpdate(target pb.UpdateTarget) error {
 			return errReported
 		}
 		job = res.Job
-		switch job.State {
-		case pb.UpdateState_UPDATE_STATE_DOWNLOADING:
-			pr.SetLabel("Downloading " + job.File)
-			pr.Set(job.BytesDone, job.BytesTotal)
-		case pb.UpdateState_UPDATE_STATE_CHECKING, pb.UpdateState_UPDATE_STATE_VERIFYING, pb.UpdateState_UPDATE_STATE_INSTALLING:
-			pr.SetLabel(stateText(job))
-			pr.Set(0, 0)
-		default:
-			pr.SetLabel(stateText(job))
-		}
+		applyJob(job)
 	}
 	if job == nil {
 		pr.Fail("the daemon didn't report the update")
@@ -360,25 +386,31 @@ func watchUpdate(target pb.UpdateTarget) error {
 // the service again, and a background daemon restarts itself.
 func awaitDaemon(version string) error {
 	cachedClient = nil
-	deadline := time.Now().Add(time.Minute)
-	for time.Now().Before(deadline) {
-		if appCtx.Err() != nil {
-			return appCtx.Err()
-		}
+	ctx, cancel := context.WithTimeout(appCtx, time.Minute)
+	defer cancel()
+	tick := time.NewTicker(500 * time.Millisecond)
+	defer tick.Stop()
+	want := strings.TrimPrefix(version, "v")
+	for {
 		if c, ok := runningDaemon(); ok {
-			ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
-			res, err := c.GetStatus(ctx, &pb.GetStatusRequest{})
-			cancel()
-			if err == nil && strings.TrimPrefix(res.Status.Version, "v") == strings.TrimPrefix(version, "v") {
+			gctx, gcancel := context.WithTimeout(ctx, 2*time.Second)
+			res, err := c.GetStatus(gctx, &pb.GetStatusRequest{})
+			gcancel()
+			if err == nil && strings.TrimPrefix(res.Status.Version, "v") == want {
 				return nil
 			}
 		}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-appCtx.Done():
+			return appCtx.Err()
+		case <-ctx.Done():
+			if _, err := daemon(); err != nil { // a background daemon that didn't come back: start it
+				return fmt.Errorf("the daemon didn't come back after the update: %v", message(err))
+			}
+			return nil
+		case <-tick.C:
+		}
 	}
-	if _, err := daemon(); err != nil { // a background daemon that didn't come back: start it
-		return fmt.Errorf("the daemon didn't come back after the update: %v", message(err))
-	}
-	return nil
 }
 
 // updateSelf puts the new binary in place of this one, when the daemon didn't already:
@@ -667,10 +699,11 @@ func syncService(src, user string) error {
 		}
 	}
 	stopServiceForInstall() // Windows can't replace a running executable
-	if err := copyFile(src, dst, 0o755); err != nil {
+	ok, err := copyFileVerified(src, dst, 0o755)
+	if err != nil {
 		return err
 	}
-	if same, err := sameContent(src, dst); err != nil || !same {
+	if !ok {
 		return fail("the service's copy of masir doesn't match the verified download")
 	}
 	applyFileIcon(dst, filepath.Dir(dst))
@@ -703,6 +736,20 @@ func replaceSelf(src, dst string) error {
 }
 
 func sameContent(a, b string) (bool, error) {
+	sa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	sb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	if os.SameFile(sa, sb) {
+		return true, nil
+	}
+	if sa.Size() != sb.Size() {
+		return false, nil
+	}
 	ha, err := hashFile(a)
 	if err != nil {
 		return false, err

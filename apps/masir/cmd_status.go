@@ -227,9 +227,13 @@ func showConnectivity(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 // daemon (the config itself, whatever the routing mode sends through it), in parallel.
 // Both stop when the user quits.
 func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row int, r probeResult)) *connectivity {
-	conn := &connectivity{ProxyName: st.ActiveConfigName, SubscriptionIssue: subscriptionIssue(c, st)}
+	conn := &connectivity{ProxyName: st.ActiveConfigName}
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		conn.SubscriptionIssue = subscriptionIssue(c, st)
+	}()
 	go func() {
 		defer wg.Done()
 		conn.Internet = probeInternet(c)

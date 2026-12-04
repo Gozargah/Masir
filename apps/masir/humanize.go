@@ -2,7 +2,6 @@ package main
 
 import (
 	"strings"
-	"unicode"
 )
 
 // Readable names for geo categories, for the ones without a hand-picked label in
@@ -114,12 +113,16 @@ func flag(code string) string {
 	if len(code) != 2 {
 		return ""
 	}
-	var b strings.Builder
-	for _, r := range strings.ToUpper(code) {
-		if r < 'A' || r > 'Z' {
+	var runes [2]rune
+	for i := range 2 {
+		c := code[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c < 'A' || c > 'Z' {
 			return ""
 		}
-		b.WriteRune(0x1F1E6 + unicode.ToUpper(r) - 'A')
+		runes[i] = 0x1F1E6 + rune(c-'A')
 	}
-	return b.String()
+	return string(runes[:])
 }

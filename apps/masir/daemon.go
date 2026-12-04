@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -580,12 +581,11 @@ func installBinary(src string) (string, error) {
 	stopServiceForInstall()
 	name := filepath.Base(service.BinaryPath())
 	bin := filepath.Join(dir, name)
-	if err := copyFile(src, bin, 0o755); err != nil {
-		return "", err
-	}
 	// The service runs this copy as root. A short write or a swapped source must not
 	// become the daemon.
-	if same, err := sameContent(src, bin); err != nil || !same {
+	if ok, err := copyFileVerified(src, bin, 0o755); err != nil {
+		return "", err
+	} else if !ok {
 		return "", errors.New("the service's copy of masir doesn't match the running binary")
 	}
 	os.Remove(filepath.Join(dir, "masird")) // the separate daemon binary of earlier versions
@@ -601,10 +601,9 @@ func installBinary(src string) (string, error) {
 		}
 		from := filepath.Join(assets, f)
 		to := filepath.Join(dir, f)
-		if err := copyFile(from, to, 0o644); err != nil {
+		if ok, err := copyFileVerified(from, to, 0o644); err != nil {
 			return "", err
-		}
-		if same, err := sameContent(from, to); err != nil || !same {
+		} else if !ok {
 			return "", errors.New("the service's copy of " + f + " doesn't match the running data")
 		}
 	}
@@ -645,26 +644,60 @@ func installBinary(src string) (string, error) {
 }
 
 func copyFile(from, to string, mode os.FileMode) error {
+	_, err := copyFileSum(from, to, mode, false)
+	return err
+}
+
+func copyFileVerified(from, to string, mode os.FileMode) (bool, error) {
+	want, err := copyFileSum(from, to, mode, true)
+	if err != nil {
+		return false, err
+	}
+	got, err := hashFile(to)
+	if err != nil {
+		return false, err
+	}
+	return got == want, nil
+}
+
+func copyFileSum(from, to string, mode os.FileMode, digest bool) ([32]byte, error) {
+	var zero [32]byte
 	in, err := os.Open(from)
 	if err != nil {
-		return err
+		return zero, err
 	}
 	defer in.Close()
 	tmp := to + ".new"
 	os.Remove(tmp)
 	out, err := geopack.CreateInstalledFile(tmp, mode)
 	if err != nil {
-		return err
+		return zero, err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var src io.Reader = in
+	var h io.Writer
+	if digest {
+		s := sha256.New()
+		h = s
+		src = io.TeeReader(in, s)
+	}
+	if _, err := io.Copy(out, src); err != nil {
 		out.Close()
-		return err
+		os.Remove(tmp)
+		return zero, err
 	}
 	if err := out.Close(); err != nil {
-		return err
+		os.Remove(tmp)
+		return zero, err
 	}
 	preserveOwner(tmp, to)
-	return os.Rename(tmp, to) // replacing in place keeps a running copy intact
+	if err := os.Rename(tmp, to); err != nil { // replacing in place keeps a running copy intact
+		os.Remove(tmp)
+		return zero, err
+	}
+	if digest {
+		copy(zero[:], h.(interface{ Sum([]byte) []byte }).Sum(nil))
+	}
+	return zero, nil
 }
 
 // asRoot re-runs this binary under sudo with args, attached to the terminal for the prompt.

@@ -111,9 +111,15 @@ func printDoctor(reports []doctor.Report, verbose bool, versionText string) {
 			title := fmt.Sprintf("%-*s", titleW, r.Title)
 			indent := strings.Repeat(" ", titleW+7)
 			detailLines := wrapText(r.Detail, wrapWidth-titleW-7)
-			fmt.Printf("  %s  %s  %s\n", t.paint(markColor, mark), t.paint(titleColor, title), t.paint(detailColor, detailLines[0]))
-			for _, extra := range detailLines[1:] {
-				fmt.Printf("%s%s\n", indent, t.paint(detailColor, extra))
+			firstDetail := ""
+			if len(detailLines) > 0 {
+				firstDetail = detailLines[0]
+			}
+			fmt.Printf("  %s  %s  %s\n", t.paint(markColor, mark), t.paint(titleColor, title), t.paint(detailColor, firstDetail))
+			if len(detailLines) > 1 {
+				for _, extra := range detailLines[1:] {
+					fmt.Printf("%s%s\n", indent, t.paint(detailColor, extra))
+				}
 			}
 			if r.Fix != "" && (r.State == doctor.Warn || r.State == doctor.Fail) {
 				for i, line := range wrapText(r.Fix, wrapWidth-8) {
@@ -128,12 +134,13 @@ func printDoctor(reports []doctor.Report, verbose bool, versionText string) {
 	}
 
 	fmt.Printf("  %s\n", t.rule(strings.Repeat("─", ruleWidth)))
-	fmt.Printf("  %s%s\n\n", summaryLine(t, problems, warnings), t.faint(rightPadExit(problems, warnings)))
+	summary, summaryCols := summaryLine(t, problems, warnings)
+	fmt.Printf("  %s%s\n\n", summary, t.faint(rightPadExit(problems, warnings, summaryCols)))
 }
 
 // summaryLine is the verdict: the accent when something is broken, warm gray
 // for warnings only, quiet when everything passes.
-func summaryLine(t theme, problems, warnings int) string {
+func summaryLine(t theme, problems, warnings int) (string, int) {
 	var parts []string
 	if problems > 0 {
 		word := "problems"
@@ -150,17 +157,19 @@ func summaryLine(t theme, problems, warnings int) string {
 		parts = append(parts, fmt.Sprintf("%d %s", warnings, word))
 	}
 	if len(parts) == 0 {
-		return t.ink("all clear")
+		const text = "all clear"
+		return t.ink(text), len(text)
 	}
 	line := strings.Join(parts, "  ·  ")
+	cols := utf8.RuneCountInString(line)
 	if problems > 0 {
-		return t.paint(escBold+escAccent, line)
+		return t.paint(escBold+escAccent, line), cols
 	}
-	return t.warm(line)
+	return t.warm(line), cols
 }
 
 // rightPadExit puts the exit code at the right edge of the rule.
-func rightPadExit(problems, warnings int) string {
+func rightPadExit(problems, warnings, summaryCols int) string {
 	code := "0"
 	switch {
 	case problems > 0:
@@ -168,7 +177,8 @@ func rightPadExit(problems, warnings int) string {
 	case warnings > 0:
 		code = "1"
 	}
-	return fmt.Sprintf("%sexit %s", strings.Repeat(" ", max(0, ruleWidth-4-len("exit ")-len(code))), code)
+	pad := max(1, ruleWidth-summaryCols-len("exit ")-len(code))
+	return fmt.Sprintf("%sexit %s", strings.Repeat(" ", pad), code)
 }
 
 // spaceCaps is the terminal form of the design system's letterspaced labels.

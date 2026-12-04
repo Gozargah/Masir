@@ -73,7 +73,7 @@ func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool,
 	return false, nil
 }
 
-// writeServiceDefinition writes text only when it differs, and reports whether it did.
+// writeServiceDefinition writes text atomically only when it differs, and reports whether it did.
 func writeServiceDefinition(path, text string) (bool, error) {
 	old, _ := os.ReadFile(path)
 	if string(old) == text {
@@ -82,7 +82,19 @@ func writeServiceDefinition(path, text string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
-	return true, os.WriteFile(path, []byte(text), 0o644)
+	return true, writeFileAtomic(path, []byte(text), 0o644)
+}
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func serviceDefinitionPath() string { return service.DefinitionPath() }
@@ -92,7 +104,10 @@ func installService(bin, user string) error {
 	if err != nil {
 		return fail("the service's user must be a uid, not %q", user)
 	}
-	if err := os.WriteFile(service.DefinitionPath(), []byte(serviceUnit(bin, uid)), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Dir(service.DefinitionPath()), 0o755); err != nil {
+		return err
+	}
+	if err := writeFileAtomic(service.DefinitionPath(), []byte(serviceUnit(bin, uid)), 0o644); err != nil {
 		return err
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
@@ -116,5 +131,8 @@ func uninstallService() error {
 }
 
 func restartService() error {
+	if elevated() {
+		return run("systemctl", "restart", "masird.service")
+	}
 	return sudo("systemctl", "restart", "masird.service")
 }

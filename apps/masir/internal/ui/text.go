@@ -51,14 +51,23 @@ var (
 	visualCache = make(map[string]string, 256)
 )
 
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // Visual puts right-to-left text (a Persian config name, say) in display order for
 // terminals that don't do bidi. Apply it exactly once, to text from outside masir:
 // subscription and config names, rule names, error messages. go-clack's options and
 // the picker's items apply it themselves. Color codes are skipped, since reordering
 // would scatter their characters.
 func Visual(s string) string {
-	if s == "" {
-		return ""
+	if s == "" || os.Getenv("CLACK_RTL") == "" || isASCII(s) {
+		return s
 	}
 	visualMu.RLock()
 	if v, ok := visualCache[s]; ok {
@@ -70,9 +79,10 @@ func Visual(s string) string {
 	v := computeVisual(s)
 
 	visualMu.Lock()
-	if len(visualCache) < 2048 {
-		visualCache[s] = v
+	if len(visualCache) >= 2048 {
+		clear(visualCache)
 	}
+	visualCache[s] = v
 	visualMu.Unlock()
 	return v
 }
@@ -119,39 +129,87 @@ func Width(s string) int {
 	return w
 }
 
+// StripANSI removes ANSI escape sequences from s in a single pass.
+func StripANSI(s string) string {
+	if !strings.ContainsRune(s, 0x1b) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	start := 0
+	for i := 0; i < len(s); {
+		if s[i] != 0x1b {
+			i++
+			continue
+		}
+		b.WriteString(s[start:i])
+		i = skipEscape(s, i)
+		start = i
+	}
+	b.WriteString(s[start:])
+	return b.String()
+}
+
 // Truncate cuts s to w columns, ending with "…" when it had to cut. Escapes are kept
 // and colors reset, so a cut never leaks color into what follows.
 func Truncate(s string, w int) string {
-	if Width(s) <= w {
+	if w <= 0 {
+		for i := 0; i < len(s); {
+			if s[i] == 0x1b {
+				i = skipEscape(s, i)
+				continue
+			}
+			return ""
+		}
 		return s
 	}
-	if w <= 0 {
-		return ""
-	}
-	var b strings.Builder
-	cols, escaped := 0, false
+	cols := 0
+	cutAt := -1
+	cutCols := 0
+	escapedBeforeCut := false
+	hasEscape := false
 	for i := 0; i < len(s); {
 		if s[i] == 0x1b {
-			j := skipEscape(s, i)
-			b.WriteString(s[i:j])
-			escaped = true
-			i = j
+			hasEscape = true
+			i = skipEscape(s, i)
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		rw := runeWidth(r)
-		if cols+rw > w-1 {
-			break
+		if cutAt < 0 && cols+rw > w-1 {
+			cutAt = i
+			cutCols = cols
+			escapedBeforeCut = hasEscape
 		}
-		b.WriteRune(r)
 		cols += rw
+		if cols > w {
+			var b strings.Builder
+			b.Grow(cutAt + 8)
+			if !escapedBeforeCut {
+				b.WriteString(s[:cutAt])
+			} else {
+				for j := 0; j < cutAt; {
+					if s[j] == 0x1b {
+						k := skipEscape(s, j)
+						b.WriteString(s[j:k])
+						j = k
+						continue
+					}
+					_, sz := utf8.DecodeRuneInString(s[j:])
+					b.WriteString(s[j : j+sz])
+					j += sz
+				}
+			}
+			_ = cutCols
+			b.WriteString("…")
+			if escapedBeforeCut {
+				b.WriteString("\x1b[0m")
+			}
+			return b.String()
+		}
 		i += size
 	}
-	b.WriteString("…")
-	if escaped {
-		b.WriteString("\x1b[0m")
-	}
-	return b.String()
+	return s
 }
 
 // Pad right-pads s with spaces to w columns.

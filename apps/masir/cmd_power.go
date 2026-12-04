@@ -38,6 +38,7 @@ func cmdConnect(a args) error {
 	}
 	switch {
 	case tunErr != nil && cancelled(tunErr):
+		sp.Fail("Cancelled.")
 		return tunErr
 	case tunErr != nil:
 		sp.Fail("TUN couldn't start: " + message(tunErr))

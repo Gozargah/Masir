@@ -71,18 +71,21 @@ type PickParams struct {
 
 // Picker is a filterable, grouped list whose rows can update live (latency results).
 type Picker struct {
-	p        PickParams
-	selected map[string]bool
-	order    []string // selection order, for the summary
-	custom   []PickItem
-	filter   []rune
-	more     moreState
-	typing   bool // in a picker with Keys: "/" was pressed, letters now filter
-	cursor   int
-	offset   int
-	errMsg   string
-	frame    int
-	lines    int
+	p         PickParams
+	selected  map[string]bool
+	order     []string // selection order, for the summary
+	custom    []PickItem
+	groupIdx  [][]indexedItem // pre-indexed search fields for p.Groups
+	customIdx []indexedItem   // pre-indexed search fields for custom
+	listedSet map[string]bool // static Values from p.Groups
+	filter    []rune
+	more      moreState
+	typing    bool // in a picker with Keys: "/" was pressed, letters now filter
+	cursor    int
+	offset    int
+	errMsg    string
+	frame     int
+	lines     int
 
 	mu      sync.Mutex
 	suffix  map[string]string
@@ -95,20 +98,60 @@ type Picker struct {
 	rowsDirty  bool
 }
 
+type indexedItem struct {
+	item    PickItem
+	spaced  string // normalized "label search value" with single spaces
+	compact string // spaced without spaces
+	label   string // normalized label
+	value   string // normalized value
+}
+
+func indexPickItem(it PickItem) indexedItem {
+	labelWords := words(it.Label)
+	label := strings.Join(labelWords, " ")
+	valueWords := words(it.Value)
+	value := strings.Join(valueWords, " ")
+	allWords := make([]string, 0, len(labelWords)+len(valueWords)+4)
+	allWords = append(allWords, labelWords...)
+	if it.Search != "" {
+		allWords = append(allWords, words(it.Search)...)
+	}
+	allWords = append(allWords, valueWords...)
+	return indexedItem{
+		item:    it,
+		spaced:  strings.Join(allWords, " "),
+		compact: strings.Join(allWords, ""),
+		label:   label,
+		value:   value,
+	}
+}
+
 func NewPicker(p PickParams) *Picker {
-	pk := &Picker{p: p, selected: map[string]bool{}, suffix: map[string]string{}, pending: map[string]bool{}, rowsDirty: true}
-	if p.Multi {
-		listed := map[string]bool{}
-		for _, g := range p.Groups {
-			for _, it := range g.Items {
-				listed[it.Value] = true
-			}
+	pk := &Picker{
+		p:         p,
+		selected:  map[string]bool{},
+		listedSet: make(map[string]bool),
+		groupIdx:  make([][]indexedItem, len(p.Groups)),
+		suffix:    map[string]string{},
+		pending:   map[string]bool{},
+		rowsDirty: true,
+	}
+	for gi, g := range p.Groups {
+		idx := make([]indexedItem, len(g.Items))
+		for ii, it := range g.Items {
+			pk.listedSet[it.Value] = true
+			idx[ii] = indexPickItem(it)
 		}
+		pk.groupIdx[gi] = idx
+	}
+	if p.Multi {
 		for _, v := range p.Initial {
 			pk.selected[v] = true
 			pk.order = append(pk.order, v)
-			if !listed[v] { // a value typed earlier: keep it visible so it can be unselected
-				pk.custom = append(pk.custom, PickItem{Value: v, Label: v})
+			if !pk.listedSet[v] { // a value typed earlier: keep it visible so it can be unselected
+				it := PickItem{Value: v, Label: v}
+				pk.custom = append(pk.custom, it)
+				pk.customIdx = append(pk.customIdx, indexPickItem(it))
 			}
 		}
 	}
@@ -122,7 +165,11 @@ func NewPicker(p PickParams) *Picker {
 func (pk *Picker) SetSuffix(value, suffix string, pending bool) {
 	pk.mu.Lock()
 	pk.suffix[value] = suffix
-	pk.pending[value] = pending
+	if pending {
+		pk.pending[value] = true
+	} else {
+		delete(pk.pending, value)
+	}
 	pk.dirty = true
 	pk.mu.Unlock()
 }
@@ -155,28 +202,48 @@ type moreState struct {
 	started bool
 	loaded  bool
 	items   []PickItem
+	indexed []indexedItem
+	byValue map[string]PickItem
 	err     string
 }
+
+func (st *moreState) ensureIndex() {
+	if len(st.indexed) == len(st.items) && (len(st.items) == 0 || st.byValue != nil) {
+		return
+	}
+	st.indexed = make([]indexedItem, len(st.items))
+	st.byValue = make(map[string]PickItem, len(st.items))
+	for i, it := range st.items {
+		st.indexed[i] = indexPickItem(it)
+		if _, exists := st.byValue[it.Value]; !exists {
+			st.byValue[it.Value] = it
+		}
+	}
+}
+
+var wordReplacer = strings.NewReplacer("-", " ", "_", " ", ":", " ")
 
 // words splits a query into lowercase words; hyphens, underscores and colons count as
 // spaces, so "ai chat" finds category-ai-chat.
 func words(s string) []string {
-	return strings.Fields(strings.NewReplacer("-", " ", "_", " ", ":", " ").Replace(strings.ToLower(s)))
+	return strings.Fields(wordReplacer.Replace(strings.ToLower(s)))
+}
+
+func matchIndexed(q []string, qCompact string, idx indexedItem) bool {
+	ok := true
+	for _, w := range q {
+		if !strings.Contains(idx.spaced, w) {
+			ok = false
+			break
+		}
+	}
+	return ok || strings.Contains(idx.compact, qCompact)
 }
 
 // matchWords reports whether every query word appears in the item's text, or the query
 // typed without spaces appears in the text without them ("aichat" finds ai-chat).
 func matchWords(q []string, it PickItem) bool {
-	all := words(it.Label + " " + it.Search + " " + it.Value)
-	text := strings.Join(all, " ")
-	ok := true
-	for _, w := range q {
-		if !strings.Contains(text, w) {
-			ok = false
-			break
-		}
-	}
-	return ok || strings.Contains(strings.Join(all, ""), strings.Join(q, ""))
+	return matchIndexed(q, strings.Join(q, ""), indexPickItem(it))
 }
 
 // loadMore starts loading the PickSource, once.
@@ -189,8 +256,21 @@ func (pk *Picker) loadMore() {
 	pk.more.started = true
 	go func() {
 		items, err := pk.p.More.Load()
+		var indexed []indexedItem
+		var byValue map[string]PickItem
+		if len(items) > 0 {
+			indexed = make([]indexedItem, len(items))
+			byValue = make(map[string]PickItem, len(items))
+			for i, it := range items {
+				indexed[i] = indexPickItem(it)
+				if _, exists := byValue[it.Value]; !exists {
+					byValue[it.Value] = it
+				}
+			}
+		}
 		pk.mu.Lock()
 		pk.more.loaded, pk.more.items = true, items
+		pk.more.indexed, pk.more.byValue = indexed, byValue
 		if err != nil {
 			pk.more.err = err.Error()
 		}
@@ -202,49 +282,52 @@ func (pk *Picker) loadMore() {
 
 // moreRows are the PickSource's matches for q, best first, skipping items listed in
 // the groups already.
-func (pk *Picker) moreRows(q []string, listed map[string]bool) []row {
+func (pk *Picker) moreRows(q []string, qCompact, whole string, listed map[string]bool) []row {
 	if pk.p.More == nil || len(q) == 0 {
 		return nil
 	}
 	pk.mu.Lock()
-	st := pk.more
+	pk.more.ensureIndex()
+	loaded := pk.more.loaded
+	loadErr := pk.more.err
+	indexed := pk.more.indexed
 	pk.mu.Unlock()
 	header := row{kind: rowHeader, item: PickItem{Label: pk.p.More.Label}}
 	switch {
-	case !st.loaded:
+	case !loaded:
 		header.hint = "loading…"
 		return []row{header}
-	case st.err != "":
-		header.hint = st.err
+	case loadErr != "":
+		header.hint = loadErr
 		return []row{header}
 	}
-	var found []PickItem
-	for _, it := range st.items {
-		if !listed[it.Value] && matchWords(q, it) {
-			found = append(found, it)
+	type scoredItem struct {
+		item  PickItem
+		score int
+	}
+	var found []scoredItem
+	for _, idx := range indexed {
+		if !listed[idx.item.Value] && matchIndexed(q, qCompact, idx) {
+			s := 3
+			switch {
+			case idx.label == whole || strings.HasSuffix(idx.value, " "+whole):
+				s = 0
+			case strings.HasPrefix(idx.label, whole):
+				s = 1
+			case strings.Contains(idx.label, whole):
+				s = 2
+			}
+			found = append(found, scoredItem{item: idx.item, score: s})
 		}
 	}
 	if len(found) == 0 {
 		return nil
 	}
-	whole := strings.Join(q, " ")
-	score := func(it PickItem) int { // lower is better: exact, then prefix, then shorter
-		label, value := strings.Join(words(it.Label), " "), strings.Join(words(it.Value), " ")
-		switch {
-		case label == whole || strings.HasSuffix(value, " "+whole):
-			return 0
-		case strings.HasPrefix(label, whole):
-			return 1
-		case strings.Contains(label, whole):
-			return 2
-		}
-		return 3
-	}
-	slices.SortStableFunc(found, func(a, b PickItem) int {
-		if d := score(a) - score(b); d != 0 {
+	slices.SortStableFunc(found, func(a, b scoredItem) int {
+		if d := a.score - b.score; d != 0 {
 			return d
 		}
-		return len(a.Label) - len(b.Label)
+		return len(a.item.Label) - len(b.item.Label)
 	})
 	limit := pk.p.More.Limit
 	if limit <= 0 {
@@ -255,9 +338,10 @@ func (pk *Picker) moreRows(q []string, listed map[string]bool) []row {
 		header.hint = fmt.Sprintf("best %d of %d; type more to narrow", limit, len(found))
 		found = found[:limit]
 	}
-	rows := []row{header}
+	rows := make([]row, 1, 1+len(found))
+	rows[0] = header
 	for _, it := range found {
-		rows = append(rows, row{kind: rowItem, item: it})
+		rows = append(rows, row{kind: rowItem, item: it.item})
 	}
 	return rows
 }
@@ -287,44 +371,54 @@ func (pk *Picker) rowsWith(build func() []row) []row {
 }
 
 func (pk *Picker) buildRows() []row {
-	q := words(string(pk.filter))
-	match := func(it PickItem) bool { return len(q) == 0 || matchWords(q, it) }
-	listed := map[string]bool{}
+	filterStr := string(pk.filter)
+	q := words(filterStr)
+	qCompact := strings.Join(q, "")
+	whole := strings.Join(q, " ")
+
+	listed := make(map[string]bool, len(pk.listedSet)+len(pk.custom))
 	var rows []row
 	exact := false
-	groups := pk.p.Groups
-	if len(pk.custom) > 0 {
-		groups = append([]PickGroup{{Label: pk.p.CustomLabel, Items: pk.custom}}, groups...)
-	}
-	for _, g := range groups {
-		var items []row
-		for _, it := range g.Items {
-			listed[it.Value] = true
-			if strings.EqualFold(it.Value, string(pk.filter)) {
+
+	appendGroup := func(label, hint string, items []indexedItem) {
+		var matched []row
+		for _, idx := range items {
+			listed[idx.item.Value] = true
+			if filterStr != "" && strings.EqualFold(idx.item.Value, filterStr) {
 				exact = true
 			}
-			if match(it) {
-				items = append(items, row{kind: rowItem, item: it})
+			if len(q) == 0 || matchIndexed(q, qCompact, idx) {
+				matched = append(matched, row{kind: rowItem, item: idx.item})
 			}
 		}
-		if len(items) == 0 {
-			continue
+		if len(matched) == 0 {
+			return
 		}
-		if g.Label != "" {
-			rows = append(rows, row{kind: rowHeader, item: PickItem{Label: g.Label}, hint: g.Hint})
+		if label != "" {
+			rows = append(rows, row{kind: rowHeader, item: PickItem{Label: label}, hint: hint})
 		}
-		rows = append(rows, items...)
+		rows = append(rows, matched...)
 	}
-	more := pk.moreRows(q, listed)
-	for _, r := range more {
-		if r.kind == rowItem && strings.EqualFold(r.item.Value, string(pk.filter)) {
-			exact = true
+
+	if len(pk.customIdx) > 0 {
+		appendGroup(pk.p.CustomLabel, "", pk.customIdx)
+	}
+	for gi, g := range pk.p.Groups {
+		appendGroup(g.Label, g.Hint, pk.groupIdx[gi])
+	}
+	more := pk.moreRows(q, qCompact, whole, listed)
+	if filterStr != "" {
+		for _, r := range more {
+			if r.kind == rowItem && strings.EqualFold(r.item.Value, filterStr) {
+				exact = true
+				break
+			}
 		}
 	}
 	rows = append(rows, more...)
 	// After the matches, so the cursor lands on a listed item when one matches.
 	if pk.p.AddCustom && len(pk.filter) > 0 && !exact {
-		v := strings.TrimSpace(string(pk.filter))
+		v := strings.TrimSpace(filterStr)
 		rows = append(rows, row{kind: rowAdd, item: PickItem{Value: v, Label: v}})
 	}
 	return rows
@@ -374,8 +468,21 @@ func (pk *Picker) Run() ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			for _, k := range parseKeys(buf[:n]) {
-				done, vals, err := pk.handle(k)
+			ks := parseKeys(buf[:n])
+			for i := 0; i < len(ks); i++ {
+				// Batch contiguous typed filter runes (e.g. paste) into a single filter update.
+				if ks[i].name == "" && ks[i].r != 0 && pk.filtering() {
+					j := i
+					for j < len(ks) && ks[j].name == "" && ks[j].r != 0 {
+						pk.filter = append(pk.filter, ks[j].r)
+						j++
+					}
+					pk.errMsg = ""
+					pk.setFilter(pk.filter)
+					i = j - 1
+					continue
+				}
+				done, vals, err := pk.handle(ks[i])
 				if done {
 					return vals, err
 				}
@@ -386,10 +493,7 @@ func (pk *Picker) Run() ([]string, error) {
 		pk.mu.Lock()
 		changed := pk.dirty
 		pk.dirty = false
-		anyPending := false
-		for _, p := range pk.pending {
-			anyPending = anyPending || p
-		}
+		anyPending := len(pk.pending) > 0
 		pk.mu.Unlock()
 		if anyPending && time.Since(tick) >= 80*time.Millisecond {
 			pk.frame++
@@ -622,6 +726,7 @@ func (pk *Picker) toggle(v string) {
 	// deselectable) once the search is cleared.
 	if it, ok := pk.moreItem(v); ok && !pk.listed(v) {
 		pk.custom = append(pk.custom, it)
+		pk.customIdx = append(pk.customIdx, indexPickItem(it))
 		pk.mu.Lock()
 		pk.rowsDirty = true
 		pk.mu.Unlock()
@@ -630,27 +735,18 @@ func (pk *Picker) toggle(v string) {
 
 // listed reports whether v is among the groups' or custom items already.
 func (pk *Picker) listed(v string) bool {
-	has := func(it PickItem) bool { return it.Value == v }
-	if slices.ContainsFunc(pk.custom, has) {
+	if pk.listedSet[v] {
 		return true
 	}
-	for _, g := range pk.p.Groups {
-		if slices.ContainsFunc(g.Items, has) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(pk.custom, func(it PickItem) bool { return it.Value == v })
 }
 
 func (pk *Picker) moreItem(v string) (PickItem, bool) {
 	pk.mu.Lock()
 	defer pk.mu.Unlock()
-	for _, it := range pk.more.items {
-		if it.Value == v {
-			return it, true
-		}
-	}
-	return PickItem{}, false
+	pk.more.ensureIndex()
+	it, ok := pk.more.byValue[v]
+	return it, ok
 }
 
 func (pk *Picker) addCustom(v string) {
@@ -661,7 +757,9 @@ func (pk *Picker) addCustom(v string) {
 		}
 	}
 	if !slices.ContainsFunc(pk.custom, func(it PickItem) bool { return it.Value == v }) {
-		pk.custom = append(pk.custom, PickItem{Value: v, Label: v})
+		it := PickItem{Value: v, Label: v}
+		pk.custom = append(pk.custom, it)
+		pk.customIdx = append(pk.customIdx, indexPickItem(it))
 		pk.mu.Lock()
 		pk.rowsDirty = true
 		pk.mu.Unlock()
@@ -771,13 +869,16 @@ func (pk *Picker) render(final bool, summary string) {
 	}
 	add(Gray(symbols.BAR))
 	add(head)
-	if len(pk.filter) > 0 || pk.typing {
-		matches := 0
-		for _, r := range rows {
-			if r.kind == rowItem {
-				matches++
-			}
+	hasHeader := false
+	matches := 0
+	for _, r := range rows {
+		if r.kind == rowHeader {
+			hasHeader = true
+		} else if r.kind == rowItem {
+			matches++
 		}
+	}
+	if len(pk.filter) > 0 || pk.typing {
 		add(bar + Dim("filter: ") + Visual(string(pk.filter)) + "▏ " + Dim(fmt.Sprintf("%d match%s", matches, plural(matches, "es"))))
 	}
 
@@ -794,8 +895,25 @@ func (pk *Picker) render(final bool, summary string) {
 	}
 	end := min(pk.offset+win, len(rows))
 
-	pk.mu.Lock()
 	var visible []string
+	type visState struct {
+		suffix    string
+		hasSuffix bool
+		pending   bool
+	}
+	var vis []visState
+	if end > pk.offset {
+		vis = make([]visState, end-pk.offset)
+		pk.mu.Lock()
+		for i := pk.offset; i < end; i++ {
+			r := rows[i]
+			if r.kind == rowItem {
+				s, ok := pk.suffix[r.item.Value]
+				vis[i-pk.offset] = visState{suffix: s, hasSuffix: ok, pending: pk.pending[r.item.Value]}
+			}
+		}
+		pk.mu.Unlock()
+	}
 	if pk.offset > 0 {
 		add(bar + Dim(fmt.Sprintf("↑ %d more", pk.offset)))
 	}
@@ -816,11 +934,11 @@ func (pk *Picker) render(final bool, summary string) {
 				add(bar + "  " + label)
 			}
 		case rowItem:
+			st := vis[i-pk.offset]
 			visible = append(visible, r.item.Value)
-			add(bar + pk.itemLine(r.item, i == pk.cursor))
+			add(bar + pk.itemLine(r.item, i == pk.cursor, st.suffix, st.hasSuffix, st.pending))
 		}
 	}
-	pk.mu.Unlock()
 	if end < len(rows) {
 		add(bar + Dim(fmt.Sprintf("↓ %d more", len(rows)-end)))
 	}
@@ -830,7 +948,7 @@ func (pk *Picker) render(final bool, summary string) {
 	if pk.errMsg != "" {
 		add(bar + Red(pk.errMsg))
 	}
-	add(bar + Gray(pk.help(rows)))
+	add(bar + Gray(pk.help(hasHeader)))
 	add(Cyan(symbols.BAR_END))
 	pk.draw(lines, false)
 
@@ -851,7 +969,7 @@ func boldAll(s string) string {
 	return Bold(s)
 }
 
-func (pk *Picker) itemLine(it PickItem, atCursor bool) string {
+func (pk *Picker) itemLine(it PickItem, atCursor bool, liveSuffix string, hasLiveSuffix, pending bool) string {
 	label := Visual(it.Label)
 	var mark string
 	switch {
@@ -869,10 +987,10 @@ func (pk *Picker) itemLine(it PickItem, atCursor bool) string {
 		rest += "  " + it.Hint
 	}
 	suffix := it.Suffix
-	if s, ok := pk.suffix[it.Value]; ok {
-		suffix = s
+	if hasLiveSuffix {
+		suffix = liveSuffix
 	}
-	if pk.pending[it.Value] {
+	if pending {
 		suffix = Gray(spinFrames[pk.frame%len(spinFrames)])
 	}
 	if suffix != "" {
@@ -884,9 +1002,9 @@ func (pk *Picker) itemLine(it PickItem, atCursor bool) string {
 	return "  " + mark + " " + rest
 }
 
-func (pk *Picker) help(rows []row) string {
+func (pk *Picker) help(hasHeader bool) string {
 	parts := []string{"↑/↓ navigate"}
-	if slices.ContainsFunc(rows, func(r row) bool { return r.kind == rowHeader }) {
+	if hasHeader {
 		parts = append(parts, "←/→ group")
 	}
 	if pk.p.Multi {

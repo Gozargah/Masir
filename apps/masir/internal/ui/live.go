@@ -115,11 +115,12 @@ func (l *Live) draw() {
 	}
 	tree := Tree(l.rows())
 	lines := strings.Split(tree, "\n")
+	maxW := max(TermWidth()-1, 1)
 	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
-		b.WriteString(line)
+		b.WriteString(Truncate(line, maxW))
 		b.WriteString("\x1b[K")
 	}
 	if l.lines > len(lines) {

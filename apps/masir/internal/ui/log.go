@@ -30,12 +30,22 @@ var (
 // Each log line sits on clack's rail: a gray "│", then "<symbol>  message"; further
 // lines continue on the rail.
 func logLine(symbol, msg string) {
-	lines := strings.Split(msg, "\n")
+	bar := Gray(symbols.BAR)
 	var b strings.Builder
-	b.WriteString(Gray(symbols.BAR) + "\n")
-	b.WriteString(symbol + "  " + lines[0] + "\n")
-	for _, l := range lines[1:] {
-		b.WriteString(Gray(symbols.BAR) + "  " + l + "\n")
+	b.WriteString(bar)
+	b.WriteByte('\n')
+	first, rest, hasRest := strings.Cut(msg, "\n")
+	b.WriteString(symbol)
+	b.WriteString("  ")
+	b.WriteString(first)
+	b.WriteByte('\n')
+	for hasRest {
+		var l string
+		l, rest, hasRest = strings.Cut(rest, "\n")
+		b.WriteString(bar)
+		b.WriteString("  ")
+		b.WriteString(l)
+		b.WriteByte('\n')
 	}
 	os.Stdout.WriteString(b.String())
 }
@@ -106,10 +116,15 @@ func Message(msg string) {
 		fmt.Println(msg)
 		return
 	}
+	bar := Gray(symbols.BAR)
 	var b strings.Builder
-	b.WriteString(Gray(symbols.BAR) + "\n")
-	for _, l := range strings.Split(msg, "\n") {
-		b.WriteString(Gray(symbols.BAR) + "  " + l + "\n")
+	b.WriteString(bar)
+	b.WriteByte('\n')
+	for l := range strings.SplitSeq(msg, "\n") {
+		b.WriteString(bar)
+		b.WriteString("  ")
+		b.WriteString(l)
+		b.WriteByte('\n')
 	}
 	os.Stdout.WriteString(b.String())
 }
@@ -144,25 +159,26 @@ func Note(msg, title string) {
 		inner = max(inner, Width(l))
 	}
 	inner += 2
+	bar := Gray(symbols.BAR)
 	if inner+4 > TermWidth() {
 		var b strings.Builder
-		b.WriteString(Gray(symbols.BAR) + "\n")
+		b.WriteString(bar + "\n")
 		b.WriteString(Green(symbols.STEP_SUBMIT) + "  " + title + "\n")
 		for _, l := range lines {
-			b.WriteString(Gray(symbols.BAR) + "  " + l + "\n")
+			b.WriteString(bar + "  " + l + "\n")
 		}
 		os.Stdout.WriteString(b.String())
 		return
 	}
 
 	var b strings.Builder
-	b.WriteString(Gray(symbols.BAR) + "\n")
+	b.WriteString(bar + "\n")
 	b.WriteString(Green(symbols.STEP_SUBMIT) + "  " + title + " " +
 		Gray(strings.Repeat(symbols.BAR_H, max(inner-Width(title)-1, 1))+symbols.CORNER_TOP_RIGHT) + "\n")
-	empty := Gray(symbols.BAR) + strings.Repeat(" ", inner+2) + Gray(symbols.BAR) + "\n"
+	empty := bar + strings.Repeat(" ", inner+2) + bar + "\n"
 	b.WriteString(empty)
 	for _, l := range lines {
-		b.WriteString(Gray(symbols.BAR) + "  " + Pad(l, inner) + Gray(symbols.BAR) + "\n")
+		b.WriteString(bar + "  " + Pad(l, inner) + bar + "\n")
 	}
 	b.WriteString(empty)
 	b.WriteString(Gray(symbols.CONNECT_LEFT+strings.Repeat(symbols.BAR_H, inner+2)+symbols.CORNER_BOTTOM_RIGHT) + "\n")
@@ -171,24 +187,34 @@ func Note(msg, title string) {
 
 // Tree renders "label: value" pairs as ├─ / └─ branches, padded so values line up.
 func Tree(rows [][2]string) string {
+	widths := make([]int, len(rows))
 	w := 0
-	for _, r := range rows {
-		w = max(w, Width(r[0]))
+	for i, r := range rows {
+		widths[i] = Width(r[0])
+		w = max(w, widths[i])
 	}
+	midBranch := Dim("├─")
+	endBranch := Dim("└─")
 	var b strings.Builder
 	for i, r := range rows {
-		branch := "├─"
+		branch := midBranch
 		if i == len(rows)-1 {
-			branch = "└─"
+			branch = endBranch
 		}
 		if i > 0 {
-			b.WriteString("\n")
+			b.WriteByte('\n')
 		}
-		label := ""
+		b.WriteString(branch)
+		b.WriteByte(' ')
 		if r[0] != "" {
-			label = Pad(r[0]+":", w+1) + " "
+			b.WriteString(r[0])
+			b.WriteByte(':')
+			if pad := w - widths[i]; pad > 0 {
+				b.WriteString(strings.Repeat(" ", pad))
+			}
+			b.WriteByte(' ')
 		}
-		b.WriteString(Dim(branch) + " " + label + r[1])
+		b.WriteString(r[1])
 	}
 	return b.String()
 }

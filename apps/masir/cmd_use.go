@@ -136,9 +136,10 @@ func fastest(all []subNodes, quiet bool) (string, error) {
 		best     string
 		bestMs   int64 = -1
 		bestName string
+		firstErr error
 		wg       sync.WaitGroup
 	)
-	names := map[string]string{}
+	names := make(map[string]string, total)
 	for _, s := range all {
 		for _, cfg := range s.configs {
 			names[nodeKey(s.sub.Id, cfg.Id)] = cfg.Name
@@ -152,7 +153,7 @@ func fastest(all []subNodes, quiet bool) (string, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_ = probe(appCtx, c, s.sub.Id, ids, func(cfgID string, l *pb.LatencyResult) {
+			err := probe(appCtx, c, s.sub.Id, ids, func(cfgID string, l *pb.LatencyResult) {
 				mu.Lock()
 				defer mu.Unlock()
 				done++
@@ -163,13 +164,30 @@ func fastest(all []subNodes, quiet bool) (string, error) {
 					best, bestMs, bestName = nodeKey(s.sub.Id, cfgID), l.LatencyMs, names[nodeKey(s.sub.Id, cfgID)]
 				}
 			})
+			if err != nil {
+				mu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				mu.Unlock()
+			}
 		}()
 	}
 	wg.Wait()
 	if appCtx.Err() != nil {
+		if sp != nil {
+			sp.Fail("Cancelled.")
+		}
 		return "", appCtx.Err()
 	}
 	if best == "" {
+		if firstErr != nil {
+			if sp != nil {
+				sp.Fail(message(firstErr))
+				return "", errReported
+			}
+			return "", firstErr
+		}
 		return "", fastestFailure(sp)
 	}
 	if sp != nil {

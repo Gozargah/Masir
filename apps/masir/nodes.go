@@ -1,10 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,22 +29,50 @@ func splitKey(k string) (subID, cfgID string) {
 
 // loadNodes returns every subscription with its configs, sorted by name.
 func loadNodes() ([]subNodes, error) {
+	return fetchSubNodes(true)
+}
+
+// loadSubs returns subscription metadata without config payloads, sorted by name.
+func loadSubs() ([]subNodes, error) {
+	return fetchSubNodes(false)
+}
+
+func fetchSubNodes(includeConfigs bool) ([]subNodes, error) {
 	c, err := daemon()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := rpc()
 	defer cancel()
-	list, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
+	list, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: includeConfigs})
 	if err != nil {
 		return nil, err
 	}
-	var out []subNodes
-	for _, s := range list.Subscriptions {
-		out = append(out, subNodes{sub: s, configs: s.Configs})
+	out := make([]subNodes, len(list.Subscriptions))
+	for i, s := range list.Subscriptions {
+		out[i] = subNodes{sub: s, configs: s.Configs}
 	}
-	sort.SliceStable(out, func(i, j int) bool { return strings.ToLower(out[i].sub.Name) < strings.ToLower(out[j].sub.Name) })
+	slices.SortStableFunc(out, func(a, b subNodes) int {
+		return compareFold(a.sub.Name, b.sub.Name)
+	})
 	return out, nil
+}
+
+func compareFold(a, b string) int {
+	n := min(len(a), len(b))
+	for i := range n {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return cmp.Compare(ca, cb)
+		}
+	}
+	return cmp.Compare(len(a), len(b))
 }
 
 // findNode looks a config up by id across subscriptions, or by "<sub>/<cfg>".
@@ -171,7 +200,7 @@ const probeWorkers = 8
 
 type inflight struct {
 	cancel context.CancelFunc
-	token  *int // tells a finishing test whether it's still the current one
+	gen    uint64 // tells a finishing test whether it's still the current one
 }
 
 // prober runs the picker's latency tests. onVisible and the key handlers run on the
@@ -188,12 +217,17 @@ type prober struct {
 	results  map[string]string // last result shown per row
 	done     map[string]bool   // tested this run
 	visible  map[string]bool
+	nextGen  uint64
 }
 
 func (p *prober) onVisible(values []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.visible = map[string]bool{}
+	if p.visible == nil {
+		p.visible = make(map[string]bool, len(values))
+	} else {
+		clear(p.visible)
+	}
 	for _, v := range values {
 		p.visible[v] = true
 	}
@@ -226,7 +260,7 @@ func (p *prober) retestAll() {
 	for v := range p.inflight {
 		p.stopLocked(v)
 	}
-	p.done = map[string]bool{} // rows off screen get tested when they scroll in
+	clear(p.done) // rows off screen get tested when they scroll in
 	for v := range p.visible {
 		p.startLocked(v)
 	}
@@ -238,8 +272,9 @@ func (p *prober) startLocked(v string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(p.ctx)
-	token := new(int)
-	p.inflight[v] = inflight{cancel: cancel, token: token}
+	p.nextGen++
+	gen := p.nextGen
+	p.inflight[v] = inflight{cancel: cancel, gen: gen}
 	p.picker.SetSuffix(v, "", true)
 	p.wg.Add(1)
 	go func() {
@@ -262,7 +297,7 @@ func (p *prober) startLocked(v string) {
 		}
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		if cur, ok := p.inflight[v]; !ok || cur.token != token {
+		if cur, ok := p.inflight[v]; !ok || cur.gen != gen {
 			return
 		}
 		delete(p.inflight, v)
