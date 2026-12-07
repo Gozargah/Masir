@@ -107,13 +107,30 @@ func (s *shell) setHeight(h float32) {
 	})
 }
 
-// sync follows the state: the panel's redraw and the tray's icon and tooltip.
-func (s *shell) sync() {
-	s.a.refreshUI()
+// redraw marks the panel and the tray after a main-thread update. Background
+// posts use this: their scoped signals wake what they changed, so they must not
+// bump the global revision and rebuild every view.
+func (s *shell) redraw() {
 	if s.open && s.win != nil {
 		s.win.Invalidate()
 	}
 	s.a.updateTray(s.tray)
+}
+
+// sync follows the state: the panel's redraw and the tray's icon and tooltip.
+func (s *shell) sync() {
+	s.a.refreshUI()
+	s.redraw()
+}
+
+// post runs fn on the main thread and redraws the panel and tray, without a
+// global revision. Events from the daemon, the streams or the OS use it; their
+// own signals are what the views read.
+func (s *shell) post(fn func()) {
+	mygo.RunOnMain(func() {
+		fn()
+		s.redraw()
+	})
 }
 
 // ready puts the tray in place and hooks the app's life. A missing tray is not fatal:
@@ -306,12 +323,7 @@ func main() {
 	defer cancel()
 	s := &shell{a: a}
 	a.pickerParent = func() *mygo.Window { return s.win }
-	a.post = func(fn func()) {
-		mygo.RunOnMain(func() {
-			fn()
-			s.sync()
-		})
-	}
+	a.post = s.post
 	mygo.App.OnSecondInstance(func([]string, string) {
 		s.show()
 	})
