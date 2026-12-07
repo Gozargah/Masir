@@ -143,3 +143,16 @@ func TestIdenticalStatusDoesNotRebuildTheServersList(t *testing.T) {
 		t.Fatalf("an identical status rebuilt %d nodes", made)
 	}
 }
+
+// The shell's background redraw must not bump the global revision. The
+// production post wrapper uses it for every daemon event; merging sync back in
+// rebuilds the lists on each traffic sample again.
+func TestShellRedrawDoesNotRefreshUI(t *testing.T) {
+	a := newTestApp(ukServers())
+	s := &shell{a: a}
+	before := a.uiRevision.Peek()
+	s.redraw()
+	if got := a.uiRevision.Peek(); got != before {
+		t.Fatalf("redraw bumped uiRevision %d -> %d", before, got)
+	}
+}
