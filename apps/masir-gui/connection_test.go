@@ -408,3 +408,24 @@ func TestModeIndicatorSlidesBetweenTunnelAndDirect(t *testing.T) {
 		t.Fatalf("the mode background rested at %v, want Tunnel", a.motion.mode.x)
 	}
 }
+
+// A mode change that arrives only in the status stream must still start the
+// frame loop, or the label moves while the pill stays on the old option.
+func TestModeIndicatorFollowsAStatusOnlyChange(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.motion.mode = spring{}
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 900)
+	tt.Frame()
+	a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+	a.refreshStatus()
+	for i := 0; i < 80; i++ {
+		tt.Advance(8 * time.Millisecond)
+		tt.Frame()
+		if a.motion.mode.x == 1 {
+			return
+		}
+	}
+	t.Fatalf("the mode pill stayed at %v after a status-only change", a.motion.mode.x)
+}

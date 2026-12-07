@@ -218,7 +218,10 @@ func (a *app) modeIndex() float32 {
 
 func (a *app) modeSection(p palette) {
 	mode := ui.NewSignal(int(a.modeIndex()))
-	ui.Watch(binding(a, func() float32 { return a.modeIndex() }), func(v, _ float32) { mode.Set(int(v)) })
+	ui.Watch(binding(a, func() float32 { return a.modeIndex() }), func(v, _ float32) {
+		mode.Set(int(v))
+		a.animateNext()
+	})
 	ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
 		segmented("mode", []string{"Tunnel", "Direct"}, mode, p, frameBinding(a, func() float32 {
 			return a.motion.mode.x
