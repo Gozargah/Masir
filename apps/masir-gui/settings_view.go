@@ -92,7 +92,7 @@ func (a *app) advancedSection(p palette) {
 				if a.loginNeedsApproval {
 					return "Allow Masir in Login Items to start at login."
 				}
-				return "Start Masir in the menu bar when you sign in."
+				return ""
 			})
 			ui.Dynamic(func() {
 				a.uiRevision.Get()
@@ -142,7 +142,11 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 				ui.Dynamic(func() {
 					a.uiRevision.Get()
 					a.uiStatus.Get()
-					label(liveHint[0](), sizeCaption, 14.85, 400, p.muted)
+					text := liveHint[0]()
+					if text == "" {
+						text = hint
+					}
+					label(text, sizeCaption, 14.85, 400, p.muted)
 				})
 			} else {
 				label(hint, sizeCaption, 14.85, 400, p.muted)
