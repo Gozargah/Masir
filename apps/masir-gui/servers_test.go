@@ -312,3 +312,24 @@ func TestSubscriptionFailureUsesAWarningIconInsteadOfAListMessage(t *testing.T) 
 		t.Fatalf("warning opened path=%v subscription=%q", a.path, a.subscriptionPage.id)
 	}
 }
+
+// The contents of a server group header sit on its vertical center, in every
+// list that shares the header: the main picker, the target picker and the
+// subscription page.
+func TestServerGroupHeaderContentsAreCentered(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.open = sectionServers
+	a.refreshUI()
+	tt := tester(a)
+	header, ok := tt.Find("Server group marzban")
+	if !ok {
+		t.Fatal("missing server group header")
+	}
+	title, ok := tt.Find("Collapse marzban")
+	if !ok {
+		t.Fatal("missing server group title")
+	}
+	if got, want := title.Y+title.H/2, header.Y+header.H/2; abs32(got-want) > 0.5 {
+		t.Fatalf("header contents centered at %.2f, header center %.2f", got, want)
+	}
+}

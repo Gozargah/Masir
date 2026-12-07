@@ -339,7 +339,7 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 
 func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
-		ui.Row().Style(style.Padding(tw(1), tw(4), tw(0.5), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Padding(tw(0.75), tw(4), tw(0.75), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
 				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
