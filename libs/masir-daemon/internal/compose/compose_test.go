@@ -721,18 +721,31 @@ func TestProfileSwitchKeepsOpenTCPAndUDPFlows(t *testing.T) {
 		}
 	}
 	exchange("before switch")
-	initial, generation, _, err := engine.OutboundTraffic(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Xray updates its outbound counters asynchronously; give the echo a
+	// moment to land instead of reading once and calling it a routing failure.
+	want := 2 * uint64(len("before switch"))
+	deadline := time.Now().Add(2 * time.Second)
+	var generation uint64
 	var up uint64
-	for tag, counters := range initial {
-		if strings.HasPrefix(tag, "masir-profile/feed/pool/") {
-			up += counters.Up
+	for {
+		initial, gen, _, err := engine.OutboundTraffic(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		generation = gen
+		up = 0
+		for tag, counters := range initial {
+			if strings.HasPrefix(tag, "masir-profile/feed/pool/") {
+				up += counters.Up
+			}
+		}
+		if up >= want || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
-	if up < 2*uint64(len("before switch")) {
-		t.Fatal("echo traffic did not pass through the balanced profile")
+	if up < want {
+		t.Fatalf("echo traffic did not pass through the balanced profile: %d < %d", up, want)
 	}
 	apply(Input{State: st, Active: json.RawMessage(`{"protocol":"freedom"}`)})
 	exchange("after switch")
