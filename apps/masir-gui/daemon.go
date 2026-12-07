@@ -96,7 +96,7 @@ func (a *app) connectable() bool {
 		return false
 	}
 	var ok bool
-	a.postUI(func() { ok = a.privileged() })
+	a.post(func() { ok = a.privileged() })
 	return ok
 }
 
@@ -171,7 +171,7 @@ const (
 // service definition is read where it stands, so no OS query runs in a frame.
 func (a *app) daemonStep() daemonStep {
 	var busy bool
-	a.postUI(func() { busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy })
+	a.post(func() { busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy })
 	switch {
 	case busy:
 		return daemonWait
@@ -192,7 +192,7 @@ func (a *app) watch(ctx context.Context) {
 	}
 	for ctx.Err() == nil {
 		if !client.Alive() {
-			a.postUI(a.setUnreachable)
+			a.post(a.setUnreachable)
 			switch a.daemonStep() {
 			case daemonWait:
 				// An update or a service action is restarting the daemon. Starting
@@ -237,7 +237,7 @@ func (a *app) watch(ctx context.Context) {
 			if err != nil {
 				break
 			}
-			a.postUI(func() {
+			a.post(func() {
 				previous, _ := a.activeLatencyTarget()
 				a.applyStatus(res.Status)
 				if current, ok := a.activeLatencyTarget(); ok && current != previous {
@@ -245,7 +245,7 @@ func (a *app) watch(ctx context.Context) {
 				}
 			})
 		}
-		a.postUI(a.setUnreachable)
+		a.post(a.setUnreachable)
 		sleep(ctx, time.Second)
 	}
 }

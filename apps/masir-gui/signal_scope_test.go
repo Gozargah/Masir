@@ -1,8 +1,12 @@
 package main
 
 import (
+	"runtime"
 	"testing"
 	"time"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // A traffic sample is shown in the footer and nowhere else. It must repaint
@@ -76,5 +80,66 @@ func TestTrafficSampleKeepsTheLatencyTooltip(t *testing.T) {
 	tt.Frame()
 	if !shown() {
 		t.Fatal("a traffic sample hid the latency tooltip")
+	}
+}
+
+// macOS uses the touchpad swipe for row actions; the fallback "..." button
+// must not be built there.
+func TestRuleRowsHaveNoActionButtonOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the fallback button belongs to other systems")
+	}
+	f := ukServers()
+	f.rules = manyRules(5)
+	a := newTestApp(f)
+	a.open = sectionRules
+	tt := tester(a)
+	tt.Advance(500 * time.Millisecond)
+	if _, ok := tt.Find("Rule actions"); ok {
+		t.Fatal("rule rows show the fallback action button on macOS")
+	}
+}
+
+// The context menu is an overlay keyed by a rule; a traffic sample must not
+// rebuild it or its rule's row.
+func TestContextMenuSurvivesTraffic(t *testing.T) {
+	f := ukServers()
+	f.rules = manyRules(5)
+	a := newTestApp(f)
+	a.open = sectionRules
+	tt := tester(a)
+	tt.Advance(500 * time.Millisecond)
+	a.menu = ruleMenu{open: true, tag: "r0", x: 20, y: 100}
+	a.refreshUI()
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
+	if !tt.HasText("Edit Rule") {
+		t.Fatalf("context menu did not open: %v", tt.Texts())
+	}
+	before := tt.Stats()
+	a.down, a.up = 120<<10, 8<<10
+	bump(a.uiTraffic)
+	tt.Frame()
+	if !tt.HasText("Edit Rule") {
+		t.Fatal("a traffic sample closed the context menu")
+	}
+	if made := tt.Stats().Made - before.Made; made != 0 {
+		t.Fatalf("a traffic sample rebuilt the menu or its row: %d nodes", made)
+	}
+}
+
+// The status stream repeats a status that has not changed. It must not wake
+// the servers list (or any other view) when there is nothing new.
+func TestIdenticalStatusDoesNotRebuildTheServersList(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.open = sectionServers
+	tt := tester(a)
+	tt.Advance(500 * time.Millisecond)
+	st := proto.Clone(a.status).(*pb.Status)
+	before := tt.Stats()
+	a.applyStatus(st)
+	tt.Frame()
+	if made := tt.Stats().Made - before.Made; made != 0 {
+		t.Fatalf("an identical status rebuilt %d nodes", made)
 	}
 }

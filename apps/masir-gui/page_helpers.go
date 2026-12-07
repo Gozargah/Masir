@@ -207,6 +207,9 @@ func labeledInput(p palette, key, title string, value *string, placeholder strin
 }
 
 func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, ready bool) bool {
+	if ready && page == ruleEditPath && a.path == page && a.motion.page.x < 1 && !a.motion.instant {
+		ready = false
+	}
 	changed := false
 	if ready {
 		if abs32(*dst-measured) > 0.5 {

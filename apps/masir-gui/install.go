@@ -37,7 +37,7 @@ func (a *app) refreshServiceState() {
 	a.serviceChecked = time.Now()
 	a.async(func() {
 		info := readService()
-		a.postUI(func() {
+		a.post(func() {
 			if a.status == nil {
 				a.status = &pb.Status{}
 			}
@@ -48,6 +48,7 @@ func (a *app) refreshServiceState() {
 				a.lastServiceInstalled = info.Installed
 				a.binary = daemonBinary()
 			}
+			a.refreshStatus()
 		})
 	})
 }

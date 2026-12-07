@@ -357,7 +357,12 @@ func describe(err error) string {
 // applyStatus takes a status from the stream and refetches the lists when something they
 // show changed.
 func (a *app) applyStatus(st *pb.Status) {
-	defer a.refreshStatus()
+	previousStatus := a.status
+	defer func() {
+		if previousStatus == nil || previousStatus == st || !proto.Equal(previousStatus, st) {
+			a.refreshStatus()
+		}
+	}()
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true

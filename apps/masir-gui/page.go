@@ -189,7 +189,11 @@ func (a *app) goBack() {
 func (a *app) pageTransition(in, out ui.Element, _ float32, dir int) {
 	// Install bindings once. The retained router owns and disposes them at rest.
 	pose := func(el ui.Element, height float32, x, opacity func() float32) {
-		el.Style(masirstyle.Position(masirstyle.Absolute), masirstyle.Top(0), masirstyle.Width(panelWidth), masirstyle.Height(a.heightOr(height)), masirstyle.X(frameBinding(a, func() float64 { return float64(x()) })), masirstyle.Opacity(frameBinding(a, func() float64 { return float64(opacity()) })))
+		// A page is as tall as the window is while the springs move: its
+		// footer stays at the visible bottom instead of waiting below the
+		// window for the height to arrive.
+		h := func() float64 { a.uiFrame.Get(); return float64(a.windowHeight()) }
+		el.Style(masirstyle.Position(masirstyle.Absolute), masirstyle.Top(0), masirstyle.Width(panelWidth), masirstyle.Height(h), masirstyle.X(frameBinding(a, func() float64 { return float64(x()) })), masirstyle.Opacity(frameBinding(a, func() float64 { return float64(opacity()) })))
 	}
 	if a.subpageMove || dir == 0 {
 		direction := float32(dir)

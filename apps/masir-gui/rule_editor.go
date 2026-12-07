@@ -637,7 +637,10 @@ func (a *app) ruleEditView(p palette) {
 			a.settleHeight()
 		}
 	}
-	loop := ui.OnFrame(func(ui.Frame) bool { measure(); return st.reveal || !layout.reveal.Settled() })
+	loop := ui.OnFrame(func(ui.Frame) bool {
+		measure()
+		return st.reveal || !layout.reveal.Settled() || a.motion.page.x < 1
+	})
 	ui.Watch(a.uiRevision.Get, func(uint64, uint64) { loop.Start() })
 	headerSize, contentSize, footerSize := layout.header.Size(), layout.content.Size(), layout.footer.Size()
 	ui.Watch(func() [3]ui.Size {

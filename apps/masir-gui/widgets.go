@@ -240,7 +240,13 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 			})
 		})
 		ui.Show(func() bool { v, _ := read(); return v > 0 }, func() {
-			number := rollingNumber(key+"-ms", float64(ms), "", sizeCaption, 14, 600, p.text, true, func() string { v, _ := read(); return strings.TrimSuffix(formatMs(v), "ms") })
+			// The reel needs a number to start from; an empty text is painted
+			// without the numeric run, so it never rolls.
+			start := "0"
+			if ms > 0 {
+				start = strings.TrimSuffix(formatMs(ms), "ms")
+			}
+			number := rollingNumber(key+"-ms", float64(ms), start, sizeCaption, 14, 600, p.text, true, func() string { v, _ := read(); return strings.TrimSuffix(formatMs(v), "ms") })
 			number.Style(style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
 			ui.Text("ms").Style(style.Font("monospace"), style.FontSize(sizeCaption), style.FixedLineHeight(14), style.FontWeight(600), style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
 		}, func() {

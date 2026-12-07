@@ -316,17 +316,17 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 			a.ruleContent(p, r)
 			// A touchpad swipe is macOS's gesture; elsewhere the row's actions have a
 			// button of their own.
-			iconButton("more-"+r.RuleTag, iconMore, "Rule actions", p, iconXS, variantGhost, 12).OnClick(func() {
-				defer a.refreshUI()
-				if runtime.GOOS != "darwin" {
+			if runtime.GOOS != "darwin" {
+				iconButton("more-"+r.RuleTag, iconMore, "Rule actions", p, iconXS, variantGhost, 12).OnClick(func() {
+					defer a.refreshUI()
 					handled = true
 					b := row.Bounds()
 					a.menu = ruleMenu{open: true, tag: r.RuleTag, x: b.X + b.W - menuWidth - tw(2), y: b.Y + b.H}
 					if sw != nil {
 						sw.close(c.Now())
 					}
-				}
-			})
+				})
+			}
 		})
 		row.OnClick(func() {
 			defer a.refreshUI()
