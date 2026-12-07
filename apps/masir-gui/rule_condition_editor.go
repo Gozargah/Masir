@@ -153,7 +153,7 @@ func ruleSelectionStatusRow(p palette, rowLabel, resetKey, resetLabel, emptyText
 		}
 		label(title, sizeMicro, 15, 400, p.muted)
 		if count > 0 {
-			btn := ui.Button("Reset to Any").Key(resetKey).Disabled(busy)
+			btn := rulePanelButton(ui.Button("Reset to Any").Key(resetKey).Disabled(busy))
 			if resetLabel != "" {
 				btn.Label(resetLabel)
 			}
@@ -162,6 +162,12 @@ func ruleSelectionStatusRow(p palette, rowLabel, resetKey, resetLabel, emptyText
 			})
 		}
 	})
+}
+
+// rulePanelButton keeps a labelled action inside a rule accordion compact:
+// the default button's padding is sized for a page footer, not a dense form.
+func rulePanelButton(btn ui.Element) ui.Element {
+	return btn.Style(s.Height(24), s.Padding(0, 10), s.FontSize(sizeSubhead))
 }
 
 // Editing manual IPs preserves independently selected GeoIP categories.
@@ -184,7 +190,7 @@ func (a *app) ruleEntryEditor(p palette, d ruleCondition, title, placeholder str
 	in := labeledInput(p, "condition-entry", title, &st.entry, placeholder, d.icon, p.muted, inputHeight, nil, a).AutoFocus()
 	add := func() { a.addRuleConditionEntry(d.key); a.refreshUI() }
 	in.OnSubmit(add)
-	ui.Button("Add").Key("add-entry").Disabled(binding(a, func() bool { return st.busy || strings.TrimSpace(st.entry) == "" })).OnClick(add)
+	rulePanelButton(ui.Button("Add").Key("add-entry").Disabled(binding(a, func() bool { return st.busy || strings.TrimSpace(st.entry) == "" })).OnClick(add))
 
 	ui.Dynamic(func() { a.uiRevision.Get(); a.ruleConditionEntries(p, d) })
 }
@@ -230,7 +236,7 @@ func (a *app) ruleConditionEntries(p palette, d ruleCondition) {
 		value := entries[i]
 		ui.Row().Key(value).Style(s.Padding(5, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 			label(value, sizeCaption, 16, 400, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
-			ui.Button("Remove").Key("remove-entry").Label("Remove " + value).OnClick(func() {
+			rulePanelButton(ui.Button("Remove").Key("remove-entry").Label("Remove " + value)).OnClick(func() {
 				defer a.refreshUI()
 				var next []string
 				for _, v := range st.entriesFor(d.key) {
@@ -298,7 +304,7 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 	case "destination-kind":
 		groupName = "Destination"
 	}
-	parts.Group.Label(groupName).Style(s.Padding(6)).Style(s.Gap(4)).Style(s.Margin(t.Space(1), 0)).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
+	parts.Group.Label(groupName).Style(s.Padding(4)).Style(s.Gap(4)).Style(s.Margin(t.Space(1), 0)).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
 		for i, title := range options {
 			segment := ruleSegmentStyle(parts.Segment().Label(title), func() bool { return sig.Get() == i }, p, t)
 			segment.Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
