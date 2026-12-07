@@ -33,8 +33,10 @@ func (a *app) settingsView(p palette) {
 						ui.Dynamic(func() {
 							a.uiRevision.Get()
 							a.uiStatus.Get()
-							mono("Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
-							mono("xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
+							ui.Column().Style(style.Gap(tw(0.5))).Children(func() {
+								mono("Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
+								mono("xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
+							})
 						})
 					})
 					ui.Show(binding(a, a.showUpdateControl), func() {
@@ -83,17 +85,18 @@ func (a *app) advancedSection(p palette) {
 				a.setAllowLAN(on)
 			})
 			cardDivider(p)
+			login := a.loginEnabled()
+			a.settingToggle(p, "login", "Open at Login", "Start Masir in the menu bar when you sign in.", login, func(on bool) {
+				a.setLoginEnabled(on)
+			}, func() string {
+				if a.loginNeedsApproval {
+					return "Allow Masir in Login Items to start at login."
+				}
+				return "Start Masir in the menu bar when you sign in."
+			})
 			ui.Dynamic(func() {
 				a.uiRevision.Get()
 				a.uiStatus.Get()
-				login := a.loginEnabled()
-				hint := "Start Masir in the menu bar when you sign in."
-				if a.loginNeedsApproval {
-					hint = "Allow Masir in Login Items to start at login."
-				}
-				a.settingToggle(p, "login", "Open at Login", hint, login, func(on bool) {
-					a.setLoginEnabled(on)
-				})
 				if a.loginNeedsApproval && runtime.GOOS == "darwin" {
 					ui.Row().Style(style.Padding(0, tw(3), tw(2.5))).Children(func() {
 						button("login-items", "Open Login Items", false, false, false, p).OnClick(func() {
@@ -125,7 +128,7 @@ func (a *app) advancedSection(p palette) {
 }
 
 // settingToggle is a card row with a title, a subdued switch and a hint under them.
-func (a *app) settingToggle(p palette, key, title, hint string, on bool, set func(bool)) {
+func (a *app) settingToggle(p palette, key, title, hint string, on bool, set func(bool), liveHint ...func() string) {
 	ui.Row().Key("toggle-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		ui.Column().Style(style.Gap(tw(0.5)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
@@ -135,7 +138,15 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 					set(next)
 				}, binding(a, func() bool { return a.settingOn(key, on) }))
 			})
-			label(hint, sizeCaption, 14.85, 400, p.muted)
+			if len(liveHint) > 0 {
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					a.uiStatus.Get()
+					label(liveHint[0](), sizeCaption, 14.85, 400, p.muted)
+				})
+			} else {
+				label(hint, sizeCaption, 14.85, 400, p.muted)
+			}
 		})
 	})
 }
