@@ -39,12 +39,14 @@ func (a *app) serverPickerKey() serverPickerKey {
 func (a *app) serverPicker(p palette) {
 	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
 		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-			busy := len(a.testing) > 0
-			iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
-				defer a.refreshUI()
-				if !busy {
-					a.testServers()
-				}
+			ui.Dynamic(func() {
+				a.uiLatency.Get()
+				busy := len(a.testing) > 0
+				iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
+					if !busy {
+						a.testServers()
+					}
+				})
 			})
 		})
 	})

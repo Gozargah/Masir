@@ -221,3 +221,20 @@ func TestStartingALatencyProbeWakesTheBadge(t *testing.T) {
 		t.Fatal("starting a probe did not wake the latency badges")
 	}
 }
+
+func TestTestAllLabelFollowsProbeState(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.open = sectionServers
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	if _, ok := tt.Find("Test Latency (All nodes)"); !ok {
+		t.Fatalf("missing test-all label: %v", tt.Texts())
+	}
+	a.testing[serverKey{"s1", "c1"}] = true
+	bump(a.uiLatency)
+	tt.Frame()
+	if _, ok := tt.Find("Testing latency..."); !ok {
+		t.Fatalf("the test-all label did not follow the probe: %v", tt.Texts())
+	}
+}
