@@ -286,3 +286,29 @@ func TestProbeRecoversSavedLatencyWhenStreamEndsEarly(t *testing.T) {
 		t.Fatalf("recovered latency = %d ms, testing = %t", got, a.testing[key])
 	}
 }
+
+// A failed refresh keeps the server list quiet: the warning sits beside the
+// chevron into the subscription, where the full error is shown, and both
+// icons open that subscription.
+func TestSubscriptionFailureUsesAWarningIconInsteadOfAListMessage(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.subscriptions.errors = map[string]string{"s1": "fetch failed: context deadline exceeded"}
+	a.open = sectionServers
+	a.refreshUI()
+	tt := tester(a)
+	if tt.HasText("Refresh failed: fetch failed: context deadline exceeded") {
+		t.Fatal("the refresh error should not be a row in the server list")
+	}
+	if _, ok := tt.Find("Last update failed. Open marzban subscription"); !ok {
+		t.Fatalf("missing the warning and chevron button; texts: %v", tt.Texts())
+	}
+	if _, ok := tt.Find("Open marzban subscription"); ok {
+		t.Fatal("the failed subscription still has a separate chevron")
+	}
+	if err := tt.Click("Last update failed. Open marzban subscription"); err != nil {
+		t.Fatal(err)
+	}
+	if a.path != subscriptionDetailsPath || a.subscriptionPage.id != "s1" {
+		t.Fatalf("warning opened path=%v subscription=%q", a.path, a.subscriptionPage.id)
+	}
+}

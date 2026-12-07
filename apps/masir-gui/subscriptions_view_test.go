@@ -50,7 +50,7 @@ func TestSubscriptionStatesAndEntryPoints(t *testing.T) {
 				want = "No subscriptions yet. Add a subscription to import servers."
 			case "failing":
 				f.subs[0].LastError = "provider offline"
-				want = "Refresh failed: provider offline"
+				want = "Last update failed. Open marzban subscription"
 			case "expired":
 				f.subs[0].Usage = &pb.Usage{ExpireAtMs: 1}
 				want = "Expired"

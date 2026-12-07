@@ -116,9 +116,6 @@ func (a *app) serverPickerRows(p palette) {
 			}
 			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
 				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
-				if errMsg := a.subscriptionLastError(g.id); errMsg != "" {
-					label("Refresh failed: "+errMsg, sizeCaption, 15, 400, p.errorC).Style(style.Padding(0, tw(4), tw(1), tw(2))).Style(style.MaxLines(2))
-				}
 			})
 			return
 		}
@@ -342,7 +339,7 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 
 func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
-		ui.Row().Style(style.Padding(tw(1), tw(4), tw(1), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Padding(tw(1), tw(4), tw(0.5), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
 				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
@@ -361,7 +358,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					chevron = iconChevronRight
 					collapseTitle = "Expand " + title
 				}
-				name := ui.ButtonBase().Key("group-collapse-"+id).Label(collapseTitle).Style(style.Height(22), style.Gap(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip), style.Cursor(style.CursorPointer))
+				name := ui.ButtonBase().Key("group-collapse-"+id).Label(collapseTitle).Style(style.Height(18), style.Gap(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip), style.Cursor(style.CursorPointer))
 				name.Children(func() {
 					ui.Icon(chevron).Style(style.Width(12), style.Height(12)).Style(style.TextColor(p.muted), style.NoShrink(true))
 					drawTitle()
@@ -390,10 +387,25 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 				}
 			})
 			if openDetails != nil {
-				iconButton("group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11).OnClick(func() {
-					defer a.refreshUI()
-					openDetails()
-				})
+				if a.subscriptionLastError(id) != "" {
+					// One target for the warning and the way in: a failed
+					// update is a generic warning, and the raw daemon error
+					// belongs to the subscription page, not a tooltip.
+					b := ui.ButtonBase().Key("group-details-"+id).Label("Last update failed. Open "+title+" subscription").Tooltip("Last update failed").Style(style.Height(tw(5)), style.Padding(0, 4), style.Gap(2), style.Radius(4), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Hover(style.Background(p.cardHover)))
+					b.Children(func() {
+						ui.Icon(iconWarning).Style(style.FontSize(11), style.TextColor(p.errorC), style.NoShrink(true))
+						ui.Icon(iconChevronRight).Style(style.FontSize(11), style.TextColor(p.muted), style.NoShrink(true))
+					})
+					b.OnClick(func() {
+						defer a.refreshUI()
+						openDetails()
+					})
+				} else {
+					iconButton("group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11).OnClick(func() {
+						defer a.refreshUI()
+						openDetails()
+					})
+				}
 			}
 		})
 	})
