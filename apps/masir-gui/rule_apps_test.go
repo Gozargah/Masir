@@ -625,3 +625,39 @@ func TestRuleAppGroupHeadersPinToTheListTop(t *testing.T) {
 		t.Fatalf("group header is %.1f..%.1f, list is %.1f..%.1f", header.X, header.X+header.W, list.X, list.X+list.W)
 	}
 }
+
+// Production queues an icon wake and applies it between frames. A row built
+// that way keeps its name and running badge at their real size, rather than
+// rebuilding its children inside the build at zero width.
+func TestRuleAppRowKeepsItsContentAfterIconWake(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	appPickerTestFixture(a)
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	drain := func() {
+		for len(work) > 0 {
+			fn := work[0]
+			work = work[1:]
+			fn()
+		}
+	}
+	tt := newTestUI(a.view, panelWidth, 620)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+		drain()
+	}
+	name, ok := tt.Find("Browser")
+	if !ok {
+		t.Fatalf("missing application row: %v", tt.Texts())
+	}
+	running, ok := tt.Find("Application is running")
+	if !ok {
+		t.Fatalf("missing running badge: %v", tt.Texts())
+	}
+	if name.W <= 0 || running.W <= 0 || running.H > 20 {
+		t.Fatalf("icon wake collapsed the row: name=%+v running=%+v", name, running)
+	}
+}

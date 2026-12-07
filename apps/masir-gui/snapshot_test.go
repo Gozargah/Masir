@@ -265,6 +265,10 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"main-light", false, func(a *app, tt *ui.Tester) {}},
 		{"main-dark", true, func(a *app, tt *ui.Tester) {}},
+		{"main-direct-dark", true, func(a *app, tt *ui.Tester) {
+			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+			a.refreshUI()
+		}},
 		{"servers-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click(ltr("United Kingdom")) }},
 		{"rules-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("RULES") }},
 		{"settings-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("Settings") }},
@@ -575,22 +579,43 @@ func TestSnapshots(t *testing.T) {
 		}
 		tt.SetDark(dark)
 		s.do(a, tt)
+		// From here the frames are the snapshot's, not setup: queue async work
+		// (an icon wake must not rebuild a row inside its build) and drain it
+		// between frames.
+		var work []func()
+		a.async = func(fn func()) { work = append(work, fn) }
+		drain := func() {
+			for len(work) > 0 {
+				fn := work[0]
+				work = work[1:]
+				fn()
+			}
+		}
+		drain()
 		if s.name != "rolling-mid" {
-			tt.Frame()              // fixtures change state directly; paint-only animations do not rebuild it
+			tt.Frame() // fixtures change state directly; paint-only animations do not rebuild it
+			drain()
 			tt.Advance(time.Second) // let the panels finish opening
+			drain()
 		}
 		tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
+		drain()
 		if s.name != "rolling-mid" {
 			tt.Advance(time.Second)
+			drain()
 		} else {
 			tt.Frame()
+			drain()
 		}
 		if s.name == "rule-tooltip-dark" || s.name == "rule-tooltip-light" {
 			if b, ok := tt.Find("Delete rule"); ok {
 				tt.MoveTo(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 				tt.Advance(time.Second)
+				drain()
 			}
 		}
+		tt.Frame()
+		drain()
 		tt.Frame()
 		f, err := os.Create(filepath.Join(dir, s.name+".png"))
 		if err != nil {
