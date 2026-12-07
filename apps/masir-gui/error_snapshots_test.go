@@ -96,7 +96,7 @@ func TestErrorSnapshots(t *testing.T) {
 			a.refreshUI()
 		}},
 		{ID: "11", View: "Main", Title: "Connect action failed", Source: "daemon.go:27", setup: main, toast: "Couldn't connect: permission denied"},
-		{ID: "12", View: "Servers", Title: "Refresh failed with cached servers", Source: "servers_view.go:211", setup: func(a *app) {
+		{ID: "12", View: "Servers", Title: "Refresh failed with cached servers", Source: "servers_view.go:394", setup: func(a *app) {
 			servers(a)
 			a.subscriptions.subscriptions[0].LastError = "Provider could not be reached"
 			a.refreshUI()

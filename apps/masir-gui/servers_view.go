@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -168,8 +169,8 @@ func (a *app) serverPickerRows(p palette) {
 }
 
 func (a *app) subscriptionLastError(id string) string {
-	if a.subscriptions.errors != nil {
-		return a.subscriptions.errors[id]
+	if msg := a.subscriptions.errors[id]; msg != "" {
+		return msg
 	}
 	for _, sub := range a.subscriptions.subscriptions {
 		if sub.Id == id && sub.LastError != "" {
@@ -349,7 +350,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 			}
 			drawCount := func() { label(n, sizeCaption, 18, 400, p.muted) }
 			if toggle == nil {
-				ui.Row().Style(style.Height(22), style.PaddingStart(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(drawTitle)
+				ui.Row().Style(style.Height(18), style.PaddingStart(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(drawTitle)
 				drawCount()
 			} else {
 				chevron := iconChevronDown
@@ -391,7 +392,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					// One target for the warning and the way in: a failed
 					// update is a generic warning, and the raw daemon error
 					// belongs to the subscription page, not a tooltip.
-					b := ui.ButtonBase().Key("group-details-"+id).Label("Last update failed. Open "+title+" subscription").Tooltip("Last update failed").Style(style.Height(tw(5)), style.Padding(0, 4), style.Gap(2), style.Radius(4), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Hover(style.Background(p.cardHover)))
+					b := ui.ButtonBase().Key("group-details-"+id).Label("Last update failed. Open "+title+" subscription").Tooltip("Last update failed").Style(style.Height(tw(5)), style.Padding(0, 4), style.Gap(2), style.Radius(4), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}), style.Hover(style.Background(p.cardHover)))
 					b.Children(func() {
 						ui.Icon(iconWarning).Style(style.FontSize(11), style.TextColor(p.errorC), style.NoShrink(true))
 						ui.Icon(iconChevronRight).Style(style.FontSize(11), style.TextColor(p.muted), style.NoShrink(true))
