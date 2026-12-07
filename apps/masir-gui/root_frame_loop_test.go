@@ -126,12 +126,21 @@ func TestOpeningAFilterDoesNotResyncAfterTheReveal(t *testing.T) {
 	if err := tt.Click("Applications"); err != nil {
 		t.Fatal(err)
 	}
+	var ys []float32
 	for i := 0; i < 60; i++ {
 		tt.Advance(16 * time.Millisecond)
 		sync()
+		ys = append(ys, a.rulePage.formScroll.Y())
 		if !a.rulePage.reveal && pending == 0 && i > 10 {
 			break
 		}
+	}
+	prev := float32(-1)
+	for i, y := range ys {
+		if prev > 0 && y < prev-0.5 {
+			t.Fatalf("the reveal scroll went back at frame %d: %.1f -> %.1f (%v)", i, prev, y, ys)
+		}
+		prev = y
 	}
 	settled := a.rulePage.formScroll.Y()
 	a.onHeight = func(h float32) {

@@ -963,7 +963,16 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 		finalTargetY = finalMaxY
 	}
 	// Take the page's final height from the reveal's own final geometry, so
-	// the window and scroll viewport are sized before the scroll lands.
+	// the window and scroll viewport are sized before the scroll lands. The
+	// first frame only resizes: the target is chosen on the next frame, with
+	// the final viewport, so the scroll is not corrected at the end.
+	if a.path == ruleEditPath && !st.revealHasTarget && abs32(st.editHeight-finalEditH) > 0.5 {
+		st.editHeight = finalEditH
+		a.toHeight = finalEditH
+		a.requestHeight()
+		c.Post(a.refreshUI)
+		return
+	}
 	st.editHeight = finalEditH
 	if a.path == ruleEditPath {
 		a.toHeight = finalEditH
