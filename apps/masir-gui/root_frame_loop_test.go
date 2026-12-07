@@ -99,65 +99,6 @@ func TestWindowHeightNeverOvershootsAMeasuredPage(t *testing.T) {
 	}
 }
 
-// Opening a filter must not resize the window or move the form scroll after
-// the reveal has settled: the scroll is calculated once, at the start.
-func TestOpeningAFilterDoesNotResyncAfterTheReveal(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.motion.instant = false
-	a.frameSize = true
-	var pending float32
-	a.onHeight = func(h float32) { pending = h }
-	tt := newTestUI(a.view, panelWidth, 600)
-	tt.SetDark(true)
-	sync := func() {
-		for pending > 0 {
-			h := pending
-			pending = 0
-			tt.Resize(float32(panelWidth), h)
-			tt.Frame()
-		}
-	}
-	tt.Frame()
-	tt.Advance(500 * time.Millisecond)
-	sync()
-	a.newRule()
-	tt.Advance(time.Second)
-	sync()
-	if err := tt.Click("Applications"); err != nil {
-		t.Fatal(err)
-	}
-	var ys []float32
-	for i := 0; i < 60; i++ {
-		tt.Advance(16 * time.Millisecond)
-		sync()
-		ys = append(ys, a.rulePage.formScroll.Y())
-		if !a.rulePage.reveal && pending == 0 && i > 10 {
-			break
-		}
-	}
-	prev := float32(-1)
-	for i, y := range ys {
-		if prev > 0 && y < prev-0.5 {
-			t.Fatalf("the reveal scroll went back at frame %d: %.1f -> %.1f (%v)", i, prev, y, ys)
-		}
-		prev = y
-	}
-	settled := a.rulePage.formScroll.Y()
-	a.onHeight = func(h float32) {
-		pending = h
-	}
-	for i := 0; i < 40; i++ {
-		tt.Advance(16 * time.Millisecond)
-		sync()
-	}
-	if y := a.rulePage.formScroll.Y(); abs32(y-settled) > 0.5 {
-		t.Fatalf("the form scrolled again after the reveal: %.1f -> %.1f", settled, y)
-	}
-	if pending != 0 {
-		t.Fatalf("the window resized after the reveal: %.1f", pending)
-	}
-}
-
 // The first filter on a rule editor grows the page and reveals the filter.
 // The scroll target must be chosen once and not drift while the panel opens,
 // or the form scrolls, goes back, and lands a second time.
@@ -214,12 +155,24 @@ func TestOpeningTheFirstFilterMovesTheScrollOnce(t *testing.T) {
 		for _, y := range targets[1:] {
 			lo, hi = min(lo, y), max(hi, y)
 		}
-		if hi-lo > 2 {
+		if hi-lo > 0.5 {
 			t.Fatalf("the reveal target drifted %.1f..%.1f while the panel opened", lo, hi)
 		}
 	}
 	if a.rulePage.editHeight <= a.rulePage.formScroll.MaxY() {
 		t.Fatalf("the editor did not grow for the opened filter: height %v, scroll max %v", a.rulePage.editHeight, a.rulePage.formScroll.MaxY())
+	}
+	// The reveal is over: neither the form nor the window may move again.
+	settled := a.rulePage.formScroll.Y()
+	for i := 0; i < 40; i++ {
+		tt.Advance(16 * time.Millisecond)
+		sync()
+	}
+	if y := a.rulePage.formScroll.Y(); abs32(y-settled) > 0.5 {
+		t.Fatalf("the form scrolled again after the reveal: %.1f -> %.1f", settled, y)
+	}
+	if pending != 0 {
+		t.Fatalf("the window resized after the reveal: %.1f", pending)
 	}
 }
 

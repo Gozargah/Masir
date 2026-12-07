@@ -25,7 +25,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 				ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 			})
 
-			panel := item.Panel(func() {
+			item.Panel(func() {
 				panelTheme := ruleFormTheme(p, true)
 				body := ui.Themed(&panelTheme).Label("Destination options").Style(style.NoShrink(true))
 				body.Children(func() {
@@ -98,7 +98,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 			})
 			settled = item.Settled()
 			if layout != nil {
-				layout.recordPanel(ruleDestinationPanelIndex, open, item, panel)
+				layout.recordPanel(ruleDestinationPanelIndex, item)
 			}
 		})
 	})

@@ -449,7 +449,7 @@ func (a *app) ruleConditionsCard(p palette, editing bool, st *rulePageState, lay
 					ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 				})
 
-				panel := item.Panel(func() {
+				item.Panel(func() {
 					panelTheme := ruleFormTheme(p, true)
 					ui.Themed(&panelTheme).Label(d.title+" options").Style(style.Gap(8), style.NoShrink(true)).Children(func() {
 						if d.key == "process" || d.key == "domain" || d.key == "ip" {
@@ -460,7 +460,7 @@ func (a *app) ruleConditionsCard(p palette, editing bool, st *rulePageState, lay
 					})
 				})
 				if layout != nil {
-					layout.recordPanel(i, open, item, panel)
+					layout.recordPanel(i, item)
 					if st.reveal && open {
 						layout.markReveal(i, section, item.Settled())
 					}
@@ -631,16 +631,15 @@ func (a *app) ruleEditView(p palette) {
 		if ready {
 			measured = min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth()))))
 		}
-		heightChanged := false
 		if !st.reveal {
 			// A filter that is open owns the height the reveal gave it, so
 			// editing or resizing its form does not move the window. Once no
 			// filter is open, ordinary measurement gives the editor back the
 			// height it had before the reveal.
-			heightChanged = a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready && st.expanded == "")
+			a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready && st.expanded == "")
 		}
 		if ready {
-			a.finishReveal(st, layout, header, content, footer, heightChanged)
+			a.finishReveal(st, layout, header, content, footer)
 		}
 		if a.path == ruleEditPath {
 			a.settleHeight()
@@ -786,10 +785,6 @@ var ruleDestinationPanelIndex = len(ruleConditions)
 // so accordion height transitions and scroll centering move in lockstep.
 var ruleAccordionScrollAnim = ui.Animation{Duration: 200 * time.Millisecond}
 
-type revealAnimKey struct {
-	gen int
-}
-
 type rulePanelState struct {
 	part     *ruleAccordionPart
 	handle   ui.Element
@@ -828,11 +823,10 @@ func (l *ruleEditorLayout) clearPanel(index int) {
 	ps.laidOutH = 0
 }
 
-// recordPanel keeps each collapsible panel's handle and container, so the
-// editor can measure the height the panel actually takes in the content and
-// its full natural height on the first laid-out frame while it opens or
-// closes.
-func (l *ruleEditorLayout) recordPanel(index int, open bool, item *ruleAccordionPart, panel ui.Element) {
+// recordPanel keeps each collapsible panel's part, so the editor can measure
+// the height the panel actually takes in the content and its full natural
+// height on the first laid-out frame while it opens or closes.
+func (l *ruleEditorLayout) recordPanel(index int, item *ruleAccordionPart) {
 	l.panelAt(index).part = item
 }
 func (l *ruleEditorLayout) measurePanels(st *rulePageState) {
@@ -902,7 +896,7 @@ func stepRevealScroll(st *rulePageState, layout *ruleEditorLayout, sv ui.Element
 	}
 }
 
-func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, content, footer ui.Rect, heightChanged bool) {
+func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, content, footer ui.Rect) {
 	c := ui.Current()
 	if !st.reveal {
 		return
@@ -968,16 +962,7 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 		finalTargetY = finalMaxY
 	}
 	// Take the page's final height from the reveal's own final geometry, so
-	// the window and scroll viewport are sized before the scroll lands. The
-	// first frame only resizes: the target is chosen on the next frame, with
-	// the final viewport, so the scroll is not corrected at the end.
-	if a.path == ruleEditPath && !st.revealHasTarget && abs32(st.editHeight-finalEditH) > 0.5 {
-		st.editHeight = finalEditH
-		a.toHeight = finalEditH
-		a.requestHeight()
-		c.Post(a.refreshUI)
-		return
-	}
+	// the window and the scroll viewport are sized before the scroll lands.
 	st.editHeight = finalEditH
 	if a.path == ruleEditPath {
 		a.toHeight = finalEditH
@@ -986,21 +971,12 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 		st.revealStartY = layout.scroll.Y()
 		st.revealTargetY = finalTargetY
 		st.revealHasTarget = true
-	} else if !layout.revealPanelDone {
-		// The final geometry is only known as the panel lays out; follow it
-		// while it opens, then keep the target fixed so the scroll does not
-		// move again once the accordion has finished.
-		st.revealTargetY = finalTargetY
-	} else if abs32(st.revealTargetY-finalTargetY) <= 2 {
-		// A sub-visible correction for the final row reaches the exact bottom
-		// without a second scroll.
-		st.revealTargetY = finalTargetY
 	}
 	wasReady := st.revealReady
 	st.revealReady = true
 
 	vhSettled := finalVH <= 0 || abs32(vh-finalVH) <= 1.5
-	if !vhSettled && a.motion.settled() && !heightChanged {
+	if !vhSettled && a.motion.settled() {
 		if abs32(vh-st.revealLastVH) <= 0.5 {
 			st.revealVHStale++
 		} else {
@@ -1018,11 +994,11 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 	expectedFinalY := min(st.revealTargetY, finalMaxY, max(0, layout.scroll.MaxY()))
 	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y()-expectedFinalY) <= 0.5)
 
-	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled && scrolled {
+	if st.revealAnimSettled && layout.revealPanelDone && a.motion.settled() && vhSettled && scrolled {
 		st.clearReveal()
 		return
 	}
-	if !wasReady || (st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled()) {
+	if !wasReady || (st.revealAnimSettled && layout.revealPanelDone && a.motion.settled()) {
 		c.Post(a.refreshUI)
 	}
 }
