@@ -291,7 +291,7 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 			if ms > 0 {
 				start = strings.TrimSuffix(formatMs(ms), "ms")
 			}
-			number := rollingNumber(key+"-ms", float64(ms), start, sizeCaption, 14, 600, p.text, true, func() string { v, _ := read(); return strings.TrimSuffix(formatMs(v), "ms") })
+			number := rollingNumber(key+"-ms", start, sizeCaption, 14, 600, p.text, true, func() string { v, _ := read(); return strings.TrimSuffix(formatMs(v), "ms") })
 			number.Style(style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
 			ui.Text("ms").Style(style.Font("monospace"), style.FontSize(sizeCaption), style.FixedLineHeight(14), style.FontWeight(600), style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
 		}, func() {
@@ -332,12 +332,7 @@ func searchInput(key string, value *string, placeholder string, p palette, args 
 	}
 	sig := ui.NewSignal(*value)
 	if owner != nil {
-		owner.uiTexts[value] = sig
-		ui.OnCleanup(func() {
-			if owner.uiTexts[value] == sig {
-				delete(owner.uiTexts, value)
-			}
-		})
+		owner.trackText(value, sig)
 	}
 	ui.Row().Key(key).Style(style.Grow(1), style.Height(tw(7)), style.Align(style.Center), style.Padding(0, tw(1.5), 0, 0), style.Gap(8)).Children(func() {
 		ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(p.tertiary), style.NoShrink(true))

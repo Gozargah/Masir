@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -28,7 +29,7 @@ func TestGroupHeadersWithoutAnOpenActionHaveNoButton(t *testing.T) {
 	}
 	tt.Advance(500 * time.Millisecond)
 	for _, s := range tt.Texts() {
-		if len(s) > 5 && s[:5] == "Open " && s[len(s)-13:] == " subscription" {
+		if strings.HasPrefix(s, "Open ") && strings.HasSuffix(s, " subscription") {
 			t.Fatalf("destination group header shows %q", s)
 		}
 	}

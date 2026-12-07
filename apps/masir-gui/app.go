@@ -195,8 +195,7 @@ type app struct {
 	subpageMove  bool               // slide between two subpages, independently of the main page
 	holdPage     bool               // the frame a page change starts, held for its pages
 	pinMotion    bool               // the frame after it, so that frame's work is not stepped
-	noWarm       bool               // tests skip the off-screen warm of the settings page
-	warmed       map[pagePath]bool  // and the pages that were built that way
+	warmed       map[pagePath]bool  // pages that held their first frame in aimMotion
 	lastSub      pagePath           // the page that slides over the main one, kept while it slides out
 	fromHeight   float32            // the height of the page a change leaves
 	toHeight     float32            // and of the page it goes to

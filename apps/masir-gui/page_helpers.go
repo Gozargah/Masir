@@ -149,12 +149,7 @@ func textEntry(p palette, key, title string, value *string, placeholder string, 
 	}
 	sig := ui.NewSignal(*value)
 	if owner != nil {
-		owner.uiTexts[value] = sig
-		ui.OnCleanup(func() {
-			if owner.uiTexts[value] == sig {
-				delete(owner.uiTexts, value)
-			}
-		})
+		owner.trackText(value, sig)
 	}
 	multiline := height > inputHeight
 	box := ui.Row().Key(key+"-control").Label(title+" input").Style(s.Height(max(inputHeight, height)), s.Gap(6), s.Padding(0, 10), s.Radius(inputRadius), s.Align(s.Center), s.NoShrink(true), s.MinWidth(0))
@@ -219,17 +214,15 @@ func (a *app) pageArriving(page pagePath) bool {
 	return a.motion.page.x > 0 && a.motion.page.x < 1
 }
 
-func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, ready bool) bool {
+func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, ready bool) {
 	if ready && a.pageArriving(page) {
 		// A measurement taken while the pages move describes the frame, not the
 		// page at rest; the frame that arrives applies it.
 		ready = false
 	}
-	changed := false
 	if ready {
 		if abs32(*dst-measured) > 0.5 {
 			*dst = measured
-			changed = true
 			a.animateNext()
 		}
 		if a.path == page {
@@ -238,7 +231,6 @@ func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, r
 	} else {
 		a.animateNext()
 	}
-	return changed
 }
 
 func field(p palette, key, title string, value *string, placeholder string, icon *ui.SVG, iconColor s.Color, trailing func(), owners ...*app) *textControl {
@@ -254,9 +246,10 @@ func iconTile(p palette, draw func()) {
 	})
 }
 
-// accordion shows what fn builds below its header, as far open as p says: the height grows
-// and the content fades in with it. It records how tall the content is when fully open.
-func (a *app) accordion(key string, p float32, open bool, fn func()) {
+// accordion shows what fn builds below its header, as far open as the list's
+// spring says: the height grows and the content fades in with it. It records
+// how tall the content is when fully open.
+func (a *app) accordion(key string, open bool, fn func()) {
 	progress := func() float32 {
 		a.uiFrame.Get()
 		a.uiRevision.Get()

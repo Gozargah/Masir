@@ -64,10 +64,8 @@ func (st *listState) ScrollTo(i int, align s.Alignment) {
 	st.pending = true
 	if st.list != nil && st.list.Valid() {
 		st.list.ScrollTo(i, align)
-
 		return
 	}
-	st.pending = true
 }
 func (st *listState) Visible() (int, int) {
 	if st.list != nil && st.list.Valid() {

@@ -338,8 +338,7 @@ func newTestApp(f *fakeDaemon) *app {
 	a := newApp(f, "")
 	a.motion.instant = true
 	a.refreshUI() // no waiting for animations
-	a.noWarm = true
-	a.refreshUI() // no off-screen page build in the headless frames
+	a.refreshUI()
 	a.async = func(fn func()) { fn() }
 	a.refreshUI()
 	a.version = "0.1.0"

@@ -41,7 +41,7 @@ func TestLatencyDigitsRollBetweenValues(t *testing.T) {
 	tt.Advance(400 * time.Millisecond)
 	after := grab()
 	if bytes.Equal(mid, before) {
-		t.Fatal("the digits jumped: the frame after the change already shows the old number")
+		t.Fatal("the roll never started: the first frame still shows the old number")
 	}
 	if bytes.Equal(mid, after) {
 		t.Fatal("the digits did not roll: the first frame already shows the new number")

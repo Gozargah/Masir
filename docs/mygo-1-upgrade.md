@@ -64,6 +64,9 @@ left page heights and springs waiting for the next daemon revision.
 
 ## Validation
 
+The patched-tag suite is a local validation step; CI runs the stock suite
+without `.mygo-patched`.
+
 - `make test` (vet and tests for every module, plus the Xray checks).
 - GUI race suite.
 - `make gui` for darwin, Linux and Windows on amd64 and arm64. The patched

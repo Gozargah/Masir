@@ -218,11 +218,7 @@ func (a *app) modeIndex() float32 {
 
 func (a *app) modeSection(p palette) {
 	mode := ui.NewSignal(int(a.modeIndex()))
-	ui.Watch(func() float32 {
-		a.uiRevision.Get()
-		a.uiStatus.Get()
-		return a.modeIndex()
-	}, func(v, _ float32) { mode.Set(int(v)) })
+	ui.Watch(binding(a, func() float32 { return a.modeIndex() }), func(v, _ float32) { mode.Set(int(v)) })
 	ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
 		segmented("mode", []string{"Tunnel", "Direct"}, mode, p, frameBinding(a, func() float32 {
 			return a.motion.mode.x
@@ -238,7 +234,7 @@ func (a *app) modeSection(p palette) {
 			a.uiRevision.Get()
 			a.uiStatus.Get()
 			text := "Traffic uses the tunnel unless a rule matches."
-			if mode.Get() == 1 {
+			if a.modeIndex() == 1 {
 				text = "Traffic goes direct unless a rule matches."
 			}
 			ui.Row().Style(style.Align(style.Center), style.Gap(4), style.PaddingEnd(tw(1))).Children(func() {
@@ -267,10 +263,10 @@ func (a *app) routingCard(p palette) {
 	}
 	card.Children(func() {
 		a.serverRow(p)
-		a.accordion("servers", a.motion.servers.x, a.open == sectionServers, func() { a.serverPicker(p) })
+		a.accordion("servers", a.open == sectionServers, func() { a.serverPicker(p) })
 		ui.Box().Style(style.Height(0.7), style.Background(p.borderSubtle), style.NoShrink(true))
 		a.rulesHeader(p)
-		a.accordion("rules", a.motion.rules.x, a.open == sectionRules, func() { a.rulesPanel(p) })
+		a.accordion("rules", a.open == sectionRules, func() { a.rulesPanel(p) })
 	})
 }
 
@@ -377,7 +373,7 @@ func versionLabel(v string) string {
 func (a *app) speedLabel(p palette, key string, bps uint64, arrow string) {
 	num, unit := speedParts(bps)
 	ui.Row().Style(style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		rollingNumber(key, float64(bps), num, sizeMicro, 14, 400, p.muted, true, func() string {
+		rollingNumber(key, num, sizeMicro, 14, 400, p.muted, true, func() string {
 			a.uiTraffic.Get()
 			v := a.up
 			if key == "down" {

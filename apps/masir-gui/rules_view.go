@@ -5,7 +5,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
@@ -33,7 +32,7 @@ func (a *app) rulesHeader(p palette) {
 		})
 		ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-				rollingNumber("rules-count", float64(count), fmt.Sprint(count), sizeCaption, 15, 400, p.muted, false, func() string {
+				rollingNumber("rules-count", fmt.Sprint(count), sizeCaption, 15, 400, p.muted, false, func() string {
 					a.uiRules.Get()
 					a.uiRevision.Get()
 					return fmt.Sprint(len(a.ruleList()))
@@ -322,7 +321,7 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 	box := ui.Box().Key("rule-"+r.RuleTag).Style(style.MinHeight(tw(10)), style.Radius(tw(2)), style.Overflow(style.Clip), style.NoShrink(true))
 	box.Children(func() {
 		ui.Show(func() bool { tick.Get(); return sw.x != 0 }, func() {
-			ui.DynamicOn(binding(a, func() bool { return sw.confirmRemove }), func(bool) { a.swipeButtons(p, r, sw, c.Now()) })
+			ui.DynamicOn(binding(a, func() bool { return sw.confirmRemove }), func(bool) { a.swipeButtons(p, r, sw) })
 		})
 		row := ui.Row().Key("rule-row").Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(1.5)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 		row.Style(style.X(func() float64 { tick.Get(); return float64(sw.x) }))
@@ -438,7 +437,7 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 
 // swipeButtons are the buttons behind a row: they slide in from the right as the row slides
 // away, fading in over the first few units.
-func (a *app) swipeButtons(p palette, r *pb.RoutingRule, sw *swipe, now time.Time) {
+func (a *app) swipeButtons(p palette, r *pb.RoutingRule, sw *swipe) {
 	bar := ui.Row().Key("swipe-buttons").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Padding(0, tw(1.5), 0, 0), style.Gap(tw(1.5)), style.Align(style.Center), style.Opacity(func() float64 { a.uiFrame.Get(); return float64(sw.buttonsOpacity()) }), style.X(func() float64 { a.uiFrame.Get(); return float64(sw.buttonsX()) }))
 	bar.Children(func() {
 		if sw.confirmRemove {

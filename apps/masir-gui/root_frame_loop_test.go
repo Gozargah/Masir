@@ -150,14 +150,15 @@ func TestOpeningTheFirstFilterMovesTheScrollOnce(t *testing.T) {
 		}
 		prev = y
 	}
-	if len(targets) > 2 {
-		lo, hi := targets[0], targets[0]
-		for _, y := range targets[1:] {
-			lo, hi = min(lo, y), max(hi, y)
-		}
-		if hi-lo > 0.5 {
-			t.Fatalf("the reveal target drifted %.1f..%.1f while the panel opened", lo, hi)
-		}
+	if len(targets) < 2 {
+		t.Fatalf("only %d reveal targets recorded", len(targets))
+	}
+	lo, hi := targets[0], targets[0]
+	for _, y := range targets[1:] {
+		lo, hi = min(lo, y), max(hi, y)
+	}
+	if hi-lo > 0.5 {
+		t.Fatalf("the reveal target drifted %.1f..%.1f while the panel opened", lo, hi)
 	}
 	if a.rulePage.editHeight <= a.rulePage.formScroll.MaxY() {
 		t.Fatalf("the editor did not grow for the opened filter: height %v, scroll max %v", a.rulePage.editHeight, a.rulePage.formScroll.MaxY())

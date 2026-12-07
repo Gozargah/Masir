@@ -39,7 +39,6 @@ func (a *app) ruleAccordion(acc *ui.AccordionParts, key string) *ruleAccordionPa
 		if !a.rulePage.busy {
 			a.toggleRuleAccordion(key)
 		}
-		a.refreshUI()
 	})
 	return p
 }

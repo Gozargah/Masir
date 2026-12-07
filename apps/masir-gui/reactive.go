@@ -24,6 +24,17 @@ func binding[T any](a *app, read func() T) func() T {
 	return func() T { a.uiRevision.Get(); a.uiStatus.Get(); return read() }
 }
 
+// trackText makes sig the live text for value, so refreshUI can push an
+// external change into the field; the entry goes when the field does.
+func (a *app) trackText(value *string, sig *ui.Signal[string]) {
+	a.uiTexts[value] = sig
+	ui.OnCleanup(func() {
+		if a.uiTexts[value] == sig {
+			delete(a.uiTexts, value)
+		}
+	})
+}
+
 func (a *app) animateNext() {
 	if a.frameLive && a.frameLoop != nil {
 		a.frameLoop.Start()
