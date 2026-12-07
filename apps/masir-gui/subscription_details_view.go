@@ -9,19 +9,27 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type subscriptionDetailsKey struct {
+	session   *int
+	sub       *pb.Subscription
+	active    serverKey
+	hasActive bool
+	err       string
+}
+
+func (a *app) subscriptionDetailsKey() subscriptionDetailsKey {
+	active, hasActive := a.activeKey()
+	return subscriptionDetailsKey{
+		session:   a.subscriptionPage.session,
+		sub:       a.selectedSubscription(),
+		active:    active,
+		hasActive: hasActive,
+		err:       a.subscriptionPage.err,
+	}
+}
+
 func (a *app) subscriptionDetailsView(p palette) {
-	ui.DynamicOn(binding(a, func() struct {
-		session *int
-		sub     *pb.Subscription
-	} {
-		return struct {
-			session *int
-			sub     *pb.Subscription
-		}{a.subscriptionPage.session, a.selectedSubscription()}
-	}), func(struct {
-		session *int
-		sub     *pb.Subscription
-	}) {
+	ui.DynamicOn(binding(a, a.subscriptionDetailsKey), func(subscriptionDetailsKey) {
 		a.subscriptionDetailsBody(p)
 	})
 }

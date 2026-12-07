@@ -754,3 +754,33 @@ func TestSavingWithAnInvalidConditionRevealsIt(t *testing.T) {
 		t.Fatal("the invalid filter opened without a reveal")
 	}
 }
+
+// Reset to Any must clear the control built from the value, not only
+// st.values, or the next keystroke writes the reset value back.
+func TestResetToAnyClearsTheConditionControl(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.values["port"] = "4843"
+	a.rulePage.expanded = "port"
+	a.refreshUI()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Reset to Any"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := a.rulePage.values["port"]; got != "" {
+		t.Fatalf("reset kept %q", got)
+	}
+	if err := tt.Click("Ports or ranges"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("8")
+	tt.Frame()
+	if got := a.rulePage.values["port"]; got != "8" {
+		t.Fatalf("typing after reset saved %q, want %q", got, "8")
+	}
+}

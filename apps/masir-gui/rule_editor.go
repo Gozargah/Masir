@@ -49,6 +49,7 @@ type rulePageState struct {
 	revealGen, revealVHStale           int
 	revealStartY, revealTargetY        float32
 	revealLastVH                       float32
+	conditionRevs                      map[string]*ui.Signal[uint64]
 	entryList, destinations            *listState
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
@@ -518,6 +519,10 @@ func (a *app) toggleRuleAccordion(key string) {
 
 func (a *app) ruleEditView(p palette) {
 	st := &a.rulePage
+	st.conditionRevs = make(map[string]*ui.Signal[uint64], len(ruleConditions))
+	for _, d := range ruleConditions {
+		st.conditionRevs[d.key] = ui.NewSignal(uint64(0))
+	}
 	title := "New Rule"
 	if st.original != "" {
 		title = "Edit Rule"
@@ -593,7 +598,7 @@ func (a *app) ruleEditView(p palette) {
 				ui.Row().Style(style.Grow(1), style.Basis(0), style.Gap(8)).Children(func() {
 					ui.DynamicOn(binding(a, func() bool { return st.removing }), func(bool) {
 						if st.removing {
-							remove := ui.Button("Remove").Key("confirm-editor-remove").Label("Confirm remove rule").Style(style.Height(28), style.Grow(1), style.Basis(0), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC)).Disabled(st.busy)
+							remove := ui.Button("Remove").Key("confirm-editor-remove").Label("Confirm remove rule").Style(style.Height(28), style.Grow(1), style.Basis(0), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC)).Disabled(binding(a, func() bool { return st.busy }))
 							remove.OnClick(func() {
 								defer a.refreshUI()
 								st.removing = false
@@ -602,7 +607,7 @@ func (a *app) ruleEditView(p palette) {
 							return
 						}
 						if st.original != "" {
-							trash := ui.Button("").Key("delete-rule").Label("Delete rule").Tooltip("Delete rule").Style(style.Width(28), style.Height(28)).Style(style.Padding(0), style.NoShrink(true)).Disabled(st.busy)
+							trash := ui.Button("").Key("delete-rule").Label("Delete rule").Tooltip("Delete rule").Style(style.Width(28), style.Height(28)).Style(style.Padding(0), style.NoShrink(true)).Disabled(binding(a, func() bool { return st.busy }))
 							trash.Children(func() {
 								ui.Icon(iconTrash).Style(style.FontSize(15), style.TextColor(p.muted))
 							})
@@ -611,14 +616,14 @@ func (a *app) ruleEditView(p palette) {
 								st.removing = true
 							})
 						}
-						ui.Button("Cancel").Key("cancel-rule").Label("Cancel rule editing").Style(style.Height(28), style.Grow(1), style.Basis(0)).Disabled(st.busy).OnClick(func() {
+						ui.Button("Cancel").Key("cancel-rule").Label("Cancel rule editing").Style(style.Height(28), style.Grow(1), style.Basis(0)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
 							defer a.refreshUI()
 							a.goBack()
 						})
 					})
 				})
 				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
-					ui.PrimaryButton("Save rule").Key("save-rule").Label("Save rule changes").Style(style.Height(28)).Disabled(st.busy).OnClick(func() {
+					ui.PrimaryButton("Save rule").Key("save-rule").Label("Save rule changes").Style(style.Height(28)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
 						defer a.refreshUI()
 						a.saveRule()
 					})

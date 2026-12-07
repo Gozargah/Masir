@@ -30,7 +30,9 @@ func (a *app) settingsView(p palette) {
 							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
 							ui.Link("Github ↗", "https://github.com/Gozargah/Masir").Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(300), style.TextColor(style.Hex("#73b0ff")))
 						})
-						ui.Column().Style(style.Gap(tw(0.5))).Children(func() {
+						ui.Dynamic(func() {
+							a.uiRevision.Get()
+							a.uiStatus.Get()
 							mono("Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
 							mono("xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
 						})
@@ -81,24 +83,28 @@ func (a *app) advancedSection(p palette) {
 				a.setAllowLAN(on)
 			})
 			cardDivider(p)
-			login := a.loginEnabled()
-			hint := "Start Masir in the menu bar when you sign in."
-			if a.loginNeedsApproval {
-				hint = "Allow Masir in Login Items to start at login."
-			}
-			a.settingToggle(p, "login", "Open at Login", hint, login, func(on bool) {
-				a.setLoginEnabled(on)
-			})
-			if a.loginNeedsApproval && runtime.GOOS == "darwin" {
-				ui.Row().Style(style.Padding(0, tw(3), tw(2.5))).Children(func() {
-					button("login-items", "Open Login Items", false, false, false, p).OnClick(func() {
-						defer a.refreshUI()
-						if err := openLoginItems(); err != nil {
-							a.fail("Couldn't open Login Items: ", err)
-						}
-					})
+			ui.Dynamic(func() {
+				a.uiRevision.Get()
+				a.uiStatus.Get()
+				login := a.loginEnabled()
+				hint := "Start Masir in the menu bar when you sign in."
+				if a.loginNeedsApproval {
+					hint = "Allow Masir in Login Items to start at login."
+				}
+				a.settingToggle(p, "login", "Open at Login", hint, login, func(on bool) {
+					a.setLoginEnabled(on)
 				})
-			}
+				if a.loginNeedsApproval && runtime.GOOS == "darwin" {
+					ui.Row().Style(style.Padding(0, tw(3), tw(2.5))).Children(func() {
+						button("login-items", "Open Login Items", false, false, false, p).OnClick(func() {
+							defer a.refreshUI()
+							if err := openLoginItems(); err != nil {
+								a.fail("Couldn't open Login Items: ", err)
+							}
+						})
+					})
+				}
+			})
 			cardDivider(p)
 			a.settingToggle(p, "disconnect-quit", "Disconnect on Quit", "Turn off the connection when you quit Masir.", a.disconnectOnQuitEnabled(), func(on bool) {
 				a.setDisconnectOnQuit(on)
@@ -369,30 +375,34 @@ func (a *app) loggingSection(p palette) {
 			cardDivider(p)
 			ui.Column().Key("follow-log").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
 				label("Follow the Log", sizeSubhead, 18, 500, p.text)
-				hint := "Xray's own warnings and errors appear in the daemon's log."
-				if level == "none" {
-					hint = "Nothing is logged while the level is Off."
-				}
-				label(hint, sizeCaption, 14.85, 400, p.muted)
-				ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
-						mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					a.uiStatus.Get()
+					hint := "Xray's own warnings and errors appear in the daemon's log."
+					if a.logLevel() == "none" {
+						hint = "Nothing is logged while the level is Off."
+					}
+					label(hint, sizeCaption, 14.85, 400, p.muted)
+					ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+						ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+							mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
+						})
+						iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
+							defer a.refreshUI()
+							c.WriteClipboard(logFollowCommand)
+							a.notify("Copied " + logFollowCommand)
+						})
+						iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
+							defer a.refreshUI()
+							if err := openTerminalIn(logFollowCommand); err != nil {
+								a.fail("Couldn't open a terminal: ", err)
+							}
+						})
 					})
-					iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
-						defer a.refreshUI()
-						c.WriteClipboard(logFollowCommand)
-						a.notify("Copied " + logFollowCommand)
-					})
-					iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
-						defer a.refreshUI()
-						if err := openTerminalIn(logFollowCommand); err != nil {
-							a.fail("Couldn't open a terminal: ", err)
-						}
-					})
+					if !a.cliState().installed {
+						label("Install the command line tool below to run it.", sizeCaption, 14, 400, p.degraded)
+					}
 				})
-				if !a.cliState().installed {
-					label("Install the command line tool below to run it.", sizeCaption, 14, 400, p.degraded)
-				}
 			})
 			cardDivider(p)
 			ui.Column().Key("xray-config").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {

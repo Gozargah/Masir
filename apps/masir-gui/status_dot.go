@@ -21,7 +21,7 @@ func statusDot(dot ui.Element, color s.Color, connecting, connected bool, palett
 	if connecting {
 		period, glow = 2*time.Second, palette.degraded.Alpha(0.7)
 	}
-	start := c.Now()
+	start := c.Now().Truncate(period)
 	texture := &dotTexture{}
 	// Reserve the glow's maximum painted extent for culling and damage tracking.
 	dot.Style(s.Shadow(s.BoxShadow{X: 0, Y: 0, Blur: 12, Spread: 0, Color: s.Transparent})).Draw(func(p *ui.Painter, r ui.Rect) {

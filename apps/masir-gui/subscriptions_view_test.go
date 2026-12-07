@@ -11,6 +11,7 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
 )
 
@@ -586,5 +587,31 @@ func TestSubscriptionDetailsIgnoresPickerCollapse(t *testing.T) {
 		if _, ok := tt.Find(action); ok {
 			t.Fatalf("subscription details offered %q", action)
 		}
+	}
+}
+
+// The details page is a retained body: its key must carry the live selection
+// and the page error, or picking a node and a refused action never repaint.
+func TestSubscriptionDetailsRebuildsForSelectionAndError(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.openSubscription("s1")
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	a.subscriptionPage.err = "Couldn't remove that subscription: permission denied"
+	a.refreshUI()
+	tt.Frame()
+	if !tt.HasText("Couldn't remove that subscription: permission denied") {
+		t.Fatalf("page error not shown: %v", tt.Texts())
+	}
+	before := a.subscriptionDetailsKey()
+	a.pend.active.set(serverKey{"s1", "c2"})
+	a.refreshUI()
+	tt.Frame()
+	after := a.subscriptionDetailsKey()
+	if after.active == before.active && after.hasActive == before.hasActive {
+		t.Fatalf("selection key did not change: before=%+v after=%+v", before, after)
 	}
 }

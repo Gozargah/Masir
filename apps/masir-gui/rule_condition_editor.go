@@ -15,6 +15,21 @@ var (
 )
 
 func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
+	st := &a.rulePage
+	if st.conditionRevs == nil {
+		st.conditionRevs = map[string]*ui.Signal[uint64]{}
+	}
+	rev := st.conditionRevs[d.key]
+	if rev == nil {
+		rev = ui.NewSignal(uint64(0))
+		st.conditionRevs[d.key] = rev
+	}
+	// Reset to Any clears st.values; rebuilding this body is what clears the
+	// editor's own local input, segment and toggle state with it.
+	ui.DynamicOn(rev.Get, func(uint64) { a.ruleConditionEditorBody(p, d) })
+}
+
+func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 	c := ui.Current()
 	st := &a.rulePage
 	switch d.key {
@@ -91,9 +106,7 @@ func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
 				a.uiRevision.Get()
 				count := len(st.entriesFor(d.key))
 				ruleSelectionStatusRow(p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", count, st.busy, true, func() {
-					st.values[d.key] = ""
-					st.err = ""
-					a.refreshUI()
+					a.resetRuleCondition(d.key)
 				})
 			})
 		})
@@ -117,9 +130,7 @@ func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
 				a.uiRevision.Get()
 				count := len(st.entriesFor(d.key))
 				ruleSelectionStatusRow(p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", count, st.busy, true, func() {
-					st.values[d.key] = ""
-					st.err = ""
-					a.refreshUI()
+					a.resetRuleCondition(d.key)
 				})
 			})
 		})
@@ -131,7 +142,7 @@ func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
 		if count := len(st.entriesFor(d.key)); count > 0 {
-			ruleSelectionStatusRow(p, "", "any-"+d.key, "", "", count, st.busy, false, func() { st.values[d.key] = ""; st.err = ""; a.refreshUI() })
+			ruleSelectionStatusRow(p, "", "any-"+d.key, "", "", count, st.busy, false, func() { a.resetRuleCondition(d.key) })
 		}
 	})
 }
@@ -162,6 +173,16 @@ func ruleSelectionStatusRow(p palette, rowLabel, resetKey, resetLabel, emptyText
 			})
 		}
 	})
+}
+
+func (a *app) resetRuleCondition(key string) {
+	st := &a.rulePage
+	st.values[key] = ""
+	st.err = ""
+	if rev := st.conditionRevs[key]; rev != nil {
+		rev.Update(func(v uint64) uint64 { return v + 1 })
+	}
+	a.refreshUI()
 }
 
 // ruleActionHeight is the height of a labelled action inside a rule accordion.

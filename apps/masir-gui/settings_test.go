@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -406,5 +407,25 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	a3.loadGUISettings()
 	if !a3.disconnectOnQuitEnabled() {
 		t.Fatal("loaded disconnectOnQuit should be true")
+	}
+}
+
+// A refused login item sets loginNeedsApproval while Settings is open; the
+// remedy row must appear without reopening the page.
+func TestLoginApprovalAppearsWithoutReopeningSettings(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS Login Items")
+	}
+	a := newTestApp(ukServers())
+	a.loginNeedsApproval = false
+	tt := openSettings(t, a)
+	if _, ok := tt.Find("Open Login Items"); ok {
+		t.Fatal("login-items remedy shown before it was needed")
+	}
+	a.loginNeedsApproval = true
+	a.refreshUI()
+	tt.Frame()
+	if _, ok := tt.Find("Open Login Items"); !ok {
+		t.Fatalf("login-items remedy did not appear: %v", tt.Texts())
 	}
 }
