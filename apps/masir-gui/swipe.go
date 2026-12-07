@@ -3,6 +3,8 @@ package main
 import (
 	"math"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // The swipe of a rule row, as the design has it: two fingers on the touchpad drag the row
@@ -56,6 +58,7 @@ type swipe struct {
 	quiet time.Time // trailing inertia is absorbed until then
 	last  time.Time // when the spring was last advanced
 	hist  []swipeSample
+	loop  *ui.FrameLoop // the row's frames while it settles
 }
 
 func rubberband(distance, dimension, c float32) float32 {
@@ -223,6 +226,9 @@ func (s *swipe) close(now time.Time) {
 	s.confirmRemove = false
 	if s.x != 0 || s.open {
 		s.settle(false, 0, now)
+	}
+	if s.loop != nil {
+		s.loop.Start() // the row must run a frame to spring back
 	}
 }
 

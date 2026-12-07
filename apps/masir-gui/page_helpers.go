@@ -206,8 +206,23 @@ func labeledInput(p palette, key, title string, value *string, placeholder strin
 	return in
 }
 
+// pageArriving reports whether a page is moving into place on a height spring.
+// x == 0 counts as arrived: the spring has not moved yet, so the page is still
+// at its starting height and that measurement is the one to open at.
+func (a *app) pageArriving(page pagePath) bool {
+	if a.motion.instant || a.path != page {
+		return false
+	}
+	if a.subpageMove {
+		return a.motion.detail.x > 0 && a.motion.detail.x < 1
+	}
+	return a.motion.page.x > 0 && a.motion.page.x < 1
+}
+
 func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, ready bool) bool {
-	if ready && page == ruleEditPath && a.path == page && a.motion.page.x < 1 && !a.motion.instant {
+	if ready && a.pageArriving(page) {
+		// A measurement taken while the pages move describes the frame, not the
+		// page at rest; the frame that arrives applies it.
 		ready = false
 	}
 	changed := false

@@ -32,6 +32,7 @@ func (s *shell) show() {
 			BackgroundColor:   "light-dark(#f5f5f7, #1e1e1e)",
 			Content:           ui.View(s.a.view),
 		})
+		s.win.OnBlur(func() { s.a.closeMenu() })
 		s.win.OnClose(func(e *mygo.CloseEvent) {
 			if s.quitting { // quitting closes it for good
 				return

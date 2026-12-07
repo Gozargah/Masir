@@ -32,6 +32,7 @@ func (s *shell) show() {
 	s.open = true
 	s.wantHeight, s.lastHeight, s.sizeQueued = height, height, false
 	s.a.askedHeight = float32(height)
+	s.win.OnBlur(func() { s.a.closeMenu() })
 	s.win.OnClosed(func() {
 		s.win, s.open, s.sizeQueued = nil, false, false
 		s.stop()

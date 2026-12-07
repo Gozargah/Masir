@@ -63,7 +63,11 @@ type app struct {
 	uiLatency *ui.Signal[uint64]
 	uiHover   *ui.Signal[uint64]
 	uiIcons   *ui.Signal[uint64]
+	uiMenu    *ui.Signal[uint64]
+	uiNotices *ui.Signal[uint64]
+	uiUpdates *ui.Signal[uint64]
 	hoverKey  string
+	frameLive bool
 	frameLoop *ui.FrameLoop
 
 	// post runs fn on the main thread and redraws; async runs slow work off it. Tests
@@ -256,6 +260,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		uiLatency:      ui.NewSignal(uint64(0)),
 		uiHover:        ui.NewSignal(uint64(0)),
 		uiIcons:        ui.NewSignal(uint64(0)),
+		uiMenu:         ui.NewSignal(uint64(0)),
+		uiNotices:      ui.NewSignal(uint64(0)),
+		uiUpdates:      ui.NewSignal(uint64(0)),
 		uiTexts:        map[*string]*ui.Signal[string]{},
 		d:              d,
 		binary:         binary,
@@ -280,29 +287,8 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		version:        version,
 	}
 	a.installRouter()
-	a.rulesList.Key = func(i int) any {
-		if i < 0 || i >= len(a.ruleItems) {
-			return nil
-		}
-		it := a.ruleItems[i]
-		if it.rule == nil {
-			return "h:" + it.title
-		}
-		return it.rule.RuleTag
-	}
-	a.rulesList.Header = func(i int) bool {
-		return i >= 0 && i < len(a.ruleItems) && a.ruleItems[i].rule == nil
-	}
-	a.rulesList.Label = func(i int) string {
-		if i < 0 || i >= len(a.ruleItems) {
-			return ""
-		}
-		it := a.ruleItems[i]
-		if it.rule == nil {
-			return it.title
-		}
-		return a.metaFor(it.rule).info.title
-	}
+	// rulesPanelRows binds the rules list's key and labels to the items of the
+	// list it is about to build.
 	a.serversList.Key = func(i int) any {
 		if i < 0 || i >= len(a.serverItems) {
 			return nil
@@ -359,10 +345,22 @@ func describe(err error) string {
 
 // applyStatus takes a status from the stream and refetches the lists when something they
 // show changed.
+// sameStatus compares what the views show; uptime and traffic counters change
+// without telling them anything, and the traffic stream has its own signal.
+func sameStatus(old, next *pb.Status) bool {
+	if old == nil || next == nil {
+		return old == next
+	}
+	a, b := proto.Clone(old).(*pb.Status), proto.Clone(next).(*pb.Status)
+	a.UptimeSeconds, b.UptimeSeconds = 0, 0
+	a.OutboundTraffic, b.OutboundTraffic = nil, nil
+	return proto.Equal(a, b)
+}
+
 func (a *app) applyStatus(st *pb.Status) {
 	previousStatus := a.status
 	defer func() {
-		if previousStatus == nil || previousStatus == st || !proto.Equal(previousStatus, st) {
+		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
 			a.refreshStatus()
 		}
 	}()
@@ -397,12 +395,18 @@ func (a *app) applyStatus(st *pb.Status) {
 }
 
 func (a *app) setUnreachable() {
-	defer a.refreshStatus()
+	hadTraffic := a.down != 0 || a.up != 0
+	changed := a.reachable || hadTraffic
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
 	a.down, a.up = 0, 0
-	bump(a.uiTraffic)
+	if changed {
+		a.refreshStatus()
+	}
+	if hadTraffic {
+		bump(a.uiTraffic)
+	}
 	a.refreshServiceState()
 }
 
@@ -418,7 +422,7 @@ func (a *app) refreshLists() {
 			return a.d.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
 		})
 		if err != nil {
-			a.postUI(func() {
+			a.post(func() {
 				if refresh == a.listRefresh {
 					a.refreshRev = 0 // let the next status retry even at the same revision
 				}
@@ -511,6 +515,7 @@ func (a *app) refreshLists() {
 				a.prefetchFavicons()
 				bump(a.uiRules)
 			}
+			a.validateMenu()
 		})
 	})
 }

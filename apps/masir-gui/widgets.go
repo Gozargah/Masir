@@ -35,14 +35,29 @@ func mono(s string, size, line float32, weight int, color style.Color) ui.Elemen
 
 // ---- states ----
 
+// clearHover forgets the row under the pointer when its page or panel goes.
+func (a *app) clearHover() {
+	if a.hoverKey == "" {
+		return
+	}
+	a.hoverKey = ""
+	bump(a.uiHover)
+}
+
 // rowSurface gives a list row its background: base, or the hover colour while
 // the pointer is over it. The hover lives in the app, not in the row, so a row
 // rebuilt by a data update keeps its colour instead of fading in from the base
 // again. OnHover bumps a signal rather than a page revision: only the row
 // surfaces repaint.
-func (a *app) rowSurface(row ui.Element, key string, base style.Color, p palette) ui.Element {
+func (a *app) rowSurface(row ui.Element, key string, base style.Color, p palette, active ...func() bool) ui.Element {
 	row.Style(style.Dynamic(func() style.Attr {
 		a.uiHover.Get()
+		if len(active) > 0 {
+			a.uiMenu.Get() // the predicate's only input; read before any return
+			if active[0]() {
+				return style.Background(p.cardActive)
+			}
+		}
 		if a.hoverKey == key {
 			return style.Background(p.cardHover)
 		}

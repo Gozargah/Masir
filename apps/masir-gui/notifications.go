@@ -24,7 +24,7 @@ func (a *app) queueNotice(message, kind string) {
 		}
 	}
 	a.notices = append(a.notices, message)
-	a.refreshUI()
+	bump(a.uiNotices)
 }
 
 func noticeTimeout(kind string) time.Duration {
@@ -42,7 +42,7 @@ func (a *app) toastViewport(p palette) {
 	c := ui.Current()
 	ui.ToastViewportBase(func(viewport ui.Element) {
 		viewport.Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Dynamic(func() s.Attr {
-			a.uiRevision.Get()
+			a.uiNotices.Get()
 			if len(a.notices) == 0 {
 				return s.Padding(0)
 			}
@@ -64,7 +64,10 @@ func (a *app) toastViewport(p palette) {
 			tint = 0.12
 		}
 		surface := p.popup.Mix(color, tint)
-		toast.Root.Hidden(binding(a, func() bool { return len(a.notices) == 0 || a.notices[len(a.notices)-1] != notice.ID })).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(s.Padding(8, 10)).Style(s.Gap(4)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
+		toast.Root.Hidden(func() bool {
+			a.uiNotices.Get()
+			return len(a.notices) == 0 || a.notices[len(a.notices)-1] != notice.ID
+		}).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(s.Padding(8, 10)).Style(s.Gap(4)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
 			Label("Notification: " + title)
 		if !a.motion.instant {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))

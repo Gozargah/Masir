@@ -157,10 +157,11 @@ func (a *app) startPackageUpdate() {
 					return
 				}
 				lastAt = time.Now()
-				a.postUI(func() {
+				a.post(func() {
 					if run != st.appRun || (st.phase != updateAppDownloading && st.phase != updateVerifying) {
 						return
 					}
+					phase := st.phase
 					st.progress, st.total = done, total
 					// The CLI verifies before it exits; a partial that fails the hash is
 					// downloaded again, which can be paused like the first.
@@ -168,6 +169,11 @@ func (a *app) startPackageUpdate() {
 						st.phase = updateVerifying
 					} else {
 						st.phase = updateAppDownloading
+					}
+					if st.phase != phase {
+						a.refreshUI()
+					} else {
+						bump(a.uiUpdates)
 					}
 				})
 			})

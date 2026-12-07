@@ -19,17 +19,20 @@ func (a *app) view() {
 		a.uiFrame.Notify()
 		return a.willMove() || a.holdPage || a.pinMotion
 	})
-	a.frameLoop = loop
+	prev, prevLive := a.frameLoop, a.frameLive
+	a.frameLoop, a.frameLive = loop, true
 	ui.OnCleanup(func() {
 		// A rebuilt root makes a new loop before the old component is
-		// disposed; leave that loop in place.
+		// disposed; leave that loop in place. A rebuild that aborts keeps the
+		// old root, so put its loop back rather than leaving a live loop
+		// unreachable behind a nil field.
 		if a.frameLoop == loop {
-			a.frameLoop = nil
+			a.frameLoop, a.frameLive = prev, prevLive
 		}
 	})
 
 	delivered := map[string]bool{}
-	ui.Watch(a.uiRevision.Get, func(uint64, uint64) {
+	ui.Watch(a.uiNotices.Get, func(uint64, uint64) {
 		for _, msg := range append([]string(nil), a.notices...) {
 			if delivered[msg] {
 				continue
@@ -44,7 +47,7 @@ func (a *app) view() {
 						break
 					}
 				}
-				a.refreshUI()
+				bump(a.uiNotices)
 			}})
 		}
 	})

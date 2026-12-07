@@ -141,6 +141,9 @@ func (a *app) serverPickerRows(p palette) {
 			return
 		}
 		first, last := a.serversList.Visible()
+		if a.menu.open {
+			a.closeMenu()
+		}
 		if a.scrollToSubID != "" {
 			for i, it := range a.serverItems {
 				if it.group != nil && it.group.id == a.scrollToSubID && first <= i && i < last {
@@ -409,15 +412,14 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 		Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(2)), style.Radius(tw(2)), style.MinHeight(38), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 	bg := style.Color{}
 	switch {
-	case a.menu.open && a.menu.config != nil && a.menu.configKey == s.key:
-		bg = p.cardHover
 	case selected && pinned:
 		bg = p.pinnedSurface
 	case selected:
 		bg = p.healthySurface
-
 	}
-	a.rowSurface(row, "server:"+s.key.sub+"/"+s.key.cfg, bg, p)
+	a.rowSurface(row, "server:"+s.key.sub+"/"+s.key.cfg, bg, p, func() bool {
+		return a.menu.open && a.menu.config != nil && a.menu.configKey == s.key
+	})
 	row.Children(func() {
 		serverIdentity(p, s)
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -430,8 +432,7 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 	row.OnPointer(func(ev ui.PointerEvent) {
 		if ev.Kind == ui.PointerPress && ev.Button == 1 {
 			b := row.Bounds()
-			a.menu = ruleMenu{open: true, configKey: s.key, config: s.cfg, x: b.X + ev.X, y: b.Y + ev.Y}
-			a.refreshUI()
+			a.showMenu(ruleMenu{configKey: s.key, config: s.cfg, x: b.X + ev.X, y: b.Y + ev.Y})
 		}
 	})
 	return row

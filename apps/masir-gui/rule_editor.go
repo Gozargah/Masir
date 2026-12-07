@@ -639,7 +639,7 @@ func (a *app) ruleEditView(p palette) {
 	}
 	loop := ui.OnFrame(func(ui.Frame) bool {
 		measure()
-		return st.reveal || !layout.reveal.Settled() || a.motion.page.x < 1
+		return st.reveal || !layout.reveal.Settled() || a.pageArriving(ruleEditPath)
 	})
 	ui.Watch(a.uiRevision.Get, func(uint64, uint64) { loop.Start() })
 	headerSize, contentSize, footerSize := layout.header.Size(), layout.content.Size(), layout.footer.Size()

@@ -24,22 +24,68 @@ const menuWidth = 124
 // menuHeight: three items, the divider, the gaps and the padding.
 var menuHeight = 3*(2*tw(1.5)+12) + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
 
+// showMenu opens or moves the context menu. It wakes the menu and the row
+// surfaces, not the page: no list is rebuilt to show it.
+func (a *app) showMenu(m ruleMenu) {
+	m.open = true
+	a.menu = m
+	bump(a.uiMenu)
+}
+
+// closeMenu closes the menu and forgets a pending confirmation.
+func (a *app) closeMenu() {
+	if !a.menu.open && !a.menu.confirmRemove {
+		return
+	}
+	a.menu.open, a.menu.confirmRemove = false, false
+	bump(a.uiMenu)
+}
+
+// validateMenu closes a menu whose target the daemon no longer lists.
+func (a *app) validateMenu() {
+	if !a.menu.open {
+		return
+	}
+	if a.menu.config != nil {
+		if _, ok := a.subscriptions.byKey[a.menu.configKey]; !ok {
+			a.closeMenu()
+		}
+		return
+	}
+	if a.menu.tag != "" && a.ruleByTag(a.menu.tag) == nil {
+		a.closeMenu()
+	}
+}
+
+// menuKey is what the menu is and where it sits. The rule's current disabled
+// state and the remove confirmation are bound one level in, so confirming or
+// a refetch does not replay the pop-in.
+type menuKey struct {
+	open   bool
+	config bool
+	tag    string
+	key    serverKey
+	x, y   float32
+}
+
+func (a *app) menuKeyOf() menuKey {
+	a.uiMenu.Get()
+	m := &a.menu
+	return menuKey{open: m.open, config: m.config != nil, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
+}
+
 // contextMenu draws the menu above everything: a small panel of the design's look, with
 // the items of a macOS menu — the accent color under the pointer, red for removing.
 func (a *app) contextMenu(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiRules.Get()
-		if !a.menu.open {
+	ui.DynamicOn(a.menuKeyOf, func(k menuKey) {
+		if !k.open {
 			return
 		}
-		var rule = a.ruleByTag(a.menu.tag)
-		if rule == nil && a.menu.config == nil {
-			a.menu.open = false
+		if !k.config && a.ruleByTag(k.tag) == nil {
 			return
 		}
 		height := menuHeight
-		if a.menu.config != nil {
+		if k.config {
 			height = 2*tw(1) + 2*tw(1.5) + 12
 		}
 		ui.Overlay(func() {
@@ -47,57 +93,70 @@ func (a *app) contextMenu(p palette) {
 			scrim := ui.Box().Key("menu-scrim").Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0), s.Bottom(0))
 			scrim.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Kind == ui.PointerRelease {
-					a.menu.open = false
-					a.refreshUI()
+					a.closeMenu()
 				}
 			})
 
-			x := clamp32(a.menu.x, 4, panelWidth-menuWidth-4)
-			y := clamp32(a.menu.y, 4, a.restHeight()-height-4)
+			x := clamp32(k.x, 4, panelWidth-menuWidth-4)
+			y := clamp32(k.y, 4, a.restHeight()-height-4)
 			m := ui.Column().Key("menu").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(menuWidth), s.Padding(tw(1)), s.Gap(tw(0.5)), s.Radius(10), s.Background(p.elevated), s.BorderWidth(1), s.BorderColor(p.borderDefault))
 			if p.dark {
 				m.Style(s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.5)})).Style(s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, 0.3)}))
 			} else {
 				m.Style(s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.22)})).Style(s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, 0.12)}))
 			}
-			// It pops in: fades and grows from 95% over 100ms.
+			// It pops in: fades and grows from 95% over 100ms. The key changes
+			// only when the menu opens or moves.
 			m.Style(s.Enter(s.Opacity(0), s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: appMotion(100 * time.Millisecond), Opacity: true, Pose: true}))
 			m.Children(func() {
-				if cfg := a.menu.config; cfg != nil {
+				if k.config {
 					a.menuItem(p, "open-json", "Open JSON", iconTerminal, false).OnClick(func() {
-						defer a.refreshUI()
-						a.menu.open = false
-						a.fetchServerConfig(a.menu.configKey)
+						a.closeMenu()
+						a.fetchServerConfig(k.key)
 					})
 					return
 				}
-				toggle := "Disable Rule"
-				if rule.Disabled {
-					toggle = "Enable Rule"
-				}
-				a.menuItem(p, "edit", "Edit Rule", iconPencil, false).OnClick(func() {
-					defer a.refreshUI()
-					a.menu.open = false
-					a.editRule(rule)
+				ui.DynamicOn(func() bool {
+					a.uiMenu.Get()
+					a.uiRules.Get()
+					r := a.ruleByTag(k.tag)
+					return r != nil && r.Disabled
+				}, func(disabled bool) {
+					toggle := "Disable Rule"
+					if disabled {
+						toggle = "Enable Rule"
+					}
+					a.menuItem(p, "toggle", toggle, iconPower, false).OnClick(func() {
+						a.closeMenu()
+						a.setRuleEnabled(k.tag, disabled)
+						a.refreshUI() // the optimistic state shows at once
+					})
 				})
-				a.menuItem(p, "toggle", toggle, iconPower, false).OnClick(func() {
-					defer a.refreshUI()
-					a.menu.open = false
-					a.setRuleEnabled(rule.RuleTag, rule.Disabled)
+				a.menuItem(p, "edit", "Edit Rule", iconPencil, false).OnClick(func() {
+					a.closeMenu()
+					if r := a.ruleByTag(k.tag); r != nil {
+						a.editRule(r)
+					}
 				})
 				ui.Box().Style(s.Height(0.5), s.Background(p.borderSubtle), s.Margin(tw(0.5), tw(1)))
-				removeTitle := "Remove Rule"
-				if a.menu.confirmRemove {
-					removeTitle = "Remove"
-				}
-				a.menuItem(p, "remove", removeTitle, iconTrash, true).OnClick(func() {
-					defer a.refreshUI()
-					if a.menu.confirmRemove {
-						a.menu.open = false
-						a.removeRule(rule.RuleTag)
-					} else {
-						a.menu.confirmRemove = true
+				ui.DynamicOn(func() bool {
+					a.uiMenu.Get()
+					return a.menu.confirmRemove
+				}, func(confirm bool) {
+					title := "Remove Rule"
+					if confirm {
+						title = "Remove"
 					}
+					a.menuItem(p, "remove", title, iconTrash, true).OnClick(func() {
+						if a.menu.confirmRemove {
+							a.closeMenu()
+							a.removeRule(k.tag)
+							a.refreshUI() // the optimistic removal shows at once
+							return
+						}
+						a.menu.confirmRemove = true
+						bump(a.uiMenu)
+					})
 				})
 			})
 		})

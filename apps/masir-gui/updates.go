@@ -498,7 +498,7 @@ func (a *app) canShareDesktopUpdate() bool {
 // daemonPath is a.binary, read on the main thread.
 func (a *app) daemonPath() string {
 	var p string
-	a.postUI(func() { p = a.binary })
+	a.post(func() { p = a.binary })
 	return p
 }
 
@@ -650,11 +650,17 @@ func (a *app) watchDaemonUpdate() {
 				break
 			}
 			job := res.GetJob()
-			a.postUI(func() {
+			a.post(func() {
 				if a.updates.state.watchGen != gen {
 					return
 				}
+				phase := a.updates.state.phase
 				a.applyJob(job)
+				if a.updates.state.phase != phase {
+					a.refreshUI() // visibility and the footer key follow the phase
+				} else {
+					bump(a.uiUpdates)
+				}
 			})
 		}
 		cancel()
@@ -904,8 +910,9 @@ func (a *app) startAppUpdate() {
 				return
 			}
 			lastPct, lastAt = pct, time.Now()
-			a.postUI(func() {
+			a.post(func() {
 				if run == a.updates.state.appRun && (a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateVerifying) {
+					phase := a.updates.state.phase
 					a.updates.state.phase = updateAppDownloading
 					a.updates.state.progress, a.updates.state.total = done, total
 					if total > 0 && done >= total {
@@ -913,6 +920,11 @@ func (a *app) startAppUpdate() {
 						if waitForInstall {
 							a.updates.state.phase = updateVerifying
 						}
+					}
+					if a.updates.state.phase != phase {
+						a.refreshUI()
+					} else {
+						bump(a.uiUpdates)
 					}
 				}
 			})

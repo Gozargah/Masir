@@ -44,7 +44,7 @@ func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
 					title = "BitTorrent"
 				}
 				button := ui.ToggleBase(selected).Key(value).Label(title).Disabled(st.busy)
-				ruleSegmentStyle(button, selected.Peek(), t).Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
+				ruleSegmentStyle(button, func() bool { return selected.Get() }, p, t).Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
 				button.OnChange(func() {
 					defer a.refreshUI()
 					if !selected.Peek() {
@@ -300,7 +300,7 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 	}
 	parts.Group.Label(groupName).Style(s.Padding(t.Space(0.5))).Style(s.Gap(t.Space(0.5))).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
 		for i, title := range options {
-			segment := ruleSegmentStyle(parts.Segment().Label(title), i == *selected, t)
+			segment := ruleSegmentStyle(parts.Segment().Label(title), func() bool { return sig.Get() == i }, p, t)
 			segment.Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
 			if each != nil {
 				each(i, segment, sig)
@@ -311,8 +311,15 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 }
 
 // Both native radio segments and multi-select toggles share the same surfaces.
-func ruleSegmentStyle(segment ui.Element, selected bool, t *ui.Theme) ui.Element {
+func ruleSegmentStyle(segment ui.Element, selected func() bool, p palette, t *ui.Theme) ui.Element {
 	segment = segment.Style(s.Grow(1)).Style(s.Basis(0)).Style(s.MinWidth(0)).Style(s.Padding(t.Space(1), 0)).Style(s.Radius(max(t.Radius-t.Space(0.5), 0))).Style(s.Cursor(s.CursorPointer))
-	segment.Style(s.Hover(s.Background(t.SurfaceHover)), s.Checked(s.Background(t.SurfacePressed), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)})))
+	segment.Style(s.Dynamic(func() s.Attr {
+		if selected() {
+			// The chosen segment is the design's raised pill: a card surface
+			// lifted above the field it sits in.
+			return s.Of(s.Background(p.card), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}))
+		}
+		return s.Hover(s.Background(p.cardActive))
+	}))
 	return segment
 }

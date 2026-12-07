@@ -9,7 +9,7 @@ func (a *app) refreshUI() {
 		sig.Set(*value)
 	}
 	a.uiRevision.Update(func(v uint64) uint64 { return v + 1 })
-	if a.frameLoop != nil && a.willMove() {
+	if a.frameLive && a.frameLoop != nil && a.willMove() {
 		a.frameLoop.Start()
 	}
 }
@@ -25,7 +25,7 @@ func binding[T any](a *app, read func() T) func() T {
 }
 
 func (a *app) animateNext() {
-	if a.frameLoop != nil {
+	if a.frameLive && a.frameLoop != nil {
 		a.frameLoop.Start()
 	}
 }

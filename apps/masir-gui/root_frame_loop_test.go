@@ -21,6 +21,9 @@ func TestRootRebuildKeepsTheFrameLoop(t *testing.T) {
 // frames; it must not appear only after the next daemon revision.
 func TestRuleEditorFooterIsInsideThePanelFromTheStart(t *testing.T) {
 	a := newTestApp(ukServers())
+	if !pageTransitionInstalled(a) {
+		t.Skip("needs -tags mygo_patched against .mygo-patched; run the patched suite")
+	}
 	a.motion.instant = false
 	a.frameSize = true
 	var pending float32
@@ -52,5 +55,46 @@ func TestRuleEditorFooterIsInsideThePanelFromTheStart(t *testing.T) {
 		if save.Y+save.H > winH+1 {
 			t.Fatalf("footer at %v is outside the panel %.0f high on frame %d", save, winH, i)
 		}
+	}
+}
+
+// A measured page opens at its measured height, not at the page table's
+// maximum followed by a pop back down. The window height never passes the
+// page and never comes back.
+func TestWindowHeightNeverOvershootsAMeasuredPage(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.frameSize = true
+	a.motion.instant = false
+	a.refreshUI()
+	var heights []float32
+	a.onHeight = func(h float32) { heights = append(heights, h) }
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
+	tt.Frame()
+	mainHeight := a.restHeight()
+	heights = nil
+
+	a.newRule()
+	for i := 0; i < 40; i++ {
+		tt.Advance(8 * time.Millisecond)
+	}
+	tt.Advance(time.Second)
+
+	page := a.restHeight()
+	if page <= mainHeight || page > pageOf(ruleEditPath).height {
+		t.Fatalf("page rest height %v, main %v", page, mainHeight)
+	}
+	prev := mainHeight
+	for i, h := range heights {
+		if h < prev-1 {
+			t.Fatalf("the window went back at step %d: %v after %v", i, h, prev)
+		}
+		if h > page+1 {
+			t.Fatalf("the window passed the page at step %d: %v > %v", i, h, page)
+		}
+		prev = h
+	}
+	if abs32(prev-page) > 2 {
+		t.Fatalf("the window ended at %v, want %v", prev, page)
 	}
 }

@@ -38,14 +38,14 @@ func (a *app) rulesHeader(p palette) {
 					a.uiRevision.Get()
 					return fmt.Sprint(len(a.ruleList()))
 				})
-				ui.Dynamic(func() {
+				ui.DynamicOn(func() string {
 					a.uiRevision.Get()
-					noun := "rules"
+					a.uiRules.Get()
 					if len(a.ruleList()) == 1 {
-						noun = "rule"
+						return "rule"
 					}
-					label(noun, sizeCaption, 15, 400, p.muted)
-				})
+					return "rules"
+				}, func(noun string) { label(noun, sizeCaption, 15, 400, p.muted) })
 			})
 			ui.Row().Style(style.Margin(0, 0, 0, tw(1.5))).Children(func() {
 				nativeSwitch("rules-switch", "Use rules", a.rulesOn(), switchSubdued, false, false, p, func(next bool) {
@@ -70,11 +70,32 @@ func (a *app) rulesPanel(p palette) {
 			})
 		})
 	})
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiRules.Get()
-		a.rulesPanelRows(p)
-	})
+	ui.DynamicOn(a.ruleListKey, func(ruleListKey) { a.rulesPanelRows(p) })
+}
+
+// ruleListKey is everything that decides which rows the rules list makes and
+// what they show. A local action that changes none of it (a context menu, the
+// rules switch, a text keystroke, a traffic or status sample) wakes the key
+// function, compares equal, and leaves the rows made.
+type ruleListKey struct {
+	rules    uint64
+	pending  uint64
+	collapse uint64
+	subs     uint64
+	query    string
+}
+
+func (a *app) ruleListKey() ruleListKey {
+	a.uiRevision.Get()
+	a.uiRules.Get()
+	a.uiSubs.Get()
+	return ruleListKey{
+		rules:    a.rulesRev,
+		pending:  a.rulePendingRev,
+		collapse: a.ruleCollapseRev,
+		subs:     a.subsRev,
+		query:    a.ruleQuery,
+	}
 }
 
 func (a *app) rulesPanelRows(p palette) {
@@ -90,12 +111,34 @@ func (a *app) rulesPanelRows(p palette) {
 
 	// The list builds only the rows it shows. Scrolling it closes an open row and menu.
 
-	a.ruleItems = a.cachedRuleListItems()
+	items := a.cachedRuleListItems()
+	// ruleItems is the rows of the list mounted now; scroll restoration and
+	// rememberListScroll read its indices against Visible().
+	a.ruleItems = items
+	a.rulesList.Key = func(i int) any {
+		if i < 0 || i >= len(items) {
+			return nil
+		}
+		return ruleItemKey(items[i])
+	}
+	a.rulesList.Header = func(i int) bool {
+		return i >= 0 && i < len(items) && items[i].rule == nil
+	}
+	a.rulesList.Label = func(i int) string {
+		if i < 0 || i >= len(items) {
+			return ""
+		}
+		it := items[i]
+		if it.rule == nil {
+			return it.title
+		}
+		return a.metaFor(it.rule).info.title
+	}
 	height := a.ruleListH
 	if height <= 0 {
 		height = maxMainListHeight
 	}
-	if len(a.ruleItems) == 0 {
+	if len(items) == 0 {
 		msg := "No rules configured."
 		if count > 0 {
 			msg = "No matching rules found."
@@ -112,8 +155,8 @@ func (a *app) rulesPanelRows(p palette) {
 	}
 	ruleQueryCleared := a.ruleQuery == "" && a.lastRuleQuery != ""
 	a.lastRuleQuery = a.ruleQuery
-	if a.open == sectionRules && (!a.ruleScrollRestored || ruleQueryCleared) && len(a.ruleItems) > 0 {
-		target := a.findRuleScrollRow(a.ruleItems, a.ruleScrollKey, a.ruleScrollRow)
+	if a.open == sectionRules && (!a.ruleScrollRestored || ruleQueryCleared) && len(items) > 0 {
+		target := a.findRuleScrollRow(items, a.ruleScrollKey, a.ruleScrollRow)
 		if target > 0 {
 			a.rulesList.ScrollTo(target, style.Start)
 		}
@@ -121,8 +164,8 @@ func (a *app) rulesPanelRows(p palette) {
 		a.lastRuleTop = target
 		a.lastRuleEnd = target
 	}
-	list := containListScroll(indexedList(&a.rulesList, len(a.ruleItems), func(i int) {
-		it := a.ruleItems[i]
+	list := containListScroll(indexedList(&a.rulesList, len(items), func(i int) {
+		it := items[i]
 		if it.rule == nil {
 			a.ruleSectionRow(p, it.title, it.count)
 			return
@@ -146,15 +189,17 @@ func (a *app) rulesPanelRows(p palette) {
 			return
 		}
 		first, last := a.rulesList.Visible()
+		if a.menu.open {
+			a.closeMenu()
+		}
 		if a.lastRuleTop >= 0 && (first != a.lastRuleTop || last != a.lastRuleEnd) {
-			a.menu.open = false
 			if sw := a.swipes[a.openSwipe]; sw != nil {
 				sw.close(c.Now())
 			}
 			if first >= 0 && last >= first && a.ruleScrollRestored && a.ruleQuery == "" {
 				a.ruleScrollRow = first
-				if first < len(a.ruleItems) {
-					a.ruleScrollKey = ruleItemKey(a.ruleItems[first])
+				if first < len(items) {
+					a.ruleScrollKey = ruleItemKey(items[first])
 				}
 				a.saveGUISettingsDebounced()
 			}
@@ -165,6 +210,7 @@ func (a *app) rulesPanelRows(p palette) {
 
 	list.Style(style.Opacity(func() float64 {
 		a.uiStatus.Get()
+		a.uiRevision.Get() // the switch shows before the daemon's status
 		if a.rulesOn() {
 			return 1
 		}
@@ -271,7 +317,7 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 		a.uiFrame.Notify()
 		return moving || sw.mode == swipeTracking
 	})
-	ui.Watch(a.uiRevision.Get, func(uint64, uint64) { loop.Start() })
+	sw.loop = loop
 
 	box := ui.Box().Key("rule-"+r.RuleTag).Style(style.MinHeight(tw(10)), style.Radius(tw(2)), style.Overflow(style.Clip), style.NoShrink(true))
 	box.Children(func() {
@@ -280,14 +326,9 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 		})
 		row := ui.Row().Key("rule-row").Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(1.5)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 		row.Style(style.X(func() float64 { tick.Get(); return float64(sw.x) }))
-		bg := style.Color{}
-		if a.menu.open && a.menu.tag == r.RuleTag {
-			bg = p.cardHover
-			if a.menu.open && a.menu.tag == r.RuleTag {
-				bg = p.cardActive
-			}
-		}
-		a.rowSurface(row, "rule:"+r.RuleTag, bg, p)
+		a.rowSurface(row, "rule:"+r.RuleTag, style.Color{}, p, func() bool {
+			return a.menu.open && a.menu.config == nil && a.menu.tag == r.RuleTag
+		})
 		if r.Disabled {
 			row.Style(style.Opacity(0.5))
 		}
@@ -318,12 +359,12 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 			// button of their own.
 			if runtime.GOOS != "darwin" {
 				iconButton("more-"+r.RuleTag, iconMore, "Rule actions", p, iconXS, variantGhost, 12).OnClick(func() {
-					defer a.refreshUI()
 					handled = true
 					b := row.Bounds()
-					a.menu = ruleMenu{open: true, tag: r.RuleTag, x: b.X + b.W - menuWidth - tw(2), y: b.Y + b.H}
+					a.showMenu(ruleMenu{tag: r.RuleTag, x: b.X + b.W - menuWidth - tw(2), y: b.Y + b.H})
 					if sw != nil {
 						sw.close(c.Now())
+						loop.Start()
 					}
 				})
 			}
@@ -341,11 +382,11 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 		row.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind == ui.PointerPress && ev.Button == 1 {
 				b := row.Bounds()
-				a.menu = ruleMenu{open: true, tag: r.RuleTag, x: b.X + ev.X, y: b.Y + ev.Y}
+				a.showMenu(ruleMenu{tag: r.RuleTag, x: b.X + ev.X, y: b.Y + ev.Y})
 				if sw != nil {
 					sw.close(c.Now())
+					loop.Start()
 				}
-				a.refreshUI()
 			}
 		})
 	})
@@ -353,18 +394,18 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 
 // ruleContent is what a rule's row shows: the tile, the title, and where it goes.
 func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
-	// The tile and title follow the icon cache; the row itself stays made.
-	ui.Dynamic(func() {
-		a.uiIcons.Get()
-		info := a.metaFor(r).info
-		var icon *ui.Bitmap
-		if info.appPath != "" {
-			info.title, icon = a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) })
-		} else if info.flag == "" && info.domain != "" {
-			icon = a.favicons.lookup(info.domain, a.async, func() { bump(a.uiIcons) })
-		}
-		ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
-			iconTile(p, func() {
+	info := a.metaFor(r).info
+	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
+		iconTile(p, func() {
+			// Only the tile follows the icon cache.
+			ui.Dynamic(func() {
+				a.uiIcons.Get()
+				var icon *ui.Bitmap
+				if info.appPath != "" {
+					_, icon = a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) })
+				} else if info.flag == "" && info.domain != "" {
+					icon = a.favicons.lookup(info.domain, a.async, func() { bump(a.uiIcons) })
+				}
 				switch {
 				case icon != nil && info.appPath != "":
 					ui.Image(icon).Style(style.Width(tw(7)), style.Height(tw(7))).Style(style.Radius(4), style.Margin(-4, 0, -4, 0)).Label("Rule application icon")
@@ -376,12 +417,20 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 					ui.Icon(info.icon).Style(style.FontSize(14), style.TextColor(p.muted))
 				}
 			})
-			ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-				ltrLabel(info.title, sizeBody, 18, 500, p.text)
-				if info.summary != "" {
-					mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
+		})
+		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ui.DynamicOn(func() string {
+				a.uiIcons.Get()
+				if info.appPath != "" {
+					if name, _ := a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) }); name != "" {
+						return name
+					}
 				}
-			})
+				return info.title
+			}, func(title string) { ltrLabel(title, sizeBody, 18, 500, p.text) })
+			if info.summary != "" {
+				mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
+			}
 		})
 	})
 	a.destinationBadge(p, r.Target)

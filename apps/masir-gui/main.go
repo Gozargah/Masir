@@ -63,6 +63,8 @@ func (a *app) resetForOpen() {
 	clear(a.warmed)                              // a new window shapes its pages again
 	a.lastMotion = time.Time{}
 	a.lastSize = time.Time{}
+	a.closeMenu()
+	a.clearHover()
 }
 
 // start resets the panel to the main page, returns the height that page opens at, and
@@ -81,6 +83,8 @@ func (s *shell) start() float32 {
 // not a page to come back to, so the next open starts at "/".
 func (s *shell) stop() {
 	s.a.stopTraffic()
+	s.a.closeMenu()
+	s.a.clearHover()
 	s.a.resetRouter()
 }
 

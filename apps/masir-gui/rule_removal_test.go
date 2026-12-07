@@ -80,10 +80,19 @@ func TestContextMenuDeleteCanBeCanceled(t *testing.T) {
 
 func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	a, f, tt := openRules(t)
+	row, ok := tt.Find(ltr("google +1"))
+	if !ok {
+		t.Fatal("missing rule row")
+	}
+	swipeOpen := func() {
+		for i := 0; i < 6; i++ {
+			tt.Scroll(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, -24, 0)
+			tt.Advance(12 * time.Millisecond)
+		}
+		tt.Advance(time.Second)
+	}
+	swipeOpen()
 	sw := a.swipeFor("r1")
-	sw.x, sw.open = -swipeWidth, true
-	a.refreshUI()
-	tt.Frame()
 	if err := tt.Click("Remove Rule"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,9 +109,7 @@ func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	}
 	sw.close(time.Now())
 	tt.Advance(time.Second)
-	sw.x, sw.open = -swipeWidth, true
-	a.refreshUI()
-	tt.Frame()
+	swipeOpen()
 	if sw.confirmRemove {
 		t.Fatal("closing did not reset confirmation")
 	}

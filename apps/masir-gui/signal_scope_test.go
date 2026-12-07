@@ -109,8 +109,7 @@ func TestContextMenuSurvivesTraffic(t *testing.T) {
 	a.open = sectionRules
 	tt := tester(a)
 	tt.Advance(500 * time.Millisecond)
-	a.menu = ruleMenu{open: true, tag: "r0", x: 20, y: 100}
-	a.refreshUI()
+	a.showMenu(ruleMenu{tag: "r0", x: 20, y: 100})
 	tt.Frame()
 	tt.Advance(200 * time.Millisecond)
 	if !tt.HasText("Edit Rule") {
@@ -236,5 +235,40 @@ func TestTestAllLabelFollowsProbeState(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Testing latency..."); !ok {
 		t.Fatalf("the test-all label did not follow the probe: %v", tt.Texts())
+	}
+}
+
+func TestUptimeOnlyStatusKeepsTheStatusRevision(t *testing.T) {
+	a := newTestApp(ukServers())
+	st := proto.Clone(a.status).(*pb.Status)
+	before := a.uiStatus.Peek()
+	st.UptimeSeconds++
+	a.applyStatus(st)
+	if a.uiStatus.Peek() != before {
+		t.Fatal("an uptime-only status woke every status view")
+	}
+	if a.status.UptimeSeconds != st.UptimeSeconds {
+		t.Fatal("the status was not kept")
+	}
+}
+
+func TestNoticeWakesOnlyTheNoticeSignal(t *testing.T) {
+	a := newTestApp(ukServers())
+	rev, notices := a.uiRevision.Peek(), a.uiNotices.Peek()
+	a.queueNotice("background notice", "info")
+	if a.uiRevision.Peek() != rev {
+		t.Fatal("a notice bumped the global revision")
+	}
+	if a.uiNotices.Peek() == notices {
+		t.Fatal("a notice did not wake the notice signal")
+	}
+}
+
+func TestPostUIBumpsTheRevisionOnce(t *testing.T) {
+	a := newTestApp(ukServers())
+	rev := a.uiRevision.Peek()
+	a.postUI(func() {})
+	if got := a.uiRevision.Peek() - rev; got != 1 {
+		t.Fatalf("postUI bumped %d revisions, want 1", got)
 	}
 }

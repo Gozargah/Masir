@@ -138,6 +138,7 @@ func (a *app) syncPage() {
 	if a.path == pg.path {
 		return
 	}
+	a.closeMenu()
 	a.fromHeight = a.windowHeight()
 	a.subpageMove = !pageOf(a.path).main && !pg.main
 	a.motion.detail = spring{}
@@ -188,7 +189,7 @@ func (a *app) goBack() {
 // follows the same spring.
 func (a *app) pageTransition(in, out ui.Element, _ float32, dir int) {
 	// Install bindings once. The retained router owns and disposes them at rest.
-	pose := func(el ui.Element, height float32, x, opacity func() float32) {
+	pose := func(el ui.Element, x, opacity func() float32) {
 		// A page is as tall as the window is while the springs move: its
 		// footer stays at the visible bottom instead of waiting below the
 		// window for the height to arrive.
@@ -197,25 +198,14 @@ func (a *app) pageTransition(in, out ui.Element, _ float32, dir int) {
 	}
 	if a.subpageMove || dir == 0 {
 		direction := float32(dir)
-		pose(in, a.toHeight, func() float32 { return direction * (1 - a.motion.detail.x) * panelWidth }, func() float32 { return a.motion.detail.x })
-		pose(out, a.fromHeight, func() float32 { return -direction * a.motion.detail.x * panelWidth }, func() float32 { return 1 - a.motion.detail.x })
+		pose(in, func() float32 { return direction * (1 - a.motion.detail.x) * panelWidth }, func() float32 { return a.motion.detail.x })
+		pose(out, func() float32 { return -direction * a.motion.detail.x * panelWidth }, func() float32 { return 1 - a.motion.detail.x })
 		return
 	}
 	main, sub := out, in
-	mainH, subH := a.fromHeight, a.toHeight
 	if dir < 0 {
 		main, sub = in, out
-		mainH, subH = a.toHeight, a.fromHeight
 	}
-	pose(main, mainH, func() float32 { return -a.motion.page.x * panelWidth }, func() float32 { return 1 - a.motion.page.x })
-	pose(sub, subH, func() float32 { return (1 - a.motion.page.x) * panelWidth }, func() float32 { return a.motion.page.x })
-}
-
-// heightOr is a page height for the transition, or the window's height when the
-// page has not been measured yet.
-func (a *app) heightOr(h float32) float32 {
-	if h > 0 {
-		return h
-	}
-	return a.windowHeight()
+	pose(main, func() float32 { return -a.motion.page.x * panelWidth }, func() float32 { return 1 - a.motion.page.x })
+	pose(sub, func() float32 { return (1 - a.motion.page.x) * panelWidth }, func() float32 { return a.motion.page.x })
 }
