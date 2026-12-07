@@ -137,12 +137,17 @@ func (a *app) testServers(only ...server) {
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
+	started := false
 	for _, s := range targets {
 		if a.testing[s.key] {
 			continue
 		}
 		a.testing[s.key] = true
+		started = true
 		bySub[s.key.sub] = append(bySub[s.key.sub], s.key.cfg)
+	}
+	if started {
+		bump(a.uiLatency)
 	}
 	subIDs := make([]string, 0, len(bySub))
 	for id := range bySub {

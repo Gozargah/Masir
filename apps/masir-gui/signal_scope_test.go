@@ -156,3 +156,68 @@ func TestShellRedrawDoesNotRefreshUI(t *testing.T) {
 		t.Fatalf("redraw bumped uiRevision %d -> %d", before, got)
 	}
 }
+
+func statusWithTraffic(a *app, n uint64) *pb.Status {
+	st := proto.Clone(a.status).(*pb.Status)
+	st.OutboundTraffic = []*pb.OutboundTraffic{{Tag: "proxy", UplinkBytes: n, DownlinkBytes: n}}
+	return st
+}
+
+// The status stream carries traffic counters that change without a revision
+// bump. They must not rebuild the server rows or recreate the latency badge.
+func TestStatusTrafficDoesNotRebuildServerRows(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(30)...)
+	a := newTestApp(f)
+	a.open = sectionServers
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	list := a.serversList.list
+	a.applyStatus(statusWithTraffic(a, 1))
+	tt.Frame()
+	if a.serversList.list != list {
+		t.Fatal("a status traffic sample rebuilt the server rows")
+	}
+}
+
+func TestStatusTrafficKeepsTheLatencyTooltip(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.open = sectionServers
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Hover("Test latency"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(800 * time.Millisecond)
+	shown := func() bool {
+		for _, s := range tt.Texts() {
+			if s == "Click to test latency" {
+				return true
+			}
+		}
+		return false
+	}
+	if !shown() {
+		t.Fatal("latency tooltip did not show")
+	}
+	a.applyStatus(statusWithTraffic(a, 2))
+	tt.Frame()
+	if !shown() {
+		t.Fatal("a status traffic sample hid the latency tooltip")
+	}
+}
+
+func TestStartingALatencyProbeWakesTheBadge(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.async = func(func()) {} // keep the probe pending
+	before := a.uiLatency.Peek()
+	a.testServers(server{key: serverKey{"s1", "c1"}})
+	if !a.testing[serverKey{"s1", "c1"}] {
+		t.Fatal("the probe did not start")
+	}
+	if a.uiLatency.Peek() == before {
+		t.Fatal("starting a probe did not wake the latency badges")
+	}
+}

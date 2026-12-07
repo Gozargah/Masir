@@ -231,7 +231,8 @@ type app struct {
 	lastRuleEnd     int
 	serversList     listState
 	serverItems     []serverListItem
-	subsRev         uint64
+	subsRev         uint64 // subscriptions as the cards show them
+	serverRowsRev   uint64 // server rows as the picker shows and searches them
 	serverFoldRev   uint64
 	mainServerModel serverListModel
 	ruleDestModel   serverListModel
@@ -477,11 +478,15 @@ func (a *app) refreshLists() {
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
+				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
 				a.subscriptions.errors = subErrors
 				a.subsRev++
+				if rowsChanged {
+					a.serverRowsRev++
+				}
 				for _, s := range servers {
 					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
 						a.recordLatency(s.key, r)
@@ -518,6 +523,22 @@ func sameSubscriptions(old, next []*pb.Subscription, oldErrors, nextErrors map[s
 	}
 	for i := range old {
 		if !proto.Equal(old[i], next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameServerRows reports whether the server rows a picker shows and searches
+// are unchanged, so a latency- or usage-only refetch need not rebuild them.
+func sameServerRows(old, next []server, oldErrors, nextErrors map[string]string) bool {
+	if len(old) != len(next) || !maps.Equal(oldErrors, nextErrors) {
+		return false
+	}
+	for i := range old {
+		a, b := old[i], next[i]
+		if a.key != b.key || a.subName != b.subName || a.flag != b.flag ||
+			a.title != b.title || a.detail != b.detail || a.search != b.search {
 			return false
 		}
 	}

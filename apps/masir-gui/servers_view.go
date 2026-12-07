@@ -11,6 +11,31 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+// serverPickerKey is what decides the picker's rows. Latency, traffic and
+// status samples are read by bindings inside the rows, not here, so a status
+// tick that only changes traffic does not rebuild the list or its tooltips.
+type serverPickerKey struct {
+	query     string
+	rows      uint64
+	folds     uint64
+	active    serverKey
+	hasActive bool
+}
+
+func (a *app) serverPickerKey() serverPickerKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	a.uiStatus.Get()
+	query := strings.ToLower(strings.TrimSpace(a.query))
+	a.mainServerFolds.update(query)
+	foldRev := a.serverFoldRev
+	if query != "" {
+		foldRev = a.mainServerFolds.rev
+	}
+	active, ok := a.activeKey()
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok}
+}
+
 func (a *app) serverPicker(p palette) {
 	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
 		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
@@ -23,12 +48,7 @@ func (a *app) serverPicker(p palette) {
 			})
 		})
 	})
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiSubs.Get()
-		a.uiStatus.Get()
-		a.serverPickerRows(p)
-	})
+	ui.DynamicOn(a.serverPickerKey, func(serverPickerKey) { a.serverPickerRows(p) })
 }
 
 func (a *app) serverPickerRows(p palette) {
@@ -41,7 +61,6 @@ func (a *app) serverPickerRows(p palette) {
 	}
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	folds := &a.mainServerFolds
-	folds.update(query)
 	active, _ := a.activeKey()
 	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
 	a.serverItems = items
@@ -178,7 +197,7 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 		foldState = folds.rev
 	}
 	sameSrc := slices.EqualFunc(m.src, a.subscriptions.servers, func(x, y server) bool { return x.key == y.key })
-	if m.built && m.rev == a.subsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
+	if m.built && m.rev == a.serverRowsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
 		return m.items, m.height, m.hasAny
 	}
 	servers := a.serversMatching(query)
@@ -202,7 +221,7 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 	m.height = height
 	m.hasAny = len(servers) > 0
 	m.built = true
-	m.rev = a.subsRev
+	m.rev = a.serverRowsRev
 	m.query = query
 	m.active = active
 	m.foldRev = foldState
@@ -438,7 +457,8 @@ func (a *app) serverRow(p palette) {
 		a.uiRevision.Get()
 		srv, ok := a.active()
 		if !ok {
-			return fmt.Sprint(a.reachable, len(a.subscriptions.servers))
+			// Only the no-selection guidance depends on reachability.
+			return fmt.Sprint(!a.reachable && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
 		}
 		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback())
 	}, func(string) {
