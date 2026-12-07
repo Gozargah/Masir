@@ -1,10 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 func TestRuleTargetOpensFullyInViewAndLeavesManualScrollingAlone(t *testing.T) {
@@ -747,5 +750,45 @@ func TestRuleRevealYieldsToScrollbarDrag(t *testing.T) {
 	tt.Advance(400 * time.Millisecond)
 	if abs32(a.rulePage.formScroll.Y()-dragged) > 0.5 {
 		t.Fatalf("reveal overwrote the dragged offset: dragged=%v final=%v", dragged, a.rulePage.formScroll.Y())
+	}
+}
+
+// The target picker's subscription headers are pinned like the application
+// picker: the strip starts at the list's top edge and spans it, so no server
+// row shows through above the header.
+func TestRuleTargetGroupHeadersPinToTheListTop(t *testing.T) {
+	f := ukServers()
+	for i := 0; i < 20; i++ {
+		f.configs["s1"] = append(f.configs["s1"], &pb.SubscriptionConfig{Id: fmt.Sprintf("x%d", i), Name: fmt.Sprintf("Node %02d", i), Protocol: "vless"})
+	}
+	f.subs[0].ConfigCount = uint32(len(f.configs["s1"]))
+	a := newTestApp(f)
+	a.newRule()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Choose destination"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Frame()
+	list, ok := tt.Find("Target servers")
+	if !ok {
+		t.Fatal("missing target servers list")
+	}
+	tt.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 120)
+	tt.Frame()
+	group := a.subscriptions.servers[1].subName
+	header, ok := tt.Find("Target server group " + group)
+	if !ok {
+		t.Fatalf("missing target group %q", group)
+	}
+	if abs32(header.Y-list.Y) > 0.5 {
+		t.Fatalf("group header starts at %.1f, list top is %.1f; the row above shows through", header.Y, list.Y)
+	}
+	if header.X > list.X+1 || header.X+header.W < list.X+list.W-1 {
+		t.Fatalf("group header is %.1f..%.1f, list is %.1f..%.1f", header.X, header.X+header.W, list.X, list.X+list.W)
 	}
 }

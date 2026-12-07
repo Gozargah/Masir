@@ -139,11 +139,13 @@ func (a *app) ruleDestinationRows(p palette) {
 		it := items[i]
 		if it.group != nil {
 			g := it.group
-			a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil)
+			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -rulePickerListInset, 0, -rulePickerListInset)).Children(func() {
+				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil)
+			})
 			return
 		}
 		a.ruleDestinationServer(p, it.srv)
-	})).Label("Target servers").Style(style.Height(min(maxMainListHeight, height)), style.NoShrink(true), style.Padding(4, 6), style.Gap(3)).ScrollbarInsets(style.Pad(0, 1, 0))
+	})).Label("Target servers").Style(style.Height(min(maxMainListHeight, height)), style.NoShrink(true), style.Padding(0, rulePickerListInset, 4, rulePickerListInset), style.Gap(3)).ScrollbarInsets(style.Pad(0, 1, 0))
 }
 
 func (a *app) ruleDestinationServer(p palette, s server) {
