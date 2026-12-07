@@ -272,3 +272,27 @@ func TestPostUIBumpsTheRevisionOnce(t *testing.T) {
 		t.Fatalf("postUI bumped %d revisions, want 1", got)
 	}
 }
+
+// Each node result bumps uiLatency. The all-nodes button must keep its node
+// and tooltip while those results arrive; only its busy state may rebuild it.
+func TestLatencyResultDoesNotRemountTheTestAllButton(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(5)...)
+	a := newTestApp(f)
+	a.open = sectionServers
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Hover("Test Latency (All nodes)"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(800 * time.Millisecond)
+	before := tt.Stats()
+	a.latency[serverKey{"s1", "c1"}] = 120
+	bump(a.uiLatency)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Fatalf("a latency result made %d new nodes; the button was remounted", made)
+	}
+}

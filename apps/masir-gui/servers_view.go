@@ -40,9 +40,13 @@ func (a *app) serverPickerKey() serverPickerKey {
 func (a *app) serverPicker(p palette) {
 	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
 		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-			ui.Dynamic(func() {
+			// Only the busy state changes this button. Results bump uiLatency
+			// once per node; rebuilding on each would drop its tooltip and
+			// restart its hover while the test is running.
+			ui.DynamicOn(func() bool {
 				a.uiLatency.Get()
-				busy := len(a.testing) > 0
+				return len(a.testing) > 0
+			}, func(busy bool) {
 				iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
 					if !busy {
 						a.testServers()
