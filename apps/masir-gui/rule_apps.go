@@ -40,7 +40,13 @@ const (
 	ruleAppsManual
 )
 
-const rulePickerListHeight float32 = 280
+const (
+	rulePickerListHeight float32 = 280
+	// rulePickerListInset is the list's horizontal padding. Group headers
+	// cancel it and add it back, so their strip reaches both edges while
+	// their text stays over the rows.
+	rulePickerListInset float32 = 6
+)
 
 const ruleAppLineBreakError = "Choose paths without line breaks. No paths were added."
 
@@ -326,13 +332,15 @@ func (a *app) ruleAppsEditor(p palette) {
 						}
 						item := st.items[i]
 						if item.group != "" {
-							ui.Row().Label("Application group "+item.group).Style(s.Height(22), s.Padding(0, 6), s.Align(s.Center), s.Background(p.listHeader)).Children(func() {
-								label(strings.ToUpper(item.group), sizeMicro, 14, 600, p.muted).Style(s.SingleLine(true))
+							ui.Column().Style(s.Background(p.listHeader), s.Margin(0, -rulePickerListInset, 0, -rulePickerListInset)).Children(func() {
+								ui.Row().Label("Application group "+item.group).Style(s.Height(22), s.Padding(0, 2*rulePickerListInset), s.Align(s.Center)).Children(func() {
+									label(strings.ToUpper(item.group), sizeMicro, 14, 600, p.muted).Style(s.SingleLine(true))
+								})
 							})
 							return
 						}
 						a.ruleAppRow(p, item.app)
-					})).Label("Application choices").Style(s.Height(min(rulePickerListHeight, height)), s.NoShrink(true), s.Padding(4, 6), s.Gap(3)).ScrollbarInsets(s.Pad(0, 1, 0))
+					})).Label("Application choices").Style(s.Height(min(rulePickerListHeight, height)), s.NoShrink(true), s.Padding(0, rulePickerListInset, 4, rulePickerListInset), s.Gap(3)).ScrollbarInsets(s.Pad(0, 1, 0))
 				})
 			}
 			ui.Dynamic(func() {

@@ -587,3 +587,41 @@ func TestRuleAppsListUsesTallerPickerHeight(t *testing.T) {
 		t.Fatalf("Application choices height = %v, want %v", list.H, rulePickerListHeight)
 	}
 }
+
+// The application picker's group headers are pinned full width like the
+// rules and servers lists: they must start at the list's top edge, with no
+// strip of the row under them showing above the header.
+func TestRuleAppGroupHeadersPinToTheListTop(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	appPickerTestFixture(a)
+	for i := 0; i < 12; i++ {
+		a.ruleApps.all = append(a.ruleApps.all, ruleApp{
+			Name: fmt.Sprintf("Example %02d", i),
+			Path: fmt.Sprintf("/Applications/Example%02d.app/", i),
+		})
+	}
+	a.refreshUI()
+	a.filterRuleApps()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	list, ok := tt.Find("Application choices")
+	if !ok {
+		t.Fatal("missing application choices")
+	}
+	tt.Scroll(ui.Point{X: list.X + list.W/2, Y: list.Y + list.H/2}, 0, 120)
+	tt.Frame()
+	header, ok := tt.Find("Application group Apps")
+	if !ok {
+		t.Fatal("missing Applications group header")
+	}
+	if abs32(header.Y-list.Y) > 0.5 {
+		t.Fatalf("group header starts at %.1f, list top is %.1f; the row above shows through", header.Y, list.Y)
+	}
+	if header.X > list.X+1 || header.X+header.W < list.X+list.W-1 {
+		t.Fatalf("group header is %.1f..%.1f, list is %.1f..%.1f", header.X, header.X+header.W, list.X, list.X+list.W)
+	}
+}
