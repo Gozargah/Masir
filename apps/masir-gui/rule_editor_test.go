@@ -734,3 +734,23 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 		t.Fatalf("new rule appears in %d UI rows; storage contains one", rows)
 	}
 }
+
+// A failed save opens the filter that holds the invalid value and starts its
+// reveal, so the message is brought into view instead of waiting below the fold.
+func TestSavingWithAnInvalidConditionRevealsIt(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.name = "Broken rule"
+	a.rulePage.values["port"] = "70000"
+	a.saveRule()
+	st := &a.rulePage
+	if st.expanded != "port" {
+		t.Fatalf("expanded %q, want the invalid port filter", st.expanded)
+	}
+	if st.err == "" {
+		t.Fatal("missing validation error")
+	}
+	if !st.reveal {
+		t.Fatal("the invalid filter opened without a reveal")
+	}
+}

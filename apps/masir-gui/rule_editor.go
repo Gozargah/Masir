@@ -271,6 +271,10 @@ func (a *app) saveRule() {
 			st.expanded = d.key
 			st.more = st.more || d.key == "source" || d.key == "sourcePort" || d.key == "protocol"
 			st.err = err.Error()
+			// The invalid filter is opened here, not through the trigger, so
+			// start its reveal too; otherwise the page keeps its old height and
+			// the error sits below the fold.
+			st.triggerReveal()
 			return
 		}
 	}
