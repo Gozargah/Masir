@@ -5,103 +5,107 @@ import (
 	"runtime"
 	"strconv"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) settingsView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Column(c).Padding(pageInset, tw(4), 0, tw(4)).Shrink(0).Children(func() {
-			a.pageHeader(c, p, "Settings")
+func (a *app) settingsView(p palette) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Padding(pageInset, tw(4), 0, tw(4)), style.NoShrink(true)).Children(func() {
+			a.pageHeader(p, "Settings")
 		})
 		// The scroll itself runs to the panel's edge, so its bar sits beside the cards
 		// instead of over them; the sections keep the same margins inside it.
-		ui.Scroll(c.Key("settings-scroll")).Grow(1).Basis(0).MinHeight(0).
-			ScrollbarInsets(0, 2, 0).Children(func() {
-			ui.Column(c).Gap(tw(3)).Padding(0, tw(4), tw(0), tw(4)).Shrink(0).Children(func() {
-				a.advancedSection(c, p)
-				a.dnsSection(c, p)
-				a.loggingSection(c, p)
-				a.privacySection(c, p)
-				a.systemSection(c, p)
-				ui.Column(c.Key("app")).Gap(tw(3)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0).Children(func() {
-					ui.Row(c).Justify(ui.SpaceBetween).AlignItems(ui.Start).FillWidth().Gap(tw(0.5)).Grow(1).Children(func() {
-						ui.Column(c).Gap(tw(0.2)).Children(func() {
-							label(c, "Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
-							ui.Link(c, "Github ↗", "https://github.com/Gozargah/Masir").FontSize(10).FixedLineHeight(13).FontWeight(300).TextColor(ui.Hex("#73b0ff"))
+		ui.ScrollView().Key("settings-scroll").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).
+			ScrollbarInsets(style.Pad(0, 2, 0)).Children(func() {
+			ui.Column().Style(style.Gap(tw(3)), style.Padding(0, tw(4), tw(0), tw(4)), style.NoShrink(true)).Children(func() {
+				a.advancedSection(p)
+				a.dnsSection(p)
+				a.loggingSection(p)
+				a.privacySection(p)
+				a.systemSection(p)
+				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
+					ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Start), style.Width(style.Fill), style.Gap(tw(0.5)), style.Grow(1)).Children(func() {
+						ui.Column().Style(style.Gap(tw(0.2))).Children(func() {
+							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
+							ui.Link("Github ↗", "https://github.com/Gozargah/Masir").Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(300), style.TextColor(style.Hex("#73b0ff")))
 						})
-						ui.Column(c).Gap(tw(0.5)).Children(func() {
-							mono(c, "Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).MaxLines(2)
-							mono(c, "xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).MaxLines(2)
+						ui.Column().Style(style.Gap(tw(0.5))).Children(func() {
+							mono("Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
+							mono("xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
 						})
 					})
-					if a.showUpdateControl() {
-						ui.Row(c).FillWidth().Gap(tw(1)).AlignItems(ui.Center).Children(func() {
-							a.updateControl(c, p, true)
+					ui.Show(binding(a, a.showUpdateControl), func() {
+						ui.Row().Style(style.Width(style.Fill), style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+							a.updateControl(p, true)
 						})
-					}
+					})
 				})
-				ui.Column(c).Padding(0, 0, tw(4)).Children(func() {
-					if button(c, "quit", "Quit Masir", false, false, false, p) {
+				ui.Column().Style(style.Padding(0, 0, tw(4))).Children(func() {
+					button("quit", "Quit Masir", false, false, false, p).OnClick(func() {
+						defer a.refreshUI()
 						quit()
-					}
+					})
 				})
 			})
 		})
 	})
 }
 
-func (a *app) advancedSection(c *ui.Context, p palette) {
-	titled(c, p, "ADVANCED", nil, func() {
-		cardBox(c, p, func() {
+func (a *app) advancedSection(p palette) {
+	titled(p, "ADVANCED", nil, func() {
+		cardBox(p, func() {
 			always := a.alwaysOnProxy()
-			a.settingToggle(c, p, "always", "Always-on Proxy Port", "A local proxy port always available for apps you configure manually, using your active outbound.", always, func(on bool) {
+			a.settingToggle(p, "always", "Always-on Proxy Port", "A local proxy port always available for apps you configure manually, using your active outbound.", always, func(on bool) {
 				a.setAlwaysOnProxy(on)
 			})
-			cardDivider(c, p)
-			ui.Column(c.Key("port-row")).Padding(tw(2.5), tw(3)).Gap(tw(1)).Shrink(0).Children(func() {
-				in := labeledInput(c, p, "port", "Port Number", &a.portText, "7890", iconHash, p.muted, inputHeight, nil)
-				if in.Changed() {
-					a.portText = digitsOnly(a.portText)
-				}
-				if in.Submitted() || (!in.Focused() && a.portEdited) {
-					a.applyPort()
-				}
-				if in.Focused() {
-					a.portEdited = true
-				}
+			cardDivider(p)
+			ui.Column().Key("port-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
+				in := labeledInput(p, "port", "Port Number", &a.portText, "7890", iconHash, p.muted, inputHeight, nil, a)
+				in.OnChange(func() { a.portText = digitsOnly(a.portText); a.refreshUI() })
+				in.OnSubmit(func() { a.applyPort(); a.refreshUI() })
+				in.OnFocus(func(on bool) {
+					if on {
+						a.portEdited = true
+					} else if a.portEdited {
+						a.applyPort()
+					}
+					a.refreshUI()
+				})
 
-				label(c, "Mixed SOCKS5 / HTTP", sizeCaption, 14.85, 400, p.muted)
+				label("Mixed SOCKS5 / HTTP", sizeCaption, 14.85, 400, p.muted)
 			})
-			cardDivider(c, p)
+			cardDivider(p)
 			lan := a.allowLAN()
-			a.settingToggle(c, p, "lan", "Share on the Network", "Let other devices on your network use the local proxy.", lan, func(on bool) {
+			a.settingToggle(p, "lan", "Share on the Network", "Let other devices on your network use the local proxy.", lan, func(on bool) {
 				a.setAllowLAN(on)
 			})
-			cardDivider(c, p)
+			cardDivider(p)
 			login := a.loginEnabled()
 			hint := "Start Masir in the menu bar when you sign in."
 			if a.loginNeedsApproval {
 				hint = "Allow Masir in Login Items to start at login."
 			}
-			a.settingToggle(c, p, "login", "Open at Login", hint, login, func(on bool) {
+			a.settingToggle(p, "login", "Open at Login", hint, login, func(on bool) {
 				a.setLoginEnabled(on)
 			})
 			if a.loginNeedsApproval && runtime.GOOS == "darwin" {
-				ui.Row(c).Padding(0, tw(3), tw(2.5)).Children(func() {
-					if button(c, "login-items", "Open Login Items", false, false, false, p) {
+				ui.Row().Style(style.Padding(0, tw(3), tw(2.5))).Children(func() {
+					button("login-items", "Open Login Items", false, false, false, p).OnClick(func() {
+						defer a.refreshUI()
 						if err := openLoginItems(); err != nil {
 							a.fail("Couldn't open Login Items: ", err)
 						}
-					}
+					})
 				})
 			}
-			cardDivider(c, p)
-			a.settingToggle(c, p, "disconnect-quit", "Disconnect on Quit", "Turn off the connection when you quit Masir.", a.disconnectOnQuitEnabled(), func(on bool) {
+			cardDivider(p)
+			a.settingToggle(p, "disconnect-quit", "Disconnect on Quit", "Turn off the connection when you quit Masir.", a.disconnectOnQuitEnabled(), func(on bool) {
 				a.setDisconnectOnQuit(on)
 			})
-			cardDivider(c, p)
+			cardDivider(p)
 			minutes := a.subInterval()
-			a.selectRow(c, p, "interval", "Refresh Subscriptions",
+			a.selectRow(p, "interval", "Refresh Subscriptions",
 				"How often masir checks each subscription for new servers.",
 				strconv.Itoa(int(minutes)), intervalChoices(minutes), false, func(v string) {
 					n, err := strconv.Atoi(v)
@@ -115,16 +119,17 @@ func (a *app) advancedSection(c *ui.Context, p palette) {
 }
 
 // settingToggle is a card row with a title, a subdued switch and a hint under them.
-func (a *app) settingToggle(c *ui.Context, p palette, key, title, hint string, on bool, set func(bool)) {
-	ui.Row(c.Key("toggle-"+key)).Padding(tw(2.5), tw(3)).Gap(tw(3)).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Column(c).Gap(tw(0.5)).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			ui.Row(c).Gap(tw(2)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				label(c, title, sizeSubhead, 18, 500, p.text)
-				if next, changed := nativeSwitch(c, key, title, on, switchSubdued, false, false, p); changed {
+func (a *app) settingToggle(p palette, key, title, hint string, on bool, set func(bool)) {
+	ui.Row().Key("toggle-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Column().Style(style.Gap(tw(0.5)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				label(title, sizeSubhead, 18, 500, p.text)
+				nativeSwitch(key, title, on, switchSubdued, false, false, p, func(next bool) {
+					defer a.refreshUI()
 					set(next)
-				}
+				}, binding(a, func() bool { return a.settingOn(key, on) }))
 			})
-			label(c, hint, sizeCaption, 14.85, 400, p.muted)
+			label(hint, sizeCaption, 14.85, 400, p.muted)
 		})
 	})
 }
@@ -241,20 +246,19 @@ func labelOf(opts []choice, value string) string {
 // selectRow is a card row with a title, a hint and a drop-down of choices. Inline puts the
 // value at the row's end; otherwise the drop-down spans the row under the hint, for a
 // value too wide to share the line.
-func (a *app) selectRow(c *ui.Context, p palette, key, title, hint, current string, opts []choice, inline bool, set func(string)) {
-	selected := labelOf(opts, current)
+func (a *app) selectRow(p palette, key, title, hint, current string, opts []choice, inline bool, set func(string)) {
+	selected := ui.NewSignal(labelOf(opts, current))
+	ui.Watch(binding(a, func() string { return labelOf(opts, a.settingChoice(key, current)) }), func(v, _ string) { selected.Set(v) })
 	draw := func() {
-		sel := ui.SelectBase(c, &selected)
-		sel.Trigger.Label(title).Cursor(ui.CursorPointer).Height(inputHeight).Padding(0, 10).
-			Radius(inputRadius).Gap(6).AlignItems(ui.Center).
-			Background(p.subdued).Border(1, p.borderDefault)
+		sel := ui.SelectBase(selected)
+		sel.Trigger.Label(title).Style(style.Cursor(style.CursorPointer)).Style(style.Height(inputHeight)).Style(style.Padding(0, 10)).Style(style.Radius(inputRadius)).Style(style.Gap(6)).Style(style.Align(style.Center)).Style(style.Background(p.subdued)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault))
 		if inline {
-			sel.Trigger.Shrink(0)
+			sel.Trigger.Style(style.Shrink(0))
 		} else {
-			sel.Trigger.Justify(ui.SpaceBetween)
+			sel.Trigger.Style(style.Justify(style.SpaceBetween))
 		}
 		bg, border, _ := inputColors(p, sel.Trigger.Focused())
-		sel.Trigger.Background(bg).Border(1, border)
+		sel.Trigger.Style(style.Background(bg)).Style(style.BorderWidth(1), style.BorderColor(border))
 		sel.Trigger.Children(func() {
 			glyph := iconGlobe
 			switch key {
@@ -265,88 +269,87 @@ func (a *app) selectRow(c *ui.Context, p palette, key, title, hint, current stri
 			case "loglevel":
 				glyph = iconTerminal
 			}
-			ui.Icon(c, glyph).FontSize(14).TextColor(p.muted).Shrink(0)
-			label(c, selected, sizeSubhead, 16, 400, p.text).Grow(1).Basis(0).MinWidth(0).SingleLine()
-			ui.Icon(c, iconChevronDown).FontSize(11).TextColor(p.tertiary).Shrink(0)
+			ui.Icon(glyph).Style(style.FontSize(14), style.TextColor(p.muted), style.NoShrink(true))
+			ui.Text(selected).Style(style.FontSize(sizeSubhead), style.FixedLineHeight(16), style.FontWeight(400), style.TextColor(p.text)).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
+			ui.Icon(iconChevronDown).Style(style.FontSize(11), style.TextColor(p.tertiary), style.NoShrink(true))
 		})
 		sel.Popup(func(panel ui.Element) {
-			panel.Padding(tw(1)).Radius(tw(2)).Background(p.popup).Border(1, p.borderDefault)
+			panel.Style(style.Padding(tw(1))).Style(style.Radius(tw(2))).Style(style.Background(p.popup)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault))
 			if p.dark {
-				panel.Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.35))
+				panel.Style(style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.35)}))
 			} else {
-				panel.Shadow(0, 6, 20, 0, ui.RGBA(0, 0, 0, 0.12))
+				panel.Style(style.Shadow(style.BoxShadow{X: 0, Y: 6, Blur: 20, Spread: 0, Color: style.RGBA(0, 0, 0, 0.12)}))
 			}
 			if inline {
-				panel.MinWidth(tw(40))
+				panel.Style(style.MinWidth(tw(40)))
 			}
 			for _, o := range opts {
-				item := sel.Item(o.label).Padding(tw(1.5), tw(2)).Radius(6).Gap(tw(1.5)).
-					AlignItems(ui.Center).Cursor(ui.CursorPointer)
-				if item.Highlighted() {
-					item.Background(p.accentSurface)
-				}
+				item := sel.Item(o.label).Style(style.Padding(tw(1.5), tw(2))).Style(style.Radius(6)).Style(style.Gap(tw(1.5))).Style(style.Align(style.Center)).Style(style.Cursor(style.CursorPointer))
+				item.Style(style.Hover(style.Background(p.accentSurface)))
 				item.Children(func() {
-					ui.Box(c).Size(12, 12).Shrink(0).Children(func() {
-						if o.value == current {
-							ui.Icon(c, iconCheck).FontSize(12).TextColor(p.accent)
-						}
+					ui.Box().Style(style.Width(12), style.Height(12)).Style(style.NoShrink(true)).Children(func() {
+						ui.Show(func() bool { return selected.Get() == o.label }, func() { ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.accent)) })
 					})
-					label(c, o.label, sizeCaption, 16, 500, p.text).SingleLine()
+					label(o.label, sizeCaption, 16, 500, p.text).Style(style.SingleLine(true))
 				})
 			}
 		})
-		if sel.Trigger.Changed() {
+		sel.Trigger.OnChange(func() {
+			defer a.refreshUI()
 			for _, o := range opts {
-				if o.label == selected {
+				if o.label == selected.Peek() {
 					set(o.value)
 					break
 				}
 			}
-		}
+		})
 	}
-	ui.Column(c.Key("select-"+key)).Padding(tw(2.5), tw(3)).Gap(inputLabelGap).Shrink(0).Children(func() {
-		inputLabel(c, p, title)
+	ui.Column().Key("select-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(inputLabelGap), style.NoShrink(true)).Children(func() {
+		inputLabel(p, title)
 		draw()
 		if hint != "" {
-			label(c, hint, sizeCaption, 15, 400, p.muted)
+			label(hint, sizeCaption, 15, 400, p.muted)
 		}
 	})
 }
 
 // settingField is a card row with a title, a hint and a text field under them.
-func (a *app) settingField(c *ui.Context, p palette, key, title, hint, placeholder string, f *textSetting, commit func(string)) {
-	ui.Column(c.Key("field-"+key)).Padding(tw(2.5), tw(3)).Gap(tw(1)).Shrink(0).Children(func() {
-		in := labeledInput(c, p, key, title, &f.text, placeholder, iconGlobe, p.muted, inputHeight, nil)
+func (a *app) settingField(p palette, key, title, hint, placeholder string, f *textSetting, commit func(string)) {
+	ui.Column().Key("field-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
+		in := labeledInput(p, key, title, &f.text, placeholder, iconGlobe, p.muted, inputHeight, nil, a)
 		if hint != "" {
-			label(c, hint, sizeCaption, 15, 400, p.muted)
+			label(hint, sizeCaption, 15, 400, p.muted)
 		}
 
-		if in.Submitted() || (!in.Focused() && f.edited) {
-			commit(f.text)
-		}
-		if in.Focused() {
-			f.edited = true
-		}
+		in.OnSubmit(func() { commit(f.text); a.refreshUI() })
+		in.OnFocus(func(on bool) {
+			if on {
+				f.edited = true
+			} else if f.edited {
+				commit(f.text)
+			}
+			a.refreshUI()
+		})
 	})
 }
 
-func (a *app) dnsSection(c *ui.Context, p palette) {
+func (a *app) dnsSection(p palette) {
 	gateway := a.gateway()
-	titled(c, p, "DNS & GATEWAY", nil, func() {
-		cardBox(c, p, func() {
-			a.selectRow(c, p, "gateway", "TUN Gateway",
+	titled(p, "DNS & GATEWAY", nil, func() {
+		cardBox(p, func() {
+			a.selectRow(p, "gateway", "TUN Gateway",
 				"The tunnel's own address. Pick one that doesn't clash with your network.",
 				gateway, gatewayChoices(gateway), false, a.setGateway)
-			cardDivider(c, p)
+			cardDivider(p)
 			doh := a.dohURL()
-			a.selectRow(c, p, "doh", "DNS over HTTPS",
+			a.selectRow(p, "doh", "DNS over HTTPS",
 				"Resolves names for proxied traffic, through the proxy.",
 				doh, dohChoices(doh), false, a.setDoH)
-			cardDivider(c, p)
-			a.settingField(c, p, "dns", "Bootstrap DNS", "Plain DNS for proxy server names, sent direct. Separate addresses with commas.",
+			cardDivider(p)
+			a.settingField(p, "dns", "Bootstrap DNS", "Plain DNS for proxy server names, sent direct. Separate addresses with commas.",
 				"1.1.1.1, 8.8.8.8", &a.dns, a.saveBootstrapDNS)
-			cardDivider(c, p)
-			a.settingField(c, p, "tundns", "TUN DNS", "DNS the tunnel advertises. Leave empty to use the bootstrap DNS.",
+			cardDivider(p)
+			a.settingField(p, "tundns", "TUN DNS", "DNS the tunnel advertises. Leave empty to use the bootstrap DNS.",
 				"Same as bootstrap DNS", &a.tunDNS, a.saveTunDNS)
 		})
 	})
@@ -356,153 +359,193 @@ func (a *app) dnsSection(c *ui.Context, p palette) {
 // warnings and errors too. It is the v1 panel's live tail, without needing root.
 const logFollowCommand = "masir logs --follow"
 
-func (a *app) loggingSection(c *ui.Context, p palette) {
+func (a *app) loggingSection(p palette) {
+	c := ui.Current()
 	level := a.logLevel()
-	titled(c, p, "LOGGING", nil, func() {
-		cardBox(c, p, func() {
-			a.selectRow(c, p, "loglevel", "Xray Log Level", "",
+	titled(p, "LOGGING", nil, func() {
+		cardBox(p, func() {
+			a.selectRow(p, "loglevel", "Xray Log Level", "",
 				level, logLevelChoices(), true, a.setLogLevel)
-			cardDivider(c, p)
-			ui.Column(c.Key("follow-log")).Padding(tw(2.5), tw(3)).Gap(tw(1)).Shrink(0).Children(func() {
-				label(c, "Follow the Log", sizeSubhead, 18, 500, p.text)
+			cardDivider(p)
+			ui.Column().Key("follow-log").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
+				label("Follow the Log", sizeSubhead, 18, 500, p.text)
 				hint := "Xray's own warnings and errors appear in the daemon's log."
 				if level == "none" {
 					hint = "Nothing is logged while the level is Off."
 				}
-				label(c, hint, sizeCaption, 14.85, 400, p.muted)
-				ui.Row(c).Margin(4, 0, 0).Gap(tw(1)).AlignItems(ui.Center).Children(func() {
-					ui.Row(c).Grow(1).Basis(0).MinWidth(0).Padding(tw(1.5), tw(2)).Radius(tw(1.5)).
-						Background(p.subdued).Border(1, p.borderDefault).Children(func() {
-						mono(c, logFollowCommand, sizeCaption, 16, 400, p.text).SingleLine().Selectable()
+				label(hint, sizeCaption, 14.85, 400, p.muted)
+				ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+						mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
 					})
-					if iconButton(c, "log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13) {
+					iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
+						defer a.refreshUI()
 						c.WriteClipboard(logFollowCommand)
 						a.notify("Copied " + logFollowCommand)
-					}
-					if iconButton(c, "log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13) {
+					})
+					iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
+						defer a.refreshUI()
 						if err := openTerminalIn(logFollowCommand); err != nil {
 							a.fail("Couldn't open a terminal: ", err)
 						}
-					}
+					})
 				})
 				if !a.cliState().installed {
-					label(c, "Install the command line tool below to run it.", sizeCaption, 14, 400, p.degraded)
+					label("Install the command line tool below to run it.", sizeCaption, 14, 400, p.degraded)
 				}
 			})
-			cardDivider(c, p)
-			ui.Column(c.Key("xray-config")).Padding(tw(2.5), tw(3)).Gap(tw(1)).Shrink(0).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(tw(2)).Children(func() {
-					label(c, "Xray Config", sizeSubhead, 18, 500, p.text)
-					if thinButton(c, "open-config", "Open JSON", false, false, false, p) {
+			cardDivider(p)
+			ui.Column().Key("xray-config").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(tw(2))).Children(func() {
+					label("Xray Config", sizeSubhead, 18, 500, p.text)
+					thinButton("open-config", "Open JSON", false, false, false, p).OnClick(func() {
+						defer a.refreshUI()
 						a.openXrayConfig()
-					}
+					})
 				})
-				label(c, "The configuration the daemon is running right now, as masir get-config prints it.",
+				label("The configuration the daemon is running right now, as masir get-config prints it.",
 					sizeCaption, 14.85, 400, p.muted)
 			})
 		})
 	})
 }
 
-func (a *app) privacySection(c *ui.Context, p palette) {
-	titled(c, p, "PRIVACY", nil, func() {
-		cardBox(c, p, func() {
-			a.settingToggle(c, p, "analytics", "Anonymous Analytics",
+func (a *app) privacySection(p palette) {
+	titled(p, "PRIVACY", nil, func() {
+		cardBox(p, func() {
+			a.settingToggle(p, "analytics", "Anonymous Analytics",
 				"Sends anonymous usage and crash data to help improve Masir. It never includes addresses, names, or the sites you visit.",
 				a.analyticsOn(), a.setAnalytics)
 		})
 	})
 }
 
-func (a *app) systemSection(c *ui.Context, p palette) {
+func (a *app) systemSection(p palette) {
+	ui.Dynamic(func() { a.uiRevision.Get(); a.systemSectionBody(p) })
+}
+func (a *app) systemSectionBody(p palette) {
 	st := a.status
 	cli := a.cliState()
-	titled(c, p, "SYSTEM", nil, func() {
-		cardBox(c, p, func() {
-			ui.Column(c).Padding(tw(2.5), tw(3)).Gap(tw(1.5)).Shrink(0).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					label(c, "Background Service", sizeSubhead, 18, 500, p.text)
+	titled(p, "SYSTEM", nil, func() {
+		cardBox(p, func() {
+			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					label("Background Service", sizeSubhead, 18, 500, p.text)
 					switch {
 					case st.GetServiceInstalled() && st.GetServiceRunning():
-						badge(c, "Active", nil, p.healthy, p.healthySurface, 0, 0)
+						badge("Active", nil, p.healthy, p.healthySurface, 0, 0)
 					case st.GetServiceInstalled() && !st.GetServiceEnabled():
-						badge(c, "Disabled", nil, p.degraded, p.degradedSurface, 0, 0)
+						badge("Disabled", nil, p.degraded, p.degradedSurface, 0, 0)
 					case st.GetServiceInstalled():
-						badge(c, "Stopped", nil, p.degraded, p.degradedSurface, 0, 0)
+						badge("Stopped", nil, p.degraded, p.degradedSurface, 0, 0)
 					case st.GetPrivileged():
-						badge(c, "This Session", nil, p.degraded, p.degradedSurface, 0, 0)
+						badge("This Session", nil, p.degraded, p.degradedSurface, 0, 0)
 					default:
-						badge(c, "Not Installed", nil, p.muted, p.neutralSurface, 0, 0)
+						badge("Not Installed", nil, p.muted, p.neutralSurface, 0, 0)
 					}
 				})
-				label(c, "Starts the daemon at boot, so connecting in tunnel mode never asks for permission again.", sizeCaption, 14.85, 400, p.muted)
+				label("Starts the daemon at boot, so connecting in tunnel mode never asks for permission again.", sizeCaption, 14.85, 400, p.muted)
 				if st.GetServiceInstalled() && !st.GetServiceEnabled() {
-					label(c, "The system has it turned off. Allow Masir in Login Items, or start it here.", sizeCaption, 14.85, 400, p.degraded)
+					label("The system has it turned off. Allow Masir in Login Items, or start it here.", sizeCaption, 14.85, 400, p.degraded)
 				}
-				ui.Column(c).Gap(tw(1)).Margin(4, 0, 0).Children(func() {
+				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
 					if st.GetServiceInstalled() {
 						if !st.GetServiceRunning() {
-							if thinButton(c, "service-start", "Start Service", true, a.serviceBusy, a.serviceBusy, p) {
+							thinButton("service-start", "Start Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+								defer a.refreshUI()
 								a.startDaemonService()
-							}
+							})
 						}
 						if runtime.GOOS == "darwin" && !st.GetServiceEnabled() {
-							if thinButton(c, "service-login-items", "Open Login Items", false, false, false, p) {
+							thinButton("service-login-items", "Open Login Items", false, false, false, p).OnClick(func() {
+								defer a.refreshUI()
 								if err := openLoginItems(); err != nil {
 									a.fail("Couldn't open Login Items: ", err)
 								}
-							}
+							})
 						}
-						if thinButton(c, "service-remove", "Remove Service", false, a.serviceBusy, a.serviceBusy, p) {
+						thinButton("service-remove", "Remove Service", false, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+							defer a.refreshUI()
 							a.removeDaemonService()
-						}
-					} else if thinButton(c, "service-install", "Install Service", true, a.serviceBusy, a.serviceBusy, p) {
-						a.installDaemonService()
+						})
+					} else {
+						thinButton("service-install", "Install Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() { a.installDaemonService(); a.refreshUI() })
 					}
 				})
 			})
-			cardDivider(c, p)
-			ui.Column(c).Padding(tw(2.5), tw(3)).Gap(tw(1.5)).Shrink(0).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					label(c, "Command Line Tool", sizeSubhead, 18, 500, p.text)
+			cardDivider(p)
+			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					label("Command Line Tool", sizeSubhead, 18, 500, p.text)
 					if cli.installed {
-						badge(c, "Installed", nil, p.healthy, p.healthySurface, 0, 0)
+						badge("Installed", nil, p.healthy, p.healthySurface, 0, 0)
 					} else {
-						badge(c, "Not Installed", nil, p.muted, p.neutralSurface, 0, 0)
+						badge("Not Installed", nil, p.muted, p.neutralSurface, 0, 0)
 					}
 				})
 				switch {
 				case cli.installed && cli.ours:
-					label(c, "Use masir in your terminal; the app keeps this command up to date.", sizeCaption, 14.85, 400, p.muted)
+					label("Use masir in your terminal; the app keeps this command up to date.", sizeCaption, 14.85, 400, p.muted)
 				case cli.installed:
-					label(c, "masir is already installed at "+cli.path+"; Masir leaves it unchanged.", sizeCaption, 14.85, 400, p.muted)
+					label("masir is already installed at "+cli.path+"; Masir leaves it unchanged.", sizeCaption, 14.85, 400, p.muted)
 				default:
-					label(c, "Use masir in your terminal; the app sets it up automatically.", sizeCaption, 14.85, 400, p.muted)
+					label("Use masir in your terminal; the app sets it up automatically.", sizeCaption, 14.85, 400, p.muted)
 				}
 				if !cli.installed {
-					ui.Column(c).Gap(tw(1)).Margin(4, 0, 0).Children(func() {
-						if thinButton(c, "cli-install", "Install", true, a.cliBusy, a.cliBusy, p) {
+					ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
+						thinButton("cli-install", "Install", true, a.cliBusy, a.cliBusy, p).OnClick(func() {
+							defer a.refreshUI()
 							a.installCommandLine()
-						}
+						})
 					})
 				}
 				if cli.needsShell {
-					label(c, "Open a new terminal to use masir.", sizeCaption, 14, 400, p.degraded)
+					label("Open a new terminal to use masir.", sizeCaption, 14, 400, p.degraded)
 				} else if cli.installed && cli.ours && !cli.onPath {
-					label(c, "Add "+cli.dir+" to your PATH to run it by name.", sizeCaption, 14, 400, p.degraded)
-					mono(c, cli.path, sizeMicro, 13, 400, p.muted).MaxLines(2).Selectable()
+					label("Add "+cli.dir+" to your PATH to run it by name.", sizeCaption, 14, 400, p.degraded)
+					mono(cli.path, sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2)).Selectable()
 				}
 			})
-			cardDivider(c, p)
-			ui.Column(c).Padding(tw(2.5), tw(3)).Gap(tw(1.5)).Shrink(0).Children(func() {
-				label(c, "Resets the proxy port, DNS, gateway, refresh interval and logging. Your servers, rules, power and privacy choice stay as they are.",
+			cardDivider(p)
+			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
+				label("Resets the proxy port, DNS, gateway, refresh interval and logging. Your servers, rules, power and privacy choice stay as they are.",
 					sizeCaption, 14.85, 400, p.muted)
-				ui.Column(c).Gap(tw(1)).Margin(4, 0, 0).Children(func() {
-					if thinButton(c, "reset-settings", "Restore Defaults", false, false, false, p) {
+				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
+					thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
+						defer a.refreshUI()
 						a.restoreDefaults()
-					}
+					})
 				})
 			})
 		})
 	})
+}
+
+func (a *app) settingOn(key string, fallback bool) bool {
+	switch key {
+	case "always":
+		return a.alwaysOnProxy()
+	case "lan":
+		return a.allowLAN()
+	case "login":
+		return a.loginEnabled()
+	case "disconnect-quit":
+		return a.disconnectOnQuitEnabled()
+	case "analytics":
+		return a.analyticsOn()
+	}
+	return fallback
+}
+func (a *app) settingChoice(key, fallback string) string {
+	switch key {
+	case "interval":
+		return strconv.Itoa(int(a.subInterval()))
+	case "gateway":
+		return a.gateway()
+	case "doh":
+		return a.dohURL()
+	case "loglevel":
+		return a.logLevel()
+	}
+	return fallback
 }

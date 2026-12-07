@@ -103,7 +103,7 @@ func (a *app) watchActiveLatency(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.post(func() { a.refreshActiveLatency(ctx) })
+			a.postUI(func() { a.refreshActiveLatency(ctx) })
 		}
 	}
 }
@@ -165,7 +165,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					}
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
-					a.post(func() {
+					a.postUI(func() {
 						a.recordLatency(k, res.Result)
 						delete(a.testing, k)
 					})
@@ -174,7 +174,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					saved = a.savedLatencies(parent, id)
 				}
 			}
-			a.post(func() { // whatever didn't answer is no longer being measured
+			a.postUI(func() { // whatever didn't answer is no longer being measured
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
@@ -221,7 +221,7 @@ func (a *app) refreshSubscription(id string) {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id})
-		a.post(func() {
+		a.postUI(func() {
 			delete(a.subscriptionRefreshing, id)
 			a.refreshLists() // failed fetches also change last_error and checked_at
 			if a.subscriptionPage.id == id {
@@ -251,7 +251,7 @@ func (a *app) addSubscription() {
 			Name:                        name,
 			CustomUpdateIntervalMinutes: interval,
 		})
-		a.post(func() {
+		a.postUI(func() {
 			a.subBusy = false
 			if err != nil {
 				a.subError = describe(err)

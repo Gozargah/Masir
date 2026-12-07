@@ -4,29 +4,30 @@ import (
 	"math"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // statusDot keeps its glow in a tiny texture and animates only its painting.
 // Element.Loop would rebuild and lay out the whole panel on every refresh.
-func statusDot(c *ui.Context, dot ui.Element, color ui.Color, connecting, connected bool, palette palette) {
-	color = dot.AnimateColor("c", color, appMotion(motionDuration))
+func statusDot(dot ui.Element, color s.Color, connecting, connected bool, palette palette) {
+	c := ui.Current()
+
 	if !connecting && !connected {
-		dot.Background(color)
+		dot.Style(s.Background(color))
 		return
 	}
-	period, glow, key := 2400*time.Millisecond, palette.healthy.Alpha(0.7), "breathe"
+	period, glow := 2400*time.Millisecond, palette.healthy.Alpha(0.7)
 	if connecting {
-		period, glow, key = 2*time.Second, palette.degraded.Alpha(0.7), "pulse"
+		period, glow = 2*time.Second, palette.degraded.Alpha(0.7)
 	}
-	start := *ui.Local(dot, key, func() time.Time { return c.Now() })
-	texture := ui.Local(dot, "glow-texture", func() dotTexture { return dotTexture{} })
-	still := c.Preferences().ReduceMotion
+	start := c.Now()
+	texture := &dotTexture{}
 	// Reserve the glow's maximum painted extent for culling and damage tracking.
-	dot.Shadow(0, 0, 12, 0, ui.Transparent).Draw(func(p *ui.Painter, r ui.Rect) {
+	dot.Style(s.Shadow(s.BoxShadow{X: 0, Y: 0, Blur: 12, Spread: 0, Color: s.Transparent})).Draw(func(p *ui.Painter, r ui.Rect) {
 		phase := triangle(float32(p.Now().Sub(start)%period) / float32(period))
 		scale, opacity := float32(1), float32(1)
-		if !still {
+		if !c.Preferences().ReduceMotion {
 			if connecting {
 				opacity = 1 - 0.5*phase
 			} else {
@@ -34,7 +35,7 @@ func statusDot(c *ui.Context, dot ui.Element, color ui.Color, connecting, connec
 			}
 			// The slow pulse needs no more than 60 Hz; other motion can still
 			// request the full display rate. MyGo repaints only this drawing.
-			p.AnimationFrameRate(60)
+			p.RepaintNext()
 		}
 		texture.draw(p, r, color, glow, scale, opacity)
 	})
@@ -42,11 +43,11 @@ func statusDot(c *ui.Context, dot ui.Element, color ui.Color, connecting, connec
 
 type dotTexture struct {
 	canvas                 *ui.Canvas
-	color, glow            ui.Color
+	color, glow            s.Color
 	density, width, height float32
 }
 
-func (t *dotTexture) draw(p *ui.Painter, r ui.Rect, color, glow ui.Color, scale, opacity float32) {
+func (t *dotTexture) draw(p *ui.Painter, r ui.Rect, color, glow s.Color, scale, opacity float32) {
 	// Render at the largest animated size so the breathing dot stays sharp.
 	density := p.Scale() * 1.15
 	const pad = float32(12)
@@ -64,7 +65,7 @@ func (t *dotTexture) draw(p *ui.Painter, r ui.Rect, color, glow ui.Color, scale,
 		t.color, t.glow, t.density, t.width, t.height = color, glow, density, r.W, r.H
 	}
 	dst := ui.Rect{X: r.X - pad, Y: r.Y - pad, W: float32(w) / density, H: float32(h) / density}
-	p.Transform(ui.Scaling(scale, scale), r.X+r.W/2, r.Y+r.H/2, func() {
-		p.ImageRegion(t.canvas.Bitmap(), ui.Rect{}, dst, ui.ImageOptions{Tint: ui.RGBA(255, 255, 255, opacity)})
+	p.Transform(ui.Scaling(scale, scale).Around(r.X+r.W/2, r.Y+r.H/2), func() {
+		p.ImageRegion(t.canvas.Bitmap(), ui.Rect{}, dst, ui.ImageOptions{Tint: s.RGBA(255, 255, 255, opacity)})
 	})
 }

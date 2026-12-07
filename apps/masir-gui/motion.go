@@ -18,7 +18,8 @@ func b2f(b bool) float32 {
 // the display's, so the view and the window change together and only as often as they
 // can be seen. A frame may build the view more than once; only its first pass steps the
 // springs.
-func (a *app) aimMotion(c *ui.Context) {
+func (a *app) aimMotion() {
+	c := ui.Current()
 	pageTarget := b2f(!pageOf(a.path).main)
 	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget)
 	now := c.Now()
@@ -30,7 +31,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		if !a.motion.instant && pageTarget == 1 && a.motion.page.x == 0 && !a.warmed[a.path] {
 			a.warmed[a.path] = true
 			a.lastMotion = now
-			c.AnimationFrame()
+			a.animateNext()
 			return
 		}
 	}
@@ -41,7 +42,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		// move instead of eating the first half of the slide.
 		a.holdPage = false
 		a.pinMotion = true
-		c.AnimationFrame()
+		a.animateNext()
 		return
 	}
 	if a.pinMotion {
@@ -49,7 +50,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		// so the spring's first step is one frame, not the whole block.
 		a.pinMotion = false
 		a.lastMotion = now
-		c.AnimationFrame()
+		a.animateNext()
 		return
 	}
 	switch {
@@ -82,7 +83,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		a.requestHeight()
 	}
 	if !a.motion.settled() {
-		c.AnimationFrame()
+		a.animateNext()
 	}
 }
 

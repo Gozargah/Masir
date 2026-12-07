@@ -79,6 +79,7 @@ func TestRuleSectionCollapseSearchShowsMatchingRules(t *testing.T) {
 
 	// Search for Spotify
 	a.ruleQuery = "spotify"
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
@@ -88,6 +89,7 @@ func TestRuleSectionCollapseSearchShowsMatchingRules(t *testing.T) {
 
 	// Clear search
 	a.ruleQuery = ""
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 

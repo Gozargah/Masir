@@ -10,14 +10,14 @@ import (
 )
 
 func TestLatencyBadgeDimsTextAndPulsesOnlyDot(t *testing.T) {
-	testingProbe := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		latencyBadge(c, "probe", 180, testingProbe, paletteFor(c))
+	testingProbe := ui.NewSignal(false)
+	tt := newTestUI(func() {
+		latencyBadge("probe", 180, false, paletteFor(), func() (int64, bool) { return 180, testingProbe.Get() })
 	}, 150, 40)
 	tt.Advance(time.Second)
 	rest := append([]byte(nil), tt.Image().Pix...)
 
-	testingProbe = true
+	testingProbe.Set(true)
 	tt.Frame()
 	if !tt.HasText("180") || bytes.Equal(rest, tt.Image().Pix) {
 		t.Fatal("testing state should dim the previous reading")
@@ -38,10 +38,10 @@ func TestLatencyBadgeDimsTextAndPulsesOnlyDot(t *testing.T) {
 		t.Fatalf("expected only the dot to pulse, changed bounds = %v", changed)
 	}
 
-	testingProbe = false
+	testingProbe.Set(false)
 	tt.Frame()
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("dot kept pulsing after the test finished")
 	}
 	frame = tt.Image()
@@ -56,12 +56,12 @@ func TestLatencyBadgeDimsTextAndPulsesOnlyDot(t *testing.T) {
 }
 
 func TestLatencyBadgePulseHonorsReducedMotion(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		latencyBadge(c, "probe", 180, true, paletteFor(c))
+	tt := newTestUI(func() {
+		latencyBadge("probe", 180, true, paletteFor())
 	}, 150, 40)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("testing dot pulsed with reduced motion enabled")
 	}
 }
@@ -69,9 +69,11 @@ func TestLatencyBadgePulseHonorsReducedMotion(t *testing.T) {
 func TestTrafficUpdatesExplainPanelRebuilds(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.status.Settings.Power = true
+	a.refreshUI()
 	a.status.XrayRunning = true
+	a.refreshUI()
 	builds := 0
-	tt := ui.NewTester(func(c *ui.Context) { builds++; a.view(c) }, panelWidth, 520)
+	tt := newTestUI(func() { builds++; a.view() }, panelWidth, 520)
 	tt.Advance(5 * time.Second)
 	before := builds
 	tt.Advance(time.Second)
@@ -79,12 +81,13 @@ func TestTrafficUpdatesExplainPanelRebuilds(t *testing.T) {
 		t.Fatalf("unchanged panel rebuilt %d times", builds-before)
 	}
 	a.down = 123456
+	a.refreshUI()
 	tt.Frame()
 	before = builds
 	tt.Advance(300 * time.Millisecond)
 	t.Logf("changed traffic speed caused %d animation rebuilds over 300 ms", builds-before)
-	if builds == before {
-		t.Fatal("traffic digits did not animate")
+	if builds != before || !tt.FrameRequested() {
+		t.Fatal("traffic digits should animate without rebuilding the panel")
 	}
 	before = builds
 	tt.Advance(time.Second)

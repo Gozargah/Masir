@@ -72,7 +72,7 @@ func (a *app) detectPackageInstall() {
 		if !appUpdatesEnabled() {
 			block = detectInstallBlock()
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.block = block
 			if a.updates.state.phase == updateIdle && a.hasUpdate() {
 				a.updates.state.phase = updateAvailable
@@ -157,7 +157,7 @@ func (a *app) startPackageUpdate() {
 					return
 				}
 				lastAt = time.Now()
-				a.post(func() {
+				a.postUI(func() {
 					if run != st.appRun || (st.phase != updateAppDownloading && st.phase != updateVerifying) {
 						return
 					}
@@ -206,7 +206,7 @@ func (a *app) pkgSerial(fn func() (then func())) {
 		then := fn()
 		close(done) // before then: it may queue the next step
 		if then != nil {
-			a.post(then)
+			a.postUI(then)
 		}
 	})
 }
@@ -224,18 +224,18 @@ func (a *app) installPackageFiles(version, format string, files packageFiles) {
 	a.async(func() {
 		bin, err := helperTrusted()
 		if err != nil {
-			a.post(func() { a.packageFailed(err, files, format) })
+			a.postUI(func() { a.packageFailed(err, files, format) })
 			return
 		}
-		a.post(func() { st.phase = updateAuthorizing })
+		a.postUI(func() { st.phase = updateAuthorizing })
 		err = installPackage(bin, files, os.Getuid(), func() {
-			a.post(func() {
+			a.postUI(func() {
 				if st.phase == updateAuthorizing {
 					st.phase = updateAppInstalling
 				}
 			})
 		})
-		a.post(func() { a.packageInstalled(version, files, format, err) })
+		a.postUI(func() { a.packageInstalled(version, files, format, err) })
 	})
 }
 

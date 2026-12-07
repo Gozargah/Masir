@@ -39,6 +39,7 @@ func TestGroupHeaderCollapseAndExpand(t *testing.T) {
 	f := multiSubDaemon()
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 
 	if !tt.HasText("Frankfurt 1") || !tt.HasText("Frankfurt 2") {
@@ -72,7 +73,7 @@ func TestGroupHeaderCollapseAndExpand(t *testing.T) {
 	}
 
 	// Click node count of s1 (first '2 nodes') to toggle collapse
-	if err := tt.Click("2 nodes"); err != nil {
+	if err := tt.Click("Toggle marzban servers"); err != nil {
 		t.Fatalf("could not click node count: %v", err)
 	}
 	tt.Advance(time.Second)
@@ -89,6 +90,7 @@ func TestActiveServerStaysVisibleWhenGroupFolded(t *testing.T) {
 	f.status.ActiveConfigId = "c1"
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 
 	if !tt.HasText(ltr("United Kingdom")) || !tt.HasText(ltr("England")) {
@@ -116,10 +118,12 @@ func TestSearchRevealsRowsInFoldedGroupsWithoutDiscardingFolds(t *testing.T) {
 	f := multiSubDaemon()
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 
 	// Fold s2 (Germany VPN)
 	a.toggleGroupCollapse("s2")
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	if tt.HasText("Frankfurt 1") {
@@ -128,6 +132,7 @@ func TestSearchRevealsRowsInFoldedGroupsWithoutDiscardingFolds(t *testing.T) {
 
 	// Search for Frankfurt
 	a.query = "frankfurt"
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
@@ -137,6 +142,7 @@ func TestSearchRevealsRowsInFoldedGroupsWithoutDiscardingFolds(t *testing.T) {
 
 	// Clear search
 	a.query = ""
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
@@ -152,6 +158,7 @@ func TestSearchRevealsRowsInFoldedGroupsWithoutDiscardingFolds(t *testing.T) {
 func TestServerToolbarHasNoCollapseAllButton(t *testing.T) {
 	a := newTestApp(multiSubDaemon())
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 	if tt.HasText("Collapse all") || tt.HasText("Expand all") {
 		t.Fatal("server toolbar should not offer bulk folding")
@@ -163,10 +170,13 @@ func TestFoldedStateSurvivesRefreshesAndLatencyTests(t *testing.T) {
 	d := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: multiSubDaemon()}}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.refreshUI()
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 
 	a.toggleGroupCollapse("s3")
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	if tt.HasText("New York") {
@@ -175,6 +185,7 @@ func TestFoldedStateSurvivesRefreshesAndLatencyTests(t *testing.T) {
 
 	// Latency test
 	a.testServers()
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
@@ -184,6 +195,7 @@ func TestFoldedStateSurvivesRefreshesAndLatencyTests(t *testing.T) {
 
 	// Refresh lists
 	a.refreshLists()
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
@@ -196,6 +208,7 @@ func TestRefreshActiveLatencyWithoutWindow(t *testing.T) {
 	d := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.refreshUI()
 	ctx := context.Background()
 
 	key, ok := a.activeKey()
@@ -203,11 +216,13 @@ func TestRefreshActiveLatencyWithoutWindow(t *testing.T) {
 		t.Fatal("fixture has no active server")
 	}
 	a.testing[key] = true
+	a.refreshUI()
 	a.refreshActiveLatency(ctx)
 	if len(d.requests) != 0 {
 		t.Fatal("started a second probe for a server already being tested")
 	}
 	delete(a.testing, key)
+	a.refreshUI()
 
 	a.refreshActiveLatency(ctx)
 	if len(d.requests) != 1 {
@@ -222,6 +237,7 @@ func TestRefreshActiveLatencyWithoutWindow(t *testing.T) {
 	}
 
 	a.reachable = false
+	a.refreshUI()
 	a.refreshActiveLatency(ctx)
 	if len(d.requests) != 1 {
 		t.Fatal("started a probe while the daemon was unreachable")
@@ -232,6 +248,7 @@ func TestDelayedListsKeepNewerActiveLatency(t *testing.T) {
 	d := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.refreshUI()
 	key, ok := a.activeKey()
 	if !ok {
 		t.Fatal("fixture has no active server")
@@ -239,8 +256,10 @@ func TestDelayedListsKeepNewerActiveLatency(t *testing.T) {
 
 	var applyLists func()
 	a.post = func(fn func()) { applyLists = fn }
+	a.refreshUI()
 	a.refreshLists() // captures the previous 2048 ms result
 	a.post = func(fn func()) { fn() }
+	a.refreshUI()
 	a.refreshActiveLatency(context.Background())
 	applyLists()
 
@@ -260,6 +279,7 @@ func TestProbeRecoversSavedLatencyWhenStreamEndsEarly(t *testing.T) {
 	d := &missedLatencyDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.refreshUI()
 	key := serverKey{"s1", "c2"}
 	a.testServers(server{key: key})
 	if got := a.latency[key]; got != 42 || a.testing[key] {

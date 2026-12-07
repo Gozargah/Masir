@@ -26,36 +26,48 @@ func TestSnapshots(t *testing.T) {
 	}{
 		{"daemon-update", true, func(a *app, tt *ui.Tester) {
 			a.version = "0.2.0"
+			a.refreshUI()
 			a.status.Version = "0.1.0"
+			a.refreshUI()
 			a.updates.state.bundleOffer = true
+			a.refreshUI()
 			a.updates.state.phase = updateAvailable
+			a.refreshUI()
 		}},
 		{"update-enter-password", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.bundleSync = true
+			a.refreshUI()
 			a.updates.state.phase = updateAuthorizing
+			a.refreshUI()
 		}},
 		{"rolling-mid", true, func(a *app, tt *ui.Tester) {
 			a.latency[serverKey{"s1", "c1"}] = 2075
+			a.refreshUI()
 			a.rules.rules = append(a.rules.rules, a.rules.rules[0])
+			a.refreshUI()
 			tt.Frame()
 			tt.Advance(110 * time.Millisecond) // part way through the roll
 		}},
 
 		{"latency-testing", true, func(a *app, tt *ui.Tester) {
 			a.open = sectionServers
+			a.refreshUI()
 			for _, s := range a.subscriptions.servers {
 				a.testing[s.key] = true
+				a.refreshUI()
 			}
 			tt.Frame()
 			tt.Advance(latencyPulsePeriod / 2)
 		}},
 		{"connected-breathe", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power, a.status.XrayRunning = true, true
+			a.refreshUI()
 			tt.Frame()
 			tt.Advance(1200 * time.Millisecond)
 		}},
 		{"connecting-pulse", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power, a.status.XrayRunning = true, false
+			a.refreshUI()
 			tt.Frame()
 			tt.Advance(time.Second)
 		}},
@@ -65,51 +77,84 @@ func TestSnapshots(t *testing.T) {
 		{"header-result-expired", true, func(a *app, tt *ui.Tester) {
 			headerSessionSnapshot(a, tt)
 			a.connection = connectionState{checked: true, internetOK: true, proxyOK: true, proxyTested: true, identity: a.connectionIdentity(), resultUntil: time.Now().Add(-time.Second)}
+			a.refreshUI()
 		}},
 		{"connection-tunnel", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power = true
+			a.refreshUI()
 			a.status.Settings.Tun = true
+			a.refreshUI()
 			a.status.XrayRunning = true
+			a.refreshUI()
 			a.status.TunRunning = true
+			a.refreshUI()
 			a.status.ProxyRunning = true
+			a.refreshUI()
 			a.status.ProxyAddress = "127.0.0.1:7890"
+			a.refreshUI()
 			a.status.UptimeSeconds = 3661
+			a.refreshUI()
 		}},
 		{"connection-healthy", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power = true
+			a.refreshUI()
 			a.status.XrayRunning = true
+			a.refreshUI()
 			a.status.TunRunning = true
+			a.refreshUI()
 			a.status.ProxyRunning = true
+			a.refreshUI()
 			a.status.ProxyAddress = "127.0.0.1:7890"
+			a.refreshUI()
 			a.connection = connectionState{resultUntil: time.Now().Add(3 * time.Second), checked: true, internetOK: true, proxyOK: true, proxyTested: true, identity: a.connectionIdentity()}
+			a.refreshUI()
 		}},
 		{"connection-proxy-failed", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power = true
+			a.refreshUI()
 			a.status.XrayRunning = true
+			a.refreshUI()
 			a.status.TunRunning = true
+			a.refreshUI()
 			a.status.ProxyRunning = true
+			a.refreshUI()
 			a.status.ProxyAddress = "127.0.0.1:7890"
+			a.refreshUI()
 			a.connection = connectionState{resultUntil: time.Now().Add(3 * time.Second), checked: true, internetOK: true, proxyTested: true, identity: a.connectionIdentity()}
+			a.refreshUI()
 		}},
 		{"connection-testing", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power = true
+			a.refreshUI()
 			a.status.XrayRunning = true
+			a.refreshUI()
 			a.connection.testing = true
+			a.refreshUI()
 		}},
 		{"servers-refresh-failed", true, func(a *app, tt *ui.Tester) {
 			a.subscriptions.subscriptions[0].LastError = "Provider could not be reached"
+			a.refreshUI()
 			a.open = sectionServers
+			a.refreshUI()
 		}},
 		{"subscriptions-scrollbar", true, func(a *app, tt *ui.Tester) {
 			subscriptionSnapshotData(a)
 			a.openPage(subscriptionsPath)
 			tt.Frame()
 			tt.Advance(time.Second)
-			tt.Move(panelWidth-5, 200)
+			tt.MoveTo(ui.Point{X: panelWidth - 5, Y: 200})
 		}},
 
-		{"rule-pinned-dark", true, func(a *app, tt *ui.Tester) { a.newRule(); a.rulePage.target = "config:s1/c2" }},
-		{"rule-pinned-light", false, func(a *app, tt *ui.Tester) { a.newRule(); a.rulePage.target = "config:s1/c2" }},
+		{"rule-pinned-dark", true, func(a *app, tt *ui.Tester) {
+			a.newRule()
+			a.rulePage.target = "config:s1/c2"
+			a.refreshUI()
+		}},
+		{"rule-pinned-light", false, func(a *app, tt *ui.Tester) {
+			a.newRule()
+			a.rulePage.target = "config:s1/c2"
+			a.refreshUI()
+		}},
 		{"rule-new-dark", true, func(a *app, tt *ui.Tester) { a.newRule() }},
 		{"rule-new-light", false, func(a *app, tt *ui.Tester) { a.newRule() }},
 		{"rule-edit-dark", true, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},
@@ -117,6 +162,7 @@ func TestSnapshots(t *testing.T) {
 		{"rule-delete-confirmation", true, func(a *app, tt *ui.Tester) {
 			a.editRule(a.rules.rules[0])
 			a.rulePage.removing = true
+			a.refreshUI()
 		}},
 		{"rule-swipe-confirmation", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("RULES")
@@ -129,15 +175,24 @@ func TestSnapshots(t *testing.T) {
 		{"rule-condition", true, func(a *app, tt *ui.Tester) {
 			a.newRule()
 			a.rulePage.expanded = "domain"
+			a.refreshUI()
 			a.rulePage.domainMode = 1
+			a.refreshUI()
 			a.rulePage.values["domain"] = "domain:example.com\nfull:work.example.org"
+			a.refreshUI()
 		}},
-		{"rule-destination", true, func(a *app, tt *ui.Tester) { a.newRule(); a.rulePage.expanded = "destination" }},
+		{"rule-destination", true, func(a *app, tt *ui.Tester) {
+			a.newRule()
+			a.rulePage.expanded = "destination"
+			a.refreshUI()
+		}},
 		{"rule-apps", true, func(a *app, tt *ui.Tester) {
 			a.newRule()
 			a.ruleApps = ruleAppState{selected: map[string]bool{"/Applications/Safari.app/": true}, all: []ruleApp{{Name: "Safari", Path: "/Applications/Safari.app/", Icon: "/Applications/Safari.app", Running: true}, {Name: "Terminal", Path: "/System/Applications/Utilities/Terminal.app/", Icon: "/System/Applications/Utilities/Terminal.app", Running: true}}}
+			a.refreshUI()
 			a.filterRuleApps()
 			a.rulePage.expanded = "process"
+			a.refreshUI()
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
@@ -148,24 +203,33 @@ func TestSnapshots(t *testing.T) {
 			s.Usage = &pb.Usage{DownloadBytes: 40e9, TotalBytes: 100e9, ExpireAtMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
 			a.openPage(subscriptionsPath)
 		}},
-		{"subscriptions-empty", true, func(a *app, tt *ui.Tester) { a.subscriptions.subscriptions = nil; a.openPage(subscriptionsPath) }},
+		{"subscriptions-empty", true, func(a *app, tt *ui.Tester) {
+			a.subscriptions.subscriptions = nil
+			a.refreshUI()
+			a.openPage(subscriptionsPath)
+		}},
 		{"subscriptions-failing", true, func(a *app, tt *ui.Tester) {
 			a.subscriptions.subscriptions[0].LastError = "Provider could not be reached. Existing nodes kept."
+			a.refreshUI()
 			a.openPage(subscriptionsPath)
 		}},
 		{"subscriptions-expired", true, func(a *app, tt *ui.Tester) {
 			a.subscriptions.subscriptions[0].Usage = &pb.Usage{ExpireAtMs: 1, DownloadBytes: 100e9, TotalBytes: 100e9}
+			a.refreshUI()
 			a.openPage(subscriptionsPath)
 		}},
 		{"subscription-details", true, func(a *app, tt *ui.Tester) { a.openSubscription("s1") }},
 		{"subscription-details-light", false, func(a *app, tt *ui.Tester) { a.openSubscription("s1") }},
 		{"subscription-details-inactive", true, func(a *app, tt *ui.Tester) {
 			a.status.ActiveSubscriptionId = "other"
+			a.refreshUI()
 			a.subscriptions.subscriptions[0].UpdateIntervalMinutes = 15
+			a.refreshUI()
 			a.openSubscription("s1")
 		}},
 		{"subscription-details-failed", true, func(a *app, tt *ui.Tester) {
 			a.subscriptions.subscriptions[0].LastError = "The provider could not be reached. Existing servers have been kept."
+			a.refreshUI()
 			a.openSubscription("s1")
 		}},
 		{"subscription-details-populated", true, func(a *app, tt *ui.Tester) {
@@ -180,19 +244,24 @@ func TestSnapshots(t *testing.T) {
 		{"subscriptions-refreshing", true, func(a *app, tt *ui.Tester) {
 			subscriptionSnapshotData(a)
 			a.subscriptionRefreshing = map[string]bool{"s1": true}
+			a.refreshUI()
 			a.openPage(subscriptionsPath)
 		}},
 		{"subscription-edit", true, func(a *app, tt *ui.Tester) {
 			a.openSubscription("s1")
 			a.openSubscriptionEdit()
 			a.subscriptionPage.name = "marzban"
+			a.refreshUI()
 			a.subscriptionPage.url = "https://provider.example/sub"
+			a.refreshUI()
 			a.subscriptionPage.interval = "0"
+			a.refreshUI()
 		}},
 		{"subscription-edit-error", true, func(a *app, tt *ui.Tester) {
 			a.openSubscription("s1")
 			a.openSubscriptionEdit()
 			a.subscriptionPage.err = "Enter an interval in whole minutes, or 0 for automatic."
+			a.refreshUI()
 		}},
 		{"main-light", false, func(a *app, tt *ui.Tester) {}},
 		{"main-dark", true, func(a *app, tt *ui.Tester) {}},
@@ -202,98 +271,133 @@ func TestSnapshots(t *testing.T) {
 		{"settings-middle", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(panelWidth/2, 300, 0, 430)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 430)
 			tt.Advance(time.Second)
 		}},
 		{"settings-logging", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(panelWidth/2, 300, 0, 650)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 650)
 			tt.Advance(time.Second)
 		}},
 		{"settings-select", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(panelWidth/2, 300, 0, 430)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 430)
 			tt.Advance(time.Second)
 			_ = tt.Click("Warning") // the log level select's trigger
 			tt.Advance(100 * time.Millisecond)
 		}},
 		{"update-available", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, CheckedAtMs: time.Now().UnixMilli()}
+			a.refreshUI()
 			a.updates.state.phase = updateAvailable
+			a.refreshUI()
 		}},
 		{"update-downloading", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, CheckedAtMs: time.Now().UnixMilli()}
+			a.refreshUI()
 			a.updates.state.job = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 42, BytesTotal: 100}
+			a.refreshUI()
 			a.updates.state.parts, a.updates.state.phase = 2, updateDownloading
+			a.refreshUI()
 		}},
 		{"update-paused", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, CheckedAtMs: time.Now().UnixMilli()}
+			a.refreshUI()
 			a.updates.state.job = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_PAUSED, BytesDone: 42, BytesTotal: 100}
+			a.refreshUI()
 			a.updates.state.parts, a.updates.state.phase = 2, updatePaused
+			a.refreshUI()
 		}},
 		{"update-app-downloading", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, CheckedAtMs: time.Now().UnixMilli()}
+			a.refreshUI()
 			a.updates.state.parts, a.updates.state.phase = 2, updateAppDownloading
+			a.refreshUI()
 			a.updates.state.progress, a.updates.state.total = 74, 100
+			a.refreshUI()
 		}},
 		{"update-downloading-single", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.parts, a.updates.state.phase = 1, updateAppDownloading
+			a.refreshUI()
 			a.updates.state.progress, a.updates.state.total = 42, 100
+			a.refreshUI()
 		}},
 		{"update-downloading-full", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.parts, a.updates.state.phase = 1, updateAppDownloading
+			a.refreshUI()
 			a.updates.state.progress, a.updates.state.total = 100, 100
+			a.refreshUI()
 		}},
 		{"update-package-downloading", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.phase = updateAppDownloading
+			a.refreshUI()
 			a.updates.state.progress, a.updates.state.total = 42, 100
+			a.refreshUI()
 		}},
 		{"update-package-verifying", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.phase = updateVerifying
+			a.refreshUI()
 		}},
 		{"update-ready", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.phase = updateReady
+			a.refreshUI()
 		}},
 		{"update-package-password", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.phase = updateAuthorizing
+			a.refreshUI()
 		}},
 		{"update-package-installing", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.phase = updateAppInstalling
+			a.refreshUI()
 		}},
 		{"update-package-restarting", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.phase = updateRestarting
+			a.refreshUI()
 		}},
 		{"update-package-failed", true, func(a *app, tt *ui.Tester) {
 			a.updates.state.block, a.updates.state.pkgSync, a.updates.state.parts = blockPackageDeb, true, 1
+			a.refreshUI()
 			a.updates.state.pkgSync = false
+			a.refreshUI()
 			a.updates.state.phase = updateFailed
+			a.refreshUI()
 			a.updates.state.err = "Another installer is running. Try again in a minute."
+			a.refreshUI()
 		}},
 		{"settings-update", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
 			a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, CheckedAtMs: time.Now().UnixMilli()}
+			a.refreshUI()
 			a.updates.state.phase = updateAvailable
-			tt.Scroll(panelWidth/2, 400, 0, 1200)
+			a.refreshUI()
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 400}, 0, 1200)
 			tt.Advance(time.Second)
 		}},
 		{"system-dark", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(panelWidth/2, 420, 0, 1200)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 420}, 0, 1200)
 			tt.Advance(100 * time.Millisecond)
 		}},
 		{"add-dark", true, func(a *app, tt *ui.Tester) { a.openPage(addSubscriptionPath) }},
 		{"add-error", false, func(a *app, tt *ui.Tester) {
 			a.subURL = "https://provider.example/sub"
+			a.refreshUI()
 			a.subError = "Couldn't reach the provider. Check the link and try again."
+			a.refreshUI()
 			a.openPage(addSubscriptionPath)
 		}},
 	}
@@ -312,7 +416,9 @@ func TestSnapshots(t *testing.T) {
 				"rule-expanded-" + d.key + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
 					a.newRule()
 					a.rulePage.more = true
+					a.refreshUI()
 					a.rulePage.expanded = d.key
+					a.refreshUI()
 					switch d.key {
 					case "domain":
 						a.rulePage.domainMode = 1
@@ -334,10 +440,10 @@ func TestSnapshots(t *testing.T) {
 						a.filterRuleApps()
 					}
 					if d.key != "process" && d.key != "domain" {
-						tt.SetSize(panelWidth, 620)
+						tt.Resize(float32(panelWidth), float32(620))
 						tt.Frame()
 						tt.Advance(time.Second)
-						tt.Scroll(285, 420, 0, 1000)
+						tt.Scroll(ui.Point{X: 285, Y: 420}, 0, 1000)
 						tt.Frame()
 					}
 				},
@@ -351,11 +457,16 @@ func TestSnapshots(t *testing.T) {
 			"geoip-picker-" + themeName, dark, func(a *app, tt *ui.Tester) {
 				a.newRule()
 				a.rulePage.expanded = "ip"
+				a.refreshUI()
 				a.rulePage.values["ip"] = "geoip:ir\n1.1.1.1"
+				a.refreshUI()
 				a.ruleGeoIP = ruleGeoState{loaded: true, dirty: true, known: map[string]bool{}}
+				a.refreshUI()
 				for _, code := range []string{"ir", "cn", "de", "private", "telegram"} {
 					a.ruleGeoIP.all = append(a.ruleGeoIP.all, geoCatalogOption("ip", code, 240))
+					a.refreshUI()
 					a.ruleGeoIP.known[code] = true
+					a.refreshUI()
 				}
 			},
 		})
@@ -367,11 +478,16 @@ func TestSnapshots(t *testing.T) {
 			}{"geo-picker-" + view + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
 				a.newRule()
 				a.rulePage.expanded, a.rulePage.domainMode = "domain", 0
+				a.refreshUI()
 				a.rulePage.values["domain"] = "geosite:category-ads-all\ngeosite:google"
+				a.refreshUI()
 				a.ruleGeo = ruleGeoState{loaded: true, dirty: true, known: map[string]bool{}}
+				a.refreshUI()
 				for _, code := range []string{"category-ads-all", "category-ai-!cn", "apple", "google", "ir", "netflix", "youtube"} {
 					a.ruleGeo.all = append(a.ruleGeo.all, geoWebsiteOption(code, 1200))
+					a.refreshUI()
 					a.ruleGeo.known[code] = true
+					a.refreshUI()
 				}
 				switch view {
 				case "search":
@@ -384,7 +500,8 @@ func TestSnapshots(t *testing.T) {
 					a.ruleGeo.all = nil
 					a.ruleGeo.err = "Couldn't load website lists. Try refreshing the list."
 				}
-				tt.SetSize(panelWidth, 620)
+				a.refreshUI()
+				tt.Resize(float32(panelWidth), float32(620))
 			}})
 		}
 		shots = append(shots, struct {
@@ -394,10 +511,11 @@ func TestSnapshots(t *testing.T) {
 		}{"rule-then-" + themeName, dark, func(a *app, tt *ui.Tester) {
 			a.newRule()
 			a.rulePage.expanded = "destination"
-			tt.SetSize(panelWidth, 620)
+			a.refreshUI()
+			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
 			tt.Advance(time.Second)
-			tt.Scroll(285, 420, 0, 1000)
+			tt.Scroll(ui.Point{X: 285, Y: 420}, 0, 1000)
 			tt.Frame()
 		}})
 	}
@@ -416,7 +534,9 @@ func TestSnapshots(t *testing.T) {
 				a.newRule()
 				appPickerTestFixture(a)
 				a.ruleApps.all = append(a.ruleApps.all, ruleApp{Name: "Terminal", Path: "/System/Applications/Utilities/Terminal.app/", Icon: "/System/Applications/Utilities/Terminal.app", Running: true})
+				a.refreshUI()
 				a.rulePage.values["process"] = "/Applications/Browser.app/"
+				a.refreshUI()
 				a.syncRuleAppSelection()
 				switch mode {
 				case "selected":
@@ -437,13 +557,15 @@ func TestSnapshots(t *testing.T) {
 					a.ruleApps.all[0].Name = "An application with a very long name that must stay inside its row"
 				}
 				a.filterRuleApps()
+				a.refreshUI()
 			}})
 		}
 	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10
-		tt := ui.NewTester(a.view, panelWidth, 600)
+		a.refreshUI()
+		tt := newTestUI(a.view, panelWidth, 600)
 		dark := s.dark
 		switch os.Getenv("MASIR_SNAPSHOT_THEME") {
 		case "light":
@@ -457,7 +579,7 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()              // fixtures change state directly; paint-only animations do not rebuild it
 			tt.Advance(time.Second) // let the panels finish opening
 		}
-		tt.SetSize(panelWidth, int(a.restHeight()))
+		tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
 		if s.name != "rolling-mid" {
 			tt.Advance(time.Second)
 		} else {
@@ -465,7 +587,7 @@ func TestSnapshots(t *testing.T) {
 		}
 		if s.name == "rule-tooltip-dark" || s.name == "rule-tooltip-light" {
 			if b, ok := tt.Find("Delete rule"); ok {
-				tt.Move(b.X+b.W/2, b.Y+b.H/2)
+				tt.MoveTo(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
 				tt.Advance(time.Second)
 			}
 		}
@@ -490,12 +612,18 @@ func subscriptionSnapshotData(a *app) {
 		{Id: "s3", Name: "Backup", Url: "https://backup.example/sub", ConfigCount: 9, UpdateIntervalMinutes: 60, UpdatedAtMs: now.Add(-2 * time.Hour).UnixMilli(), LastError: "The provider could not be reached"},
 		{Id: "s4", Name: "My subscription with a very long descriptive name", Url: "https://example.com/sub", ConfigCount: 1},
 	}
+	a.refreshUI()
 }
 
 func headerSessionSnapshot(a *app, tt *ui.Tester) {
 	a.status.Settings.Power = true
+	a.refreshUI()
 	a.status.XrayRunning = true
+	a.refreshUI()
 	a.status.ProxyRunning = true
+	a.refreshUI()
 	a.status.ProxyAddress = "127.0.0.1:7890"
+	a.refreshUI()
 	a.since = time.Now().Add(-81 * time.Second)
+	a.refreshUI()
 }

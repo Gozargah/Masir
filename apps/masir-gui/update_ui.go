@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -13,115 +14,103 @@ var updateControlWidth = tw(44.5)
 
 // updateControl draws the update button, its progress bar, and the small ignore or cancel
 // action beside it. Both the footer and Settings use it.
-func (a *app) updateControl(c *ui.Context, p palette, fill bool) {
-	xSlot, gap := tw(5), tw(1)
-	mainW := updateControlWidth - xSlot - gap
-	h := tw(6)
-	r := tw(2)
+func (a *app) updateControl(p palette, fill bool) {
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		xSlot, gap := tw(5), tw(1)
+		mainW := updateControlWidth - xSlot - gap
+		h := tw(6)
+		r := tw(2)
 
-	main := ui.ButtonBase(c.Key("update")).Height(h).Radius(r).Shrink(0).
-		Cursor(ui.CursorPointer).Clip().Center().AlignItems(ui.Center).Justify(ui.SpaceBetween)
-	if fill {
-		main.Grow(1).Basis(0).MinWidth(0)
-	} else {
-		main.Width(mainW)
-	}
-	text, icon, bg, fg := a.updateLook(p)
-	status, percentage := text, ""
-	labelSize := float32(sizeCaption)
-	switch a.updates.state.phase {
-	case updateDownloading, updateAppDownloading, updatePaused, updateAppPaused:
-		labelSize = sizeMicro
-		if at := strings.LastIndex(text, " "); at >= 0 && strings.HasSuffix(text, "%") {
-			status, percentage = strings.TrimSuffix(text[:at], " ·"), text[at+1:]
+		main := ui.ButtonBase().Key("update").Style(s.Height(h), s.Radius(r), s.NoShrink(true), s.Cursor(s.CursorPointer), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.SpaceBetween))
+		if fill {
+			main.Style(s.Grow(1)).Style(s.Basis(0)).Style(s.MinWidth(0))
+		} else {
+			main.Style(s.Width(mainW))
 		}
-	}
-	main.Background(bg).Label(text)
-	// The label says "Part 1/2"; the tooltip says what that part is, with the room the
-	// footer does not have.
-	if tip := a.updateTooltip(); tip != "" {
-		main.Tooltip(tip)
-	}
-	if fg.A > 0 {
-		main.TextColor(fg)
-	}
-	if a.updates.state.phase == updateAvailable {
-		main.Shadow(0, 1, 3, 0, p.accent.Alpha(0.35))
-	}
-	if main.Hovered() && (a.updates.state.phase == updateAvailable || a.updates.state.phase == updateReady || a.updates.state.phase == updateFailed) {
-		main.Background(p.accentHover)
-		if a.updates.state.phase == updateFailed {
-			main.Background(p.errorSurface)
+		text, icon, bg, fg := a.updateLook(p)
+		status, percentage := text, ""
+		labelSize := float32(sizeCaption)
+		switch a.updates.state.phase {
+		case updateDownloading, updateAppDownloading, updatePaused, updateAppPaused:
+			labelSize = sizeMicro
+			if at := strings.LastIndex(text, " "); at >= 0 && strings.HasSuffix(text, "%") {
+				status, percentage = strings.TrimSuffix(text[:at], " ·"), text[at+1:]
+			}
 		}
-	}
-	main.Children(func() {
-		pct := a.updatePercent()
-		switch {
-		case a.updates.state.phase == updateAvailable:
-		case a.updates.state.phase == updateFailed:
-		case pct > 0 && (a.updates.state.phase == updateDownloading || a.updates.state.phase == updatePaused ||
-			a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateAppPaused):
-			ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).WidthPercent(float32(max(pct, 3))).
-				Background(p.accent)
-		default:
-			// An indeterminate phase: a short filled lead-in and a spinner are enough.
-			ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).WidthPercent(0).Background(p.accent)
+		main.Style(s.Background(bg)).Label(text)
+		// The label says "Part 1/2"; the tooltip says what that part is, with the room the
+		// footer does not have.
+		if tip := a.updateTooltip(); tip != "" {
+			main.Tooltip(tip)
 		}
-		ui.Row(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Center().Gap(tw(1)).Justify(ui.SpaceBetween).PaddingX(tw(2)).Children(func() {
-			label(c, status, labelSize, 15, 500, fg).SingleLine()
-			ui.Row(c).AlignItems(ui.Center).Gap(tw(1)).Shrink(0).Children(func() {
-				if percentage != "" {
-					label(c, percentage, labelSize, 15, 500, fg).FontFeatures("tnum").SingleLine().Shrink(0)
-				}
-				if icon != nil {
-					ui.Icon(c, icon).FontSize(11).TextColor(fg).Shrink(0)
-				}
+		if fg.A > 0 {
+			main.Style(s.TextColor(fg))
+		}
+		if a.updates.state.phase == updateAvailable {
+			main.Style(s.Shadow(s.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: p.accent.Alpha(0.35)}))
+		}
+		if a.updates.state.phase == updateAvailable || a.updates.state.phase == updateReady || a.updates.state.phase == updateFailed {
+			main.Style(s.Hover(s.Background(p.accentHover)))
+			if a.updates.state.phase == updateFailed {
+				main.Style(s.Background(p.errorSurface))
+			}
+		}
+		main.Children(func() {
+			pct := a.updatePercent()
+			switch {
+			case a.updates.state.phase == updateAvailable:
+			case a.updates.state.phase == updateFailed:
+			case pct > 0 && (a.updates.state.phase == updateDownloading || a.updates.state.phase == updatePaused ||
+				a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateAppPaused):
+				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(s.Percent(float32(max(pct, 3)))), s.Background(p.accent))
+			default:
+				// An indeterminate phase: a short filled lead-in and a spinner are enough.
+				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(s.Percent(0)), s.Background(p.accent))
+			}
+			ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(tw(1)), s.Padding(0, tw(2), 0, tw(2))).Children(func() {
+				label(status, labelSize, 15, 500, fg).Style(s.SingleLine(true))
+				ui.Row().Style(s.Align(s.Center), s.Gap(tw(1)), s.NoShrink(true)).Children(func() {
+					if percentage != "" {
+						label(percentage, labelSize, 15, 500, fg).Style(s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+					}
+					if icon != nil {
+						ui.Icon(icon).Style(s.FontSize(11), s.TextColor(fg), s.NoShrink(true))
+					}
+				})
 			})
 		})
-	})
 
-	clicked := main.Clicked()
-	switch a.updates.state.phase {
-	case updateReady:
-		if clicked {
-			a.confirmInstall()
-		}
-	case updateAvailable:
-		if clicked {
-			a.startUpdate()
-		}
-	case updateDownloading, updateAppDownloading:
-		if clicked {
-			a.pauseUpdate()
-		}
-	case updatePaused, updateAppPaused:
-		if clicked {
-			a.resumeUpdate()
-		}
-	case updateFailed:
-		if clicked {
-			a.retryUpdate()
-		}
-	}
-
-	// The small slot is always there, so showing the X never makes the footer jump.
-	ui.Box(c).Width(xSlot).Height(h).Center().Shrink(0).Children(func() {
-		switch a.updates.state.phase {
-		case updateAvailable, updateFailed:
-			if iconButton(c, "update-ignore", iconX, "Ignore this update", p, iconXS, variantGhost, 11) {
-				a.ignoreUpdate()
+		main.OnClick(func() {
+			defer a.refreshUI()
+			switch a.updates.state.phase {
+			case updateReady:
+				a.confirmInstall()
+			case updateAvailable:
+				a.startUpdate()
+			case updateDownloading, updateAppDownloading:
+				a.pauseUpdate()
+			case updatePaused, updateAppPaused:
+				a.resumeUpdate()
+			case updateFailed:
+				a.retryUpdate()
 			}
-		case updatePaused, updateAppPaused, updateReady:
-			if iconButton(c, "update-stop", iconStop, "Cancel the update", p, iconXS, variantGhost, 10) {
-				a.cancelUpdate()
+		})
+		// The small slot is always there, so showing the X never makes the footer jump.
+		ui.Box().Style(s.Width(xSlot), s.Height(h), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+			switch a.updates.state.phase {
+			case updateAvailable, updateFailed:
+				iconButton("update-ignore", iconX, "Ignore this update", p, iconXS, variantGhost, 11).OnClick(func() { defer a.refreshUI(); a.ignoreUpdate() })
+			case updatePaused, updateAppPaused, updateReady:
+				iconButton("update-stop", iconStop, "Cancel the update", p, iconXS, variantGhost, 10).OnClick(func() { defer a.refreshUI(); a.cancelUpdate() })
 			}
-		}
+		})
 	})
 }
 
 // updateLook returns the control's label, trailing icon, background and foreground.
-func (a *app) updateLook(p palette) (text string, icon *ui.SVG, bg, fg ui.Color) {
-	text, fg = a.updateLabel(), ui.Hex("#ffffff")
+func (a *app) updateLook(p palette) (text string, icon *ui.SVG, bg, fg s.Color) {
+	text, fg = a.updateLabel(), s.Hex("#ffffff")
 	bg = p.accent
 	switch a.updates.state.phase {
 	case updateReady:

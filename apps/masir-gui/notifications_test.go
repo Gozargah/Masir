@@ -17,7 +17,7 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			a := newTestApp(ukServers())
-			tt := ui.NewTester(a.view, panelWidth, 240)
+			tt := newTestUI(a.view, panelWidth, 240)
 			tt.SetDark(dark)
 			a.fail("Couldn't connect: ", errors.New("permission denied"))
 			tt.Frame()
@@ -33,26 +33,26 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 			}
 			a.notifyWarning("Check your settings")
 			tt.Frame()
-			tt.Move(2, 2)
+			tt.MoveTo(ui.Point{X: 2, Y: 2})
 			tt.Advance(5 * time.Second)
 			if !tt.HasText("Check your settings") {
 				t.Fatal("warning vanished too soon")
 			}
 			// Hovering pauses the engine's timeout.
 			b, _ := tt.Find("Notification: Warning")
-			tt.Move(b.X+4, b.Y+4)
+			tt.MoveTo(ui.Point{X: b.X + 4, Y: b.Y + 4})
 			tt.Advance(4 * time.Second)
 			if !tt.HasText("Check your settings") {
 				t.Fatal("hover did not pause the notification")
 			}
-			tt.Move(2, 2)
+			tt.MoveTo(ui.Point{X: 2, Y: 2})
 			tt.Advance(2 * time.Second)
 			if tt.HasText("Check your settings") {
 				t.Fatal("warning did not expire after leaving it")
 			}
 			a.notifySuccess("Settings saved")
 			tt.Frame()
-			tt.Move(2, 2)
+			tt.MoveTo(ui.Point{X: 2, Y: 2})
 			tt.Advance(5 * time.Second)
 			if tt.HasText("Settings saved") {
 				t.Fatal("success did not expire")
@@ -63,7 +63,7 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 
 func TestNotificationsUseNewestAndPreserveEarlierNotice(t *testing.T) {
 	a := newTestApp(ukServers())
-	tt := ui.NewTester(a.view, panelWidth, 240)
+	tt := newTestUI(a.view, panelWidth, 240)
 	a.notifyError("First failure")
 	a.notifyError("First failure")
 	a.notifyWarning("Second warning")
@@ -87,7 +87,7 @@ func TestNotificationsUseNewestAndPreserveEarlierNotice(t *testing.T) {
 
 func TestLongNotificationScrollsWithinPanel(t *testing.T) {
 	a := newTestApp(ukServers())
-	tt := ui.NewTester(a.view, panelWidth, 240)
+	tt := newTestUI(a.view, panelWidth, 240)
 	a.notifyError(strings.Repeat("The provider could not be reached. ", 30) + "End of error.")
 	tt.Frame()
 	card, ok := tt.Find("Notification: Error")
@@ -105,7 +105,7 @@ func TestLongNotificationScrollsWithinPanel(t *testing.T) {
 	if !ok {
 		t.Fatal("missing message")
 	}
-	tt.Scroll(message.X+message.W/2, message.Y+message.H/2, 0, 3000)
+	tt.Scroll(ui.Point{X: message.X + message.W/2, Y: message.Y + message.H/2}, 0, 3000)
 	tt.Advance(time.Second)
 	if err := tt.Click("Dismiss notification"); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestLongNotificationScrollsWithinPanel(t *testing.T) {
 
 func TestNotificationKeyboardDismissal(t *testing.T) {
 	a := newTestApp(ukServers())
-	tt := ui.NewTester(a.view, panelWidth, 240)
+	tt := newTestUI(a.view, panelWidth, 240)
 	a.notifyError("Keyboard dismissal")
 	tt.Frame()
 	for i := 0; i < 40 && !tt.Focused("Dismiss notification"); i++ {
@@ -135,7 +135,8 @@ func TestNotificationKeyboardDismissal(t *testing.T) {
 func TestNotificationMotionSettles(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
-	tt := ui.NewTester(a.view, panelWidth, 240)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 240)
 	a.notifyError("Connection failed")
 	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
@@ -149,9 +150,9 @@ func TestNotificationMotionSettles(t *testing.T) {
 	if tt.HasText("Connection failed") {
 		t.Fatal("notification exit did not finish")
 	}
-	tt.Move(2, 2)
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("dismissed notification keeps requesting frames")
 	}
 }
@@ -165,7 +166,7 @@ func TestSingleLineNotificationCentersItsContents(t *testing.T) {
 			}
 			t.Run(name+"/"+messageText, func(t *testing.T) {
 				a := newTestApp(ukServers())
-				tt := ui.NewTester(a.view, panelWidth, 240)
+				tt := newTestUI(a.view, panelWidth, 240)
 				tt.SetDark(dark)
 				a.notify(messageText)
 				tt.Frame()
@@ -207,7 +208,7 @@ func TestMultilineNotificationAlignsIconWithFirstLine(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			a := newTestApp(ukServers())
-			tt := ui.NewTester(a.view, panelWidth, 240)
+			tt := newTestUI(a.view, panelWidth, 240)
 			tt.SetDark(dark)
 			a.notifyWarning("Adding rules")
 			tt.Frame()

@@ -260,7 +260,7 @@ func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert 
 		ctx, cancel := rpc()
 		defer cancel()
 		err := call(ctx)
-		a.post(func() {
+		a.postUI(func() {
 			if err != nil {
 				if revert != nil {
 					revert()

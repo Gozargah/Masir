@@ -24,8 +24,10 @@ func BenchmarkConnectedAnimation(b *testing.B) {
 func BenchmarkPendingLatency(b *testing.B) {
 	a := newTestApp(ukServers())
 	a.open = sectionServers
+	a.refreshUI()
 	for _, s := range a.subscriptions.servers {
 		a.testing[s.key] = true
+		a.refreshUI()
 	}
 	tt := tester(a)
 	tt.Advance(5 * time.Second)

@@ -20,7 +20,7 @@ func TestStatusAnimationPaintsWithoutRebuildingPanel(t *testing.T) {
 			f.status.XrayRunning = running
 			a := newTestApp(f)
 			builds := 0
-			tt := ui.NewTester(func(c *ui.Context) { builds++; a.view(c) }, panelWidth, 520)
+			tt := newTestUI(func() { builds++; a.view() }, panelWidth, 520)
 			tt.Advance(5 * time.Second)
 			before := builds
 			pixels := append([]byte(nil), tt.Image().Pix...)
@@ -31,7 +31,7 @@ func TestStatusAnimationPaintsWithoutRebuildingPanel(t *testing.T) {
 			if bytes.Equal(pixels, tt.Image().Pix) {
 				t.Error("status animation stopped moving")
 			}
-			if !tt.FramePending() {
+			if !tt.FrameRequested() {
 				t.Error("status animation stopped requesting frames")
 			}
 			f.status.Settings.Power = false
@@ -39,7 +39,7 @@ func TestStatusAnimationPaintsWithoutRebuildingPanel(t *testing.T) {
 			a.applyStatus(f.status)
 			tt.Frame()
 			tt.Advance(time.Second)
-			if tt.FramePending() {
+			if tt.FrameRequested() {
 				t.Error("disconnected dot kept animating")
 			}
 		})
@@ -54,12 +54,12 @@ func TestStatusAnimationHonorsReducedMotion(t *testing.T) {
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Advance(time.Second)
-	if tt.FramePending() {
+	if tt.FrameRequested() {
 		t.Fatal("status animation ignores reduced motion")
 	}
 	tt.SetPreferences(ui.Preferences{})
 	tt.Advance(time.Second)
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("status animation did not resume")
 	}
 }

@@ -19,11 +19,13 @@ func TestSubscriptionPagesSlideForwardAndBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.motion.instant = false
+			a.refreshUI()
 			tt := tester(a)
 			a.openPage(subscriptionsPath)
 			tt.Frame()
 			tt.Advance(time.Second)
 			a.subscriptionPage.id = "s1"
+			a.refreshUI()
 			fromHeight := a.windowHeight()
 			a.openPage(tc.path)
 			if got := a.windowHeight(); got != fromHeight {

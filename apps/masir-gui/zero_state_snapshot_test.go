@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // TestZeroStateSnapshots captures existing UI for onboarding design review.
@@ -30,7 +28,9 @@ func TestZeroStateSnapshots(t *testing.T) {
 		{"add-subscription", false, func(a *app) { a.openPage(addSubscriptionPath) }},
 		{"import-failed", false, func(a *app) {
 			a.subURL = "https://provider.example/sub"
+			a.refreshUI()
 			a.subError = "Couldn't reach the provider. Check the link and try again."
+			a.refreshUI()
 			a.openPage(addSubscriptionPath)
 		}},
 		{"subscription-zero-servers-home", true, func(a *app) {
@@ -38,21 +38,44 @@ func TestZeroStateSnapshots(t *testing.T) {
 				s.Configs, s.ConfigCount = nil, 0
 			}
 			a.subscriptions.servers = nil
+			a.refreshUI()
 			a.status.ActiveSubscriptionId, a.status.ActiveConfigId, a.status.ActiveConfigName = "", "", ""
+			a.refreshUI()
 		}},
 		{"subscription-zero-servers-details", true, func(a *app) {
 			s := a.subscriptions.subscriptions[0]
 			s.Configs, s.ConfigCount = nil, 0
 			a.subscriptions.servers = nil
+			a.refreshUI()
 			a.status.ActiveSubscriptionId, a.status.ActiveConfigId, a.status.ActiveConfigName = "", "", ""
+			a.refreshUI()
 			a.openSubscription(s.Id)
 		}},
-		{"rules-empty", true, func(a *app) { a.rules.rules = nil; a.open = sectionRules }},
-		{"rules-search-empty", true, func(a *app) { a.ruleQuery = "nonexistent"; a.open = sectionRules }},
-		{"servers-search-empty", true, func(a *app) { a.query = "nonexistent"; a.open = sectionServers }},
-		{"daemon-starting", false, func(a *app) { a.reachable = false }},
+		{"rules-empty", true, func(a *app) {
+			a.rules.rules = nil
+			a.refreshUI()
+			a.open = sectionRules
+			a.refreshUI()
+		}},
+		{"rules-search-empty", true, func(a *app) {
+			a.ruleQuery = "nonexistent"
+			a.refreshUI()
+			a.open = sectionRules
+			a.refreshUI()
+		}},
+		{"servers-search-empty", true, func(a *app) {
+			a.query = "nonexistent"
+			a.refreshUI()
+			a.open = sectionServers
+			a.refreshUI()
+		}},
+		{"daemon-starting", false, func(a *app) {
+			a.reachable = false
+			a.refreshUI()
+		}},
 		{"server-not-selected", true, func(a *app) {
 			a.status.ActiveSubscriptionId, a.status.ActiveConfigId, a.status.ActiveConfigName = "", "", ""
+			a.refreshUI()
 		}},
 	}
 	for _, shot := range shots {
@@ -68,12 +91,12 @@ func TestZeroStateSnapshots(t *testing.T) {
 					f.status.ActiveSubscriptionId, f.status.ActiveConfigId, f.status.ActiveConfigName = "", "", ""
 				}
 				a := newTestApp(f)
-				tt := ui.NewTester(a.view, panelWidth, 600)
+				tt := newTestUI(a.view, panelWidth, 600)
 				tt.SetDark(dark)
 				shot.setup(a)
 				tt.Frame()
 				tt.Advance(time.Second)
-				tt.SetSize(panelWidth, int(a.restHeight()))
+				tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
 				tt.Advance(time.Second)
 				tt.Frame()
 				out, err := os.Create(filepath.Join(dir, shot.name+"-"+theme+".png"))

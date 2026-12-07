@@ -35,7 +35,7 @@ func clickInSettings(t *testing.T, tt *ui.Tester, s string) {
 			tt.Advance(300 * time.Millisecond)
 			return
 		}
-		tt.Scroll(panelWidth/2, settingsHeight/2, 0, 100)
+		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 100)
 		tt.Advance(200 * time.Millisecond)
 	}
 	t.Fatalf("could not scroll %q into the window", s)
@@ -90,12 +90,14 @@ func TestPortFieldTakesANumber(t *testing.T) {
 	}
 
 	a.portText, a.portEdited = "7891", true
+	a.refreshUI()
 	a.applyPort()
 	if !f.called("port 7891") {
 		t.Fatalf("the port wasn't saved: %v", f.calls)
 	}
 
 	a.portText, a.portEdited = "80", true
+	a.refreshUI()
 	a.applyPort()
 	if f.count("port 80") != 0 {
 		t.Fatal("a port below 1024 was sent")
@@ -360,11 +362,11 @@ func clickSwitch(t *testing.T, tt *ui.Tester, title string) {
 	t.Helper()
 	for i := 0; i < 24; i++ {
 		if r, ok := tt.Find(title); ok && r.Y >= settingsHeight/6 && r.Y <= settingsHeight*2/3 {
-			tt.ClickAt(panelWidth-32, r.Y+r.H/2)
+			tt.ClickAt(ui.Point{X: panelWidth - 32, Y: r.Y + r.H/2})
 			tt.Advance(300 * time.Millisecond)
 			return
 		}
-		tt.Scroll(panelWidth/2, settingsHeight/2, 0, 100)
+		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 100)
 		tt.Advance(200 * time.Millisecond)
 	}
 	t.Fatalf("could not scroll %q into the window", title)
@@ -375,6 +377,7 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.refreshUI()
 	if !a.disconnectOnQuitEnabled() {
 		t.Fatal("disconnectOnQuit should be true by default")
 	}

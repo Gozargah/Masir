@@ -9,7 +9,7 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
-	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/style"
 )
 
 // manyRules makes n rules across the sections, each with its own JSON.
@@ -92,12 +92,13 @@ func TestServerPickerKeepsSubscriptionHeaderSticky(t *testing.T) {
 	f.configs["s1"] = append(f.configs["s1"], manyConfigs(100)...)
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 	before, ok := tt.Find(ltr("MARZBAN"))
 	if !ok {
 		t.Fatal("missing subscription header before scrolling")
 	}
-	a.serversList.ScrollTo(40, ui.Start)
+	a.serversList.ScrollTo(40, style.Start)
 	tt.Frame()
 	tt.Advance(time.Second)
 	first, _ := a.serversList.Visible()
@@ -116,10 +117,11 @@ func TestServerPickerScrollRestoration(t *testing.T) {
 	f.rules = manyRules(100)
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 	tt.Advance(time.Second)
 
-	a.serversList.ScrollTo(40, ui.Start)
+	a.serversList.ScrollTo(40, style.Start)
 	tt.Frame()
 	tt.Advance(time.Second)
 	firstS, _ := a.serversList.Visible()
@@ -130,7 +132,7 @@ func TestServerPickerScrollRestoration(t *testing.T) {
 	// Switch to rules
 	a.toggle(sectionRules)
 	tt.Advance(time.Second)
-	a.rulesList.ScrollTo(50, ui.Start)
+	a.rulesList.ScrollTo(50, style.Start)
 	tt.Frame()
 	tt.Advance(time.Second)
 	firstR, _ := a.rulesList.Visible()
@@ -170,7 +172,7 @@ func TestScrollRestorationPersistsAcrossLaunches(t *testing.T) {
 	tt1.Advance(time.Second)
 
 	// Scroll servers
-	a1.serversList.ScrollTo(42, ui.Start)
+	a1.serversList.ScrollTo(42, style.Start)
 	tt1.Frame()
 	tt1.Advance(time.Second)
 	first1, _ := a1.serversList.Visible()
@@ -181,7 +183,7 @@ func TestScrollRestorationPersistsAcrossLaunches(t *testing.T) {
 	// Switch to rules and scroll rules
 	a1.toggle(sectionRules)
 	tt1.Advance(time.Second)
-	a1.rulesList.ScrollTo(55, ui.Start)
+	a1.rulesList.ScrollTo(55, style.Start)
 	tt1.Frame()
 	tt1.Advance(time.Second)
 	ruleFirst1, _ := a1.rulesList.Visible()
@@ -274,10 +276,11 @@ func TestServerPickerSearchDoesNotOverwriteScroll(t *testing.T) {
 	f.configs["s1"] = append(f.configs["s1"], manyConfigs(100)...)
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 	tt.Advance(time.Second)
 
-	a.serversList.ScrollTo(45, ui.Start)
+	a.serversList.ScrollTo(45, style.Start)
 	tt.Frame()
 	tt.Advance(time.Second)
 	first, _ := a.serversList.Visible()
@@ -287,6 +290,7 @@ func TestServerPickerSearchDoesNotOverwriteScroll(t *testing.T) {
 
 	// User types a query that only matches 2 items
 	a.query = "Node 10"
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	searchFirst, _ := a.serversList.Visible()
@@ -296,6 +300,7 @@ func TestServerPickerSearchDoesNotOverwriteScroll(t *testing.T) {
 
 	// User clears search
 	a.query = ""
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	afterClear, _ := a.serversList.Visible()
@@ -309,10 +314,11 @@ func TestRulesListSearchDoesNotOverwriteScroll(t *testing.T) {
 	f.rules = manyRules(100)
 	a := newTestApp(f)
 	a.open = sectionRules
+	a.refreshUI()
 	tt := tester(a)
 	tt.Advance(time.Second)
 
-	a.rulesList.ScrollTo(50, ui.Start)
+	a.rulesList.ScrollTo(50, style.Start)
 	tt.Frame()
 	tt.Advance(time.Second)
 	first, _ := a.rulesList.Visible()
@@ -322,11 +328,13 @@ func TestRulesListSearchDoesNotOverwriteScroll(t *testing.T) {
 
 	// User types a query
 	a.ruleQuery = "cat10"
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 
 	// User clears search
 	a.ruleQuery = ""
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	afterClear, _ := a.rulesList.Visible()

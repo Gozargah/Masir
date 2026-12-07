@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -71,18 +72,18 @@ func flagDrawing(code string) *ui.SVG {
 // hold one are square: a 4:3 drawing fills it by cropping its sides. flag may be a flag
 // emoji (as the server names use) or a two-letter code (as the rules use); when the app has
 // no drawing, the emoji itself is drawn, and the system's fonts do what they can with it.
-func flagElement(c *ui.Context, flag string, size float32) ui.Element {
-	return flagElementSize(c, flag, size, size)
+func flagElement(flag string, size float32) ui.Element {
+	return flagElementSize(flag, size, size)
 }
 
 // flagElementSize also supports the uncropped 4:3 flag in the main config picker.
-func flagElementSize(c *ui.Context, flag string, width, height float32) ui.Element {
+func flagElementSize(flag string, width, height float32) ui.Element {
 	if svg := flagDrawing(flagCode(flag)); svg != nil {
 		// Its corners curve like its tile's, so it sits in the tile as a picture in a
 		// frame rather than a sharp rectangle in a rounded one.
-		return ui.Image(c, svg).Size(width, height).Fit(ui.Cover).Radius(height * 0.22)
+		return ui.Image(svg).Fit(ui.Cover).Style(s.Width(width), s.Height(height)).Style(s.Radius(height * 0.22))
 	}
-	return ui.Box(c).Size(width, height).Center().Shrink(0).Children(func() {
-		ui.Text(c, flag).FontSize(height * 0.75).FixedLineHeight(height * 0.75)
+	return ui.Box().Style(s.Width(width), s.Height(height)).Style(s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).Children(func() {
+		ui.Text(flag).Style(s.FontSize(height*0.75), s.FixedLineHeight(height*0.75))
 	})
 }

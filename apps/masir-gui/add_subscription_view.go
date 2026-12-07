@@ -4,73 +4,74 @@ import (
 	"math"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) addSubscriptionView(c *ui.Context, p palette) {
-	ui.Column(c).Fill().Children(func() {
-		ui.Column(c).Bind(&a.importHeader).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
-			a.pageHeader(c, p, "Add Subscription")
+func (a *app) addSubscriptionView(p palette) {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Ref(&a.importHeader).Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
+			a.pageHeader(p, "Add Subscription")
 		})
-		ui.Scroll(c).Label("Subscription import form").Padding(0, pageInset).ScrollbarInsets(0, 2, 0).Grow(1).Basis(0).MinHeight(0).Children(func() {
-			content := ui.Column(c).Bind(&a.importContent).Gap(tw(2.5)).Shrink(0)
-			previousHeight := a.importContent.Bounds(c).H
-			content.Draw(func(_ *ui.Painter, r ui.Rect) {
-				if abs32(r.H-previousHeight) > 0.5 {
-					c.Invalidate()
-				}
-			})
+		ui.ScrollView().Label("Subscription import form").Style(style.Padding(0, pageInset), style.Grow(1), style.Basis(0), style.MinHeight(0)).ScrollbarInsets(style.Pad(0, 2, 0)).Children(func() {
+			content := ui.Column().Ref(&a.importContent).Style(style.Gap(tw(2.5)), style.NoShrink(true))
+
 			content.Children(func() {
-				cardBox(c, p, func() {
-					ui.Column(c).Label("Subscription link fields").Padding(tw(2.5), tw(3)).Gap(tw(2.5)).Children(func() {
-						nameIn := labeledInput(c, p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, inputHeight, nil).AutoFocus()
-						nameSubmitted := nameIn.Submitted()
-						enter := field(c, p, "sub-url", "Subscription URL", &a.subURL, "https://example.com/sub/...", iconLink, p.muted, func() {
-							if iconButton(c, "paste", iconClipboard, "Paste from clipboard", p, iconXS, variantSubtle, 14) {
+				cardBox(p, func() {
+					ui.Column().Label("Subscription link fields").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(2.5))).Children(func() {
+						nameIn := labeledInput(p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, inputHeight, nil, a).AutoFocus()
+						nameIn.OnSubmit(func() { a.addSubscription(); a.refreshUI() })
+						enter := field(p, "sub-url", "Subscription URL", &a.subURL, "https://example.com/sub/...", iconLink, p.muted, func() {
+							iconButton("paste", iconClipboard, "Paste from clipboard", p, iconXS, variantSubtle, 14).OnClick(func() {
+								defer a.refreshUI()
 								if s := readClipboard(); s != "" {
 									a.subURL = s
 								}
-							}
-						})
-						if nameSubmitted || enter {
-							a.addSubscription()
-						}
+							})
+						}, a)
+						enter.OnSubmit(func() { a.addSubscription(); a.refreshUI() })
 					})
 				})
 
-				label(c, "Supports standard V2Ray/Xray subscription links.", sizeCaption, 15, 400, p.muted).Padding(0, tw(1))
-				if a.subError != "" {
-					ui.Row(c).Label("Subscription import error").Gap(tw(1.5)).Padding(tw(2.5), tw(3)).Radius(cardRadius).Background(p.errorSurface).Border(1, p.errorBorder).Children(func() {
-						label(c, a.subError, sizeCaption, 15, 400, p.errorC).Selectable()
-					})
-				}
+				label("Supports standard V2Ray/Xray subscription links.", sizeCaption, 15, 400, p.muted).Style(style.Padding(0, tw(1)))
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					if a.subError != "" {
+						ui.Row().Label("Subscription import error").Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder)).Children(func() {
+							label(a.subError, sizeCaption, 15, 400, p.errorC).Selectable()
+						})
+					}
+				})
+
 			})
 		})
 		// An error can grow the form; keep its action reachable at the panel's foot.
-		ui.Column(c).Bind(&a.importFooter).Padding(8, pageInset, pageInset).Shrink(0).Children(func() {
-			text := "Import Subscription"
-			if a.subBusy {
-				text = "Importing & Parsing..."
-			}
-			if button(c, "import", text, true, strings.TrimSpace(a.subURL) == "", a.subBusy, p, cardRadius) {
-				a.addSubscription()
-			}
+		ui.Column().Ref(&a.importFooter).Style(style.Padding(8, pageInset, pageInset)).Style(style.NoShrink(true)).Children(func() {
+			ui.Dynamic(func() {
+				a.uiRevision.Get()
+				text := "Import Subscription"
+				if a.subBusy {
+					text = "Importing & Parsing..."
+				}
+				button("import", text, true, strings.TrimSpace(a.subURL) == "", a.subBusy, p, cardRadius).OnClick(func() {
+					defer a.refreshUI()
+					a.addSubscription()
+				})
+			})
+
 		})
 	})
 	// Measure the entire form, not the clipped scroll viewport. A long error
 	// grows the page up to the normal detail-page limit; beyond it the form
 	// scrolls while Import stays fixed and reachable.
-	header, content, footer := a.importHeader.Bounds(c), a.importContent.Bounds(c), a.importFooter.Bounds(c)
-	ready := header.H > 0 && content.H > 0 && footer.H > 0
-	var measured float32
-	if ready {
-		// Include the outer surface border and round outward so neither a
-		// native integer resize nor a PNG capture cuts off the last pixel.
-		natural := header.H + content.H + footer.H + 2*panelBorderWidth(c)
-		measured = max(float32(addSubscriptionHeight), min(pageOf(subscriptionDetailsPath).height, float32(math.Ceil(float64(natural)))))
-	}
-	a.syncSubpageHeight(c, addSubscriptionPath, &a.importHeight, measured, ready)
-	if a.path == addSubscriptionPath {
-		a.settleHeight()
-	}
+	hs, cs, fs := a.importHeader.Size(), a.importContent.Size(), a.importFooter.Size()
+	ui.Watch(func() [3]ui.Size { return [3]ui.Size{hs.Get(), cs.Get(), fs.Get()} }, func(v, _ [3]ui.Size) {
+		ready := v[0].Height > 0 && v[1].Height > 0 && v[2].Height > 0
+		natural := v[0].Height + v[1].Height + v[2].Height + 2*panelBorderWidth()
+		measured := max(float32(addSubscriptionHeight), min(pageOf(subscriptionDetailsPath).height, float32(math.Ceil(float64(natural)))))
+		a.syncSubpageHeight(addSubscriptionPath, &a.importHeight, measured, ready)
+		if a.path == addSubscriptionPath {
+			a.settleHeight()
+		}
+	})
 }

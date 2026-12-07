@@ -23,7 +23,7 @@ func (a *app) setPower(on bool) {
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
 	a.async(func() {
 		err := a.power(on)
-		a.post(func() {
+		a.postUI(func() {
 			a.busy = ""
 			if err != nil {
 				a.fail("Couldn't "+map[bool]string{true: "connect", false: "disconnect"}[on]+": ", err)
@@ -96,7 +96,7 @@ func (a *app) connectable() bool {
 		return false
 	}
 	var ok bool
-	a.post(func() { ok = a.privileged() })
+	a.postUI(func() { ok = a.privileged() })
 	return ok
 }
 
@@ -121,9 +121,9 @@ func (a *app) startDaemon() error {
 // runServiceAction starts the installed service, keeping the daemon watch from starting
 // one of its own while the service comes up.
 func (a *app) runServiceAction() error {
-	a.post(func() { a.serviceBusy = true })
+	a.postUI(func() { a.serviceBusy = true })
 	err := startServiceNow(a.daemonPath())
-	a.post(func() {
+	a.postUI(func() {
 		a.serviceBusy = false
 		a.serviceChecked = time.Time{}
 		a.refreshServiceState()
@@ -171,7 +171,7 @@ const (
 // service definition is read where it stands, so no OS query runs in a frame.
 func (a *app) daemonStep() daemonStep {
 	var busy bool
-	a.post(func() { busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy })
+	a.postUI(func() { busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy })
 	switch {
 	case busy:
 		return daemonWait
@@ -188,11 +188,11 @@ func (a *app) watch(ctx context.Context) {
 	var once sync.Once
 	var failed int // consecutive failed starts
 	warn := func(msg string) {
-		once.Do(func() { a.post(func() { a.notifyError(msg) }) })
+		once.Do(func() { a.postUI(func() { a.notifyError(msg) }) })
 	}
 	for ctx.Err() == nil {
 		if !client.Alive() {
-			a.post(a.setUnreachable)
+			a.postUI(a.setUnreachable)
 			switch a.daemonStep() {
 			case daemonWait:
 				// An update or a service action is restarting the daemon. Starting
@@ -237,7 +237,7 @@ func (a *app) watch(ctx context.Context) {
 			if err != nil {
 				break
 			}
-			a.post(func() {
+			a.postUI(func() {
 				previous, _ := a.activeLatencyTarget()
 				a.applyStatus(res.Status)
 				if current, ok := a.activeLatencyTarget(); ok && current != previous {
@@ -245,7 +245,7 @@ func (a *app) watch(ctx context.Context) {
 				}
 			})
 		}
-		a.post(a.setUnreachable)
+		a.postUI(a.setUnreachable)
 		sleep(ctx, time.Second)
 	}
 }

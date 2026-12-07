@@ -6,19 +6,20 @@ import (
 	"image/color"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // TestIconTileCentersWhatItHolds checks that an icon and a flag sit in the middle of their
 // rounded square, with the same room above and below, whatever the drawing's height.
 func TestIconTileCentersWhatItHolds(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Row(c).Children(func() {
-			iconTile(c, paletteFor(c), func() {
-				ui.Image(c, iconGlobe).Size(18, 18).Label("icon")
+	tt := newTestUI(func() {
+		ui.Row().Children(func() {
+			iconTile(paletteFor(), func() {
+				ui.Image(iconGlobe).Style(s.Width(18), s.Height(18)).Label("icon")
 			})
-			iconTile(c, paletteFor(c), func() {
-				flagElement(c, "🇩🇪", 18).Label("flag")
+			iconTile(paletteFor(), func() {
+				flagElement("🇩🇪", 18).Label("flag")
 			})
 		})
 	}, 300, 100)
@@ -57,13 +58,15 @@ func TestPickerAppIconMatchesRulesListAlignment(t *testing.T) {
 		}
 	}
 	a.apps.known[path] = &appMeta{name: "Example", icon: ui.NewBitmap(pixels)}
+	a.refreshUI()
 	a.ruleApps.selected = map[string]bool{}
+	a.refreshUI()
 	rule := &pb.RoutingRule{RuleTag: "example", RuleJson: `{"process":["/Example.app/"]}`, Target: "direct"}
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := paletteFor(c)
-		ui.Column(c).Children(func() {
-			a.ruleAppRow(c, p, ruleApp{Name: "Example", Path: path, Icon: path})
-			ui.Row(c).Label("Rule icon row").Height(44).AlignItems(ui.Center).Children(func() { a.ruleContent(c, p, rule) })
+	tt := newTestUI(func() {
+		p := paletteFor()
+		ui.Column().Children(func() {
+			a.ruleAppRow(p, ruleApp{Name: "Example", Path: path, Icon: path})
+			ui.Row().Label("Rule icon row").Style(s.Height(44), s.Align(s.Center)).Children(func() { a.ruleContent(p, rule) })
 		})
 	}, 300, 120)
 	tt.Frame()

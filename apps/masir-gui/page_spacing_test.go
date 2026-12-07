@@ -1,7 +1,6 @@
 package main
 
 import (
-	"github.com/egoist/mygo/ui"
 	"testing"
 )
 
@@ -21,8 +20,9 @@ func TestCenteredPageHeadersHaveBalancedVerticalSpacing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.subscriptionPage.id = "s1"
+			a.refreshUI()
 			pg := pageOf(tc.path)
-			tt := ui.NewTester(func(c *ui.Context) { pg.build(a, c, paletteFor(c)) }, int(panelWidth), int(pg.height))
+			tt := newTestUI(func() { pg.build(a, paletteFor()) }, float32(panelWidth), pg.height)
 			tt.Frame()
 			title, ok := tt.Find(tc.title)
 			if !ok {
@@ -43,7 +43,7 @@ func TestCenteredPageHeadersHaveBalancedVerticalSpacing(t *testing.T) {
 
 func TestSubscriptionListKeepsScrollbarOutsideCards(t *testing.T) {
 	a := newTestApp(ukServers())
-	tt := ui.NewTester(func(c *ui.Context) { a.subscriptionsView(c, paletteFor(c)) }, int(panelWidth), 520)
+	tt := newTestUI(func() { a.subscriptionsView(paletteFor()) }, float32(panelWidth), 520)
 	tt.Frame()
 	list, ok := tt.Find("Subscription list")
 	if !ok {

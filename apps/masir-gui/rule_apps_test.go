@@ -11,6 +11,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -31,7 +32,9 @@ func appPickerTestFixture(a *app) {
 		{Name: "Browser", Path: "/Applications/Browser.app/", Icon: "/Applications/Browser.app", Running: true},
 		{Name: "Notes", Path: "/Applications/Notes.app/", Icon: "/Applications/Notes.app"},
 	}}
+	a.refreshUI()
 	a.rulePage.expanded = "process"
+	a.refreshUI()
 	a.filterRuleApps()
 }
 func TestRuleAppSelectionAcrossTabsSearchAndManual(t *testing.T) {
@@ -40,7 +43,7 @@ func TestRuleAppSelectionAcrossTabsSearchAndManual(t *testing.T) {
 	appPickerTestFixture(a)
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	if _, ok := tt.Find("Application paths"); ok {
@@ -115,7 +118,7 @@ func TestRuleAppSelectionAcrossTabsSearchAndManual(t *testing.T) {
 	if _, ok := tt.Find("Application group Selected"); !ok {
 		t.Fatal("missing selected group")
 	}
-	if _, ok := tt.Find("Running"); ok {
+	if _, ok := tt.Find("Running applications"); ok {
 		t.Fatal("running filter still present")
 	}
 
@@ -133,6 +136,7 @@ func TestPickedRulePathsStayOutOfInstalledCatalog(t *testing.T) {
 		t.Fatal("picked folder not selected")
 	}
 	a.ruleApps.tab = ruleAppsAll
+	a.refreshUI()
 	a.filterRuleApps()
 	if len(a.ruleApps.filtered) != 2 {
 		t.Fatal("picked folder became an installed application")
@@ -153,6 +157,7 @@ func TestRulePickerRejectsPathsWithLineBreaks(t *testing.T) {
 			appPickerTestFixture(a)
 			const existing = "/Applications/Browser.app/"
 			a.ruleApps.selected[existing] = true
+			a.refreshUI()
 			a.applyRuleApps()
 			before, err := a.rulePage.matchJSON()
 			if err != nil {
@@ -162,6 +167,7 @@ func TestRulePickerRejectsPathsWithLineBreaks(t *testing.T) {
 			a.openRuleDialog = func(mygo.OpenDialogOptions) ([]string, error) {
 				return []string{valid, tc.invalid}, nil
 			}
+			a.refreshUI()
 			a.pickRuleApp(tc.directory)
 			if a.ruleApps.err == "" || len(a.ruleApps.selected) != 1 || !a.ruleApps.selected[existing] || len(a.ruleApps.custom) != 0 {
 				t.Fatal("invalid selection did not leave the existing selection intact with an error")
@@ -172,6 +178,7 @@ func TestRulePickerRejectsPathsWithLineBreaks(t *testing.T) {
 			a.openRuleDialog = func(mygo.OpenDialogOptions) ([]string, error) {
 				return []string{valid}, nil
 			}
+			a.refreshUI()
 			a.pickRuleApp(tc.directory)
 			want := valid
 			if tc.directory {
@@ -189,6 +196,7 @@ func TestInstalledRuleAppSelectionRejectsLineBreaks(t *testing.T) {
 	a.newRule()
 	appPickerTestFixture(a)
 	a.ruleApps.all[0].Path += "\n"
+	a.refreshUI()
 	a.filterRuleApps()
 	tt := tester(a)
 	tt.Frame()
@@ -209,9 +217,10 @@ func TestRuleAccordionContentIsFullWidth(t *testing.T) {
 			a.newRule()
 			appPickerTestFixture(a)
 			a.rulePage.expanded = key
+			a.refreshUI()
 			tt := tester(a)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
 			tt.Frame()
 			cardName, panelName := "Rule conditions", "Websites and domains options"
@@ -245,7 +254,7 @@ func TestRuleAppRowSelectionChangesBorderAndBackground(t *testing.T) {
 			tt := tester(a)
 			tt.SetDark(dark)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
 			tt.Frame()
 			row, ok := tt.Find("Select Browser")
@@ -276,10 +285,11 @@ func TestRuleAppLongNamesStayInsideRows(t *testing.T) {
 	a.newRule()
 	appPickerTestFixture(a)
 	a.ruleApps.all[0].Name = strings.Repeat("Very Long Application ", 12)
+	a.refreshUI()
 	a.filterRuleApps()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	running, ok := tt.Find("Application is running")
@@ -298,12 +308,15 @@ func TestRuleAppMatchesSurviveSaveAndReopen(t *testing.T) {
 	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.newRule()
 	appPickerTestFixture(a)
 	a.ruleApps.selected["/Applications/Browser.app/"] = true
+	a.refreshUI()
 	a.applyRuleApps()
 	a.addPickedRuleApps([]string{"/Tools/Worker"}, true)
 	a.rulePage.name = "Work apps"
+	a.refreshUI()
 	a.saveRule()
 	if f.add == nil {
 		t.Fatalf("not saved: %s", a.rulePage.err)
@@ -320,11 +333,13 @@ func TestStaleRuleAppDiscoveryCannotReplaceAnotherDraft(t *testing.T) {
 	a := newTestApp(ukServers())
 	var work []func()
 	a.async = func(fn func()) { work = append(work, fn) }
+	a.refreshUI()
 	a.newRule()
 	old := work[0]
 	a.newRule()
 	token := a.ruleApps.session
 	a.rulePage.values["process"] = "my-worker"
+	a.refreshUI()
 	old()
 	if a.ruleApps.session != token || !a.ruleApps.loading || a.rulePage.values["process"] != "my-worker" {
 		t.Fatal("stale discovery changed the new draft")
@@ -337,6 +352,7 @@ func TestRuleEditorPrefetchesAppsBeforeAccordionOpens(t *testing.T) {
 			a := newTestApp(ukServers())
 			var work []func()
 			a.async = func(fn func()) { work = append(work, fn) }
+			a.refreshUI()
 			if edit {
 				a.editRule(a.ruleByTag("r3"))
 			} else {
@@ -371,9 +387,11 @@ func TestRuleAppDialogHasOwnerAndCancelPreservesDraft(t *testing.T) {
 	a.newRule()
 	appPickerTestFixture(a)
 	a.ruleApps.selected["/Applications/Browser.app/"] = true
+	a.refreshUI()
 	a.applyRuleApps()
 	owner := &mygo.Window{}
 	a.pickerParent = func() *mygo.Window { return owner }
+	a.refreshUI()
 	calls := 0
 	a.openRuleDialog = func(opts mygo.OpenDialogOptions) ([]string, error) {
 		calls++
@@ -382,6 +400,7 @@ func TestRuleAppDialogHasOwnerAndCancelPreservesDraft(t *testing.T) {
 		}
 		return nil, nil
 	}
+	a.refreshUI()
 	a.pickRuleApp(true)
 	if calls != 1 || a.ruleApps.picking || a.path != ruleEditPath || a.rulePage.values["process"] != "/Applications/Browser.app/" {
 		t.Fatal("cancelled picker lost its draft")
@@ -392,8 +411,8 @@ func TestRuleSegmentsShareTheFullContainerWidth(t *testing.T) {
 	for _, options := range [][]string{{"Apps", "Manual"}, {"Category", "Domain"}, {"Any", "TCP", "UDP"}, {"Proxy", "Direct", "Block"}} {
 		t.Run(options[0], func(t *testing.T) {
 			selected := 0
-			tt := ui.NewTester(func(c *ui.Context) {
-				ui.Column(c).Width(260).Children(func() { ruleSegments(c, "segments", &selected, paletteFor(c), options...) })
+			tt := newTestUI(func() {
+				ui.Column().Style(s.Width(260)).Children(func() { ruleSegments("segments", &selected, paletteFor(), options...) })
 			}, 300, 80)
 			tt.Frame()
 			tt.Frame()
@@ -425,7 +444,7 @@ func TestApplicationRowsHidePathsOutsideManual(t *testing.T) {
 	appPickerTestFixture(a)
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	if tt.HasText("/Applications/Browser.app/") {
@@ -454,7 +473,7 @@ func TestApplicationTabsFillTheirAccordion(t *testing.T) {
 	appPickerTestFixture(a)
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	panel, _ := tt.Find("Applications options")
@@ -547,14 +566,17 @@ func TestRuleAppsListUsesTallerPickerHeight(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	a.ruleApps = ruleAppState{selected: map[string]bool{}, lastTab: -1}
+	a.refreshUI()
 	for i := range 30 {
 		a.ruleApps.all = append(a.ruleApps.all, ruleApp{Name: fmt.Sprintf("App %d", i), Path: fmt.Sprintf("/Applications/App%d.app/", i)})
+		a.refreshUI()
 	}
 	a.rulePage.expanded = "process"
+	a.refreshUI()
 	a.filterRuleApps()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	list, ok := tt.Find("Application choices")

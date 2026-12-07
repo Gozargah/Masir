@@ -1,5 +1,7 @@
 package main
 
+import masirstyle "github.com/egoist/mygo/style"
+
 import "github.com/egoist/mygo/ui"
 
 // pagePath is where a page lives in the router, and its key in the table below.
@@ -25,7 +27,7 @@ type page struct {
 	title  string
 	height float32 // sub pages: how tall they must be
 	enter  func(*app)
-	build  func(*app, *ui.Context, palette)
+	build  func(*app, palette)
 	main   bool
 }
 
@@ -111,12 +113,14 @@ func (a *app) resetRouter() {
 		return
 	}
 	a.installRouter()
+	a.refreshUI()
 }
 
 // openPage goes to a page through the router. A page opening from the main one asks for
 // its height in the click's frame; a window that follows the springs takes it a frame at a
 // time instead, from the page syncPage reads.
 func (a *app) openPage(s pagePath) {
+	defer a.refreshUI()
 	a.router.Push(string(pageOf(s).path))
 	a.syncPage()
 	a.requestHeight()
@@ -158,6 +162,7 @@ func (a *app) syncPage() {
 
 // goBack returns through page history and sizes the window with its page spring.
 func (a *app) goBack() {
+	defer a.refreshUI()
 	if (a.path == ruleEditPath || a.path == ruleDetailsPath) && a.rulePage.busy {
 		return
 	}
@@ -181,21 +186,15 @@ func (a *app) goBack() {
 // panel's page spring, which aimMotion steps from the frame clock, so a slow
 // frame slows the change instead of skipping part of it, and the window height
 // follows the same spring.
-func (a *app) pageTransition(in, out ui.Element, progress float32, dir int) {
-	p := a.motion.page.x
-	if a.subpageMove && dir != 0 {
-		// Both pages are below main: this move has its own 0→1 spring rather
-		// than the main-page spring, which is already resting at 1.
-		progress := a.motion.detail.x
-		direction := float32(dir)
-		in.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(a.toHeight)).Translate(direction*(1-progress)*panelWidth, 0).Opacity(progress)
-		out.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(a.fromHeight)).Translate(-direction*progress*panelWidth, 0).Opacity(1 - progress)
-		return
+func (a *app) pageTransition(in, out ui.Element, _ float32, dir int) {
+	// Install bindings once. The retained router owns and disposes them at rest.
+	pose := func(el ui.Element, height float32, x, opacity func() float32) {
+		el.Style(masirstyle.Position(masirstyle.Absolute), masirstyle.Top(0), masirstyle.Width(panelWidth), masirstyle.Height(a.heightOr(height)), masirstyle.X(frameBinding(a, func() float64 { return float64(x()) })), masirstyle.Opacity(frameBinding(a, func() float64 { return float64(opacity()) })))
 	}
-	if dir == 0 {
-		// Pages side by side have no main to leave or return to: fade in place.
-		in.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(a.toHeight)).Opacity(progress)
-		out.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(a.fromHeight)).Opacity(1 - progress)
+	if a.subpageMove || dir == 0 {
+		direction := float32(dir)
+		pose(in, a.toHeight, func() float32 { return direction * (1 - a.motion.detail.x) * panelWidth }, func() float32 { return a.motion.detail.x })
+		pose(out, a.fromHeight, func() float32 { return -direction * a.motion.detail.x * panelWidth }, func() float32 { return 1 - a.motion.detail.x })
 		return
 	}
 	main, sub := out, in
@@ -204,10 +203,8 @@ func (a *app) pageTransition(in, out ui.Element, progress float32, dir int) {
 		main, sub = in, out
 		mainH, subH = a.toHeight, a.fromHeight
 	}
-	main.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(mainH)).
-		Translate(-p*panelWidth, 0).Opacity(1 - p)
-	sub.Absolute().Top(0).Width(panelWidth).Height(a.heightOr(subH)).
-		Translate((1-p)*panelWidth, 0).Opacity(p)
+	pose(main, mainH, func() float32 { return -a.motion.page.x * panelWidth }, func() float32 { return 1 - a.motion.page.x })
+	pose(sub, subH, func() float32 { return (1 - a.motion.page.x) * panelWidth }, func() float32 { return a.motion.page.x })
 }
 
 // heightOr is a page height for the transition, or the window's height when the

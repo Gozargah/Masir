@@ -18,8 +18,9 @@ func TestErrorLayouts(t *testing.T) {
 		t.Run(theme+"/details", func(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.subscriptions.subscriptions[0].LastError = "The provider could not be reached. Existing servers have been kept."
+			a.refreshUI()
 			a.openSubscription("s1")
-			tt := ui.NewTester(a.view, panelWidth, 560)
+			tt := newTestUI(a.view, panelWidth, 560)
 			tt.SetDark(dark)
 			tt.Frame()
 			tt.Advance(time.Second)
@@ -39,18 +40,18 @@ func TestErrorLayouts(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.openPage(addSubscriptionPath)
 			a.subURL = "https://provider.example/sub"
+			a.refreshUI()
 			var content, footer ui.Rect
-			tt := ui.NewTester(func(c *ui.Context) {
-				a.view(c)
-				content, footer = a.importContent.Bounds(c), a.importFooter.Bounds(c)
-			}, panelWidth, addSubscriptionHeight)
+			tt := newTestUI(a.view, panelWidth, addSubscriptionHeight)
 			tt.SetDark(dark)
 			for _, message := range []string{"Provider unreachable.", strings.Repeat("Provider returned an unexpected response. ", 10), ""} {
 				a.subError = message
+				a.refreshUI()
 				tt.Frame()
 				tt.Advance(time.Second)
-				tt.SetSize(panelWidth, int(a.restHeight()))
+				tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
 				tt.Frame()
+				content, footer = a.importContent.Bounds(), a.importFooter.Bounds()
 				url, ok := tt.Find("Subscription link fields")
 				if !ok {
 					t.Fatal("missing URL")
@@ -90,13 +91,16 @@ func TestErrorLayouts(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.openPage(settingsPath)
 			a.updates.state.phase = updateFailed
+			a.refreshUI()
 			a.updates.state.err = "Signature verification failed"
+			a.refreshUI()
 			a.updates.state.rel = &pb.ReleaseInfo{Available: true, LatestVersion: "v0.2.0"}
-			tt := ui.NewTester(a.view, panelWidth, settingsHeight)
+			a.refreshUI()
+			tt := newTestUI(a.view, panelWidth, settingsHeight)
 			tt.SetDark(dark)
 			tt.Frame()
 			tt.Advance(time.Second)
-			tt.Scroll(panelWidth/2, 300, 0, 2000)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 2000)
 			tt.Advance(time.Second)
 			update, ok := tt.Find("Update failed")
 			if !ok {

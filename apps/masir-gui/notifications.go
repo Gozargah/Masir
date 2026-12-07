@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -23,6 +24,7 @@ func (a *app) queueNotice(message, kind string) {
 		}
 	}
 	a.notices = append(a.notices, message)
+	a.refreshUI()
 }
 
 func noticeTimeout(kind string) time.Duration {
@@ -36,15 +38,18 @@ func noticeTimeout(kind string) time.Duration {
 	}
 }
 
-func (a *app) toastViewport(c *ui.Context, p palette) {
-	ui.ToastViewportBase(c, func(viewport ui.Element, notices []ui.Toast) {
-		viewport.Padding(12).AlignItems(ui.Stretch).Gap(8)
-		// The panel is only 300 DIPs wide. Keep the newest notice readable;
-		// closing it reveals a previous notice if its timeout has not elapsed.
-		if len(notices) == 0 {
-			return
-		}
-		notice := notices[len(notices)-1]
+func (a *app) toastViewport(p palette) {
+	c := ui.Current()
+	ui.ToastViewportBase(func(viewport ui.Element) {
+		viewport.Style(s.Position(s.Absolute), s.Bottom(0), s.Left(0), s.Right(0), s.Dynamic(func() s.Attr {
+			a.uiRevision.Get()
+			if len(a.notices) == 0 {
+				return s.Padding(0)
+			}
+			return s.Padding(12)
+		}), s.Align(s.Stretch), s.Gap(8))
+	}, func(toast ui.ToastParts) {
+		notice := toast.Toast
 		title, icon, color := "Notice", iconInfo, p.accent
 		switch notice.Type {
 		case "error":
@@ -59,50 +64,46 @@ func (a *app) toastViewport(c *ui.Context, p palette) {
 			tint = 0.12
 		}
 		surface := p.popup.Mix(color, tint)
-		toast := ui.ToastBase(c, notice)
-		toast.Root.Column().FillWidth().Shrink(0).Padding(8, 10).Gap(4).Radius(cardRadius).
-			Background(surface).Border(1, color.Alpha(0.3)).Shadow(0, 3, 12, 0, ui.RGBA(0, 0, 0, 0.16)).
+		toast.Root.Hidden(binding(a, func() bool { return len(a.notices) == 0 || a.notices[len(a.notices)-1] != notice.ID })).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(s.Padding(8, 10)).Style(s.Gap(4)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
 			Label("Notification: " + title)
 		if !a.motion.instant {
-			toast.Root.Transition(ui.ElementTransition{Duration: 180 * time.Millisecond, Ease: easeApp, Position: true,
-				Enter: &ui.Motion{Y: 6}, Exit: &ui.Motion{Y: 6}})
+			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
 		}
 		toast.Root.Children(func() {
-			ui.Row(c).Gap(4).AlignItems(ui.Start).Shrink(0).Children(func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Start), s.NoShrink(true)).Children(func() {
 				// Center the message group beside the dismiss target when it is
 				// one line high. Inside the group, keep the icon on the first line.
-				ui.Row(c).Grow(1).Basis(0).MinWidth(0).AlignSelf(ui.Center).AlignItems(ui.Start).Gap(4).Children(func() {
-					ui.Box(c).Width(12).Shrink(0).Children(func() {
+				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.AlignSelf(s.Center), s.Align(s.Start), s.Gap(4)).Children(func() {
+					ui.Box().Style(s.Width(12), s.NoShrink(true)).Children(func() {
 						// A typographic strut uses this engine's actual first-line
 						// metrics, including fonts taller than the requested leading.
-						label(c, "\u00a0", sizeSubhead, 12, 400, p.text).Opacity(0).Role(ui.RoleNone)
-						ui.Box(c).Absolute().Fill().Center().Children(func() {
-							ui.Icon(c, icon).Label("Notification status icon").FontSize(12).TextColor(color)
+						label("\u00a0", sizeSubhead, 12, 400, p.text).Style(s.Opacity(0)).Role(ui.RoleNone)
+						ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							ui.Icon(icon).Label("Notification status icon").Style(s.FontSize(12), s.TextColor(color))
 						})
 					})
-					_, height := c.Size()
+					height := c.Size().Peek().Height
 					messageLimit := height - 64
 					if notice.Action != "" {
 						messageLimit = height - 96
 					}
-					ui.Scroll(c).Label("Notification message").Grow(1).Basis(0).MinWidth(0).
-						MaxHeight(max(32, messageLimit)).ScrollbarInsets(0, 0, 0).Children(func() {
-						ui.Column(c).Gap(2).Shrink(0).Children(func() {
-							label(c, notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
+					ui.ScrollView().Label("Notification message").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, messageLimit))).ScrollbarInsets(s.Pad(0, 0, 0)).Children(func() {
+						ui.Column().Style(s.Gap(2), s.NoShrink(true)).Children(func() {
+							label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
 							if notice.Description != "" {
-								label(c, notice.Description, sizeCaption, 12, 400, p.muted).Selectable()
+								label(notice.Description, sizeCaption, 12, 400, p.muted).Selectable()
 							}
 						})
 					})
 				})
-				close := toast.CloseButton().Label("Dismiss notification").Size(24, 24).Radius(5).Shrink(0).Cursor(ui.CursorPointer).Center()
-				if close.Hovered() {
-					close.Background(color.Alpha(0.12))
-				}
-				close.Children(func() { ui.Icon(c, iconX).FontSize(12).TextColor(p.muted) })
+				close := toast.CloseButton().Label("Dismiss notification").Style(s.Width(24), s.Height(24)).Style(s.Radius(5)).Style(s.Shrink(0)).Style(s.Cursor(s.CursorPointer)).Style(s.Align(s.Center), s.Justify(s.Center))
+				close.Style(s.Hover(s.Background(color.Alpha(0.12))))
+				close.Children(func() {
+					ui.Icon(iconX).Style(s.FontSize(12), s.TextColor(p.muted))
+				})
 			})
 			if notice.Action != "" {
-				toast.ActionButton().Label(notice.Action).Padding(5, 8).Radius(5).Background(color.Alpha(0.12)).Children(func() { label(c, notice.Action, sizeCaption, 16, 500, color) })
+				toast.ActionButton().Label(notice.Action).Style(s.Padding(5, 8)).Style(s.Radius(5)).Style(s.Background(color.Alpha(0.12))).Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
 			}
 		})
 	})

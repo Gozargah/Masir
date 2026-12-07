@@ -109,6 +109,7 @@ func (s *shell) setHeight(h float32) {
 
 // sync follows the state: the panel's redraw and the tray's icon and tooltip.
 func (s *shell) sync() {
+	s.a.refreshUI()
 	if s.open && s.win != nil {
 		s.win.Invalidate()
 	}

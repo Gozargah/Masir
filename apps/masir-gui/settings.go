@@ -64,11 +64,11 @@ func (a *app) openXrayConfig() {
 			return a.d.GetXrayConfig(ctx, &pb.GetXrayConfigRequest{})
 		})
 		if err != nil {
-			a.post(func() { a.fail("Couldn't read the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
 			return
 		}
 		if res.GetJson() == "" {
-			a.post(func() { a.notifyWarning("Xray isn't running, so there's no config yet") })
+			a.postUI(func() { a.notifyWarning("Xray isn't running, so there's no config yet") })
 			return
 		}
 		var pretty bytes.Buffer
@@ -79,11 +79,11 @@ func (a *app) openXrayConfig() {
 		pretty.WriteByte('\n')
 		path := filepath.Join(os.TempDir(), "masir-xray-config.json")
 		if err := os.WriteFile(path, pretty.Bytes(), 0o600); err != nil {
-			a.post(func() { a.fail("Couldn't write the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return
 		}
 		if err := openFileIn(path); err != nil {
-			a.post(func() { a.fail("Couldn't open the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
 		}
 	})
 }
@@ -179,7 +179,7 @@ func (a *app) restoreDefaults() {
 			return a.d.GetSettings(ctx, &pb.GetSettingsRequest{})
 		})
 		if err != nil {
-			a.post(func() { a.fail("Couldn't load the defaults: ", err) })
+			a.postUI(func() { a.fail("Couldn't load the defaults: ", err) })
 			return
 		}
 		d := res.GetDefaults()
@@ -194,7 +194,7 @@ func (a *app) restoreDefaults() {
 			SubIntervalMinutes: proto.Uint32(d.GetSubIntervalMinutes()),
 			XrayLogLevel:       proto.String(d.GetXrayLogLevel()),
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.mutate("Couldn't restore the defaults: ", func() {
 				a.portText, a.portEdited = fmt.Sprint(d.GetProxyPort()), false
 				a.dns.text = strings.Join(d.GetDnsServers(), ", ")
@@ -226,7 +226,7 @@ func (a *app) refreshLoginState() {
 	a.loginChecking = true
 	a.async(func() {
 		on := openAtLogin()
-		a.post(func() {
+		a.postUI(func() {
 			a.loginChecking = false
 			if on {
 				a.loginNeedsApproval = false
@@ -498,18 +498,18 @@ func (a *app) setDisconnectOnQuit(on bool) {
 func (a *app) openServerConfig(raw string) {
 	a.async(func() {
 		if raw == "" {
-			a.post(func() { a.notifyWarning("There's no JSON for this config") })
+			a.postUI(func() { a.notifyWarning("There's no JSON for this config") })
 			return
 		}
 		var pretty bytes.Buffer
 		if err := json.Indent(&pretty, []byte(raw), "", "  "); err != nil {
-			a.post(func() { a.fail("Couldn't read the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
 			return
 		}
 		pretty.WriteByte('\n')
 		file, err := createConfigExportTemp("")
 		if err != nil {
-			a.post(func() { a.fail("Couldn't write the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return
 		}
 		path := file.Name()
@@ -520,12 +520,12 @@ func (a *app) openServerConfig(raw string) {
 		}
 		if writeErr != nil {
 			os.Remove(path)
-			a.post(func() { a.fail("Couldn't write the config: ", writeErr) })
+			a.postUI(func() { a.fail("Couldn't write the config: ", writeErr) })
 			return
 		}
 		if err := openFileIn(path); err != nil {
 			os.Remove(path)
-			a.post(func() { a.fail("Couldn't open the config: ", err) })
+			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
 		}
 	})
 }
@@ -537,7 +537,7 @@ func (a *app) fetchServerConfig(key serverKey) {
 		res, err := callRPC(func(ctx context.Context) (*pb.GetSubscriptionConfigJSONResponse, error) {
 			return a.d.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: key.sub, ConfigId: key.cfg}, grpc.MaxCallRecvMsgSize(64<<20))
 		})
-		a.post(func() {
+		a.postUI(func() {
 			if err != nil {
 				a.fail("Couldn't read the config: ", err)
 				return

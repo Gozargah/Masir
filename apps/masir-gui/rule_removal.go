@@ -1,21 +1,22 @@
 package main
 
-import "github.com/egoist/mygo/ui"
+import (
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	// Match the full footprint of the three swipe buttons, including their gaps.
+)
 
-// Match the full footprint of the three swipe buttons, including their gaps.
 func ruleRemoveWidth() float32 { return 3*tw(7) + 2*tw(1.5) }
 
-func ruleRemoveButton(c *ui.Context, p palette, key string, height float32, busy bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Label("Remove").Size(ruleRemoveWidth(), height).
-		Radius(6).Gap(tw(1.5)).Center().Shrink(0).Cursor(ui.CursorPointer).Disabled(busy)
+func ruleRemoveButton(p palette, key string, height float32, busy bool) ui.Element {
+	b := ui.ButtonBase().Key(key).Label("Remove").Style(s.Width(ruleRemoveWidth()), s.Height(height)).
+		Style(s.Radius(6), s.Gap(tw(1.5)), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer)).Disabled(busy)
 	bg := p.errorSurface
-	if b.Hovered() && !busy {
-		bg = p.cardActive
-	}
-	b.Background(bg).Border(1, p.errorBorder)
+	b.Style(s.Hover(s.Background(p.cardActive)))
+	b.Style(s.Background(bg)).Style(s.BorderWidth(1), s.BorderColor(p.errorBorder))
 	b.Children(func() {
-		ui.Icon(c, iconTrash).FontSize(13).TextColor(p.errorC)
-		label(c, "Remove", sizeSubhead, 14, 500, p.errorC)
+		ui.Icon(iconTrash).Style(s.FontSize(13), s.TextColor(p.errorC))
+		label("Remove", sizeSubhead, 14, 500, p.errorC)
 	})
-	return b.Clicked()
+	return b
 }

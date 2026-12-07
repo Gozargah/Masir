@@ -1,22 +1,22 @@
 diff --git a/updater.go b/updater.go
+index 5152406..627dbbf 100644
 --- a/updater.go
 +++ b/updater.go
-@@ -219,6 +219,14 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
+@@ -270,6 +270,13 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
  // /Applications of an administrator, or an app directory the user owns on
  // Linux and Windows. Apps installed by a package manager are updated by it.
  func (up *Update) Install(ctx context.Context, progress func(downloaded, total int64)) error {
 +	return up.InstallWithPrepared(ctx, progress, nil)
 +}
 +
-+// InstallWithPrepared invokes prepare with the verified, reconstructed app directory
-+// before replacement. An error leaves the running app untouched. The directory is
-+// temporary and must not be retained. Callers must independently authorize privileged
-+// operations performed by their hook.
++// InstallWithPrepared calls prepare with the verified reconstructed app before
++// replacement. An error leaves the installed app untouched. The directory is
++// temporary; privileged operations must independently authorize its contents.
 +func (up *Update) InstallWithPrepared(ctx context.Context, progress func(int64, int64), prepare func(string) error) error {
  	target, err := installTarget()
  	if err != nil {
  		return err
-@@ -227,7 +235,7 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
+@@ -278,7 +285,7 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
  	if up.source != nil {
  		get = up.source.Open
  	}
@@ -24,8 +24,8 @@ diff --git a/updater.go b/updater.go
 +	if err := installUpdatePrepared(ctx, get, up.manifest, up.key, up.current, target, progress, prepare); err != nil {
  		return fmt.Errorf("mygo: installing the update: %w", err)
  	}
- 	if runtime.GOOS == "linux" {
-@@ -263,6 +271,10 @@ func installTarget() (string, error) {
+ 	switch runtime.GOOS {
+@@ -321,6 +328,10 @@ func installTarget() (string, error) {
  // version current: from its delta for current when there is one, else, or
  // when the delta fails, from its archive, both downloaded with get.
  func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
@@ -36,7 +36,7 @@ diff --git a/updater.go b/updater.go
  	pub, err := update.ParsePublicKey(key)
  	if err != nil {
  		return err
-@@ -288,6 +300,15 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
+@@ -346,6 +357,15 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
  		}
  	}
  
@@ -53,13 +53,13 @@ diff --git a/updater.go b/updater.go
  		err := applyDelta(ctx, get, *d, pub, m.Version, target, work, unpacked, progress)
  		if err == nil {
 diff --git a/updater_test.go b/updater_test.go
+index 18b9913..f72162e 100644
 --- a/updater_test.go
 +++ b/updater_test.go
-@@ -700,3 +700,50 @@ func TestRelaunchArguments(t *testing.T) {
- 		t.Error("the update left its work")
+@@ -884,3 +884,49 @@ func TestIsUpdateLeftover(t *testing.T) {
+ 		}
  	}
  }
-+
 +
 +func TestPreparedHookRunsOnlyAfterVerificationAndBeforeReplacement(t *testing.T) {
 +	for _, deltaFrom := range []string{"", "1.1.9"} {

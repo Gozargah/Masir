@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/egoist/mygo/ui"
 	"testing"
 	"time"
 )
@@ -11,6 +12,7 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 	a.openRule(a.ruleByTag("r2"))
 	a.editRule(a.ruleByTag("r2"))
 	a.rulePage.name = "Unsaved name"
+	a.refreshUI()
 	tt := tester(a)
 	click := func(label string) {
 		t.Helper()
@@ -30,6 +32,7 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 	}
 	a.editRule(a.ruleByTag("r2"))
 	a.rulePage.name = "Unsaved name"
+	a.refreshUI()
 	tt.Advance(time.Second)
 	f.failRemove = errFake
 	click("Delete rule")
@@ -64,7 +67,7 @@ func TestContextMenuDeleteCanBeCanceled(t *testing.T) {
 	if err := tt.Click("Remove Rule"); err != nil {
 		t.Fatal(err)
 	}
-	tt.ClickAt(5, 5)
+	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	tt.Advance(time.Second)
 	if err := tt.RightClick(ltr("bank.test")); err != nil {
 		t.Fatal(err)
@@ -79,6 +82,7 @@ func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	a, f, tt := openRules(t)
 	sw := a.swipeFor("r1")
 	sw.x, sw.open = -swipeWidth, true
+	a.refreshUI()
 	tt.Frame()
 	if err := tt.Click("Remove Rule"); err != nil {
 		t.Fatal(err)
@@ -97,6 +101,7 @@ func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	sw.close(time.Now())
 	tt.Advance(time.Second)
 	sw.x, sw.open = -swipeWidth, true
+	a.refreshUI()
 	tt.Frame()
 	if sw.confirmRemove {
 		t.Fatal("closing did not reset confirmation")

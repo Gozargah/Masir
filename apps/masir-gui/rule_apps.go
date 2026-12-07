@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
@@ -58,7 +59,7 @@ type ruleAppState struct {
 	query, lastQuery, err, lastMatch string
 	tab, lastTab                     int
 	loading, picking                 bool
-	list                             ui.ListState
+	list                             listState
 	selected                         map[string]bool
 	custom                           map[string]ruleApp
 	session                          *int
@@ -70,7 +71,7 @@ func (a *app) loadRuleApps() {
 	a.syncRuleAppSelection()
 	a.async(func() {
 		apps, err := discoverRuleApps()
-		a.post(func() {
+		a.postUI(func() {
 			if a.ruleApps.session != token {
 				return
 			}
@@ -160,14 +161,20 @@ func (a *app) filterRuleApps() {
 	st.lastQuery, st.lastTab = st.query, st.tab
 	st.dirty = false
 	if resetScroll {
-		st.list.ScrollTo(0, ui.Start)
+		st.list.ScrollTo(0, s.Start)
 	}
 	st.list.Key = func(i int) any {
+		if i < 0 || i >= len(st.items) {
+			return nil
+		}
 		v := st.items[i]
 		return fmt.Sprintf("%s/%t/%s", v.group, v.selectedGroup, v.app.Path)
 	}
-	st.list.Header = func(i int) bool { return st.items[i].group != "" }
+	st.list.Header = func(i int) bool { return i >= 0 && i < len(st.items) && st.items[i].group != "" }
 	st.list.Label = func(i int) string {
+		if i < 0 || i >= len(st.items) {
+			return ""
+		}
 		v := st.items[i]
 		if v.group != "" {
 			return v.group
@@ -233,7 +240,7 @@ func (a *app) pickRuleApp(directory bool) {
 	}
 	a.async(func() {
 		paths, err := open(options)
-		a.post(func() {
+		a.postUI(func() {
 			if a.ruleApps.session != token {
 				return
 			}
@@ -247,115 +254,136 @@ func (a *app) pickRuleApp(directory bool) {
 	})
 }
 
-func (a *app) ruleAppsEditor(c *ui.Context, p palette) {
+func (a *app) ruleAppsEditor(p palette) {
 	st := &a.ruleApps
 	a.syncRuleAppSelection()
-	ui.Column(c).Shrink(0).Children(func() {
-		ui.Row(c).Padding(6, 8).Shrink(0).Children(func() {
-			ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				if ruleSegments(c, "app-scope", &st.tab, p, "Apps", "Manual") {
+	ui.Column().Style(s.NoShrink(true)).Children(func() {
+		ui.Row().Style(s.Padding(6, 8), s.NoShrink(true)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
+				ruleSegments("app-scope", &st.tab, p, "Apps", "Manual").OnChange(func() {
+					defer a.refreshUI()
 					a.rulePage.triggerReveal()
-				}
+				})
 			})
 		})
-		panelBar(c, p, func() {
+		ui.DynamicOn(binding(a, func() int { return st.tab }), func(int) {
+			panelBar(p, func() {
+				if st.tab == ruleAppsManual {
+					label("Executable names and paths", sizeCaption, 16, 500, p.muted).Style(s.Grow(1))
+				} else {
+					searchInput("app-search", &st.query, "Search applications…", p, a)
+				}
+			}, func() {
+				ui.Row().Style(s.Gap(2)).Children(func() {
+					iconButton("pick-executable", iconApp, "Choose application", p, iconMD, variantSubtle, 12).OnClick(func() {
+						defer a.refreshUI()
+						if !st.picking {
+							a.pickRuleApp(false)
+						}
+					})
+					iconButton("pick-directory", iconFolder, "Choose folder", p, iconMD, variantSubtle, 12).OnClick(func() {
+						defer a.refreshUI()
+						if !st.picking {
+							a.pickRuleApp(true)
+						}
+					})
+				})
+			})
 			if st.tab == ruleAppsManual {
-				label(c, "Executable names and paths", sizeCaption, 16, 500, p.muted).Grow(1)
+				ui.Column().Style(s.Padding(8), s.Gap(6)).Children(func() {
+					label("One executable name or full path per line. End a folder path with / to include its applications.", sizeMicro, 15, 400, p.muted)
+					value := a.rulePage.values["process"]
+					labeledInput(p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil, a).AutoFocus().OnChange(func() { a.rulePage.values["process"] = value; a.syncRuleAppSelection(); a.refreshUI() })
+				})
 			} else {
-				searchInput(c, "app-search", &st.query, "Search applications…", p)
-			}
-		}, func() {
-			ui.Row(c).Gap(2).Children(func() {
-				if iconButton(c, "pick-executable", iconApp, "Choose application", p, iconMD, variantSubtle, 12) && !st.picking {
-					a.pickRuleApp(false)
-				}
-				if iconButton(c, "pick-directory", iconFolder, "Choose folder", p, iconMD, variantSubtle, 12) && !st.picking {
-					a.pickRuleApp(true)
-				}
-			})
-		})
-		if st.tab == ruleAppsManual {
-			ui.Column(c).Padding(8).Gap(6).Children(func() {
-				label(c, "One executable name or full path per line. End a folder path with / to include its applications.", sizeMicro, 15, 400, p.muted)
-				value := a.rulePage.values["process"]
-				labeledInput(c, p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil).AutoFocus()
-				if value != a.rulePage.values["process"] {
-					a.rulePage.values["process"] = value
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
 					a.syncRuleAppSelection()
-				}
-			})
-		} else {
-			if st.query != st.lastQuery || st.tab != st.lastTab || st.dirty {
-				a.filterRuleApps()
-			}
-			if st.loading {
-				ui.Row(c).Padding(10).Gap(6).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c).Size(12, 12)
-					label(c, "Finding installed applications…", sizeCaption, 16, 400, p.muted)
+					if st.query != st.lastQuery || st.tab != st.lastTab || st.dirty {
+						a.filterRuleApps()
+					}
+					if st.loading {
+						ui.Row().Style(s.Padding(10), s.Gap(6), s.Align(s.Center)).Children(func() {
+							ui.Spinner().Style(s.Width(12), s.Height(12))
+							label("Finding installed applications…", sizeCaption, 16, 400, p.muted)
+						})
+					}
+					if !st.loading && len(st.filtered) == 0 && st.err == "" {
+						message := "No installed applications found. Choose an app or folder, or use Manual."
+						switch {
+						case st.query != "":
+							message = "No matching applications."
+						}
+						label(message, sizeCaption, 16, 400, p.muted).Style(s.Padding(12, 10))
+					}
+					height := st.listHeight
+					if height <= 0 {
+						height = 8
+					}
+					containListScroll(indexedList(&st.list, len(st.items), func(i int) {
+						if i < 0 || i >= len(st.items) {
+							return
+						}
+						item := st.items[i]
+						if item.group != "" {
+							ui.Row().Label("Application group "+item.group).Style(s.Height(22), s.Padding(0, 6), s.Align(s.Center), s.Background(p.listHeader)).Children(func() {
+								label(strings.ToUpper(item.group), sizeMicro, 14, 600, p.muted).Style(s.SingleLine(true))
+							})
+							return
+						}
+						a.ruleAppRow(p, item.app)
+					})).Label("Application choices").Style(s.Height(min(rulePickerListHeight, height)), s.NoShrink(true), s.Padding(4, 6), s.Gap(3)).ScrollbarInsets(s.Pad(0, 1, 0))
 				})
 			}
-			if !st.loading && len(st.filtered) == 0 && st.err == "" {
-				message := "No installed applications found. Choose an app or folder, or use Manual."
-				switch {
-				case st.query != "":
-					message = "No matching applications."
+			ui.Dynamic(func() {
+				a.uiRevision.Get()
+				a.syncRuleAppSelection()
+				if st.err != "" {
+					label(st.err, sizeCaption, 16, 400, p.errorC).Style(s.Padding(6, 10))
 				}
-				label(c, message, sizeCaption, 16, 400, p.muted).Padding(12, 10)
-			}
-			height := st.listHeight
-			if height <= 0 {
-				height = 8
-			}
-			containListScroll(ui.List(c, &st.list, len(st.items), func(i int) {
-				item := st.items[i]
-				if item.group != "" {
-					ui.Row(c).Label("Application group "+item.group).Height(22).Padding(0, 6).AlignItems(ui.Center).Background(p.listHeader).Children(func() { label(c, strings.ToUpper(item.group), sizeMicro, 14, 600, p.muted).SingleLine() })
-					return
-				}
-				a.ruleAppRow(c, p, item.app)
-			})).Label("Application choices").Height(min(rulePickerListHeight, height)).Shrink(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
-		}
-		if st.err != "" {
-			label(c, st.err, sizeCaption, 16, 400, p.errorC).Padding(6, 10)
-		}
-		ruleSelectionStatusRow(c, p, "Application selection status", "clear-apps", "Clear application selection", "Any application", st.count, a.rulePage.busy, true, func() {
-			a.rulePage.values["process"] = ""
-			a.syncRuleAppSelection()
+				ruleSelectionStatusRow(p, "Application selection status", "clear-apps", "Clear application selection", "Any application", st.count, a.rulePage.busy, true, func() {
+					a.rulePage.values["process"] = ""
+					a.syncRuleAppSelection()
+				})
+			})
 		})
+
 	})
 }
 
-func (a *app) ruleAppRow(c *ui.Context, p palette, v ruleApp) {
+func (a *app) ruleAppRow(p palette, v ruleApp) {
 	st := &a.ruleApps
-	selected := st.selected[v.Path]
-	row := ui.ToggleBase(c.Key(v.Path), &selected).Label("Select "+v.Name).Disabled(a.rulePage.busy).Padding(6).Gap(8).Radius(6).AlignItems(ui.Center).Border(1, ui.Transparent).Cursor(ui.CursorPointer)
-	if selected {
-		row.Background(p.accentSurface).Border(1, p.borderFocus)
-	} else if row.Hovered() {
-		row.Background(p.cardHover)
-	}
+	selected := ui.NewSignal(st.selected[v.Path])
+	row := ui.ToggleBase(selected).Key(v.Path).Label("Select "+v.Name).Disabled(a.rulePage.busy).Style(s.Padding(6), s.Gap(8), s.Radius(6), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Cursor(s.CursorPointer))
+	row.Style(s.Dynamic(func() s.Attr {
+		if selected.Get() {
+			return s.Of(s.Background(p.accentSurface), s.BorderWidth(1), s.BorderColor(p.borderFocus))
+		}
+		return s.Hover(s.Background(p.cardHover))
+	}))
 	row.Children(func() {
-		_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.post(func() {}) })
-		iconTile(c, p, func() {
+		_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.postUI(func() {}) })
+		iconTile(p, func() {
 			if icon != nil {
-				ui.Image(c, icon).Size(tw(7), tw(7)).Radius(4).MarginY(-4).Label("Picker application icon")
+				ui.Image(icon).Style(s.Width(tw(7)), s.Height(tw(7))).Style(s.Radius(4), s.Margin(-4, 0, -4, 0)).Label("Picker application icon")
 			} else {
-				ui.Icon(c, iconApp).FontSize(14).TextColor(p.muted)
+				ui.Icon(iconApp).Style(s.FontSize(14), s.TextColor(p.muted))
 			}
 		})
-		label(c, v.Name, sizeBody, 16, 500, p.text).Grow(1).Basis(0).MinWidth(0).SingleLine()
+		label(v.Name, sizeBody, 16, 500, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
 		if v.Running {
-			label(c, "Running", sizeMicro, 14, 400, p.healthy).Label("Application is running").Shrink(0)
+			label("Running", sizeMicro, 14, 400, p.healthy).Label("Application is running").Style(s.NoShrink(true))
 		}
 
-		if selected {
-			ui.Icon(c, iconCheck).FontSize(12).TextColor(p.accent).Shrink(0)
+		ui.Show(selected, func() { ui.Icon(iconCheck).Style(s.FontSize(12), s.TextColor(p.accent), s.NoShrink(true)) })
+	})
+	row.OnChange(func() {
+		defer a.refreshUI()
+		if !selected.Peek() || st.checkSelectionPaths(v.Path) {
+			st.selected[v.Path] = selected.Peek()
+			a.applyRuleApps()
 		}
 	})
-	if row.Changed() && (!selected || st.checkSelectionPaths(v.Path)) {
-		st.selected[v.Path] = selected
-		a.applyRuleApps()
-	}
 }
 
 // Discovery runs outside the frame. Launcher identities are resolved to process

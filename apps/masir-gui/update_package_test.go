@@ -38,7 +38,9 @@ func packageApp(t *testing.T, block installBlock) (*app, *fakeDaemon, *pkgFake) 
 	f.status.Version = "0.1.7"
 	a := newTestApp(f)
 	a.version = "0.1.6"
+	a.refreshUI()
 	a.reachable = true
+	a.refreshUI()
 	p := &pkgFake{cache: t.TempDir()}
 	saved := []any{detectInstallBlock, fetchPackage, helperTrusted, installPackage, packageCacheDir, relaunchApp, reconcileUpdatedService, appUpdatesEnabled, daemonWaitTimeout}
 	t.Cleanup(func() {
@@ -113,16 +115,19 @@ func TestMyGoEnabledInstallsAreUnchanged(t *testing.T) {
 	a, f, p := packageApp(t, blockPackageDeb)
 	appUpdatesEnabled = func() bool { return true }
 	a.updates.state.block = blockNone
+	a.refreshUI()
 	a.detectPackageInstall()
 	if a.updates.state.block != blockNone || a.packageUpdateAvailable() {
 		t.Fatal("an app MyGo can update entered the package flow")
 	}
 	a.updates.state.app = &mygo.Update{Version: "0.1.7"}
+	a.refreshUI()
 	installed := 0
 	oldInstall := installAppUpdate
 	t.Cleanup(func() { installAppUpdate = oldInstall })
 	installAppUpdate = func(context.Context, *mygo.Update, func(int64, int64)) error { installed++; return nil }
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	a.startUpdate()
 	if len(p.fetches) != 0 || p.installs != 0 || installed != 1 {
 		t.Fatalf("package flow ran, or MyGo's didn't (%d): %v", installed, f.calls)
@@ -132,6 +137,7 @@ func TestMyGoEnabledInstallsAreUnchanged(t *testing.T) {
 func TestAPackagedAppBehindItsServiceOffersAnUpdate(t *testing.T) {
 	a, _, _ := packageApp(t, blockPackageDeb)
 	a.version = "0.1.2"
+	a.refreshUI()
 	a.applyRelease(releaseInfo("0.1.5", "0.1.5")) // the service is current: Available is false
 	if a.updateLabel() != "New Update" || !a.showUpdateControl() {
 		t.Fatalf("label %q, control %v", a.updateLabel(), a.showUpdateControl())
@@ -171,6 +177,7 @@ func TestPackageUpdateHappyPathWithAService(t *testing.T) {
 func TestPackageUpdateWithAPackagedDaemonRestartsIt(t *testing.T) {
 	a, f, p := packageApp(t, blockPackageDeb)
 	a.binary = "/opt/masir-desktop/bin/masir"
+	a.refreshUI()
 	f.status.Version = "0.1.6"
 	a.applyStatus(f.status)
 	a.startUpdate()
@@ -185,6 +192,7 @@ func TestPackageUpdateWithAPackagedDaemonRestartsIt(t *testing.T) {
 func TestAnInstalledPackageRelaunchesWhenTheRestartFails(t *testing.T) {
 	a, f, p := packageApp(t, blockPackageDeb)
 	a.binary = "/opt/masir-desktop/bin/masir"
+	a.refreshUI()
 	f.status.Version = "0.1.6"
 	a.applyStatus(f.status)
 	installPackage = func(_ string, _ packageFiles, _ int, authorized func()) error { authorized(); return nil }
@@ -198,7 +206,9 @@ func TestAnInstalledPackageRelaunchesWhenTheRestartFails(t *testing.T) {
 func TestPackageUpdateWithoutADaemonRelaunches(t *testing.T) {
 	a, _, p := packageApp(t, blockPackageDeb)
 	a.status = nil
+	a.refreshUI()
 	a.reachable = false
+	a.refreshUI()
 	a.startUpdate()
 	a.confirmInstall()
 	if len(p.fetches) != 1 || p.fetches[0].proxy != "" || p.relaunches != 1 {
@@ -271,7 +281,9 @@ func TestADaemonWatchEndingDoesNotFailThePackageFlow(t *testing.T) {
 	for _, phase := range []updatePhase{updateVerifying, updateAuthorizing} {
 		a, _, _ := packageApp(t, blockPackageDeb)
 		a.updates.state.pkgSync = true
+		a.refreshUI()
 		a.updates.state.phase = phase
+		a.refreshUI()
 		a.daemonWatchEnded()
 		if a.updates.state.phase != phase || a.updates.state.err != "" {
 			t.Fatalf("phase %v: became %v %q", phase, a.updates.state.phase, a.updates.state.err)
@@ -391,6 +403,7 @@ func TestAPackageRelaunchWaitsForItsCleanup(t *testing.T) {
 		}
 		var queue []func()
 		a.async = func(fn func()) { queue = append(queue, fn) }
+		a.refreshUI()
 		relaunchApp = func() {
 			p.relaunches++
 			if entries, err := os.ReadDir(p.cache); err != nil || len(entries) != 0 {
@@ -464,6 +477,7 @@ func TestCancelledCleanupWaitsBeforeTheNextDownload(t *testing.T) {
 	a, _, _ := packageApp(t, blockPackageDeb)
 	var queue []func()
 	a.async = func(fn func()) { queue = append(queue, fn) }
+	a.refreshUI()
 	attempts := 0
 	fetchPackage = func(ctx context.Context, r packageFetch, progress func(int64, int64)) (packageFiles, error) {
 		attempts++
@@ -499,6 +513,7 @@ func TestARetryRightAfterCancelStartsClean(t *testing.T) {
 	a, _, _ := packageApp(t, blockPackageDeb)
 	var queue []func()
 	a.async = func(fn func()) { queue = append(queue, fn) }
+	a.refreshUI()
 	attempts := 0
 	resumed := false
 	fetchPackage = func(ctx context.Context, r packageFetch, progress func(int64, int64)) (packageFiles, error) {
@@ -580,6 +595,7 @@ func TestAStalePackageRunCannotMoveTheNewOne(t *testing.T) {
 	a, _, p := packageApp(t, blockPackageDeb)
 	var work []func()
 	a.async = func(fn func()) { work = append(work, fn) }
+	a.refreshUI()
 	fetchPackage = func(ctx context.Context, r packageFetch, progress func(int64, int64)) (packageFiles, error) {
 		p.fetches = append(p.fetches, r)
 		<-ctx.Done()
@@ -608,6 +624,7 @@ func TestAPackageUpdateNeedsARealNewerVersion(t *testing.T) {
 		a, _, p := packageApp(t, blockPackageDeb)
 		t.Setenv("MASIR_DESKTOP_RELEASE_VERSION", v)
 		a.updates.state.phase = updateAvailable
+		a.refreshUI()
 		a.startPackageUpdate()
 		if len(p.fetches) != 0 || a.updates.state.pkgSync {
 			t.Fatalf("%s: started", v)
@@ -618,6 +635,7 @@ func TestAPackageUpdateNeedsARealNewerVersion(t *testing.T) {
 func TestPackageUnitRetrySurvivesRelaunchAtEqualVersion(t *testing.T) {
 	a, _, p := packageApp(t, blockPackageDeb)
 	a.guiSettingsFile = filepath.Join(t.TempDir(), "settings.json")
+	a.refreshUI()
 	p.installErr = elevationExit(pkgExitUnitPending)
 	relaunchApp = a.flushGUISettings
 	a.startUpdate()
@@ -670,9 +688,11 @@ func TestPackageInstallUsesTheCurrentTunnelState(t *testing.T) {
 func TestPackageUnitRetryImportsAnOlderDaemonFirst(t *testing.T) {
 	a, f, _ := packageApp(t, blockPackageDeb)
 	a.version = "0.1.8"
+	a.refreshUI()
 	f.status.ServiceInstalled = true
 	f.status.Privileged = true
 	a.updates.state.unitPending = true
+	a.refreshUI()
 	a.applyStatus(f.status)
 
 	oldComponents, oldImport, oldRetry := installedComponents, installBundledDaemon, retryServiceUnit

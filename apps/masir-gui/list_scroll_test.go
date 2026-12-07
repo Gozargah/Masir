@@ -1,21 +1,21 @@
 package main
 
 import (
-	"fmt"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 func TestNestedListContainsScrollingAtBothEdges(t *testing.T) {
-	var parent ui.ScrollState
-	parent.Y = 60
-	var items ui.ListState
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Scroll(c).Label("Outer pane").TrackScroll(&parent).Height(180).Children(func() {
-			ui.Box(c).Height(100).Shrink(0)
-			containListScroll(ui.List(c, &items, 20, func(i int) { ui.Text(c, fmt.Sprintf("Item %d", i)).Height(24).Shrink(0) })).Label("Inner list").Height(80).Shrink(0)
-			ui.Box(c).Height(300).Shrink(0)
+	parent := ui.NewScrollState()
+	parent.ScrollTo(0, 60)
+	var items listState
+	tt := newTestUI(func() {
+		ui.ScrollView().Label("Outer pane").TrackScroll(parent).Style(s.Height(180)).Children(func() {
+			ui.Box().Style(s.Height(100), s.NoShrink(true))
+			containListScroll(indexedList(&items, 20, func(i int) { ui.Textf("Item %d", i).Style(s.Height(24), s.NoShrink(true)) })).Label("Inner list").Style(s.Height(80), s.NoShrink(true))
+			ui.Box().Style(s.Height(300), s.NoShrink(true))
 		})
 	}, 260, 200)
 	tt.Frame()
@@ -24,24 +24,24 @@ func TestNestedListContainsScrollingAtBothEdges(t *testing.T) {
 	if !ok {
 		t.Fatal("missing inner list")
 	}
-	before := parent.Y
-	tt.Scroll(50, list.Y+20, 0, -60)
+	before := parent.Y()
+	tt.Scroll(ui.Point{X: 50, Y: list.Y + 20}, 0, -60)
 	tt.Frame()
-	if parent.Y != before {
-		t.Fatalf("upward edge scroll escaped the list: parent %v -> %v", before, parent.Y)
+	if parent.Y() != before {
+		t.Fatalf("upward edge scroll escaped the list: parent %v -> %v", before, parent.Y())
 	}
-	tt.Scroll(50, list.Y+20, 0, 60)
+	tt.Scroll(ui.Point{X: 50, Y: list.Y + 20}, 0, 60)
 	tt.Frame()
 	first, _ := items.Visible()
 	if first == 0 {
 		t.Fatal("containment disabled normal list scrolling")
 	}
-	tt.Scroll(50, list.Y+20, 0, 5000)
+	tt.Scroll(ui.Point{X: 50, Y: list.Y + 20}, 0, 5000)
 	tt.Frame()
-	before = parent.Y
-	tt.Scroll(50, list.Y+20, 0, 60)
+	before = parent.Y()
+	tt.Scroll(ui.Point{X: 50, Y: list.Y + 20}, 0, 60)
 	tt.Frame()
-	if parent.Y != before {
-		t.Fatalf("downward edge scroll escaped the list: parent %v -> %v", before, parent.Y)
+	if parent.Y() != before {
+		t.Fatalf("downward edge scroll escaped the list: parent %v -> %v", before, parent.Y())
 	}
 }

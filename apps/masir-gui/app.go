@@ -48,6 +48,11 @@ type textSetting struct {
 // app is everything the panel shows and does. It is read and changed on the main thread
 // only: the daemon's streams and calls hand their results over with post.
 type app struct {
+	uiRevision *ui.Signal[uint64]
+	uiFrame    *ui.Signal[uint64]
+	uiTexts    map[*string]*ui.Signal[string]
+	frameLoop  *ui.FrameLoop
+
 	// post runs fn on the main thread and redraws; async runs slow work off it. Tests
 	// run both inline.
 	post  func(fn func())
@@ -91,9 +96,9 @@ type app struct {
 	// What the person is doing.
 	path                   pagePath
 	open                   section
-	subscriptionNodes      ui.ListState
+	subscriptionNodes      listState
 	subscriptionRefreshing map[string]bool
-	subscriptionList       ui.ListState
+	subscriptionList       listState
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
 	busy                   string          // what a running action is called, e.g. "Connecting…"
@@ -111,7 +116,7 @@ type app struct {
 	subBusy                                   bool
 	subError                                  string
 	importHeight                              float32
-	importHeader, importContent, importFooter ui.Handle
+	importHeader, importContent, importFooter ui.Element
 
 	// Settings form.
 	portText     string // digits only; synced from the daemon when not editing
@@ -199,7 +204,7 @@ type app struct {
 	apps            *appInfos
 	favicons        *faviconStore
 	rulesMetas      map[string]ruleMeta
-	rulesList       ui.ListState
+	rulesList       listState
 	ruleItems       []ruleListItem
 	rulesRev        uint64
 	ruleCollapseRev uint64
@@ -211,7 +216,7 @@ type app struct {
 	cachedRuleSrc   []*pb.RoutingRule
 	lastRuleTop     int
 	lastRuleEnd     int
-	serversList     ui.ListState
+	serversList     listState
 	serverItems     []serverListItem
 	subsRev         uint64
 	serverFoldRev   uint64
@@ -227,6 +232,9 @@ type app struct {
 
 func newApp(d pb.DaemonServiceClient, binary string) *app {
 	a := &app{
+		uiRevision:     ui.NewSignal(uint64(0)),
+		uiFrame:        ui.NewSignal(uint64(0)),
+		uiTexts:        map[*string]*ui.Signal[string]{},
 		d:              d,
 		binary:         binary,
 		disconnectQuit: true,
@@ -330,6 +338,7 @@ func describe(err error) string {
 // applyStatus takes a status from the stream and refetches the lists when something they
 // show changed.
 func (a *app) applyStatus(st *pb.Status) {
+	defer a.refreshUI()
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
@@ -361,6 +370,7 @@ func (a *app) applyStatus(st *pb.Status) {
 }
 
 func (a *app) setUnreachable() {
+	defer a.refreshUI()
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
@@ -380,7 +390,7 @@ func (a *app) refreshLists() {
 			return a.d.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
 		})
 		if err != nil {
-			a.post(func() {
+			a.postUI(func() {
 				if refresh == a.listRefresh {
 					a.refreshRev = 0 // let the next status retry even at the same revision
 				}
@@ -433,7 +443,7 @@ func (a *app) refreshLists() {
 			}
 		}
 
-		a.post(func() {
+		a.postUI(func() {
 			if refresh != a.listRefresh {
 				return
 			}
@@ -482,7 +492,7 @@ func (a *app) watchTraffic() {
 				return
 			}
 			sent, lastDown, lastUp = true, down, up
-			a.post(func() { a.down, a.up = down, up })
+			a.postUI(func() { a.down, a.up = down, up })
 		}
 		for ctx.Err() == nil {
 			stream, err := a.d.WatchTraffic(ctx, &pb.WatchTrafficRequest{IntervalMs: 1000}, grpc.WaitForReady(false))

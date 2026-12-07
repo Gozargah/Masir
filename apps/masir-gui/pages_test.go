@@ -4,8 +4,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // TestPageRegistryIsSound checks the table in page.go, which the router, the heights and
@@ -69,9 +67,11 @@ func TestPageRegistryIsSound(t *testing.T) {
 func TestEveryPageOpensAndReturns(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 
 	mainHeight := a.restHeight()

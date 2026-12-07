@@ -336,21 +336,31 @@ func newTestApp(f *fakeDaemon) *app {
 	startServiceNow = func(string) error { return nil }
 	markNoticeShown = func() {} // the test must not write the user's real config directory
 	a := newApp(f, "")
-	a.motion.instant = true // no waiting for animations
-	a.noWarm = true         // no off-screen page build in the headless frames
+	a.motion.instant = true
+	a.refreshUI() // no waiting for animations
+	a.noWarm = true
+	a.refreshUI() // no off-screen page build in the headless frames
 	a.async = func(fn func()) { fn() }
+	a.refreshUI()
 	a.version = "0.1.0"
+	a.refreshUI()
 	a.applyStatus(f.status)
 	return a
 }
 
-func tester(a *app) *ui.Tester { return ui.NewTester(a.view, panelWidth, 900) }
+func tester(a *app) *ui.Tester {
+	tt := newTestUI(a.view, panelWidth, 900)
+	tt.Frame()
+	tt.Frame()
+	return tt
+}
 
 func TestRefreshListsIgnoresOlderCompletion(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	var completions []func()
 	a.post = func(fn func()) { completions = append(completions, fn) }
+	a.refreshUI()
 
 	a.refreshLists()
 	f.subs = append(f.subs, &pb.Subscription{Id: "s2", Name: "New subscription"})
@@ -450,7 +460,7 @@ func TestFailedConnectIsToldToThePerson(t *testing.T) {
 	tt := tester(a)
 	_ = tt.Click("Connect")
 	tt.Frame()
-	if len(a.notices) != 0 { // the frame showed it
+	if !tt.HasText("Couldn't connect: boom") { // the retained toast is visible
 		t.Fatalf("notices left: %v", a.notices)
 	}
 	if a.busy != "" {
@@ -527,11 +537,13 @@ func TestServerTitleUsesTheCountryOfTheFlag(t *testing.T) {
 func TestServerSearchMatchesTheFlagCountry(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.query = "Germany"
+	a.refreshUI()
 	got := a.filteredServers()
 	if len(got) != 1 || got[0].key.cfg != "c2" {
 		t.Fatalf("searching Germany found %+v", got)
 	}
 	a.query = "United Kingdom"
+	a.refreshUI()
 	if got := a.filteredServers(); len(got) != 1 || got[0].key.cfg != "c1" {
 		t.Fatalf("searching United Kingdom found %+v", got)
 	}
@@ -540,11 +552,13 @@ func TestServerSearchMatchesTheFlagCountry(t *testing.T) {
 func TestClosingAListClearsItsSearch(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.open, a.query = sectionServers, "Germany"
+	a.refreshUI()
 	a.toggle(sectionServers)
 	if a.query != "" {
 		t.Fatalf("the server search stayed: %q", a.query)
 	}
 	a.open, a.ruleQuery = sectionRules, "google"
+	a.refreshUI()
 	a.toggle(sectionRules)
 	if a.ruleQuery != "" {
 		t.Fatalf("the rules search stayed: %q", a.ruleQuery)
@@ -621,13 +635,14 @@ func TestRollingNumbersKeepTheirLabelAndRoll(t *testing.T) {
 	// A new measurement: the digits that change roll, and then it reads the new number.
 	k := serverKey{"s1", "c1"}
 	a.latency[k] = 2075
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(60 * time.Millisecond)
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("the digits don't roll: no frames are asked for")
 	}
 	tt.Advance(time.Second)
-	if !tt.HasText("2,075") || tt.FramePending() {
+	if !tt.HasText("2,075") || tt.FrameRequested() {
 		t.Fatalf("did not settle on the new number: %q", tt.Texts())
 	}
 }
@@ -637,22 +652,25 @@ func TestLatencyRollsFromTheOldNumberAfterATest(t *testing.T) {
 	tt := tester(a)
 	k := serverKey{"s1", "c1"}
 
-	a.testing[k] = true // a test starts: the old number stays
+	a.testing[k] = true
+	a.refreshUI() // a test starts: the old number stays
 	tt.Frame()
 	tt.Advance(50 * time.Millisecond)
 	if !tt.HasText("2,048") {
 		t.Fatalf("the old number went away during the test: %q", tt.Texts())
 	}
 
-	delete(a.testing, k) // and ends with a new one
+	delete(a.testing, k)
+	a.refreshUI() // and ends with a new one
 	a.latency[k] = 176
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(60 * time.Millisecond)
-	if !tt.FramePending() {
+	if !tt.FrameRequested() {
 		t.Fatal("the result didn't roll in: nothing is moving")
 	}
 	tt.Advance(time.Second)
-	if !tt.HasText("176") || tt.FramePending() {
+	if !tt.HasText("176") || tt.FrameRequested() {
 		t.Fatalf("did not settle on the result: %q", tt.Texts())
 	}
 }
@@ -704,7 +722,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 		t.Fatalf("no row: %q", tt.Texts())
 	}
 	for i := 0; i < 6; i++ { // fingers moving left
-		tt.Scroll(box.X+box.W/2, box.Y+box.H/2, -24, 0)
+		tt.Scroll(ui.Point{X: box.X + box.W/2, Y: box.Y + box.H/2}, -24, 0)
 		tt.Advance(12 * time.Millisecond)
 	}
 	tt.Advance(time.Second)
@@ -751,7 +769,7 @@ func TestMenuClosesOnAPressOutsideIt(t *testing.T) {
 	a, f, tt := openRules(t)
 	_ = tt.RightClick(ltr("bank.test"))
 	tt.Advance(time.Second)
-	tt.ClickAt(5, 5)
+	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	tt.Advance(time.Second)
 	if a.menu.open || tt.HasText("Remove Rule") {
 		t.Fatal("the menu stayed open")
@@ -766,6 +784,7 @@ func TestMenuClosesOnAPressOutsideIt(t *testing.T) {
 func held(a *app) (release func()) {
 	var queue []func()
 	a.async = func(fn func()) { queue = append(queue, fn) }
+	a.refreshUI()
 	return func() {
 		for len(queue) > 0 {
 			fn := queue[0]
@@ -811,7 +830,7 @@ func TestRefusedModeChangeGoesBackAndSaysWhy(t *testing.T) {
 	if !tt.HasText("Traffic uses the tunnel unless a rule matches.") || tt.HasText("Traffic goes direct unless a rule matches.") {
 		t.Fatalf("it didn't go back: %q", tt.Texts())
 	}
-	if len(a.notices) != 0 { // shown as a toast in the frame
+	if !tt.HasText("Couldn't change the mode: boom") { // the retained toast is visible
 		t.Fatalf("the toast wasn't shown: %v", a.notices)
 	}
 }
@@ -1013,4 +1032,10 @@ func TestFailPreservesPrefixForNonConnectionErrors(t *testing.T) {
 func (f *fakeDaemon) GetSubscriptionConfigJSON(_ context.Context, r *pb.GetSubscriptionConfigJSONRequest, _ ...grpc.CallOption) (*pb.GetSubscriptionConfigJSONResponse, error) {
 	f.log("config json " + r.SubscriptionId + "/" + r.ConfigId)
 	return &pb.GetSubscriptionConfigJSONResponse{Json: f.sourceConfigJSON}, nil
+}
+
+// Like the app root, component fixtures rebuild their palette at a theme boundary.
+// Daemon deadlines in fixtures use wall time, so align the test clock with them.
+func newTestUI(view func(), width, height float32) *ui.Tester {
+	return ui.NewTesterWith(func() { c := ui.Current(); ui.DynamicOn(func() bool { return c.Theme().Dark }, func(bool) { view() }) }, width, height, ui.TesterOptions{Now: time.Now()})
 }

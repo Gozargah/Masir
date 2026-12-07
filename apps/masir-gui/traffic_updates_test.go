@@ -38,10 +38,13 @@ func TestTrafficStreamDoesNotRedrawIdenticalSamples(t *testing.T) {
 	f := &trafficDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	// Run the stream synchronously; its final receive cancels this watch.
 	a.async = func(fn func()) { f.stop = a.trafficCancel; fn() }
+	a.refreshUI()
 	posts := 0
 	a.post = func(fn func()) { posts++; fn() }
+	a.refreshUI()
 	a.watchTraffic()
 	if posts != 3 {
 		t.Fatalf("posted %d redraws; want initial sample, change and return to zero", posts)

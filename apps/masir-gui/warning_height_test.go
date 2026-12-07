@@ -5,7 +5,6 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
-	"github.com/egoist/mygo/ui"
 )
 
 // A status change may be the last event on an idle panel. The resulting
@@ -15,23 +14,32 @@ func TestMainWarningRequestsItsDrawnHeight(t *testing.T) {
 		name string
 		set  func(*app, bool)
 	}{
-		{"removed-server", func(a *app, on bool) { a.status.ActiveStale = on }},
+		{"removed-server", func(a *app, on bool) {
+			a.status.ActiveStale = on
+			a.refreshUI()
+		}},
 		{"expired", func(a *app, on bool) {
 			a.subscriptions.subscriptions[0].Usage = nil
+			a.refreshUI()
 			if on {
 				a.subscriptions.subscriptions[0].Usage = &pb.Usage{ExpireAtMs: 1}
+				a.refreshUI()
 			}
 		}},
 		{"traffic-exhausted", func(a *app, on bool) {
 			a.subscriptions.subscriptions[0].Usage = nil
+			a.refreshUI()
 			if on {
 				a.subscriptions.subscriptions[0].Usage = &pb.Usage{DownloadBytes: 100, TotalBytes: 100}
+				a.refreshUI()
 			}
 		}},
 		{"connection-error", func(a *app, on bool) {
 			a.status.LastError = ""
+			a.refreshUI()
 			if on {
 				a.status.LastError = "failed to start Xray: listen tcp 127.0.0.1:7890: bind: address already in use"
+				a.refreshUI()
 			}
 		}},
 	}
@@ -43,7 +51,7 @@ func TestMainWarningRequestsItsDrawnHeight(t *testing.T) {
 		for _, warning := range warnings {
 			t.Run(name+"/"+warning.name, func(t *testing.T) {
 				a := newTestApp(ukServers())
-				tt := ui.NewTester(a.view, panelWidth, 600)
+				tt := newTestUI(a.view, panelWidth, 600)
 				tt.SetDark(dark)
 				tt.Frame()
 				tt.Advance(time.Second)
@@ -51,8 +59,11 @@ func TestMainWarningRequestsItsDrawnHeight(t *testing.T) {
 				requested := base
 				calls := 0
 				a.askedHeight = base
+				a.refreshUI()
 				a.onHeight = func(h float32) { requested = h; calls++ }
+				a.refreshUI()
 				warning.set(a, true)
+				a.refreshUI()
 				tt.Frame()
 				tt.Advance(time.Second)
 				// Find reads the current layout, unlike Element.Bounds during a build.
@@ -63,13 +74,14 @@ func TestMainWarningRequestsItsDrawnHeight(t *testing.T) {
 				if requested < footer.Y+footer.H || requested < base+25 {
 					t.Fatalf("warning clipped: requested %.1f, footer bottom %.1f, base %.1f", requested, footer.Y+footer.H, base)
 				}
-				tt.SetSize(panelWidth, int(requested+0.5))
+				tt.Resize(float32(panelWidth), float32(int(requested+0.5)))
 				before := calls
 				tt.Advance(time.Second)
-				if tt.FramePending() || calls != before {
+				if tt.FrameRequested() || calls != before {
 					t.Fatal("idle warning keeps requesting frames or resizes")
 				}
 				warning.set(a, false)
+				a.refreshUI()
 				tt.Frame()
 				tt.Advance(time.Second)
 				if abs32(requested-base) > 0.5 {

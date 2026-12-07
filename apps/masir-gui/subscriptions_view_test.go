@@ -11,7 +11,6 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
-	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
 )
 
@@ -113,6 +112,7 @@ func TestSubscriptionRefreshFailureKeepsNodesAndIsVisible(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers(), refreshErr: errors.New("provider offline")}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	a.subscriptionAction("refresh", nil)
 	if len(a.subscriptions.servers) != 2 || a.subscriptionPage.err != "provider offline" {
@@ -127,6 +127,7 @@ func TestSubscriptionEditValidatesAndUsesAlterRPC(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	a.openSubscriptionEdit()
 	st := &a.subscriptionPage
@@ -148,6 +149,7 @@ func TestSubscriptionRemovalRequiresConfirmationAndUsesRemoveRPC(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	tt := tester(a)
 	if err := tt.Click("Remove"); err != nil {
@@ -175,6 +177,7 @@ func TestSubscriptionRemovalFromSubscriptionsListReturnsToMainWithToast(t *testi
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openPage(subscriptionsPath)
 	a.openSubscription("s1")
 	tt := tester(a)
@@ -203,6 +206,7 @@ func TestSubscriptionRemovalCancelKeep(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	tt := tester(a)
 	if err := tt.Click("Remove"); err != nil {
@@ -228,6 +232,7 @@ func TestSameNamedSubscriptionsHaveDistinctPickerKeys(t *testing.T) {
 	f.configs["s2"] = []*pb.SubscriptionConfig{{Id: "c1", Name: "Other server"}}
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tester(a).Frame()
 	seen := map[any]bool{}
 	for i, item := range a.serverItems {
@@ -255,7 +260,7 @@ func TestSubscriptionCardExpiryWording(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := newTestApp(ukServers())
 			sub := &pb.Subscription{Id: "expiry", Name: "Expiry", Usage: &pb.Usage{ExpireAtMs: time.Now().Add(tc.remaining).UnixMilli()}}
-			tt := ui.NewTester(func(c *ui.Context) { a.subscriptionCard(c, paletteFor(c), sub) }, int(panelWidth), 300)
+			tt := newTestUI(func() { a.subscriptionCard(paletteFor(), sub) }, float32(panelWidth), 300)
 			if !tt.HasText(tc.want) {
 				t.Fatalf("missing %q: %q", tc.want, tt.Texts())
 			}
@@ -269,7 +274,8 @@ func TestSubscriptionDetailsFallsBackToProviderName(t *testing.T) {
 	f.subs[0].Url = "https://provider.example/sub"
 	a := newTestApp(f)
 	a.subscriptionPage.id = "s1"
-	tt := ui.NewTester(func(c *ui.Context) { a.subscriptionDetailsView(c, paletteFor(c)) }, int(panelWidth), 560)
+	a.refreshUI()
+	tt := newTestUI(func() { a.subscriptionDetailsView(paletteFor()) }, float32(panelWidth), 560)
 	if _, ok := tt.Find("provider.example"); !ok {
 		t.Fatalf("missing provider title: %q", tt.Texts())
 	}
@@ -279,6 +285,7 @@ func TestSubscriptionCardRefreshStaysOnListAndPreventsDuplicates(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openPage(subscriptionsPath)
 	release := held(a)
 	tt := tester(a)
@@ -305,6 +312,7 @@ func TestRefreshAllSubscriptionsFromHeader(t *testing.T) {
 	f.subs = append(f.subs, &pb.Subscription{Id: "s2", Name: "Other"})
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openPage(subscriptionsPath)
 	release := held(a)
 	tt := tester(a)
@@ -329,7 +337,7 @@ func TestSubscriptionCardMarksOnlyActiveOwner(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, id := range []string{"s1", "s2"} {
 		sub := &pb.Subscription{Id: id, Name: id}
-		tt := ui.NewTester(func(c *ui.Context) { a.subscriptionCard(c, paletteFor(c), sub) }, int(panelWidth), 200)
+		tt := newTestUI(func() { a.subscriptionCard(paletteFor(), sub) }, float32(panelWidth), 200)
 		if got, want := tt.HasText("Active"), id == "s1"; got != want {
 			t.Fatalf("%s active=%v want=%v", id, got, want)
 		}
@@ -396,6 +404,7 @@ func TestSubscriptionDetailsTestsOnlyItsNodes(t *testing.T) {
 	f.configs["s2"] = []*pb.SubscriptionConfig{{Id: "c3", Name: "Other node"}}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	tt := tester(a)
 	if err := tt.Click("Test all " + subscriptionName(f.subs[0]) + " configs"); err != nil {
@@ -450,6 +459,7 @@ func TestSubscriptionNodeLatencyActionDoesNotSelectServer(t *testing.T) {
 	f := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.openSubscription("s1")
 	tt := tester(a)
 	if err := tt.Click("Test latency"); err != nil {
@@ -473,7 +483,8 @@ func TestSubscriptionDetailsKeepsActiveRemarksAndRefreshSummary(t *testing.T) {
 			}
 			a := newTestApp(f)
 			a.subscriptionPage.id = "s1"
-			tt := ui.NewTester(func(c *ui.Context) { a.subscriptionDetailsView(c, paletteFor(c)) }, int(panelWidth), 560)
+			a.refreshUI()
+			tt := newTestUI(func() { a.subscriptionDetailsView(paletteFor()) }, float32(panelWidth), 560)
 			if active {
 				for _, text := range []string{"Refresh: every 15 mins", ltr("England"), "Active"} {
 					if !tt.HasText(text) {
@@ -495,7 +506,8 @@ func TestImportActionStaysVisibleWhenErrorGrows(t *testing.T) {
 		for _, message := range []string{"", "The provider could not be reached.", strings.Repeat("The provider returned an unexpected response. ", 10)} {
 			a := newTestApp(ukServers())
 			a.subError = message
-			tt := ui.NewTester(func(c *ui.Context) { a.addSubscriptionView(c, paletteFor(c)) }, panelWidth, addSubscriptionHeight)
+			a.refreshUI()
+			tt := newTestUI(func() { a.addSubscriptionView(paletteFor()) }, panelWidth, addSubscriptionHeight)
 			tt.SetDark(dark)
 			tt.Frame()
 			action, ok := tt.Find("Import Subscription")
@@ -520,7 +532,9 @@ func TestBackFromSubscriptionEditReturnsToDetails(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	a.subscriptionPage.name = "Unsaved name"
+	a.refreshUI()
 	a.subscriptionPage.err = "Invalid URL"
+	a.refreshUI()
 	if err := tt.Click("Back"); err != nil {
 		t.Fatal(err)
 	}
