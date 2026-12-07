@@ -386,4 +386,11 @@ func TestStatusSampleDoesNotRebuildSubscriptions(t *testing.T) {
 	if made := after.Made - before.Made; made != 0 {
 		t.Fatalf("a status sample made %d new nodes on subscriptions", made)
 	}
+	before = tt.Stats()
+	bump(a.uiRevision)
+	tt.Frame()
+	after = tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Fatalf("a revision made %d new nodes on subscriptions", made)
+	}
 }

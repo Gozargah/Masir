@@ -14,6 +14,11 @@ var (
 	protocolChoices = []string{"http", "tls", "quic", "bittorrent"}
 )
 
+type conditionStatusKey struct {
+	count int
+	busy  bool
+}
+
 func (a *app) ruleConditionEditor(p palette, d ruleCondition) {
 	st := &a.rulePage
 	if st.conditionRevs == nil {
@@ -102,10 +107,11 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 					a.ruleEntryEditor(p, d, "Domain or pattern", "example.com, full:www.example.org")
 				})
 			})
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() conditionStatusKey {
 				a.uiRevision.Get()
-				count := len(st.entriesFor(d.key))
-				ruleSelectionStatusRow(p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", count, st.busy, true, func() {
+				return conditionStatusKey{count: len(st.entriesFor(d.key)), busy: st.busy}
+			}, func(k conditionStatusKey) {
+				ruleSelectionStatusRow(p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", k.count, k.busy, true, func() {
 					a.resetRuleCondition(d.key)
 				})
 			})
@@ -126,10 +132,11 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 			}, func() {
 				ui.Column().Style(s.Padding(8, 10, 4)).Style(s.Gap(8)).Children(func() { a.ruleIPInput(p, d) })
 			})
-			ui.Dynamic(func() {
+			ui.DynamicOn(func() conditionStatusKey {
 				a.uiRevision.Get()
-				count := len(st.entriesFor(d.key))
-				ruleSelectionStatusRow(p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", count, st.busy, true, func() {
+				return conditionStatusKey{count: len(st.entriesFor(d.key)), busy: st.busy}
+			}, func(k conditionStatusKey) {
+				ruleSelectionStatusRow(p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", k.count, k.busy, true, func() {
 					a.resetRuleCondition(d.key)
 				})
 			})
@@ -139,10 +146,12 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 		a.ruleIPInput(p, d)
 	}
 
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() conditionStatusKey {
 		a.uiRevision.Get()
-		if count := len(st.entriesFor(d.key)); count > 0 {
-			ruleSelectionStatusRow(p, "", "any-"+d.key, "", "", count, st.busy, false, func() { a.resetRuleCondition(d.key) })
+		return conditionStatusKey{count: len(st.entriesFor(d.key)), busy: st.busy}
+	}, func(k conditionStatusKey) {
+		if k.count > 0 {
+			ruleSelectionStatusRow(p, "", "any-"+d.key, "", "", k.count, k.busy, false, func() { a.resetRuleCondition(d.key) })
 		}
 	})
 }
@@ -216,7 +225,9 @@ func (a *app) ruleEntryEditor(p palette, d ruleCondition, title, placeholder str
 	in.OnSubmit(add)
 	rulePanelButton(ui.Button("Add").Key("add-entry").Disabled(binding(a, func() bool { return st.busy || strings.TrimSpace(st.entry) == "" })).OnClick(add))
 
-	ui.Dynamic(func() { a.uiRevision.Get(); a.ruleConditionEntries(p, d) })
+	ui.DynamicOn(func() string { return st.values[d.key] }, func(string) {
+		a.ruleConditionEntries(p, d)
+	})
 }
 
 func (a *app) addRuleConditionEntry(key string) {

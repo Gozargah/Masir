@@ -398,22 +398,26 @@ func (a *app) loggingSection(p palette) {
 						hint = "Nothing is logged while the level is Off."
 					}
 					label(hint, sizeCaption, 14.85, 400, p.muted)
-					ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-						ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
-							mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
-						})
-						iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
-							defer a.refreshUI()
-							c.WriteClipboard(logFollowCommand)
-							a.notify("Copied " + logFollowCommand)
-						})
-						iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
-							defer a.refreshUI()
-							if err := openTerminalIn(logFollowCommand); err != nil {
-								a.fail("Couldn't open a terminal: ", err)
-							}
-						})
+				})
+				ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+						mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
 					})
+					iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
+						defer a.refreshUI()
+						c.WriteClipboard(logFollowCommand)
+						a.notify("Copied " + logFollowCommand)
+					})
+					iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
+						defer a.refreshUI()
+						if err := openTerminalIn(logFollowCommand); err != nil {
+							a.fail("Couldn't open a terminal: ", err)
+						}
+					})
+				})
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					a.uiStatus.Get()
 					if !a.cliState().installed {
 						label("Install the command line tool below to run it.", sizeCaption, 14, 400, p.degraded)
 					}
@@ -445,10 +449,38 @@ func (a *app) privacySection(p palette) {
 	})
 }
 
+type systemSectionKey struct {
+	installed, running, enabled, privileged bool
+	serviceBusy                             bool
+	cliInstalled, cliOurs, cliOnPath        bool
+	cliNeedsShell                           bool
+	cliPath, cliDir                         string
+	cliBusy                                 bool
+}
+
+func (a *app) systemSectionKey() systemSectionKey {
+	a.uiRevision.Get()
+	a.uiStatus.Get()
+	st := a.status
+	cli := a.cliState()
+	return systemSectionKey{
+		installed:     st.GetServiceInstalled(),
+		running:       st.GetServiceRunning(),
+		enabled:       st.GetServiceEnabled(),
+		privileged:    st.GetPrivileged(),
+		serviceBusy:   a.serviceBusy,
+		cliInstalled:  cli.installed,
+		cliOurs:       cli.ours,
+		cliOnPath:     cli.onPath,
+		cliNeedsShell: cli.needsShell,
+		cliPath:       cli.path,
+		cliDir:        cli.dir,
+		cliBusy:       a.cliBusy,
+	}
+}
+
 func (a *app) systemSection(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiStatus.Get()
+	ui.DynamicOn(a.systemSectionKey, func(systemSectionKey) {
 		a.systemSectionBody(p)
 	})
 }

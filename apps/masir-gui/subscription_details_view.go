@@ -154,13 +154,29 @@ func subscriptionInfoRow(p palette, icon *ui.SVG, title, value string) {
 	})
 }
 
+type subscriptionDetailsFooterKey struct {
+	id       string
+	updated  int64
+	name     string
+	busy     bool
+	removing bool
+}
+
 func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
-	ui.Dynamic(func() {
+	ui.DynamicOn(func() subscriptionDetailsFooterKey {
 		a.uiRevision.Get()
 		a.uiSubs.Get()
-		a.uiStatus.Get()
 		st := &a.subscriptionPage
-		busy := st.busy || a.subscriptionRefreshing[s.Id]
+		return subscriptionDetailsFooterKey{
+			id:       s.Id,
+			updated:  s.UpdatedAtMs,
+			name:     subscriptionName(s),
+			busy:     st.busy || a.subscriptionRefreshing[s.Id],
+			removing: st.removing,
+		}
+	}, func(k subscriptionDetailsFooterKey) {
+		st := &a.subscriptionPage
+		busy := k.busy
 		ui.Column().Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(7), style.NoShrink(true)).Children(func() {
 			cardDivider(p)
 			ui.Row().Style(style.Align(style.Center), style.Gap(3)).Children(func() {

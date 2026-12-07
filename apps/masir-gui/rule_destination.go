@@ -88,11 +88,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							return
 						}
 						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})
-						ui.Dynamic(func() {
-							a.uiRevision.Get()
-							a.uiSubs.Get()
-							a.ruleDestinationServers(p)
-						})
+						a.ruleDestinationServers(p)
 					})
 				})
 			})
@@ -107,10 +103,33 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 	}
 }
 
+type ruleDestinationKey struct {
+	query  string
+	subs   uint64
+	folds  uint64
+	target string
+}
+
+func (a *app) ruleDestinationKey() ruleDestinationKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	folds := &a.ruleServerFolds
+	query := strings.ToLower(strings.TrimSpace(a.ruleDestinationQuery))
+	folds.update(query)
+	foldRev := a.serverFoldRev
+	if query != "" {
+		foldRev = folds.rev
+	}
+	return ruleDestinationKey{
+		query:  a.ruleDestinationQuery,
+		subs:   a.subsRev,
+		folds:  foldRev,
+		target: a.rulePage.target,
+	}
+}
+
 func (a *app) ruleDestinationServers(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiSubs.Get()
+	ui.DynamicOn(a.ruleDestinationKey, func(ruleDestinationKey) {
 		a.ruleDestinationRows(p)
 	})
 }
