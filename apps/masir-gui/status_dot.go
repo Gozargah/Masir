@@ -12,6 +12,9 @@ import (
 // Element.Loop would rebuild and lay out the whole panel on every refresh.
 func statusDot(dot ui.Element, color s.Color, connecting, connected bool, palette palette) {
 	c := ui.Current()
+	// The header follows a reduced-motion change even though the dot paints
+	// its phase itself; without this the animation could stay stopped.
+	_ = c.Preferences()
 
 	if !connecting && !connected {
 		dot.Style(s.Background(color))

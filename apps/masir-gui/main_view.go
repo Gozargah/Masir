@@ -93,14 +93,9 @@ func (a *app) header(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
 		a.uiStatus.Get()
-		a.uiClock.Get()
 		c := ui.Current()
 		now := c.Now()
-		title, sub, color, pulse := a.statusTextAt(now)
-		if a.connected() && !a.since.IsZero() {
-			// The frame scheduler wakes only for the next clock tick or result expiry.
-			ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
-		}
+		title, _, color, pulse := a.statusTextAt(now)
 		if a.connected() {
 			if remaining := a.connection.resultUntil.Sub(now); remaining > 0 {
 				ui.OnCleanup(c.After(remaining, a.refreshStatus))
@@ -115,18 +110,28 @@ func (a *app) header(p palette) {
 				statusDot(dot, color, connecting, a.connected(), p)
 				ui.Column().Style(style.MinHeight(31), style.Justify(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 					label(title, sizeTitle, 17, 600, p.text).Style(style.TextAlign(style.Start), style.SingleLine(true))
-					subColor := p.muted
-					if a.connected() && p.dark {
-						subColor = p.text.Alpha(0.65)
-					}
-					if connecting {
-						subColor = p.degraded
-					}
-					w := 400
-					if connecting {
-						w = 500
-					}
-					label(sub, sizeCaption, 14, w, subColor).Style(style.FontFeatures("tnum"), style.SingleLine(true))
+					ui.Dynamic(func() {
+						a.uiClock.Get()
+						c := ui.Current()
+						now := c.Now()
+						_, sub, _, _ := a.statusTextAt(now)
+						if a.connected() && !a.since.IsZero() {
+							// The frame scheduler wakes only for the next clock tick.
+							ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
+						}
+						subColor := p.muted
+						if a.connected() && p.dark {
+							subColor = p.text.Alpha(0.65)
+						}
+						if connecting {
+							subColor = p.degraded
+						}
+						w := 400
+						if connecting {
+							w = 500
+						}
+						label(sub, sizeCaption, 14, w, subColor).Style(style.FontFeatures("tnum"), style.SingleLine(true))
+					})
 				})
 			})
 			status.OnClick(func() {

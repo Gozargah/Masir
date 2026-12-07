@@ -296,3 +296,45 @@ func TestLatencyResultDoesNotRemountTheTestAllButton(t *testing.T) {
 		t.Fatalf("a latency result made %d new nodes; the button was remounted", made)
 	}
 }
+
+// The session clock ticks once a second. It must repaint the subtitle, not
+// rebuild the header and drop the tooltips and switch animation with it.
+func TestClockTickDoesNotRebuildTheHeader(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.status.Settings.Power, a.status.XrayRunning = true, true
+	a.refreshUI()
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	before := tt.Stats()
+	bump(a.uiClock)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made > 3 {
+		t.Fatalf("a clock tick made %d new nodes; the header was rebuilt", made)
+	}
+}
+
+// A download progress tick must repaint the bar and percentage, not remount
+// the update button and drop its tooltip.
+func TestUpdateProgressDoesNotRemountTheUpdateControl(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.updates.state.phase = updateDownloading
+	a.updates.state.parts = 1
+	a.updates.state.job = &pb.UpdateJob{BytesDone: 50, BytesTotal: 100}
+	a.refreshUI()
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	if !tt.HasText("Downloading") {
+		t.Fatalf("update control missing: %v", tt.Texts())
+	}
+	before := tt.Stats()
+	a.updates.state.job.BytesDone = 90
+	bump(a.uiUpdates)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Fatalf("a progress tick made %d new nodes; the update control was rebuilt", made)
+	}
+}

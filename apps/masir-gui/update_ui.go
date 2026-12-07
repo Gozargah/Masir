@@ -12,13 +12,52 @@ import (
 // The button keeps the same width when it becomes a progress bar.
 var updateControlWidth = tw(44.5)
 
+// updateControlKey is everything the control's look and actions depend on. The
+// download percentage is not here: it is bound inside the body, so a progress
+// tick does not remount the button or drop its tooltip.
+type updateControlKey struct {
+	phase       updatePhase
+	block       installBlock
+	parts       int
+	bundleOffer bool
+	bundleSync  bool
+	unitPending bool
+	err         string
+	tip         string
+}
+
+func (a *app) updateControlKey() updateControlKey {
+	a.uiRevision.Get()
+	a.uiStatus.Get()
+	a.uiUpdates.Get()
+	st := &a.updates.state
+	return updateControlKey{
+		phase:       st.phase,
+		block:       st.block,
+		parts:       st.parts,
+		bundleOffer: st.bundleOffer,
+		bundleSync:  st.bundleSync,
+		unitPending: st.unitPending,
+		err:         st.err,
+		tip:         a.updateTooltip(),
+	}
+}
+
+// updateStatusParts splits a download label into its phase text and percentage.
+func updateStatusParts(text string, phase updatePhase) (status, percentage string) {
+	switch phase {
+	case updateDownloading, updateAppDownloading, updatePaused, updateAppPaused:
+		if at := strings.LastIndex(text, " "); at >= 0 && strings.HasSuffix(text, "%") {
+			return strings.TrimSuffix(text[:at], " ·"), text[at+1:]
+		}
+	}
+	return text, ""
+}
+
 // updateControl draws the update button, its progress bar, and the small ignore or cancel
 // action beside it. Both the footer and Settings use it.
 func (a *app) updateControl(p palette, fill bool) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiStatus.Get()
-		a.uiUpdates.Get()
+	ui.DynamicOn(a.updateControlKey, func(updateControlKey) {
 		xSlot, gap := tw(5), tw(1)
 		mainW := updateControlWidth - xSlot - gap
 		h := tw(6)
@@ -30,17 +69,13 @@ func (a *app) updateControl(p palette, fill bool) {
 		} else {
 			main.Style(s.Width(mainW))
 		}
-		text, icon, bg, fg := a.updateLook(p)
-		status, percentage := text, ""
+		_, icon, bg, fg := a.updateLook(p)
 		labelSize := float32(sizeCaption)
 		switch a.updates.state.phase {
 		case updateDownloading, updateAppDownloading, updatePaused, updateAppPaused:
 			labelSize = sizeMicro
-			if at := strings.LastIndex(text, " "); at >= 0 && strings.HasSuffix(text, "%") {
-				status, percentage = strings.TrimSuffix(text[:at], " ·"), text[at+1:]
-			}
 		}
-		main.Style(s.Background(bg)).Label(text)
+		main.Style(s.Background(bg)).Label(func() string { a.uiUpdates.Get(); return a.updateLabel() })
 		// The label says "Part 1/2"; the tooltip says what that part is, with the room the
 		// footer does not have.
 		if tip := a.updateTooltip(); tip != "" {
@@ -59,22 +94,41 @@ func (a *app) updateControl(p palette, fill bool) {
 			}
 		}
 		main.Children(func() {
-			pct := a.updatePercent()
-			switch {
-			case a.updates.state.phase == updateAvailable:
-			case a.updates.state.phase == updateFailed:
-			case pct > 0 && (a.updates.state.phase == updateDownloading || a.updates.state.phase == updatePaused ||
-				a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateAppPaused):
-				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(s.Percent(float32(max(pct, 3)))), s.Background(p.accent))
+			switch a.updates.state.phase {
+			case updateAvailable, updateFailed:
+			case updateDownloading, updatePaused, updateAppDownloading, updateAppPaused:
+				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(func() s.Length {
+					a.uiUpdates.Get()
+					pct := a.updatePercent()
+					if pct <= 0 {
+						return s.Percent(0)
+					}
+					return s.Percent(float32(max(pct, 3)))
+				}), s.Background(p.accent))
 			default:
 				// An indeterminate phase: a short filled lead-in and a spinner are enough.
 				ui.Box().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Width(s.Percent(0)), s.Background(p.accent))
 			}
 			ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Bottom(0), s.Left(0), s.Right(0), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(tw(1)), s.Padding(0, tw(2), 0, tw(2))).Children(func() {
-				label(status, labelSize, 15, 500, fg).Style(s.SingleLine(true))
+				ui.Text(func() string {
+					a.uiUpdates.Get()
+					status, _ := updateStatusParts(a.updateLabel(), a.updates.state.phase)
+					return status
+				}).Style(s.FontSize(labelSize), s.FixedLineHeight(15), s.FontWeight(500), s.TextColor(fg), s.SingleLine(true))
 				ui.Row().Style(s.Align(s.Center), s.Gap(tw(1)), s.NoShrink(true)).Children(func() {
-					if percentage != "" {
-						label(percentage, labelSize, 15, 500, fg).Style(s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+					if a.updates.state.phase == updateDownloading || a.updates.state.phase == updatePaused ||
+						a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateAppPaused {
+						ui.Show(func() bool {
+							a.uiUpdates.Get()
+							_, percentage := updateStatusParts(a.updateLabel(), a.updates.state.phase)
+							return percentage != ""
+						}, func() {
+							ui.Text(func() string {
+								a.uiUpdates.Get()
+								_, percentage := updateStatusParts(a.updateLabel(), a.updates.state.phase)
+								return percentage
+							}).Style(s.FontSize(labelSize), s.FixedLineHeight(15), s.FontWeight(500), s.TextColor(fg), s.FontFeatures("tnum"), s.SingleLine(true), s.NoShrink(true))
+						})
 					}
 					if icon != nil {
 						ui.Icon(icon).Style(s.FontSize(11), s.TextColor(fg), s.NoShrink(true))
