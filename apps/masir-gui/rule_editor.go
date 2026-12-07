@@ -961,9 +961,18 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 	}
 	if !st.revealHasTarget {
 		st.revealStartY = layout.scroll.Y()
+		st.revealTargetY = finalTargetY
 		st.revealHasTarget = true
+	} else if !layout.revealPanelDone {
+		// The final geometry is only known as the panel lays out; follow it
+		// while it opens, then keep the target fixed so the scroll does not
+		// move again once the accordion has finished.
+		st.revealTargetY = finalTargetY
+	} else if abs32(st.revealTargetY-finalTargetY) <= 2 {
+		// A sub-visible correction for the final row reaches the exact bottom
+		// without a second scroll.
+		st.revealTargetY = finalTargetY
 	}
-	st.revealTargetY = finalTargetY
 	wasReady := st.revealReady
 	st.revealReady = true
 
@@ -986,9 +995,6 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 	expectedFinalY := min(st.revealTargetY, finalMaxY, max(0, layout.scroll.MaxY()))
 	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y()-expectedFinalY) <= 0.5)
 
-	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled {
-		layout.scrollView.ScrollTo(0, expectedFinalY)
-	}
 	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled && scrolled {
 		st.clearReveal()
 		return

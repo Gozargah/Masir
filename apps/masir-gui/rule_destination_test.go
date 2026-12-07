@@ -465,6 +465,13 @@ func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
 	}
 
 	// Switching from IP ranges (below) back to Websites while IP is closing also scrolls in parallel to re-center Websites.
+	if b, ok := tt.Find("IP addresses and ranges"); ok {
+		dy := b.Y - (viewport.Y + viewport.H/2)
+		if dy > 0 {
+			tt.Scroll(ui.Point{X: viewport.X + 10, Y: viewport.Y + 20}, 0, dy)
+			tt.Advance(300 * time.Millisecond)
+		}
+	}
 	if err := tt.Click("IP addresses and ranges"); err != nil {
 		t.Fatal(err)
 	}

@@ -298,7 +298,7 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 	case "destination-kind":
 		groupName = "Destination"
 	}
-	parts.Group.Label(groupName).Style(s.Padding(t.Space(0.5))).Style(s.Gap(t.Space(0.5))).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
+	parts.Group.Label(groupName).Style(s.Padding(t.Space(0.5))).Style(s.Gap(t.Space(1))).Style(s.Margin(t.Space(0.5), 0)).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
 		for i, title := range options {
 			segment := ruleSegmentStyle(parts.Segment().Label(title), func() bool { return sig.Get() == i }, p, t)
 			segment.Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
@@ -312,7 +312,7 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 
 // Both native radio segments and multi-select toggles share the same surfaces.
 func ruleSegmentStyle(segment ui.Element, selected func() bool, p palette, t *ui.Theme) ui.Element {
-	segment = segment.Style(s.Grow(1)).Style(s.Basis(0)).Style(s.MinWidth(0)).Style(s.Padding(t.Space(1), 0)).Style(s.Radius(max(t.Radius-t.Space(0.5), 0))).Style(s.Cursor(s.CursorPointer))
+	segment = segment.Style(s.Grow(1)).Style(s.Basis(0)).Style(s.MinWidth(0)).Style(s.Padding(t.Space(1), 0)).Style(s.Radius(max(t.Radius-t.Space(0.5), 0))).Style(s.Cursor(s.CursorPointer)).Style(s.Align(s.Center)).Style(s.Justify(s.Center))
 	segment.Style(s.Dynamic(func() s.Attr {
 		if selected() {
 			// The chosen segment is the design's raised pill: a card surface

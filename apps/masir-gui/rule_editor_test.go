@@ -250,7 +250,16 @@ func TestRuleAccordionsEditInlineAndKeepOneOpen(t *testing.T) {
 	click := func(title string) {
 		t.Helper()
 		if err := tt.Click(title); err != nil {
-			t.Fatal(err)
+			if view, ok := tt.Find("Rule form"); ok {
+				if b, ok := tt.Find(title); ok {
+					dy := b.Y - (view.Y + view.H/2)
+					tt.Scroll(ui.Point{X: view.X + 10, Y: view.Y + 20}, 0, dy)
+					tt.Advance(300 * time.Millisecond)
+				}
+			}
+			if err := tt.Click(title); err != nil {
+				t.Fatal(err)
+			}
 		}
 		tt.Frame()
 		tt.Frame()
