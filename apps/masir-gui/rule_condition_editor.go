@@ -316,8 +316,9 @@ func ruleSegmentStyle(segment ui.Element, selected func() bool, p palette, t *ui
 	segment.Style(s.Dynamic(func() s.Attr {
 		if selected() {
 			// The chosen segment is the design's raised pill: a card surface
-			// lifted above the field it sits in.
-			return s.Of(s.Background(p.card), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}))
+			// lifted above the field it sits in. The ring is a spread shadow,
+			// so choosing a segment does not change the shared widths.
+			return s.Of(s.Background(p.card), s.Shadow(s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.12)}, s.BoxShadow{Spread: 1, Color: p.borderDefault}))
 		}
 		return s.Hover(s.Background(p.cardActive))
 	}))
