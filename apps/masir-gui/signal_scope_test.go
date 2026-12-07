@@ -6,6 +6,7 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -336,5 +337,53 @@ func TestUpdateProgressDoesNotRemountTheUpdateControl(t *testing.T) {
 	after := tt.Stats()
 	if made := after.Made - before.Made; made != 0 {
 		t.Fatalf("a progress tick made %d new nodes; the update control was rebuilt", made)
+	}
+}
+
+// Reading a long rule must survive a background revision and a status tick;
+// the details view used to rebuild its ScrollView and jump to the top.
+func TestRuleDetailsKeepsItsScrollAcrossRevisions(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.openRule(a.rules.rules[0])
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 320)
+	tt.Advance(500 * time.Millisecond)
+	top, ok := tt.Find("MATCH WHEN")
+	if !ok {
+		t.Fatal("missing rule details content")
+	}
+	tt.Scroll(ui.Point{X: panelWidth / 2, Y: 200}, 0, 150)
+	tt.Frame()
+	mark, ok := tt.Find("MATCH WHEN")
+	if !ok {
+		t.Fatal("missing rule details content after scrolling")
+	}
+	if mark.Y == top.Y {
+		t.Fatal("rule details did not scroll")
+	}
+	a.refreshUI()
+	tt.Frame()
+	a.refreshStatus()
+	tt.Frame()
+	after, ok := tt.Find("MATCH WHEN")
+	if !ok || after.Y != mark.Y {
+		t.Fatalf("details content moved from %.1f to %.1f", mark.Y, after.Y)
+	}
+}
+
+// A status sample that does not change the subscriptions or the active server
+// must not remake the subscriptions page and its card hover/tooltips.
+func TestStatusSampleDoesNotRebuildSubscriptions(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.openPage(subscriptionsPath)
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	before := tt.Stats()
+	bump(a.uiStatus)
+	tt.Frame()
+	after := tt.Stats()
+	if made := after.Made - before.Made; made != 0 {
+		t.Fatalf("a status sample made %d new nodes on subscriptions", made)
 	}
 }

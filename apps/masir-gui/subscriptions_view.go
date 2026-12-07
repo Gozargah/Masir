@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -90,11 +91,35 @@ func refreshTime(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("Jan 2, 15:04")
 }
 
+type subscriptionsKey struct {
+	subs       uint64
+	active     serverKey
+	hasActive  bool
+	refreshing string
+}
+
+func (a *app) subscriptionsKey() subscriptionsKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	a.uiStatus.Get()
+	active, hasActive := a.activeKey()
+	ids := make([]string, 0, len(a.subscriptionRefreshing))
+	for id, on := range a.subscriptionRefreshing {
+		if on {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return subscriptionsKey{
+		subs:       a.subsRev,
+		active:     active,
+		hasActive:  hasActive,
+		refreshing: strings.Join(ids, ","),
+	}
+}
+
 func (a *app) subscriptionsView(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiSubs.Get()
-		a.uiStatus.Get()
+	ui.DynamicOn(a.subscriptionsKey, func(subscriptionsKey) {
 		a.subscriptionsBody(p)
 	})
 }
@@ -216,92 +241,89 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 
 // The card opens Details; its refresh action stays on the list.
 func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		c := ui.Current()
-		cardBox(p, func() {
-			handled := false
-			b := ui.ButtonBase().Key(s.Id).Label("Open "+subscriptionName(s)).Style(style.Width(style.Fill), style.MinWidth(0), style.Cursor(style.CursorPointer)).Style(style.Padding(8, 10, 6))
-			b.Style(style.Hover(style.Background(p.cardHover)))
-			b.Children(func() {
-				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(2))).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(1))).Children(func() {
-						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
-							ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
-								label(subscriptionName(s), sizeBody, 18, 600, p.text).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
-								a.subscriptionActiveBadge(p, s.Id)
-							})
-							ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(p.tertiary))
+	c := ui.Current()
+	cardBox(p, func() {
+		handled := false
+		b := ui.ButtonBase().Key(s.Id).Label("Open "+subscriptionName(s)).Style(style.Width(style.Fill), style.MinWidth(0), style.Cursor(style.CursorPointer)).Style(style.Padding(8, 10, 6))
+		b.Style(style.Hover(style.Background(p.cardHover)))
+		b.Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(2))).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(1))).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+							label(subscriptionName(s), sizeBody, 18, 600, p.text).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
+							a.subscriptionActiveBadge(p, s.Id)
 						})
-
-						ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
-							label(subscriptionProvider(s), sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
-							n := fmt.Sprintf("%d nodes", s.ConfigCount)
-							if s.ConfigCount == 1 {
-								n = "1 node"
-							}
-							label(n, sizeCaption, 14, 400, p.muted)
-						})
+						ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(p.tertiary))
 					})
 
-					u := s.GetUsage()
-					if u == nil {
-						label("Usage not shared by provider", sizeCaption, 15, 400, p.tertiary)
-					} else {
-						used := max(0, float64(u.UploadBytes)+float64(u.DownloadBytes))
-						ui.Column().Style(style.Gap(5)).Children(func() {
-							ui.Row().Style(style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
-								label(subscriptionBytes(used)+" used", sizeCaption, 15, 500, p.text).Style(style.SingleLine(true))
-								remaining := "Unlimited"
-								color := p.muted
-								if u.TotalBytes > 0 {
-									remaining = subscriptionBytes(max(0, float64(u.TotalBytes)-used)) + " left"
-									if used >= float64(u.TotalBytes) {
-										color = p.errorC
-									}
-								}
-								label(remaining, sizeCaption, 15, 400, color).Style(style.SingleLine(true), style.NoShrink(true))
-							})
-							if u.TotalBytes > 0 {
-								subscriptionUsageBar(p, float32(min(1, used/float64(u.TotalBytes))))
-							}
-						})
-					}
-					now := c.Now()
-					if ms := u.GetExpireAtMs(); ms > 0 {
-						color := p.muted
-						if ms <= now.UnixMilli() {
-							color = p.errorC
-						} else if time.UnixMilli(ms).Sub(now) < 7*24*time.Hour {
-							color = p.degraded
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+						label(subscriptionProvider(s), sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
+						n := fmt.Sprintf("%d nodes", s.ConfigCount)
+						if s.ConfigCount == 1 {
+							n = "1 node"
 						}
-						label(subscriptionCardExpiry(s, now), sizeCaption, 15, 400, color)
-					}
-					ui.Column().Style(style.Gap(4)).Children(func() {
-						ui.Box().Style(style.Height(0.5), style.Background(p.borderSubtle))
-						ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
-							label(subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
-							label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
-							a.subscriptionRefreshButton(p, s)
-						})
+						label(n, sizeCaption, 14, 400, p.muted)
 					})
-					if s.LastError != "" {
-						ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
-							message := "Refresh failed · Existing nodes kept"
-							if s.ConfigCount == 0 {
-								message = "Refresh failed · No servers available"
-							}
-							label(message, sizeCaption, 15, 500, p.errorC)
-						})
-					}
 				})
-			})
-			b.OnClick(func() {
-				defer a.refreshUI()
-				if !handled {
-					a.openSubscription(s.Id)
+
+				u := s.GetUsage()
+				if u == nil {
+					label("Usage not shared by provider", sizeCaption, 15, 400, p.tertiary)
+				} else {
+					used := max(0, float64(u.UploadBytes)+float64(u.DownloadBytes))
+					ui.Column().Style(style.Gap(5)).Children(func() {
+						ui.Row().Style(style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+							label(subscriptionBytes(used)+" used", sizeCaption, 15, 500, p.text).Style(style.SingleLine(true))
+							remaining := "Unlimited"
+							color := p.muted
+							if u.TotalBytes > 0 {
+								remaining = subscriptionBytes(max(0, float64(u.TotalBytes)-used)) + " left"
+								if used >= float64(u.TotalBytes) {
+									color = p.errorC
+								}
+							}
+							label(remaining, sizeCaption, 15, 400, color).Style(style.SingleLine(true), style.NoShrink(true))
+						})
+						if u.TotalBytes > 0 {
+							subscriptionUsageBar(p, float32(min(1, used/float64(u.TotalBytes))))
+						}
+					})
+				}
+				now := c.Now()
+				if ms := u.GetExpireAtMs(); ms > 0 {
+					color := p.muted
+					if ms <= now.UnixMilli() {
+						color = p.errorC
+					} else if time.UnixMilli(ms).Sub(now) < 7*24*time.Hour {
+						color = p.degraded
+					}
+					label(subscriptionCardExpiry(s, now), sizeCaption, 15, 400, color)
+				}
+				ui.Column().Style(style.Gap(4)).Children(func() {
+					ui.Box().Style(style.Height(0.5), style.Background(p.borderSubtle))
+					ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
+						label(subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+						label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
+						a.subscriptionRefreshButton(p, s)
+					})
+				})
+				if s.LastError != "" {
+					ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
+						message := "Refresh failed · Existing nodes kept"
+						if s.ConfigCount == 0 {
+							message = "Refresh failed · No servers available"
+						}
+						label(message, sizeCaption, 15, 500, p.errorC)
+					})
 				}
 			})
+		})
+		b.OnClick(func() {
+			defer a.refreshUI()
+			if !handled {
+				a.openSubscription(s.Id)
+			}
 		})
 	})
 }

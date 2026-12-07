@@ -50,6 +50,7 @@ type rulePageState struct {
 	revealStartY, revealTargetY        float32
 	revealLastVH                       float32
 	conditionRevs                      map[string]*ui.Signal[uint64]
+	detailsScroll                      *ui.ScrollState
 	entryList, destinations            *listState
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
@@ -665,10 +666,29 @@ func (a *app) ruleEditView(p palette) {
 	}, func([3]ui.Size, [3]ui.Size) { measure() })
 
 }
+
+type ruleDetailsKey struct {
+	tag      string
+	rules    uint64
+	busy     bool
+	err      string
+	removing bool
+}
+
+func (a *app) ruleDetailsKey() ruleDetailsKey {
+	a.uiRevision.Get()
+	a.uiRules.Get()
+	return ruleDetailsKey{
+		tag:      a.rulePage.original,
+		rules:    a.rulesRev,
+		busy:     a.rulePage.busy,
+		err:      a.rulePage.err,
+		removing: a.rulePage.removing,
+	}
+}
+
 func (a *app) ruleDetailsView(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		a.uiRules.Get()
+	ui.DynamicOn(a.ruleDetailsKey, func(ruleDetailsKey) {
 		a.ruleDetailsBody(p)
 	})
 }
@@ -692,7 +712,10 @@ func (a *app) ruleDetailsBody(p palette) {
 			label("This rule is no longer available.", sizeBody, 18, 400, p.muted).Style(style.Padding(pageInset))
 			return
 		}
-		ui.ScrollView().Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Style(style.Padding(0, pageInset, 8)).Children(func() {
+		if st.detailsScroll == nil {
+			st.detailsScroll = ui.NewScrollState()
+		}
+		ui.ScrollView().Key("rule-details-scroll").Label("Rule details").TrackScroll(st.detailsScroll).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Style(style.Padding(0, pageInset, 8)).Children(func() {
 			ui.Column().Style(style.Gap(10), style.NoShrink(true)).Children(func() {
 				label(r.RuleTag, sizeTitle, 20, 600, p.text)
 				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
@@ -706,6 +729,14 @@ func (a *app) ruleDetailsBody(p palette) {
 					nativeSwitch("rule-enabled", "Enable rule", enabled, switchSubdued, false, st.busy, p, func(next bool) {
 						defer a.refreshUI()
 						a.setRuleEnabled(r.RuleTag, next)
+					}, func() bool {
+						on := !r.Disabled
+						if pending := a.pend.ruleEnabled[r.RuleTag]; pending != nil {
+							if v, ok := pending.get(); ok {
+								on = v
+							}
+						}
+						return on
 					})
 				})
 				if r.DisabledReason != "" {
