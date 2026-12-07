@@ -21,7 +21,7 @@ func b2f(b bool) float32 {
 func (a *app) aimMotion() {
 	c := ui.Current()
 	pageTarget := b2f(!pageOf(a.path).main)
-	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget)
+	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, a.modeIndex())
 	now := c.Now()
 	first := a.lastMotion.IsZero() || now.After(a.lastMotion)
 	if first {
@@ -122,7 +122,8 @@ func (a *app) requestHeight() {
 func (a *app) willMove() bool {
 	return a.motion.servers.x != b2f(a.open == sectionServers) ||
 		a.motion.rules.x != b2f(a.open == sectionRules) ||
-		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled()
+		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled() ||
+		a.motion.mode.x != a.modeIndex()
 }
 
 // windowHeight is the window's height for the springs as they are: the main page with its

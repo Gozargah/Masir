@@ -207,25 +207,38 @@ func (a *app) emptyState(p palette) {
 
 // ---- mode ----
 
+// modeIndex is the default route as the segmented control's position: the
+// raised background springs to that index.
+func (a *app) modeIndex() float32 {
+	if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
+		return 1
+	}
+	return 0
+}
+
 func (a *app) modeSection(p palette) {
-	ui.Dynamic(func() {
+	mode := ui.NewSignal(int(a.modeIndex()))
+	ui.Watch(func() float32 {
 		a.uiRevision.Get()
 		a.uiStatus.Get()
-		idx := 0
-		if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
-			idx = 1
-		}
-		ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
-			segmented("mode", []string{"Tunnel", "Direct"}, idx, p, func(next int) {
-				defer a.refreshUI()
-				if next == 0 {
-					a.setFallback(pb.Fallback_FALLBACK_PROXY)
-				} else {
-					a.setFallback(pb.Fallback_FALLBACK_DIRECT)
-				}
-			})
+		return a.modeIndex()
+	}, func(v, _ float32) { mode.Set(int(v)) })
+	ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
+		segmented("mode", []string{"Tunnel", "Direct"}, mode, p, frameBinding(a, func() float32 {
+			return a.motion.mode.x
+		}), func(next int) {
+			defer a.refreshUI()
+			if next == 0 {
+				a.setFallback(pb.Fallback_FALLBACK_PROXY)
+			} else {
+				a.setFallback(pb.Fallback_FALLBACK_DIRECT)
+			}
+		})
+		ui.Dynamic(func() {
+			a.uiRevision.Get()
+			a.uiStatus.Get()
 			text := "Traffic uses the tunnel unless a rule matches."
-			if idx == 1 {
+			if mode.Get() == 1 {
 				text = "Traffic goes direct unless a rule matches."
 			}
 			ui.Row().Style(style.Align(style.Center), style.Gap(4), style.PaddingEnd(tw(1))).Children(func() {

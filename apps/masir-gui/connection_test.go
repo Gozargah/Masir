@@ -364,3 +364,47 @@ func TestHeaderResultExpiresWithoutInput(t *testing.T) {
 		t.Fatalf("timer stopped ticking: %v", tt.Texts())
 	}
 }
+
+// The raised background of the default-route control slides between the two
+// options instead of jumping with the label.
+func TestModeIndicatorSlidesBetweenTunnelAndDirect(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.motion.mode = spring{x: a.modeIndex(), target: a.modeIndex()}
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 900)
+	tt.Frame()
+	step := func() bool {
+		moved := false
+		for i := 0; i < 60; i++ {
+			tt.Advance(8 * time.Millisecond)
+			tt.Frame()
+			x := a.motion.mode.x
+			if x > 0.01 && x < 0.99 {
+				moved = true
+			}
+			if x == 1 || x == 0 {
+				break
+			}
+		}
+		return moved
+	}
+	if err := tt.Click("Direct"); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatalf("the mode background jumped to Direct at %v", a.motion.mode.x)
+	}
+	if a.motion.mode.x != 1 {
+		t.Fatalf("the mode background rested at %v, want Direct", a.motion.mode.x)
+	}
+	if err := tt.Click("Tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatalf("the mode background jumped back to Tunnel at %v", a.motion.mode.x)
+	}
+	if a.motion.mode.x != 0 {
+		t.Fatalf("the mode background rested at %v, want Tunnel", a.motion.mode.x)
+	}
+}

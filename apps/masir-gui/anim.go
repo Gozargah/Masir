@@ -37,17 +37,17 @@ func abs32(f float32) float32 { return float32(math.Abs(float64(f))) }
 
 // motion is the animated state of the panel: how far each part is open, from 0 to 1.
 type motion struct {
-	servers, rules, page, detail spring
+	servers, rules, page, detail, mode spring
 	// instant skips the animation, for tests.
 	instant bool
 }
 
 // aim sets where the springs are heading, and reports whether a target changed.
-func (m *motion) aim(servers, rules, page float32) (changed bool) {
+func (m *motion) aim(servers, rules, page, mode float32) (changed bool) {
 	for _, t := range []struct {
 		s *spring
 		v float32
-	}{{&m.servers, servers}, {&m.rules, rules}, {&m.page, page}} {
+	}{{&m.servers, servers}, {&m.rules, rules}, {&m.page, page}, {&m.mode, mode}} {
 		if t.s.target != t.v {
 			changed = true
 		}
@@ -65,11 +65,12 @@ func (m *motion) step(dt float32) bool {
 	m.rules.step(dt, springRate)
 	m.page.step(dt, pageSpringRate)
 	m.detail.step(dt, pageSpringRate)
+	m.mode.step(dt, springRate)
 	return !m.settled()
 }
 
 func (m *motion) settled() bool {
-	return m.servers.settled() && m.rules.settled() && m.page.settled() && m.detail.settled()
+	return m.servers.settled() && m.rules.settled() && m.page.settled() && m.detail.settled() && m.mode.settled()
 }
 
 // listsSettled reports whether the two collapsible lists are at rest, whatever the pages

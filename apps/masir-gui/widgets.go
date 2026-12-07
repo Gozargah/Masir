@@ -160,25 +160,55 @@ func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading 
 
 // ---- segmented control ----
 
-// segmented is the control of full width whose options share it equally.
-func segmented(key string, options []string, selected int, p palette, set func(int)) ui.Element {
+// segmented is the control of full width whose options share it equally. The
+// raised background slides to the option at position, read every frame, while
+// the labels change at once, so the control answers the click before the
+// daemon does.
+func segmented(key string, options []string, value *ui.Signal[int], p palette, position func() float32, set func(int)) ui.Element {
 	trackBG := p.cardHover
 	if !p.dark {
 		trackBG = style.RGBA(20, 24, 32, 0.09)
 	}
-	value := ui.NewSignal(selected)
 	track := ui.Row().Key(key).Style(style.Padding(3), style.Gap(2), style.Radius(tw(2)), style.Background(trackBG), style.NoShrink(true))
+	size := track.Size()
+	// The track's content box, less the gaps, split between the options. It
+	// is measured rather than a percentage so the raised pill meets both
+	// edges of a segment exactly.
+	segmentWidth := func() float64 {
+		w := float64(size.Get().Width)
+		if w <= 0 {
+			return 0
+		}
+		return (w - 6 - 2*float64(len(options)-1)) / float64(len(options))
+	}
+	indicatorBG := p.card
+	if !p.dark {
+		indicatorBG = style.Hex("#ffffff")
+	}
 	track.Children(func() {
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Top(3), style.Left(3),
+			style.Width(segmentWidth),
+			style.Height(func() float64 {
+				h := float64(size.Get().Height)
+				if h <= 6 {
+					return 0
+				}
+				return h - 6
+			}),
+			style.X(func() float64 { return float64(position()) * (segmentWidth() + 2) }),
+			style.Radius(6),
+			style.Background(indicatorBG),
+			style.BorderWidth(1), style.BorderColor(p.borderDefault),
+			style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: style.RGBA(0, 0, 0, 0.10)}),
+			style.NoShrink(true),
+		)
 		for i, name := range options {
 			seg := ui.ButtonBase().Key(name).Label(name).Style(style.Grow(1), style.Basis(0), style.Padding(5, 0), style.Radius(6), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.TextColor(p.muted), style.Hover(style.TextColor(p.text)), style.Dynamic(func() style.Attr {
 				if value.Get() != i {
-					return style.Of(style.Background(style.Transparent), style.FontWeight(500))
+					return style.Of(style.FontWeight(500))
 				}
-				bg := p.card
-				if !p.dark {
-					bg = style.Hex("#ffffff")
-				}
-				return style.Of(style.Background(bg), style.TextColor(p.text), style.FontWeight(600), style.BorderWidth(1), style.BorderColor(p.borderDefault))
+				return style.Of(style.TextColor(p.text), style.FontWeight(600))
 			}), ui.Animate(&ui.Transition{Animation: appMotion(150 * time.Millisecond), Colors: true}))
 			seg.Children(func() { ui.Text(name).Style(style.FontSize(sizeSubhead), style.FixedLineHeight(18)) })
 			seg.OnClick(func() {
