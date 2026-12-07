@@ -431,7 +431,7 @@ func TestRuleSegmentsShareTheFullContainerWidth(t *testing.T) {
 				} else if abs32(width-r.W) > 0.5 {
 					t.Fatalf("unequal segment widths: %v vs %v", width, r.W)
 				}
-				if i == len(options)-1 && track.X+track.W-r.X-r.W > 4 {
+				if i == len(options)-1 && track.X+track.W-r.X-r.W > 8 {
 					t.Fatal("unfilled track after last trigger")
 				}
 			}

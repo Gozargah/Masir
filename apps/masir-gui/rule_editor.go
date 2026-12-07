@@ -631,7 +631,10 @@ func (a *app) ruleEditView(p palette) {
 		if ready {
 			measured = min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth()))))
 		}
-		heightChanged := a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready)
+		heightChanged := false
+		if !st.reveal {
+			heightChanged = a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready)
+		}
 		if ready {
 			a.finishReveal(st, layout, header, content, footer, heightChanged)
 		}
@@ -958,6 +961,12 @@ func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, 
 
 	if layout.revealPanelDone && abs32(finalTargetY-finalMaxY) <= 1.5 {
 		finalTargetY = finalMaxY
+	}
+	// Take the page's final height from the reveal's own final geometry, so
+	// the window and scroll viewport are sized before the scroll lands.
+	st.editHeight = finalEditH
+	if a.path == ruleEditPath {
+		a.toHeight = finalEditH
 	}
 	if !st.revealHasTarget {
 		st.revealStartY = layout.scroll.Y()

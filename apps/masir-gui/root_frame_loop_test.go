@@ -98,3 +98,53 @@ func TestWindowHeightNeverOvershootsAMeasuredPage(t *testing.T) {
 		t.Fatalf("the window ended at %v, want %v", prev, page)
 	}
 }
+
+// Opening a filter must not resize the window or move the form scroll after
+// the reveal has settled: the scroll is calculated once, at the start.
+func TestOpeningAFilterDoesNotResyncAfterTheReveal(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.frameSize = true
+	var pending float32
+	a.onHeight = func(h float32) { pending = h }
+	tt := newTestUI(a.view, panelWidth, 600)
+	tt.SetDark(true)
+	sync := func() {
+		for pending > 0 {
+			h := pending
+			pending = 0
+			tt.Resize(float32(panelWidth), h)
+			tt.Frame()
+		}
+	}
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	sync()
+	a.newRule()
+	tt.Advance(time.Second)
+	sync()
+	if err := tt.Click("Applications"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		tt.Advance(16 * time.Millisecond)
+		sync()
+		if !a.rulePage.reveal && pending == 0 && i > 10 {
+			break
+		}
+	}
+	settled := a.rulePage.formScroll.Y()
+	a.onHeight = func(h float32) {
+		pending = h
+	}
+	for i := 0; i < 40; i++ {
+		tt.Advance(16 * time.Millisecond)
+		sync()
+	}
+	if y := a.rulePage.formScroll.Y(); abs32(y-settled) > 0.5 {
+		t.Fatalf("the form scrolled again after the reveal: %.1f -> %.1f", settled, y)
+	}
+	if pending != 0 {
+		t.Fatalf("the window resized after the reveal: %.1f", pending)
+	}
+}

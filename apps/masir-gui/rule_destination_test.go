@@ -480,6 +480,15 @@ func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
 		syncHeight()
 	}
 	beforeSwitchY := a.rulePage.formScroll.Y()
+	if b, ok := tt.Find("Websites and domains"); ok {
+		if v, ok := tt.Find("Rule form"); ok {
+			dy := b.Y - (v.Y + v.H/2)
+			if abs32(dy) > 4 {
+				tt.Scroll(ui.Point{X: v.X + 10, Y: v.Y + 20}, 0, dy)
+				tt.Advance(300 * time.Millisecond)
+			}
+		}
+	}
 	if err := tt.Click("Websites and domains"); err != nil {
 		t.Fatal(err)
 	}
