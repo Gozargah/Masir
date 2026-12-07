@@ -298,7 +298,7 @@ func ruleSegmentsWith(key string, selected *int, p palette, each func(int, ui.El
 	case "destination-kind":
 		groupName = "Destination"
 	}
-	parts.Group.Label(groupName).Style(s.Padding(6)).Style(s.Gap(6)).Style(s.Margin(t.Space(1), 0)).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
+	parts.Group.Label(groupName).Style(s.Padding(6)).Style(s.Gap(4)).Style(s.Margin(t.Space(1), 0)).Style(s.Radius(t.Radius)).Style(s.Background(ruleFieldColor(p))).Style(s.BorderWidth(1), s.BorderColor(s.Palette.Border)).Style(s.Shrink(0)).Children(func() {
 		for i, title := range options {
 			segment := ruleSegmentStyle(parts.Segment().Label(title), func() bool { return sig.Get() == i }, p, t)
 			segment.Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
