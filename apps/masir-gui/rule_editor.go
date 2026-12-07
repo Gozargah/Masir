@@ -633,7 +633,11 @@ func (a *app) ruleEditView(p palette) {
 		}
 		heightChanged := false
 		if !st.reveal {
-			heightChanged = a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready)
+			// A filter that is open owns the height the reveal gave it, so
+			// editing or resizing its form does not move the window. Once no
+			// filter is open, ordinary measurement gives the editor back the
+			// height it had before the reveal.
+			heightChanged = a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready && st.expanded == "")
 		}
 		if ready {
 			a.finishReveal(st, layout, header, content, footer, heightChanged)
@@ -787,13 +791,12 @@ type revealAnimKey struct {
 }
 
 type rulePanelState struct {
-	part         *ruleAccordionPart
-	handle       ui.Element
-	mounted      bool
-	open         bool
-	laidOutH     float32
-	prevProgress float32
-	prevInnerH   float32
+	part     *ruleAccordionPart
+	handle   ui.Element
+	host     ui.Element
+	mounted  bool
+	open     bool
+	laidOutH float32
 }
 
 // Each route owns the handles used to measure its committed layout.
@@ -823,13 +826,12 @@ func (l *ruleEditorLayout) clearPanel(index int) {
 	ps.mounted = false
 	ps.open = false
 	ps.laidOutH = 0
-	ps.prevProgress = 0
-	ps.prevInnerH = 0
 }
 
-// recordPanel tracks each collapsible panel's previous laid-out height alongside
-// its full natural inner height so the editor knows the final accordion geometry
-// on the first laid-out frame while it opens or closes.
+// recordPanel keeps each collapsible panel's handle and container, so the
+// editor can measure the height the panel actually takes in the content and
+// its full natural height on the first laid-out frame while it opens or
+// closes.
 func (l *ruleEditorLayout) recordPanel(index int, open bool, item *ruleAccordionPart, panel ui.Element) {
 	l.panelAt(index).part = item
 }
@@ -847,12 +849,15 @@ func (l *ruleEditorLayout) measurePanels(st *rulePageState) {
 			ps.mounted = false
 			continue
 		}
-		innerH := item.inner.Bounds().H
-		ps.handle = item.inner
+		ps.handle, ps.host = item.inner, item.host
 		ps.mounted = true
-		ps.laidOutH = ps.prevProgress * ps.prevInnerH
-		ps.prevProgress = p
-		ps.prevInnerH = innerH
+		// The clipped host is the height the panel actually takes in the
+		// content. Using it, rather than the previous frame's progress,
+		// keeps the final geometry steady while the panel animates.
+		ps.laidOutH = 0
+		if ps.host.Valid() {
+			ps.laidOutH = ps.host.Bounds().H
+		}
 		if st.reveal && ps.open && item.key == st.expanded {
 			l.markReveal(i, item.container, p >= 1)
 		}

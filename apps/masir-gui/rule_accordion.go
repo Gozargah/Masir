@@ -8,11 +8,12 @@ import (
 // A rule accordion shares one progress value between its height, arrow, and
 // reveal scrolling. Its input subtree lives until the closing animation ends.
 type ruleAccordionPart struct {
-	Trigger          ui.Element
-	open             *ui.Signal[bool]
-	progress         *ui.Animated
-	inner, container ui.Element
-	key              string
+	Trigger     ui.Element
+	open        *ui.Signal[bool]
+	progress    *ui.Animated
+	host, inner ui.Element
+	container   ui.Element
+	key         string
 }
 
 func (a *app) ruleAccordion(acc *ui.AccordionParts, key string) *ruleAccordionPart {
@@ -59,5 +60,6 @@ func (p *ruleAccordionPart) Panel(fn func()) ui.Element {
 			ui.Watch(size.Get, func(v, _ ui.Size) { natural.Set(v.Height) })
 		})
 	})
+	p.host = host
 	return host
 }

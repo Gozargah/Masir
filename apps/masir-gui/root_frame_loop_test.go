@@ -157,3 +157,124 @@ func TestOpeningAFilterDoesNotResyncAfterTheReveal(t *testing.T) {
 		t.Fatalf("the window resized after the reveal: %.1f", pending)
 	}
 }
+
+// The first filter on a rule editor grows the page and reveals the filter.
+// The scroll target must be chosen once and not drift while the panel opens,
+// or the form scrolls, goes back, and lands a second time.
+func TestOpeningTheFirstFilterMovesTheScrollOnce(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.frameSize = true
+	var pending float32
+	a.onHeight = func(h float32) { pending = h }
+	tt := newTestUI(a.view, panelWidth, 600)
+	tt.SetDark(true)
+	sync := func() {
+		for pending > 0 {
+			h := pending
+			pending = 0
+			tt.Resize(float32(panelWidth), h)
+			tt.Frame()
+		}
+	}
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	sync()
+	a.newRule()
+	tt.Advance(time.Second)
+	sync()
+	if closed := a.rulePage.editHeight; closed <= 0 {
+		t.Fatalf("the editor measured %v", closed)
+	}
+
+	if err := tt.Click("Websites"); err != nil {
+		t.Fatal(err)
+	}
+	var ys, targets []float32
+	for i := 0; i < 80; i++ {
+		tt.Advance(16 * time.Millisecond)
+		sync()
+		ys = append(ys, a.rulePage.formScroll.Y())
+		if a.rulePage.revealHasTarget {
+			targets = append(targets, a.rulePage.revealTargetY)
+		}
+		if !a.rulePage.reveal && pending == 0 && i > 10 {
+			break
+		}
+	}
+	prev := float32(-1)
+	for i, y := range ys {
+		if prev > 0 && y < prev-0.5 {
+			t.Fatalf("the reveal scroll went back at frame %d: %.1f -> %.1f (%v)", i, prev, y, ys)
+		}
+		prev = y
+	}
+	if len(targets) > 2 {
+		lo, hi := targets[0], targets[0]
+		for _, y := range targets[1:] {
+			lo, hi = min(lo, y), max(hi, y)
+		}
+		if hi-lo > 2 {
+			t.Fatalf("the reveal target drifted %.1f..%.1f while the panel opened", lo, hi)
+		}
+	}
+	if a.rulePage.editHeight <= a.rulePage.formScroll.MaxY() {
+		t.Fatalf("the editor did not grow for the opened filter: height %v, scroll max %v", a.rulePage.editHeight, a.rulePage.formScroll.MaxY())
+	}
+}
+
+// Closing the filter must give the editor its old height back. The page has
+// been sized for the reveal; clearing the filter is what restores the page.
+func TestClosingAFilterGivesTheEditorItsHeightBack(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.frameSize = true
+	var pending float32
+	a.onHeight = func(h float32) { pending = h }
+	tt := newTestUI(a.view, panelWidth, 600)
+	tt.SetDark(true)
+	sync := func() {
+		for pending > 0 {
+			h := pending
+			pending = 0
+			tt.Resize(float32(panelWidth), h)
+			tt.Frame()
+		}
+	}
+	tt.Frame()
+	tt.Advance(500 * time.Millisecond)
+	sync()
+	a.newRule()
+	tt.Advance(time.Second)
+	sync()
+	closed := a.rulePage.editHeight
+	if closed <= 0 {
+		t.Fatalf("the editor measured %v", closed)
+	}
+	step := func(frames int) {
+		for i := 0; i < frames; i++ {
+			tt.Advance(16 * time.Millisecond)
+			sync()
+			if !a.rulePage.reveal && pending == 0 && i > 10 {
+				return
+			}
+		}
+	}
+	if err := tt.Click("Websites"); err != nil {
+		t.Fatal(err)
+	}
+	step(80)
+	if h := a.rulePage.editHeight; h <= closed+20 {
+		t.Fatalf("the editor stayed at %v with the filter open, closed height %v", h, closed)
+	}
+	if err := tt.Click("Websites"); err != nil {
+		t.Fatal(err)
+	}
+	step(80)
+	if h := a.rulePage.editHeight; abs32(h-closed) > 1 {
+		t.Fatalf("closing the filter left the editor at %v, want %v", h, closed)
+	}
+	if pending != 0 {
+		t.Fatalf("the window still asks to resize to %.1f", pending)
+	}
+}

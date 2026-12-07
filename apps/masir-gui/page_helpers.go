@@ -220,11 +220,6 @@ func (a *app) pageArriving(page pagePath) bool {
 }
 
 func (a *app) syncSubpageHeight(page pagePath, dst *float32, measured float32, ready bool) bool {
-	if ready && page == ruleEditPath && *dst > 0 && a.path == page && !a.motion.instant {
-		// The editor keeps the height it settled at; opening a filter grows its
-		// form under a fixed window, so the reveal scroll does not race a resize.
-		ready = false
-	}
 	if ready && a.pageArriving(page) {
 		// A measurement taken while the pages move describes the frame, not the
 		// page at rest; the frame that arrives applies it.
