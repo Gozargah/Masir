@@ -661,12 +661,14 @@ func (a *app) ruleDetailsBody(p palette) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			a.pageHeader(p, "Rule", func() {
-				iconButton("edit-rule", iconPencil, "Edit rule", p, iconSM, variantGhost, 15).OnClick(func() {
-					defer a.refreshUI()
-					if r != nil && !st.busy {
-						a.editRule(r)
-					}
-				})
+				if r != nil {
+					iconButton("edit-rule", iconPencil, "Edit rule", p, iconSM, variantGhost, 15).OnClick(func() {
+						defer a.refreshUI()
+						if !st.busy {
+							a.editRule(r)
+						}
+					})
+				}
 			})
 		})
 		if r == nil {

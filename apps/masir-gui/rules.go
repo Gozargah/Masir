@@ -222,7 +222,7 @@ func (a *app) indexRules() {
 func (a *app) prefetchAppIcons() {
 	for _, r := range a.rules.rules {
 		if p := a.metaFor(r).info.appPath; p != "" {
-			a.apps.lookup(p, a.async, func() { a.postUI(func() {}) })
+			a.apps.lookup(p, a.async, func() { bump(a.uiIcons) })
 		}
 	}
 }
@@ -231,7 +231,7 @@ func (a *app) prefetchAppIcons() {
 func (a *app) prefetchFavicons() {
 	for _, r := range a.rules.rules {
 		if d := a.metaFor(r).info.domain; d != "" {
-			a.favicons.lookup(d, a.async, func() { a.postUI(func() {}) })
+			a.favicons.lookup(d, a.async, func() { bump(a.uiIcons) })
 		}
 	}
 }

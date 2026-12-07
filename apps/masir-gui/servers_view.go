@@ -365,12 +365,12 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					a.testServers(targets...)
 				}
 			})
-			iconButton("group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11).OnClick(func() {
-				defer a.refreshUI()
-				if openDetails != nil {
+			if openDetails != nil {
+				iconButton("group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11).OnClick(func() {
+					defer a.refreshUI()
 					openDetails()
-				}
-			})
+				})
+			}
 		})
 	})
 }

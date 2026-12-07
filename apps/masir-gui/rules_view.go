@@ -353,31 +353,35 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 
 // ruleContent is what a rule's row shows: the tile, the title, and where it goes.
 func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
-	info := a.metaFor(r).info
-	var icon *ui.Bitmap
-	if info.appPath != "" {
-		info.title, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.postUI(func() {}) })
-	} else if info.flag == "" && info.domain != "" {
-		icon = a.favicons.lookup(info.domain, a.async, func() { a.postUI(func() {}) })
-	}
-	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
-		iconTile(p, func() {
-			switch {
-			case icon != nil && info.appPath != "":
-				ui.Image(icon).Style(style.Width(tw(7)), style.Height(tw(7))).Style(style.Radius(4), style.Margin(-4, 0, -4, 0)).Label("Rule application icon")
-			case icon != nil:
-				ui.Image(icon).Style(style.Width(18), style.Height(18)).Style(style.Radius(4))
-			case info.flag != "":
-				flagElement(info.flag, 18)
-			default:
-				ui.Icon(info.icon).Style(style.FontSize(14), style.TextColor(p.muted))
-			}
-		})
-		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			ltrLabel(info.title, sizeBody, 18, 500, p.text)
-			if info.summary != "" {
-				mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
-			}
+	// The tile and title follow the icon cache; the row itself stays made.
+	ui.Dynamic(func() {
+		a.uiIcons.Get()
+		info := a.metaFor(r).info
+		var icon *ui.Bitmap
+		if info.appPath != "" {
+			info.title, icon = a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) })
+		} else if info.flag == "" && info.domain != "" {
+			icon = a.favicons.lookup(info.domain, a.async, func() { bump(a.uiIcons) })
+		}
+		ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
+			iconTile(p, func() {
+				switch {
+				case icon != nil && info.appPath != "":
+					ui.Image(icon).Style(style.Width(tw(7)), style.Height(tw(7))).Style(style.Radius(4), style.Margin(-4, 0, -4, 0)).Label("Rule application icon")
+				case icon != nil:
+					ui.Image(icon).Style(style.Width(18), style.Height(18)).Style(style.Radius(4))
+				case info.flag != "":
+					flagElement(info.flag, 18)
+				default:
+					ui.Icon(info.icon).Style(style.FontSize(14), style.TextColor(p.muted))
+				}
+			})
+			ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				ltrLabel(info.title, sizeBody, 18, 500, p.text)
+				if info.summary != "" {
+					mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
+				}
+			})
 		})
 	})
 	a.destinationBadge(p, r.Target)

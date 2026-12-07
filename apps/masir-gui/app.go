@@ -62,6 +62,7 @@ type app struct {
 	uiRules   *ui.Signal[uint64]
 	uiLatency *ui.Signal[uint64]
 	uiHover   *ui.Signal[uint64]
+	uiIcons   *ui.Signal[uint64]
 	hoverKey  string
 	frameLoop *ui.FrameLoop
 
@@ -253,6 +254,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		uiRules:        ui.NewSignal(uint64(0)),
 		uiLatency:      ui.NewSignal(uint64(0)),
 		uiHover:        ui.NewSignal(uint64(0)),
+		uiIcons:        ui.NewSignal(uint64(0)),
 		uiTexts:        map[*string]*ui.Signal[string]{},
 		d:              d,
 		binary:         binary,

@@ -30,12 +30,12 @@ func (a *app) subscriptionDetailsBody(p palette) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			a.pageHeader(p, "Subscription", func() {
-				iconButton("edit-subscription", iconPencil, "Edit subscription", p, iconSM, variantGhost, 15).OnClick(func() {
-					defer a.refreshUI()
-					if s != nil {
+				if s != nil {
+					iconButton("edit-subscription", iconPencil, "Edit subscription", p, iconSM, variantGhost, 15).OnClick(func() {
+						defer a.refreshUI()
 						a.openSubscriptionEdit()
-					}
-				})
+					})
+				}
 			})
 		})
 		if s == nil {

@@ -39,16 +39,18 @@ func TestRuleEditorFooterIsInsideThePanelFromTheStart(t *testing.T) {
 	tt.Advance(500 * time.Millisecond)
 	sync()
 	a.newRule()
-	for i := 0; i < 8; i++ {
-		tt.Advance(100 * time.Millisecond)
+	// The footer must be inside the panel on the very frames the page slides
+	// in, not only once the height has finished growing.
+	for i := 0; i < 20; i++ {
+		tt.Advance(16 * time.Millisecond)
 		sync()
-	}
-	winH := float32(tt.Image().Bounds().Dy())
-	save, ok := tt.Find("Save rule")
-	if !ok {
-		t.Fatal("missing footer buttons")
-	}
-	if save.Y+save.H > winH {
-		t.Fatalf("footer at %v is outside the panel %.0f high", save, winH)
+		winH := float32(tt.Image().Bounds().Dy())
+		save, ok := tt.Find("Save rule")
+		if !ok {
+			t.Fatalf("missing footer buttons on frame %d", i)
+		}
+		if save.Y+save.H > winH+1 {
+			t.Fatalf("footer at %v is outside the panel %.0f high on frame %d", save, winH, i)
+		}
 	}
 }
