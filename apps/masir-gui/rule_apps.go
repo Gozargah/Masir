@@ -362,20 +362,22 @@ func (a *app) ruleAppRow(p palette, v ruleApp) {
 		return s.Hover(s.Background(p.cardHover))
 	}))
 	row.Children(func() {
-		_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.postUI(func() {}) })
-		iconTile(p, func() {
-			if icon != nil {
-				ui.Image(icon).Style(s.Width(tw(7)), s.Height(tw(7))).Style(s.Radius(4), s.Margin(-4, 0, -4, 0)).Label("Picker application icon")
-			} else {
-				ui.Icon(iconApp).Style(s.FontSize(14), s.TextColor(p.muted))
+		ui.Dynamic(func() {
+			a.uiIcons.Get()
+			_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
+			iconTile(p, func() {
+				if icon != nil {
+					ui.Image(icon).Style(s.Width(tw(7)), s.Height(tw(7))).Style(s.Radius(4), s.Margin(-4, 0, -4, 0)).Label("Picker application icon")
+				} else {
+					ui.Icon(iconApp).Style(s.FontSize(14), s.TextColor(p.muted))
+				}
+			})
+			label(v.Name, sizeBody, 16, 500, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
+			if v.Running {
+				label("Running", sizeMicro, 14, 400, p.healthy).Label("Application is running").Style(s.NoShrink(true))
 			}
+			ui.Show(selected, func() { ui.Icon(iconCheck).Style(s.FontSize(12), s.TextColor(p.accent), s.NoShrink(true)) })
 		})
-		label(v.Name, sizeBody, 16, 500, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
-		if v.Running {
-			label("Running", sizeMicro, 14, 400, p.healthy).Label("Application is running").Style(s.NoShrink(true))
-		}
-
-		ui.Show(selected, func() { ui.Icon(iconCheck).Style(s.FontSize(12), s.TextColor(p.accent), s.NoShrink(true)) })
 	})
 	row.OnChange(func() {
 		defer a.refreshUI()

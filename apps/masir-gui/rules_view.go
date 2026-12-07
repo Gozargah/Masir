@@ -402,9 +402,9 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 				a.uiIcons.Get()
 				var icon *ui.Bitmap
 				if info.appPath != "" {
-					_, icon = a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) })
+					_, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 				} else if info.flag == "" && info.domain != "" {
-					icon = a.favicons.lookup(info.domain, a.async, func() { bump(a.uiIcons) })
+					icon = a.favicons.lookup(info.domain, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 				}
 				switch {
 				case icon != nil && info.appPath != "":
@@ -422,7 +422,7 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 			ui.DynamicOn(func() string {
 				a.uiIcons.Get()
 				if info.appPath != "" {
-					if name, _ := a.apps.lookupRead(info.appPath, a.async, func() { bump(a.uiIcons) }); name != "" {
+					if name, _ := a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) }); name != "" {
 						return name
 					}
 				}

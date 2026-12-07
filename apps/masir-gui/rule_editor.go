@@ -442,7 +442,9 @@ func (a *app) ruleConditionsCard(p palette, editing bool, st *rulePageState, lay
 						title = "Source ports"
 					}
 					label(title, sizeSubhead, 16, 500, p.text).Style(style.NoShrink(true))
-					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center), style.Justify(style.End), style.Overflow(style.Clip)).Children(func() { ui.Dynamic(func() { a.uiRevision.Get(); a.ruleSelectionSummary(p, d.key, st.values[d.key]) }) })
+					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center), style.Justify(style.End), style.Overflow(style.Clip)).Children(func() {
+						ui.Dynamic(func() { a.uiRevision.Get(); a.uiIcons.Get(); a.ruleSelectionSummary(p, d.key, st.values[d.key]) })
+					})
 
 					ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 				})
@@ -738,7 +740,7 @@ func (a *app) ruleSelectionSummary(p palette, key, value string) {
 			if !filepath.IsAbs(path) {
 				break
 			}
-			_, bitmap := a.apps.lookupRead(strings.TrimSuffix(path, "/"), a.async, func() { a.postUI(func() {}) })
+			_, bitmap := a.apps.lookupRead(strings.TrimSuffix(path, "/"), a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 			if bitmap == nil {
 				break
 			}
