@@ -784,3 +784,26 @@ func TestResetToAnyClearsTheConditionControl(t *testing.T) {
 		t.Fatalf("typing after reset saved %q, want %q", got, "8")
 	}
 }
+
+// The entry list is keyed on the condition's value but must re-evaluate that
+// key when the value changes; a static memo would hide a newly added entry.
+func TestAddedConditionEntryAppearsInTheList(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.domainMode = 1
+	a.rulePage.values["domain"] = "domain:a.example"
+	a.rulePage.expanded = "domain"
+	a.refreshUI()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	a.rulePage.entry = "b.example"
+	a.addRuleConditionEntry("domain")
+	a.refreshUI()
+	tt.Frame()
+	if !tt.HasText("b.example") {
+		t.Fatalf("added entry missing from the list: %v", tt.Texts())
+	}
+}

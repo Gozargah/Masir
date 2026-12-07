@@ -225,7 +225,10 @@ func (a *app) ruleEntryEditor(p palette, d ruleCondition, title, placeholder str
 	in.OnSubmit(add)
 	rulePanelButton(ui.Button("Add").Key("add-entry").Disabled(binding(a, func() bool { return st.busy || strings.TrimSpace(st.entry) == "" })).OnClick(add))
 
-	ui.DynamicOn(func() string { return st.values[d.key] }, func(string) {
+	ui.DynamicOn(func() string {
+		a.uiRevision.Get()
+		return st.values[d.key]
+	}, func(string) {
 		a.ruleConditionEntries(p, d)
 	})
 }
