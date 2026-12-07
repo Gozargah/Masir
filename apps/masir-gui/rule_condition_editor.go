@@ -164,10 +164,13 @@ func ruleSelectionStatusRow(p palette, rowLabel, resetKey, resetLabel, emptyText
 	})
 }
 
-// rulePanelButton keeps a labelled action inside a rule accordion compact:
-// the default button's padding is sized for a page footer, not a dense form.
+// ruleActionHeight is the height of a labelled action inside a rule accordion.
+const ruleActionHeight float32 = 24
+
+// rulePanelButton keeps a labelled action compact: the default button's
+// padding is sized for a page footer, not a dense form.
 func rulePanelButton(btn ui.Element) ui.Element {
-	return btn.Style(s.Height(24), s.Padding(0, 10), s.FontSize(sizeSubhead))
+	return btn.Style(s.Height(ruleActionHeight), s.Padding(0, 10), s.FontSize(sizeSubhead))
 }
 
 // Editing manual IPs preserves independently selected GeoIP categories.
@@ -247,7 +250,7 @@ func (a *app) ruleConditionEntries(p palette, d ruleCondition) {
 				st.values[d.key] = strings.Join(next, "\n")
 			})
 		})
-	})).Label(d.title+" entries").Style(s.Height(min(200, float32(len(entries))*40)), s.NoShrink(true), s.Radius(6), s.Background(p.subdued))
+	})).Label(d.title+" entries").Style(s.Height(min(200, float32(len(entries))*(ruleActionHeight+10))), s.NoShrink(true), s.Radius(6), s.Background(p.subdued))
 }
 
 // Use the same translucent card, recessed content and control surfaces as

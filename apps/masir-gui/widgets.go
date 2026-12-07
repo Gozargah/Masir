@@ -160,6 +160,13 @@ func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading 
 
 // ---- segmented control ----
 
+// segmentTrackPad and segmentTrackGap are the track's inside edge and the
+// room between its options; the raised pill is measured from both.
+const (
+	segmentTrackPad float32 = 3
+	segmentTrackGap float32 = 2
+)
+
 // segmented is the control of full width whose options share it equally. The
 // raised background slides to the option at position, read every frame, while
 // the labels change at once, so the control answers the click before the
@@ -169,7 +176,7 @@ func segmented(key string, options []string, value *ui.Signal[int], p palette, p
 	if !p.dark {
 		trackBG = style.RGBA(20, 24, 32, 0.09)
 	}
-	track := ui.Row().Key(key).Style(style.Padding(3), style.Gap(2), style.Radius(tw(2)), style.Background(trackBG), style.NoShrink(true))
+	track := ui.Row().Key(key).Style(style.Padding(segmentTrackPad), style.Gap(segmentTrackGap), style.Radius(tw(2)), style.Background(trackBG), style.NoShrink(true))
 	size := track.Size()
 	// The track's content box, less the gaps, split between the options. It
 	// is measured rather than a percentage so the raised pill meets both
@@ -179,7 +186,7 @@ func segmented(key string, options []string, value *ui.Signal[int], p palette, p
 		if w <= 0 {
 			return 0
 		}
-		return (w - 6 - 2*float64(len(options)-1)) / float64(len(options))
+		return (w - 2*float64(segmentTrackPad) - float64(segmentTrackGap)*float64(len(options)-1)) / float64(len(options))
 	}
 	indicatorBG := p.card
 	if !p.dark {
@@ -187,16 +194,16 @@ func segmented(key string, options []string, value *ui.Signal[int], p palette, p
 	}
 	track.Children(func() {
 		ui.Box().Style(
-			style.Position(style.Absolute), style.Top(3), style.Left(3),
+			style.Position(style.Absolute), style.Top(segmentTrackPad), style.Left(segmentTrackPad),
 			style.Width(segmentWidth),
 			style.Height(func() float64 {
 				h := float64(size.Get().Height)
-				if h <= 6 {
+				if h <= 2*float64(segmentTrackPad) {
 					return 0
 				}
-				return h - 6
+				return h - 2*float64(segmentTrackPad)
 			}),
-			style.X(func() float64 { return float64(position()) * (segmentWidth() + 2) }),
+			style.X(func() float64 { return float64(position()) * (segmentWidth() + float64(segmentTrackGap)) }),
 			style.Radius(6),
 			style.Background(indicatorBG),
 			style.BorderWidth(1), style.BorderColor(p.borderDefault),
