@@ -53,6 +53,15 @@ func (a *app) aimMotion() {
 		a.animateNext()
 		return
 	}
+	if changed && !a.motion.settled() {
+		// A spring that starts after the panel sat still must not take the pause
+		// as its first step: the frame loop stops at rest, so lastMotion can be
+		// as old as the idle time. Start its clock in this frame and let the
+		// next frame move it by one display frame, as a freshly built view did.
+		a.lastMotion = now
+		a.animateNext()
+		return
+	}
 	switch {
 	case a.lastMotion.IsZero():
 		a.lastMotion = now

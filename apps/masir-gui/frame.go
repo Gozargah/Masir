@@ -13,13 +13,20 @@ func (a *app) view() {
 	}
 	c.Root().Style(s.Background(s.Transparent))
 	a.aimMotion()
-	a.frameLoop = ui.OnFrame(func(ui.Frame) bool {
+	loop := ui.OnFrame(func(ui.Frame) bool {
 		a.syncPage()
 		a.aimMotion()
 		a.uiFrame.Notify()
 		return a.willMove() || a.holdPage || a.pinMotion
 	})
-	ui.OnCleanup(func() { a.frameLoop = nil })
+	a.frameLoop = loop
+	ui.OnCleanup(func() {
+		// A rebuilt root makes a new loop before the old component is
+		// disposed; leave that loop in place.
+		if a.frameLoop == loop {
+			a.frameLoop = nil
+		}
+	})
 
 	delivered := map[string]bool{}
 	ui.Watch(a.uiRevision.Get, func(uint64, uint64) {

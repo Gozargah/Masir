@@ -54,6 +54,7 @@ func TestEmptyStateHeightFollowsContent(t *testing.T) {
 			}
 			a.toggle(sectionServers)
 			a.subscriptions.subscriptions, a.subscriptions.servers = nil, nil
+			bump(a.uiSubs)
 			a.refreshUI()
 			checkHeight()
 			if !tt.HasText("No Subscriptions Added") {
@@ -70,7 +71,7 @@ func TestEmptyStateHeightFollowsContent(t *testing.T) {
 				t.Fatal("returning from import did not restore the empty state's content height")
 			}
 			a.reachable = false
-			a.refreshUI()
+			a.refreshStatus()
 			checkHeight()
 			if !tt.HasText("Waiting for available servers") {
 				t.Fatal("starting daemon has no server guidance")

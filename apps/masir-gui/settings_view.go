@@ -421,7 +421,11 @@ func (a *app) privacySection(p palette) {
 }
 
 func (a *app) systemSection(p palette) {
-	ui.Dynamic(func() { a.uiRevision.Get(); a.systemSectionBody(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiStatus.Get()
+		a.systemSectionBody(p)
+	})
 }
 func (a *app) systemSectionBody(p palette) {
 	st := a.status

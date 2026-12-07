@@ -26,6 +26,24 @@ upgrade.
   empty toast viewport no longer covers the controls beneath it.
 - List key and label helpers bounds-check their row index, since MyGo can lay
   out the previous list once after its rows shrink.
+- Background data has its own revisions: status, clock, traffic, subscriptions,
+  rules, latency and hover each wake only the bindings that show them. Lists
+  refetch on status revisions but wake their views only when the data differs,
+  so a traffic sample never rebuilds the rules or servers lists.
+- Row hover lives in the app and is read through a signal. A row rebuilt by a
+  filter or a list refresh keeps its hover colour instead of fading in again
+  from the base, and engine state such as an open tooltip survives the update.
+
+## Animation timing
+
+Springs step from the frame clock in `aimMotion`. When a spring starts after
+the panel has been still, the frame loop is stopped and `lastMotion` is as old
+as the pause; the first step used to take that whole pause (clamped to 50 ms),
+which skipped most of an accordion opening. `aimMotion` now starts the clock on
+the frame a target changes and steps one display frame on the next, as a
+freshly built v0.10 view did. The root view also scopes its cleanup to the
+frame loop it created: a rebuilt root no longer clears a newer loop, which had
+left page heights and springs waiting for the next daemon revision.
 
 ## Patches
 

@@ -91,7 +91,12 @@ func refreshTime(ms int64) string {
 }
 
 func (a *app) subscriptionsView(p palette) {
-	ui.Dynamic(func() { a.uiRevision.Get(); a.subscriptionsBody(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiSubs.Get()
+		a.uiStatus.Get()
+		a.subscriptionsBody(p)
+	})
 }
 func (a *app) subscriptionsBody(p palette) {
 	subs := a.subscriptions.subscriptions

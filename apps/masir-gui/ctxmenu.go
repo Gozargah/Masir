@@ -29,6 +29,7 @@ var menuHeight = 3*(2*tw(1.5)+12) + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
 func (a *app) contextMenu(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiRules.Get()
 		if !a.menu.open {
 			return
 		}

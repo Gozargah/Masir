@@ -88,11 +88,15 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							return
 						}
 						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})
-						ui.Dynamic(func() { a.uiRevision.Get(); a.ruleDestinationServers(p) })
+						ui.Dynamic(func() {
+							a.uiRevision.Get()
+							a.uiSubs.Get()
+							a.ruleDestinationServers(p)
+						})
 					})
 				})
 			})
-			settled = item.Progress() >= 1
+			settled = item.Settled()
 			if layout != nil {
 				layout.recordPanel(ruleDestinationPanelIndex, open, item, panel)
 			}
@@ -104,7 +108,11 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 }
 
 func (a *app) ruleDestinationServers(p palette) {
-	ui.Dynamic(func() { a.uiRevision.Get(); a.ruleDestinationRows(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiSubs.Get()
+		a.ruleDestinationRows(p)
+	})
 }
 func (a *app) ruleDestinationRows(p palette) {
 	query := strings.ToLower(strings.TrimSpace(a.ruleDestinationQuery))

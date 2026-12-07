@@ -35,9 +35,28 @@ func mono(s string, size, line float32, weight int, color style.Color) ui.Elemen
 
 // ---- states ----
 
-// tint fades an element's background between its colors as the pointer comes and goes.
-func tint(e ui.Element, color style.Color) ui.Element {
-	return e.Style(style.Background(color), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}))
+// rowSurface gives a list row its background: base, or the hover colour while
+// the pointer is over it. The hover lives in the app, not in the row, so a row
+// rebuilt by a data update keeps its colour instead of fading in from the base
+// again. OnHover bumps a signal rather than a page revision: only the row
+// surfaces repaint.
+func (a *app) rowSurface(row ui.Element, key string, base style.Color, p palette) ui.Element {
+	row.Style(style.Dynamic(func() style.Attr {
+		a.uiHover.Get()
+		if a.hoverKey == key {
+			return style.Background(p.cardHover)
+		}
+		return style.Background(base)
+	}), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}))
+	row.OnHover(func(in bool) {
+		if in {
+			a.hoverKey = key
+		} else if a.hoverKey == key {
+			a.hoverKey = ""
+		}
+		bump(a.uiHover)
+	})
+	return row
 }
 
 // ---- buttons ----

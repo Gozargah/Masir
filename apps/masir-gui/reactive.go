@@ -1,5 +1,7 @@
 package main
 
+import "github.com/egoist/mygo/ui"
+
 // Business state stays on the main thread. A revision wakes derived bindings
 // after a daemon reply or a UI action; inputs themselves retain their signals.
 func (a *app) refreshUI() {
@@ -11,9 +13,15 @@ func (a *app) refreshUI() {
 		a.frameLoop.Start()
 	}
 }
+
+// bump wakes the bindings that read sig, and only them.
+func bump(sig *ui.Signal[uint64]) { sig.Update(func(v uint64) uint64 { return v + 1 }) }
+
+func (a *app) refreshStatus()   { bump(a.uiStatus) }
+func (a *app) refreshClock()    { bump(a.uiClock) }
 func (a *app) postUI(fn func()) { a.post(func() { fn(); a.refreshUI() }) }
 func binding[T any](a *app, read func() T) func() T {
-	return func() T { a.uiRevision.Get(); return read() }
+	return func() T { a.uiRevision.Get(); a.uiStatus.Get(); return read() }
 }
 
 func (a *app) animateNext() {

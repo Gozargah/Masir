@@ -17,6 +17,7 @@ var updateControlWidth = tw(44.5)
 func (a *app) updateControl(p palette, fill bool) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiStatus.Get()
 		xSlot, gap := tw(5), tw(1)
 		mainW := updateControlWidth - xSlot - gap
 		h := tw(6)

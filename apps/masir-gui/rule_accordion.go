@@ -43,6 +43,10 @@ func (a *app) ruleAccordion(acc *ui.AccordionParts, key string) *ruleAccordionPa
 	return p
 }
 func (p *ruleAccordionPart) Progress() float32 { return p.progress.Get() }
+
+// Settled reports whether the accordion has finished opening. It is for the
+// build pass, which cannot subscribe, so it peeks; use Progress in a binding.
+func (p *ruleAccordionPart) Settled() bool { return p.progress.Peek() >= 1 }
 func (p *ruleAccordionPart) Panel(fn func()) ui.Element {
 	host := ui.Column().Style(s.NoShrink(true), s.Overflow(s.ClipY))
 	natural := ui.NewSignal(float32(0))

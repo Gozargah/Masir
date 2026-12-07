@@ -23,7 +23,12 @@ func (a *app) serverPicker(p palette) {
 			})
 		})
 	})
-	ui.Dynamic(func() { a.uiRevision.Get(); a.serverPickerRows(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiSubs.Get()
+		a.uiStatus.Get()
+		a.serverPickerRows(p)
+	})
 }
 
 func (a *app) serverPickerRows(p palette) {
@@ -88,10 +93,10 @@ func (a *app) serverPickerRows(p palette) {
 			if g.id != "custom" {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
-			ui.Column().Style(style.Background(p.listHeader)).Children(func() {
+			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
 				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
 				if errMsg := a.subscriptionLastError(g.id); errMsg != "" {
-					label("Refresh failed: "+errMsg, sizeCaption, 15, 400, p.errorC).Style(style.Padding(0, tw(2), tw(1))).Style(style.MaxLines(2))
+					label("Refresh failed: "+errMsg, sizeCaption, 15, 400, p.errorC).Style(style.Padding(0, tw(4), tw(1), tw(2))).Style(style.MaxLines(2))
 				}
 			})
 			return
@@ -313,7 +318,7 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 
 func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
-		ui.Row().Style(style.Padding(tw(1), tw(2), tw(1), tw(1)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Padding(tw(1), tw(4), tw(1), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
 				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
@@ -391,15 +396,14 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 		bg = p.healthySurface
 
 	}
-	tint(row, bg)
-	row.Style(style.Hover(style.Background(p.cardHover)))
+	a.rowSurface(row, "server:"+s.key.sub+"/"+s.key.cfg, bg, p)
 	row.Children(func() {
 		serverIdentity(p, s)
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if selected && pinned {
 				ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.pinned), style.NoShrink(true))
 			}
-			latencyBadge("lat", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiRevision.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() { a.testServers(s); a.refreshUI() })
+			latencyBadge("lat", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() { a.testServers(s); a.refreshUI() })
 		})
 	})
 	row.OnPointer(func(ev ui.PointerEvent) {
@@ -428,18 +432,20 @@ func serverIdentity(p palette, s server) {
 
 // serverRow shows the selected server, or guidance when none is selected.
 func (a *app) serverRow(p palette) {
-	ui.DynamicOn(binding(a, func() string {
+	ui.DynamicOn(func() string {
+		a.uiStatus.Get()
+		a.uiSubs.Get()
+		a.uiRevision.Get()
 		srv, ok := a.active()
 		if !ok {
 			return fmt.Sprint(a.reachable, len(a.subscriptions.servers))
 		}
 		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback())
-	}), func(string) {
+	}, func(string) {
 		s, ok := a.active()
 		row := ui.ButtonBase().Key("server-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(2)), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 		bg := style.Color{}
-		row.Style(style.Hover(style.Background(p.cardHover)))
-		tint(row, bg)
+		a.rowSurface(row, "server-row", bg, p)
 		row.Children(func() {
 			var flag, title, detail string
 			if ok {
@@ -474,13 +480,17 @@ func (a *app) serverRow(p palette) {
 			})
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if ok {
-					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiRevision.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
+					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
 						defer a.refreshUI()
 						a.testServers(s)
 					})
 				}
 				ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Icon(iconChevronDown).Style(style.FontSize(15), style.TextColor(p.tertiary)).Style(style.Rotate(180 * a.motion.servers.x))
+					ui.Icon(iconChevronDown).Style(style.FontSize(15), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 {
+						a.uiFrame.Get()
+						a.uiRevision.Get()
+						return 180 * float64(a.motion.servers.x)
+					}))
 				})
 			})
 		})

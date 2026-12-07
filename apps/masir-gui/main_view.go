@@ -20,7 +20,11 @@ func (a *app) mainView(p palette) {
 		col.Children(func() {
 			a.header(p)
 			a.banner(p)
-			ui.Show(binding(a, func() bool { return a.reachable && len(a.subscriptions.servers) == 0 }), func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
+			ui.Show(func() bool {
+				a.uiStatus.Get()
+				a.uiSubs.Get()
+				return a.reachable && len(a.subscriptions.servers) == 0
+			}, func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
 			a.footer(p)
 		})
 		ui.Watch(col.Size().Get, func(size, prev ui.Size) {
@@ -88,16 +92,18 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 func (a *app) header(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiStatus.Get()
+		a.uiClock.Get()
 		c := ui.Current()
 		now := c.Now()
 		title, sub, color, pulse := a.statusTextAt(now)
 		if a.connected() && !a.since.IsZero() {
 			// The frame scheduler wakes only for the next clock tick or result expiry.
-			ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshUI))
+			ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
 		}
 		if a.connected() {
 			if remaining := a.connection.resultUntil.Sub(now); remaining > 0 {
-				ui.OnCleanup(c.After(remaining, a.refreshUI))
+				ui.OnCleanup(c.After(remaining, a.refreshStatus))
 			}
 		}
 		connecting := pulse
@@ -162,6 +168,7 @@ func triangle(t float32) float32 { return float32(1 - math.Abs(float64(2*t-1))) 
 func (a *app) banner(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiStatus.Get()
 		a.connectionWarnings(p)
 		if a.status == nil || a.status.LastError == "" || a.status.LastError == a.dismissed {
 			return
@@ -203,6 +210,7 @@ func (a *app) emptyState(p palette) {
 func (a *app) modeSection(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiStatus.Get()
 		idx := 0
 		if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
 			idx = 1
@@ -356,23 +364,25 @@ func versionLabel(v string) string {
 func (a *app) speedLabel(p palette, key string, bps uint64, arrow string) {
 	num, unit := speedParts(bps)
 	ui.Row().Style(style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		rollingNumber(key, float64(bps), num, sizeMicro, 14, 400, p.muted, true, binding(a, func() string {
+		rollingNumber(key, float64(bps), num, sizeMicro, 14, 400, p.muted, true, func() string {
+			a.uiTraffic.Get()
 			v := a.up
 			if key == "down" {
 				v = a.down
 			}
 			n, _ := speedParts(v)
 			return n
-		}))
+		})
 		_ = unit
-		ui.Text(binding(a, func() string {
+		ui.Text(func() string {
+			a.uiTraffic.Get()
 			v := a.up
 			if key == "down" {
 				v = a.down
 			}
 			_, u := speedParts(v)
 			return u + arrow
-		})).Style(style.Font("monospace"), style.FontSize(sizeMicro), style.FixedLineHeight(14), style.TextColor(p.muted))
+		}).Style(style.Font("monospace"), style.FontSize(sizeMicro), style.FixedLineHeight(14), style.TextColor(p.muted))
 	})
 }
 

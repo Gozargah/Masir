@@ -14,42 +14,50 @@ import (
 
 // ---- rules ----
 func (a *app) rulesHeader(p palette) {
-	ui.Dynamic(func() {
-		a.uiRevision.Get()
-		enabled := a.rulesOn()
-		count := len(a.ruleList())
-		row := ui.ButtonBase().Key("rules-row").Style(style.Padding(0, tw(3)), style.MinHeight(32), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
-		bg := style.Color{}
-		row.Style(style.Hover(style.Background(p.cardHover)))
-		tint(row, bg)
-		row.Children(func() {
-			ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center)).Children(func() {
-				ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(p.muted)).Style(style.Rotate(90 * a.motion.rules.x))
-				})
-				label("RULES", sizeMicro, 14, 500, p.muted).Style(style.LetterSpacing(0.5))
+	// The row is built once: rebuilding it on every revision restarted its
+	// hover colour animation, so hovering the trigger pulsed with the daemon's
+	// status updates. Its count and switch follow signals instead.
+	row := ui.ButtonBase().Key("rules-row").Style(style.Padding(0, tw(3)), style.MinHeight(32), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
+	a.rowSurface(row, "rules-header", style.Color{}, p)
+	count := len(a.ruleList())
+	row.Children(func() {
+		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center)).Children(func() {
+			ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(p.muted)).Style(style.Rotate(func() float64 {
+					a.uiFrame.Get()
+					a.uiRevision.Get()
+					return 90 * float64(a.motion.rules.x)
+				}))
 			})
-			ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
-				noun := "rules"
-				if count == 1 {
-					noun = "rule"
-				}
-				ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-					rollingNumber("rules-count", float64(count), fmt.Sprint(count), sizeCaption, 15, 400, p.muted, false)
+			label("RULES", sizeMicro, 14, 500, p.muted).Style(style.LetterSpacing(0.5))
+		})
+		ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+				rollingNumber("rules-count", float64(count), fmt.Sprint(count), sizeCaption, 15, 400, p.muted, false, func() string {
+					a.uiRules.Get()
+					a.uiRevision.Get()
+					return fmt.Sprint(len(a.ruleList()))
+				})
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					noun := "rules"
+					if len(a.ruleList()) == 1 {
+						noun = "rule"
+					}
 					label(noun, sizeCaption, 15, 400, p.muted)
 				})
-				ui.Row().Style(style.Margin(0, 0, 0, tw(1.5))).Children(func() {
-					nativeSwitch("rules-switch", "Use rules", enabled, switchSubdued, false, false, p, func(next bool) {
-						defer a.refreshUI()
-						a.setRulesEnabled(next)
-					})
-				})
+			})
+			ui.Row().Style(style.Margin(0, 0, 0, tw(1.5))).Children(func() {
+				nativeSwitch("rules-switch", "Use rules", a.rulesOn(), switchSubdued, false, false, p, func(next bool) {
+					defer a.refreshUI()
+					a.setRulesEnabled(next)
+				}, func() bool { a.uiStatus.Get(); a.uiRevision.Get(); return a.rulesOn() })
 			})
 		})
-		row.OnClick(func() {
-			defer a.refreshUI()
-			a.toggle(sectionRules)
-		})
+	})
+	row.OnClick(func() {
+		defer a.refreshUI()
+		a.toggle(sectionRules)
 	})
 }
 
@@ -62,7 +70,11 @@ func (a *app) rulesPanel(p palette) {
 			})
 		})
 	})
-	ui.Dynamic(func() { a.uiRevision.Get(); a.rulesPanelRows(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiRules.Get()
+		a.rulesPanelRows(p)
+	})
 }
 
 func (a *app) rulesPanelRows(p palette) {
@@ -74,7 +86,6 @@ func (a *app) rulesPanelRows(p palette) {
 		a.rememberListScroll(sectionRules)
 		a.ruleQuery = saved
 	}
-	enabled := a.rulesOn()
 	count := len(a.ruleList())
 
 	// The list builds only the rows it shows. Scrolling it closes an open row and menu.
@@ -152,9 +163,13 @@ func (a *app) rulesPanelRows(p palette) {
 
 	})
 
-	if !enabled {
-		list.Style(style.Opacity(0.5))
-	}
+	list.Style(style.Opacity(func() float64 {
+		a.uiStatus.Get()
+		if a.rulesOn() {
+			return 1
+		}
+		return 0.5
+	}))
 
 }
 
@@ -202,8 +217,8 @@ func (a *app) ruleListItems(rules []*pb.RoutingRule) []ruleListItem {
 // passing under a translucent header would show through it.
 func (a *app) ruleSectionRow(p palette, title string, count int) {
 	collapsed := a.isRuleSectionCollapsed(title) && a.ruleQuery == ""
-	ui.Column().Style(style.Background(p.listHeader)).Children(func() {
-		ui.Row().Style(style.Padding(tw(1), tw(2), tw(0.5))).Style(style.Radius(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
+		ui.Row().Style(style.Padding(tw(1), tw(4), tw(0.5), tw(2))).Style(style.Radius(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			chevron := iconChevronDown
 			collapseTitle := "Collapse " + title
 			if collapsed {
@@ -266,14 +281,13 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 		row := ui.Row().Key("rule-row").Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(1.5)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 		row.Style(style.X(func() float64 { tick.Get(); return float64(sw.x) }))
 		bg := style.Color{}
-		row.Style(style.Hover(style.Background(p.cardHover)))
 		if a.menu.open && a.menu.tag == r.RuleTag {
 			bg = p.cardHover
 			if a.menu.open && a.menu.tag == r.RuleTag {
 				bg = p.cardActive
 			}
 		}
-		tint(row, bg)
+		a.rowSurface(row, "rule:"+r.RuleTag, bg, p)
 		if r.Disabled {
 			row.Style(style.Opacity(0.5))
 		}

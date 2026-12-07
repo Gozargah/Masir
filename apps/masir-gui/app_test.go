@@ -635,7 +635,7 @@ func TestRollingNumbersKeepTheirLabelAndRoll(t *testing.T) {
 	// A new measurement: the digits that change roll, and then it reads the new number.
 	k := serverKey{"s1", "c1"}
 	a.latency[k] = 2075
-	a.refreshUI()
+	bump(a.uiLatency)
 	tt.Frame()
 	tt.Advance(60 * time.Millisecond)
 	if !tt.FrameRequested() {
@@ -653,7 +653,7 @@ func TestLatencyRollsFromTheOldNumberAfterATest(t *testing.T) {
 	k := serverKey{"s1", "c1"}
 
 	a.testing[k] = true
-	a.refreshUI() // a test starts: the old number stays
+	bump(a.uiLatency) // a test starts: the old number stays
 	tt.Frame()
 	tt.Advance(50 * time.Millisecond)
 	if !tt.HasText("2,048") {
@@ -661,9 +661,8 @@ func TestLatencyRollsFromTheOldNumberAfterATest(t *testing.T) {
 	}
 
 	delete(a.testing, k)
-	a.refreshUI() // and ends with a new one
 	a.latency[k] = 176
-	a.refreshUI()
+	bump(a.uiLatency) // and ends with a new one
 	tt.Frame()
 	tt.Advance(60 * time.Millisecond)
 	if !tt.FrameRequested() {

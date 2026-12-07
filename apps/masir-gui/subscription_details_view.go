@@ -149,6 +149,8 @@ func subscriptionInfoRow(p palette, icon *ui.SVG, title, value string) {
 func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
+		a.uiSubs.Get()
+		a.uiStatus.Get()
 		st := &a.subscriptionPage
 		busy := st.busy || a.subscriptionRefreshing[s.Id]
 		ui.Column().Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(7), style.NoShrink(true)).Children(func() {

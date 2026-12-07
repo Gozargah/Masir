@@ -90,6 +90,7 @@ func latencyOf(r *pb.LatencyResult) int64 {
 func (a *app) recordLatency(key serverKey, result *pb.LatencyResult) {
 	a.latency[key] = latencyOf(result)
 	a.latencyAt[key] = result.GetTestedAtMs()
+	bump(a.uiLatency)
 }
 
 const activeLatencyInterval = 30 * time.Second
@@ -103,7 +104,7 @@ func (a *app) watchActiveLatency(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.postUI(func() { a.refreshActiveLatency(ctx) })
+			a.post(func() { a.refreshActiveLatency(ctx) })
 		}
 	}
 }
@@ -165,16 +166,17 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					}
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
-					a.postUI(func() {
+					a.post(func() {
 						a.recordLatency(k, res.Result)
 						delete(a.testing, k)
+						bump(a.uiLatency)
 					})
 				}
 				if len(done) < len(cfgs) {
 					saved = a.savedLatencies(parent, id)
 				}
 			}
-			a.postUI(func() { // whatever didn't answer is no longer being measured
+			a.post(func() { // whatever didn't answer is no longer being measured
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
@@ -187,6 +189,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				if !quiet && err != nil && !errors.Is(err, io.EOF) {
 					a.fail("Couldn't complete the latency test: ", err)
 				}
+				bump(a.uiLatency)
 			})
 		})
 	}

@@ -460,7 +460,7 @@ func (a *app) ruleConditionsCard(p palette, editing bool, st *rulePageState, lay
 				if layout != nil {
 					layout.recordPanel(i, open, item, panel)
 					if st.reveal && open {
-						layout.markReveal(i, section, item.Progress() >= 1)
+						layout.markReveal(i, section, item.Settled())
 					}
 				}
 			})
@@ -646,7 +646,11 @@ func (a *app) ruleEditView(p palette) {
 
 }
 func (a *app) ruleDetailsView(p palette) {
-	ui.Dynamic(func() { a.uiRevision.Get(); a.ruleDetailsBody(p) })
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiRules.Get()
+		a.ruleDetailsBody(p)
+	})
 }
 func (a *app) ruleDetailsBody(p palette) {
 	st := &a.rulePage
