@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -17,25 +19,59 @@ func ltr(s string) string { return "‎" + s }
 
 // ltrLabel is label for names that may be in a right-to-left script: it is only as wide as
 // its text and sits at the left edge of its column, where the design aligns names.
-func ltrLabel(c *ui.Context, s string, size, line float32, weight int, color ui.Color) ui.Element {
-	return label(c, ltr(s), size, line, weight, color).AlignSelf(ui.Start).SingleLine()
+func ltrLabel(s string, size, line float32, weight int, color style.Color) ui.Element {
+	return label(ltr(s), size, line, weight, color).Style(style.AlignSelf(style.Start), style.SingleLine(true))
 }
 
 // label is text of the type scale: size and line height in DIPs, weight 400, 500 or 600.
-func label(c *ui.Context, s string, size, line float32, weight int, color ui.Color) ui.Element {
-	return ui.Text(c, s).FontSize(size).FixedLineHeight(line).FontWeight(weight).TextColor(color)
+func label(s string, size, line float32, weight int, color style.Color) ui.Element {
+	return ui.Text(s).Style(style.FontSize(size), style.FixedLineHeight(line), style.FontWeight(style.Weight(weight)), style.TextColor(color))
 }
 
 // mono is label in the monospaced face, with digits of one width.
-func mono(c *ui.Context, s string, size, line float32, weight int, color ui.Color) ui.Element {
-	return label(c, s, size, line, weight, color).Font("monospace").FontFeatures("tnum")
+func mono(s string, size, line float32, weight int, color style.Color) ui.Element {
+	return label(s, size, line, weight, color).Style(style.Font("monospace"), style.FontFeatures("tnum"))
 }
 
 // ---- states ----
 
-// tint fades an element's background between its colors as the pointer comes and goes.
-func tint(e ui.Element, color ui.Color) ui.Element {
-	return e.Background(e.AnimateColor("bg", color, appMotion(120*time.Millisecond)))
+// clearHover forgets the row under the pointer when its page or panel goes.
+func (a *app) clearHover() {
+	if a.hoverKey == "" {
+		return
+	}
+	a.hoverKey = ""
+	bump(a.uiHover)
+}
+
+// rowSurface gives a list row its background: base, or the hover colour while
+// the pointer is over it. The hover lives in the app, not in the row, so a row
+// rebuilt by a data update keeps its colour instead of fading in from the base
+// again. OnHover bumps a signal rather than a page revision: only the row
+// surfaces repaint.
+func (a *app) rowSurface(row ui.Element, key string, base style.Color, p palette, active ...func() bool) ui.Element {
+	row.Style(style.Dynamic(func() style.Attr {
+		a.uiHover.Get()
+		if len(active) > 0 {
+			a.uiMenu.Get() // the predicate's only input; read before any return
+			if active[0]() {
+				return style.Background(p.cardActive)
+			}
+		}
+		if a.hoverKey == key {
+			return style.Background(p.cardHover)
+		}
+		return style.Background(base)
+	}), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}))
+	row.OnHover(func(in bool) {
+		if in {
+			a.hoverKey = key
+		} else if a.hoverKey == key {
+			a.hoverKey = ""
+		}
+		bump(a.uiHover)
+	})
+	return row
 }
 
 // ---- buttons ----
@@ -56,43 +92,25 @@ const (
 )
 
 // iconButton is a square button showing an icon. glyph overrides the icon's size.
-func iconButton(c *ui.Context, key string, icon *ui.SVG, title string, p palette, size iconSize, variant iconVariant, glyph float32) bool {
-	box, radius, def := tw(6), tw(1), float32(13) // w-6 rounded
-	switch size {
-	case iconXS:
-		box, radius, def = tw(5), 4, 11 // w-5 rounded-[4px]
-	case iconMD:
-		box, radius, def = tw(7), tw(1), 15 // w-7, which every use rounds as rounded-sm
+func iconButton(key string, icon *ui.SVG, title string, p palette, size iconSize, variant iconVariant, glyph float32) ui.Element {
+	box, radius, def := tw(6), tw(1), float32(13)
+	if size == iconXS {
+		box, radius, def = tw(5), 4, 11
+	}
+	if size == iconMD {
+		box, radius, def = tw(7), tw(1), 15
 	}
 	if glyph == 0 {
 		glyph = def
 	}
-	b := ui.ButtonBase(c.Key(key)).Label(title).Tooltip(title).Size(box, box).Radius(radius).
-		Cursor(ui.CursorPointer).Center().Shrink(0)
-	hover := b.Hovered()
-	switch variant {
-	case variantSubtle:
-		b.Border(1, p.borderSubtle)
-		bg := p.cardHover
-		if hover {
-			bg = p.cardActive
-		}
-		tint(b, bg)
-	default:
-		bg := ui.Color{}
-		if hover {
-			bg = p.cardHover
-		}
-		tint(b, bg)
+	b := ui.ButtonBase().Key(key).Label(title).Tooltip(title).Style(style.Width(box), style.Height(box), style.Radius(radius), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.TextColor(p.muted), style.Hover(style.TextColor(p.text)), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}))
+	if variant == variantSubtle {
+		b.Style(style.BorderWidth(1), style.BorderColor(p.borderSubtle), style.Background(p.cardHover), style.Hover(style.Background(p.cardActive)))
+	} else {
+		b.Style(style.Hover(style.Background(p.cardHover)))
 	}
-	color := p.muted
-	if hover {
-		color = p.text
-	}
-	b.Children(func() {
-		ui.Icon(c, icon).FontSize(glyph).TextColor(color)
-	})
-	return b.Clicked()
+	b.Children(func() { ui.Icon(icon).Style(style.FontSize(glyph)) })
+	return b
 }
 
 // ---- switch ----
@@ -106,180 +124,194 @@ const (
 
 // nativeSwitch is the switch of the design: a rounded track with a white knob that slides
 // and stretches under the pointer. It reports the new value when clicked.
-func nativeSwitch(c *ui.Context, key, name string, on bool, size switchSize, disabled, loading bool, p palette) (bool, bool) {
+func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading bool, p palette, set func(bool), source ...func() bool) ui.Element {
 	trackW, trackH, pad, knob, travel, stretch := float32(38), float32(22), float32(2), float32(18), float32(16), float32(21)
-	offBG, onBG := ui.Color{R: p.neutral.R, G: p.neutral.G, B: p.neutral.B, A: 77}, p.switchOn // neutral at 30%
-	knobShadow := ui.RGBA(0, 0, 0, 0.25)
+	offBG, onBG := p.neutral.Alpha(0.3), p.switchOn
+	knobShadow := style.RGBA(0, 0, 0, 0.25)
 	if size == switchSubdued {
 		trackW, trackH, pad, knob, travel, stretch = 26, 15, 1.5, 12, 11, 15
-		offBG = ui.Color{R: p.neutral.R, G: p.neutral.G, B: p.neutral.B, A: 64}
-		onBG = ui.Color{R: p.switchOn.R, G: p.switchOn.G, B: p.switchOn.B, A: 230}
-		knobShadow = ui.RGBA(0, 0, 0, 0.2)
+		offBG = p.neutral.Alpha(0.25)
+		onBG = p.switchOn.Alpha(0.9)
+		knobShadow = style.RGBA(0, 0, 0, 0.2)
 	}
-	interactive := !disabled && !loading
-	sw := ui.ButtonBase(c.Key(key)).Size(trackW, trackH).Padding(pad).Radius(trackH / 2).Shrink(0).
-		AlignItems(ui.Center).Justify(ui.Start).Label(name)
-	if interactive {
-		sw.Cursor(ui.CursorPointer)
-	} else {
-		sw.Opacity(0.65)
+	value := ui.NewSignal(on)
+	if len(source) > 0 {
+		ui.Watch(source[0], func(v, _ bool) { value.Set(v) })
 	}
-	target := offBG
-	if on {
-		target = onBG
-	}
-	sw.Background(sw.AnimateColor("track", target, ui.Animation{Duration: 200 * time.Millisecond, Ease: easeSwitch}))
-	pressed := interactive && sw.Pressed()
+	sw := ui.ButtonBase().Key(key).Label(name).Disabled(disabled || loading).Style(style.Width(trackW), style.Height(trackH), style.Padding(pad), style.Radius(trackH/2), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer), style.Disabled(style.Opacity(0.65)), style.Background(func() style.Color {
+		if value.Get() {
+			return onBG
+		}
+		return offBG
+	}), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeSwitch}, Colors: true}))
 	sw.Children(func() {
-		x := float32(0)
-		if on {
-			x = travel
-		}
-		w := knob
-		if pressed {
-			w = stretch
-			if on {
-				x = travel - (stretch - knob)
+		k := ui.Box().Style(style.Width(knob), style.Height(knob), style.Radius(knob/2), style.Background(style.Hex("#ffffff")), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: knobShadow}), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.X(func() float64 {
+			if value.Get() {
+				return float64(travel)
 			}
-		}
-		k := ui.Box(c).Height(knob).Radius(knob/2).Background(ui.Hex("#ffffff")).
-			Shadow(0, 1, 3, 0, knobShadow).Shrink(0).Center()
-		k.Width(k.AnimateWith("w", w, 200*time.Millisecond, easeSwitch))
-		k.Translate(k.AnimateWith("x", x, 200*time.Millisecond, easeSwitch), 0)
+			return 0
+		}), style.GroupPressed(style.Width(stretch)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeSwitch}, Pose: true, Size: true}))
 		if loading {
-			k.Children(func() { ui.Spinner(c).Size(knob*0.6, knob*0.6) })
+			k.Children(func() { ui.Spinner().Style(style.Width(knob*0.6), style.Height(knob*0.6)) })
 		}
 	})
-	if interactive && sw.Clicked() {
-		return !on, true
-	}
-	return on, false
+	return sw.Group().OnClick(func() { next := !value.Peek(); value.Set(next); set(next) })
 }
 
 // ---- segmented control ----
 
-// segmented is the control of full width whose options share it equally.
-func segmented(c *ui.Context, key string, options []string, selected int, p palette) (int, bool) {
+// segmentTrackPad and segmentTrackGap are the track's inside edge and the
+// room between its options; the raised pill is measured from both.
+const (
+	segmentTrackPad float32 = 3
+	segmentTrackGap float32 = 2
+)
+
+// segmented is the control of full width whose options share it equally. The
+// raised background slides to the option at position, read every frame, while
+// the labels change at once, so the control answers the click before the
+// daemon does.
+func segmented(key string, options []string, value *ui.Signal[int], p palette, position func() float32, set func(int)) ui.Element {
 	trackBG := p.cardHover
 	if !p.dark {
-		trackBG = ui.RGBA(20, 24, 32, 0.09)
+		trackBG = style.RGBA(20, 24, 32, 0.09)
 	}
-	track := ui.Row(c.Key(key)).Padding(3).Gap(2).Radius(tw(2)).Background(trackBG).Shrink(0)
-	chosen, changed := selected, false
+	track := ui.Row().Key(key).Style(style.Padding(segmentTrackPad), style.Gap(segmentTrackGap), style.Radius(tw(2)), style.Background(trackBG), style.NoShrink(true))
+	size := track.Size()
+	// The track's content box, less the gaps, split between the options. It
+	// is measured rather than a percentage so the raised pill meets both
+	// edges of a segment exactly.
+	segmentWidth := func() float64 {
+		w := float64(size.Get().Width)
+		if w <= 0 {
+			return 0
+		}
+		return (w - 2*float64(segmentTrackPad) - float64(segmentTrackGap)*float64(len(options)-1)) / float64(len(options))
+	}
+	indicatorBG := p.card
+	if !p.dark {
+		indicatorBG = style.Hex("#ffffff")
+	}
 	track.Children(func() {
+		ui.Box().Style(
+			style.Position(style.Absolute), style.Top(segmentTrackPad), style.Left(segmentTrackPad),
+			style.Width(segmentWidth),
+			style.Height(func() float64 {
+				h := float64(size.Get().Height)
+				if h <= 2*float64(segmentTrackPad) {
+					return 0
+				}
+				return h - 2*float64(segmentTrackPad)
+			}),
+			style.X(func() float64 { return float64(position()) * (segmentWidth() + float64(segmentTrackGap)) }),
+			style.Radius(6),
+			style.Background(indicatorBG),
+			style.BorderWidth(1), style.BorderColor(p.borderDefault),
+			style.Shadow(style.BoxShadow{Y: 1, Blur: 2, Color: style.RGBA(0, 0, 0, 0.10)}),
+			style.NoShrink(true),
+		)
 		for i, name := range options {
-			active := i == selected
-			seg := ui.ButtonBase(c.Key(name)).Grow(1).Basis(0).Padding(5, 0).Radius(6).Cursor(ui.CursorPointer).Center()
-			bg, fg, weight := ui.Color{}, p.muted, 500
-			if active {
-				bg, fg, weight = p.card, p.text, 600
-				if !p.dark {
-					bg = ui.Hex("#ffffff")
-					seg.Border(1, p.borderDefault)
+			seg := ui.ButtonBase().Key(name).Label(name).Style(style.Grow(1), style.Basis(0), style.Padding(5, 0), style.Radius(6), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.TextColor(p.muted), style.Hover(style.TextColor(p.text)), style.Dynamic(func() style.Attr {
+				if value.Get() != i {
+					return style.Of(style.FontWeight(500))
 				}
-			} else if seg.Hovered() {
-				fg = p.text
-			}
-			seg.Background(seg.AnimateColor("bg", bg, appMotion(150*time.Millisecond)))
-			if active {
-				if p.dark {
-					seg.Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.35))
-				} else {
-					seg.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.1))
+				return style.Of(style.TextColor(p.text), style.FontWeight(600))
+			}), ui.Animate(&ui.Transition{Animation: appMotion(150 * time.Millisecond), Colors: true}))
+			seg.Children(func() { ui.Text(name).Style(style.FontSize(sizeSubhead), style.FixedLineHeight(18)) })
+			seg.OnClick(func() {
+				if value.Peek() != i {
+					value.Set(i)
+					set(i)
 				}
-			}
-			seg.Children(func() {
-				label(c, name, sizeSubhead, 18, weight, seg.AnimateColor("fg", fg, appMotion(150*time.Millisecond)))
 			})
-			if seg.Clicked() && !active {
-				chosen, changed = i, true
-			}
 		}
 	})
-	return chosen, changed
+	return track
 }
 
 // ---- badges ----
 
 // badge is a small pill with an icon and text; h is its fixed height, or 0.
-func badge(c *ui.Context, text string, icon *ui.SVG, fg, bg ui.Color, h float32, glyph float32) {
-	row := ui.Row(c).Gap(tw(1)).Padding(tw(0.5), tw(1.5)).Radius(6).Background(bg).Shrink(0).AlignItems(ui.Center)
+func badge(text string, icon *ui.SVG, fg, bg style.Color, h float32, glyph float32) {
+	row := ui.Row().Style(style.Gap(tw(1)), style.Padding(tw(0.5), tw(1.5)), style.Radius(6), style.Background(bg), style.NoShrink(true), style.Align(style.Center))
 	if h > 0 {
-		row.Height(h)
+		row.Style(style.Height(h))
 	}
 	row.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).FontSize(glyph).TextColor(fg)
+			ui.Icon(icon).Style(style.FontSize(glyph), style.TextColor(fg))
 		}
-		label(c, text, sizeCaption, 16, 500, fg).SingleLine()
+		label(text, sizeCaption, 16, 500, fg).Style(style.SingleLine(true))
 	})
 }
 
 // latencyBadge shows a measurement: a dot and the milliseconds, colored by how slow it is.
 // ms is negative for a failed probe and zero for none yet. It reports a click.
-func latencyBadge(c *ui.Context, key string, ms int64, testing bool, p palette) bool {
-	fg, bg, dot := p.tertiary, p.neutralSurface, ui.Color{}
-	text, none := "—", false
-	switch {
-	case ms < 0:
-		text = "Timeout"
-		fg, bg = p.errorC, p.errorSurface
-	case ms == 0:
-		none = true
-	case ms < 500:
-		fg, bg, dot = p.healthy, p.healthySurface, p.healthy
-		text = formatMs(ms)
-	case ms < 1000:
-		fg, bg, dot = p.degraded, p.degradedSurface, p.degraded
-		text = formatMs(ms)
-	default:
-		fg, bg, dot = p.errorC, p.errorSurface, p.errorC
-		text = formatMs(ms)
+func latencyBadge(key string, ms int64, testing bool, p palette, source ...func() (int64, bool)) ui.Element {
+	read := func() (int64, bool) { return ms, testing }
+	if len(source) > 0 {
+		read = source[0]
 	}
-	if testing {
-		fg.A = uint8(uint16(fg.A) * 65 / 100)
-		if dot == (ui.Color{}) {
-			dot = p.tertiary
+	colors := func() (style.Color, style.Color, style.Color) {
+		ms, pending := read()
+		fg, bg, dot := p.tertiary, p.neutralSurface, style.Transparent
+		switch {
+		case ms < 0:
+			fg, bg = p.errorC, p.errorSurface
+		case ms > 0 && ms < 500:
+			fg, bg, dot = p.healthy, p.healthySurface, p.healthy
+		case ms >= 500 && ms < 1000:
+			fg, bg, dot = p.degraded, p.degradedSurface, p.degraded
+		case ms >= 1000:
+			fg, bg, dot = p.errorC, p.errorSurface, p.errorC
 		}
-	}
-	b := ui.ButtonBase(c.Key(key)).Label("Test latency").Tooltip("Click to test latency").Cursor(ui.CursorPointer).
-		Shrink(0).AlignItems(ui.Center).Radius(4)
-
-	if none || (ms < 0) {
-		b.Padding(2.5, 6).MinWidth(28).Center()
-		if ms < 0 {
-			b.Padding(2.5, 7.5)
-		}
-	} else {
-		b.Padding(2, 4.5, 3).Gap(tw(0.5))
-	}
-	b.Background(bg)
-	shimmer := ui.Local(b, "latency-shimmer", func() latencyShimmer { return latencyShimmer{from: 1} })
-	now := c.Now()
-	reduceMotion := c.Preferences().ReduceMotion
-	switch {
-	case reduceMotion:
-		*shimmer = latencyShimmer{from: 1}
-	case shimmer.testing != testing:
-		*shimmer = latencyShimmer{start: now, from: shimmer.opacity(now), testing: testing}
-	}
-	b.Children(func() {
-		if dot != (ui.Color{}) {
-			indicator := ui.Box(c).Size(4, 4).Radius(2.5).MarginEnd(tw(0.5)).Background(dot).Shrink(0)
-			if !reduceMotion && (shimmer.testing || now.Sub(shimmer.start) < latencyPulseSettle) {
-				indicator.Cache().Effect(*shimmer)
+		if pending {
+			fg = fg.Alpha(.65)
+			if dot == style.Transparent {
+				dot = p.tertiary
 			}
 		}
-		if ms > 0 { // also while testing: the old number stays on its reels, so the result rolls from it
-			// The number rolls; its separator and unit stay still.
-			whole := strings.TrimSuffix(text, "ms")
-			rollingNumber(c, key+"-ms", float64(ms), whole, sizeCaption, 14, 600, fg, true)
-			mono(c, "ms", sizeCaption, 14, 600, fg)
-			return
-		}
-		mono(c, text, sizeCaption, 14, 600, fg).SingleLine()
+		return fg, bg, dot
+	}
+	b := ui.ButtonBase().Key(key).Label("Test latency").Tooltip("Click to test latency").Style(style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center), style.Radius(4), style.Padding(2, 4.5, 3), style.Gap(tw(.5)), style.Background(func() style.Color { _, bg, _ := colors(); return bg }))
+	c := ui.Current()
+	start := c.Now()
+	b.Children(func() {
+		ui.Show(func() bool { _, _, dot := colors(); return dot != style.Transparent }, func() {
+			dot := ui.Box().Style(style.Width(4), style.Height(4), style.MarginEnd(tw(.5)), style.NoShrink(true))
+			ui.Watch(func() bool { _, pending := read(); return pending }, func(bool, bool) { dot.Repaint() })
+			dot.Draw(func(paint *ui.Painter, r ui.Rect) {
+				_, pending := read()
+				_, _, color := colors()
+				opacity := float32(1)
+				if pending && !c.Preferences().ReduceMotion {
+					opacity = .775 + .225*float32(math.Cos(2*math.Pi*float64(paint.Now().Sub(start)%latencyPulsePeriod)/float64(latencyPulsePeriod)))
+					paint.RepaintNext()
+				}
+				paint.Fill(r, color.Alpha(opacity), 2)
+			})
+		})
+		ui.Show(func() bool { v, _ := read(); return v > 0 }, func() {
+			// The reel needs a number to start from; an empty text is painted
+			// without the numeric run, so it never rolls.
+			start := "0"
+			if ms > 0 {
+				start = strings.TrimSuffix(formatMs(ms), "ms")
+			}
+			number := rollingNumber(key+"-ms", start, sizeCaption, 14, 600, p.text, true, func() string { v, _ := read(); return strings.TrimSuffix(formatMs(v), "ms") })
+			number.Style(style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
+			ui.Text("ms").Style(style.Font("monospace"), style.FontSize(sizeCaption), style.FixedLineHeight(14), style.FontWeight(600), style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
+		}, func() {
+			ui.Text(func() string {
+				v, _ := read()
+				if v < 0 {
+					return "Timeout"
+				}
+				return "—"
+			}).Style(style.Font("monospace"), style.FontSize(sizeCaption), style.FixedLineHeight(14), style.FontWeight(600), style.TextColor(func() style.Color { fg, _, _ := colors(); return fg }))
+		})
 	})
-	return b.Clicked()
+	return b
 }
 
 func formatMs(ms int64) string {
@@ -294,20 +326,43 @@ func formatMs(ms int64) string {
 
 // searchInput is the search field of the design: a magnifier, the text, and a clear
 // button once there is some; it has no box of its own.
-func searchInput(c *ui.Context, key string, value *string, placeholder string, p palette, autofocus ...bool) {
-	ui.Row(c.Key(key)).Grow(1).Height(tw(7)).AlignItems(ui.Center).Padding(0, tw(1.5), 0, 0).Gap(8).Children(func() {
-		ui.Icon(c, iconSearch).FontSize(12).TextColor(p.tertiary).Shrink(0)
-		in := ui.TextInputBase(c.Key(key+"-input"), value).Placeholder(placeholder).PlaceholderColor(p.muted).Grow(1).MinWidth(0).FontSize(sizeCaption).TextColor(p.text).Label(placeholder)
-		if len(autofocus) == 0 || autofocus[0] {
-			in.AutoFocus()
+func searchInput(key string, value *string, placeholder string, p palette, args ...any) {
+	var owner *app
+	autofocus := true
+	for _, arg := range args {
+		switch v := arg.(type) {
+		case bool:
+			autofocus = v
+		case *app:
+			owner = v
 		}
-		if *value != "" {
-			clear := ui.ButtonBase(c.Key(key+"-clear")).Label("Clear search").Size(tw(4), tw(4)).Radius(tw(2)).Background(p.cardHover).Center().Cursor(ui.CursorPointer).Shrink(0)
-			clear.Children(func() { ui.Icon(c, iconX).FontSize(10).TextColor(p.muted) })
-			if clear.Clicked() {
-				*value = ""
+	}
+	sig := ui.NewSignal(*value)
+	if owner != nil {
+		owner.trackText(value, sig)
+	}
+	ui.Row().Key(key).Style(style.Grow(1), style.Height(tw(7)), style.Align(style.Center), style.Padding(0, tw(1.5), 0, 0), style.Gap(8)).Children(func() {
+		ui.Icon(iconSearch).Style(style.FontSize(12), style.TextColor(p.tertiary), style.NoShrink(true))
+		input := ui.TextInputBase(sig).Placeholder(placeholder).OnChange(func() {
+			*value = sig.Peek()
+			if owner != nil {
+				owner.refreshUI()
 			}
+		})
+		in := input.Key(key+"-input").Label(placeholder).Style(style.PlaceholderColor(p.muted), style.Grow(1), style.MinWidth(0), style.FontSize(sizeCaption), style.TextColor(p.text))
+		if autofocus {
+			in.AutoFocus(ui.FocusOptions{PreventScroll: true})
 		}
+		ui.Show(func() bool { return sig.Get() != "" }, func() {
+			clear := ui.ButtonBase().Key(key+"-clear").Label("Clear search").Style(style.Width(tw(4)), style.Height(tw(4)), style.Radius(tw(2)), style.Background(p.cardHover), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true)).OnClick(func() {
+				sig.Set("")
+				*value = ""
+				if owner != nil {
+					owner.refreshUI()
+				}
+			})
+			clear.Children(func() { ui.Icon(iconX).Style(style.FontSize(10), style.TextColor(p.muted)) })
+		})
 	})
 }
 

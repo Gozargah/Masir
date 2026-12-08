@@ -65,6 +65,7 @@ func TestAnUpdateRelaunchKeepsMasirOn(t *testing.T) {
 	f.status.Settings.Power = true
 	a := newTestApp(f)
 	a.updates.state.relaunching = true
+	a.refreshUI()
 
 	a.disconnectOnQuit()
 

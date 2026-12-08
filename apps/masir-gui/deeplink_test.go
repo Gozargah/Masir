@@ -200,6 +200,7 @@ func TestStartImportSubscription_ImportingState(t *testing.T) {
 	a.async = func(fn func()) {
 		pendingTask = fn
 	}
+	a.refreshUI()
 
 	subURL := "https://example.com/sub/slow"
 	subName := "Slow Sub"
@@ -268,6 +269,7 @@ func TestStartImportSubscription_ScrollsToNewSubscription(t *testing.T) {
 	}
 	a := newTestApp(f)
 	a.open = sectionServers
+	a.refreshUI()
 	tt := tester(a)
 	tt.Advance(time.Second)
 
@@ -286,9 +288,6 @@ func TestStartImportSubscription_ScrollsToNewSubscription(t *testing.T) {
 	}
 	if a.open != sectionServers {
 		t.Fatalf("expected open section to be sectionServers, got %v", a.open)
-	}
-	if a.scrollToSubID != "s2" {
-		t.Fatalf("expected scrollToSubID to be %q, got %q", "s2", a.scrollToSubID)
 	}
 
 	// Render the next frame so serverPicker lays out the list and applies immediate scroll

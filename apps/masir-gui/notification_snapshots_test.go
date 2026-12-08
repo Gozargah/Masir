@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 func TestNotificationSnapshots(t *testing.T) {
@@ -30,7 +28,7 @@ func TestNotificationSnapshots(t *testing.T) {
 		} {
 			t.Run(theme+"/"+s.kind, func(t *testing.T) {
 				a := newTestApp(ukServers())
-				tt := ui.NewTester(a.view, panelWidth, 240)
+				tt := newTestUI(a.view, panelWidth, 240)
 				tt.SetDark(dark)
 				tt.Frame()
 				tt.Advance(time.Second) // settle control colors before capturing the toast

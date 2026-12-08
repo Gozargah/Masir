@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -19,7 +20,7 @@ type ruleGeoState struct {
 	selected                         map[string]bool
 	query, lastQuery, lastMatch, err string
 	loading, loaded, dirty           bool
-	list                             ui.ListState
+	list                             listState
 }
 
 func geoWebsiteTitle(code string) (string, string) {
@@ -126,7 +127,7 @@ func (a *app) loadRuleGeoFor(key string) {
 				return strings.Compare(a.code, b.code)
 			})
 		}
-		a.post(func() {
+		a.postUI(func() {
 			st.loading = false
 			if err != nil {
 				st.err = "Couldn't load " + catalog.noun + ". Try refreshing the list."
@@ -184,91 +185,108 @@ func (a *app) filterRuleGeoFor(key string) {
 	}
 	slices.SortStableFunc(st.filtered, func(a, b ruleGeoOption) int { return rank(a) - rank(b) })
 	if st.query != st.lastQuery {
-		st.list.ScrollTo(0, ui.Start)
+		st.list.ScrollTo(0, style.Start)
 	}
 	st.lastQuery, st.lastMatch, st.dirty = st.query, match, false
-	st.list.Key = func(i int) any { return st.filtered[i].code }
-	st.list.Label = func(i int) string { return st.filtered[i].title }
+	st.list.Key = func(i int) any {
+		if i < 0 || i >= len(st.filtered) {
+			return nil
+		}
+		return st.filtered[i].code
+	}
+	st.list.Label = func(i int) string {
+		if i < 0 || i >= len(st.filtered) {
+			return ""
+		}
+		return st.filtered[i].title
+	}
 }
 
-func (a *app) ruleGeoEditor(c *ui.Context, p palette, d ruleCondition) {
+func (a *app) ruleGeoEditor(p palette, d ruleCondition) {
 	catalog := geoCatalog(d.key)
 	st := a.geoState(d.key)
-	panelBar(c, p, func() { searchInput(c, "geo-search", &st.query, catalog.search, p) }, func() {
-		if iconButton(c, "retry-geo", iconRefresh, "Refresh "+catalog.noun, p, iconMD, variantSubtle, 12) && !st.loading {
-			a.loadRuleGeoFor(d.key)
-		}
-	})
-	a.filterRuleGeoFor(d.key)
-	ui.Column(c).Label(catalog.title + " results").Height(rulePickerListHeight).Shrink(0).Children(func() {
-		if len(st.filtered) > 0 {
-			containListScroll(ui.List(c, &st.list, len(st.filtered), func(i int) { a.ruleGeoRow(c, p, d.key, st.filtered[i]) })).Label(catalog.title+" choices").Grow(1).Basis(0).MinHeight(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
-			return
-		}
-		ui.Column(c).Grow(1).Padding(12).Gap(6).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-			message := "No " + catalog.noun + " installed. Update geo data in Settings."
-			switch {
-			case st.loading && !st.loaded:
-				ui.Spinner(c).Size(14, 14)
-				message = "Loading " + catalog.noun + "…"
-			case st.err != "":
-				message = st.err
-			case st.query != "":
-				message = "No matching " + catalog.noun + "."
+	panelBar(p, func() { searchInput("geo-search", &st.query, catalog.search, p, a) }, func() {
+		iconButton("retry-geo", iconRefresh, "Refresh "+catalog.noun, p, iconMD, variantSubtle, 12).OnClick(func() {
+			defer a.refreshUI()
+			if !st.loading {
+				a.loadRuleGeoFor(d.key)
 			}
-			label(c, message, sizeCaption, 16, 400, p.muted).TextAlign(ui.Center)
 		})
 	})
-	if st.err != "" && len(st.filtered) > 0 {
-		label(c, st.err, sizeCaption, 16, 400, p.errorC).Padding(6, 10)
-	}
+
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.filterRuleGeoFor(d.key)
+		ui.Column().Label(catalog.title+" results").Style(style.Height(rulePickerListHeight), style.NoShrink(true)).Children(func() {
+			if len(st.filtered) > 0 {
+				containListScroll(indexedList(&st.list, len(st.filtered), func(i int) { a.ruleGeoRow(p, d.key, st.filtered[i]) })).Label(catalog.title+" choices").Style(style.Grow(1), style.Basis(0), style.MinHeight(0), style.Padding(4, 6), style.Gap(3)).ScrollbarInsets(style.Pad(0, 1, 0))
+				return
+			}
+			ui.Column().Style(style.Grow(1), style.Padding(12), style.Gap(6), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
+				message := "No " + catalog.noun + " installed. Update geo data in Settings."
+				switch {
+				case st.loading && !st.loaded:
+					ui.Spinner().Style(style.Width(14), style.Height(14))
+					message = "Loading " + catalog.noun + "…"
+				case st.err != "":
+					message = st.err
+				case st.query != "":
+					message = "No matching " + catalog.noun + "."
+				}
+				label(message, sizeCaption, 16, 400, p.muted).Style(style.TextAlign(style.Center))
+			})
+		})
+		if st.err != "" && len(st.filtered) > 0 {
+			label(st.err, sizeCaption, 16, 400, p.errorC).Style(style.Padding(6, 10))
+		}
+	})
 }
 
-func (a *app) ruleGeoRow(c *ui.Context, p palette, key string, v ruleGeoOption) {
+func (a *app) ruleGeoRow(p palette, key string, v ruleGeoOption) {
 	catalog := geoCatalog(key)
 	st := a.geoState(key)
-	selected := st.selected[v.code]
-	row := ui.ToggleBase(c.Key(v.code), &selected).Label("Select "+strings.ToLower(catalog.title)+" "+v.code).Disabled(a.rulePage.busy).Padding(6).Gap(8).Radius(6).AlignItems(ui.Center).Border(1, ui.Transparent).Cursor(ui.CursorPointer)
-	if selected {
-		row.Background(p.accentSurface).Border(1, p.borderFocus)
-	} else if row.Hovered() {
-		row.Background(p.cardHover)
-	}
+	selected := ui.NewSignal(st.selected[v.code])
+	row := ui.ToggleBase(selected).Key(v.code).Label("Select "+strings.ToLower(catalog.title)+" "+v.code).Disabled(a.rulePage.busy).Style(style.Padding(6), style.Gap(8), style.Radius(6), style.Align(style.Center), style.BorderWidth(1), style.BorderColor(style.Transparent), style.Cursor(style.CursorPointer))
+	row.Style(style.Dynamic(func() style.Attr {
+		if selected.Get() {
+			return style.Of(style.Background(p.accentSurface), style.BorderWidth(1), style.BorderColor(p.borderFocus))
+		}
+		return style.Hover(style.Background(p.cardHover))
+	}))
 	row.Children(func() {
-		iconTile(c, p, func() {
+		iconTile(p, func() {
 			if v.flag != "" {
-				flagElement(c, v.flag, 18)
+				flagElement(v.flag, 18)
 			} else {
 				glyph := iconGlobe
 				if key == "ip" {
 					glyph = iconLayers
 				}
-				ui.Icon(c, glyph).FontSize(14).TextColor(p.muted)
+				ui.Icon(glyph).Style(style.FontSize(14), style.TextColor(p.muted))
 			}
 		})
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			ui.Row(c).Justify(ui.SpaceBetween).Children(func() {
-				label(c, v.title, sizeBody, 16, 500, p.text).Grow(1).Basis(0).MinWidth(0).SingleLine()
-				label(c, v.count, sizeMicro, 14, 400, p.muted).Shrink(0).SingleLine()
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ui.Row().Style(style.Justify(style.SpaceBetween)).Children(func() {
+				label(v.title, sizeBody, 16, 500, p.text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
+				label(v.count, sizeMicro, 14, 400, p.muted).Style(style.NoShrink(true), style.SingleLine(true))
 			})
 			code := catalog.prefix + v.code
 			if st.loaded && !st.known[v.code] {
 				code += " · Not installed"
 			}
-			label(c, code, sizeMicro, 14, 400, p.muted).SingleLine()
+			label(code, sizeMicro, 14, 400, p.muted).Style(style.SingleLine(true))
 		})
-		if selected {
-			ui.Icon(c, iconCheck).FontSize(12).TextColor(p.accent).Shrink(0)
-		}
+		ui.Show(selected, func() { ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.accent), style.NoShrink(true)) })
 	})
-	if row.Changed() {
+	row.OnChange(func() {
+		defer a.refreshUI()
 		entries := ruleEntries(key, a.rulePage.values[key])
 		value := catalog.prefix + v.code
-		if selected {
+		if selected.Get() {
 			entries = append(entries, value)
 		} else {
 			entries = slices.DeleteFunc(entries, func(s string) bool { return s == value })
 		}
 		a.rulePage.values[key] = strings.Join(entries, "\n")
-	}
+	})
 }

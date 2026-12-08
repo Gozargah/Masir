@@ -9,6 +9,7 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -34,10 +35,11 @@ func (a *app) connectionIdentity() connectionIdentity {
 	return connectionIdentity{st.GetStartedAtMs(), st.GetActiveSubscriptionId(), st.GetActiveConfigId(), st.GetProxyAddress(), st.GetSettings().GetPower(), st.GetTunRunning(), st.GetProxyRunning(), st.GetSettings().GetFallback()}
 }
 
-func (a *app) connectionWarnings(c *ui.Context, p palette) {
+func (a *app) connectionWarnings(p palette) {
+	c := ui.Current()
 	for i, warning := range a.connectionHealth(c.Now()) {
-		ui.Column(c.Key(fmt.Sprintf("connection-warning-%d", i))).Padding(8).Gap(4).Radius(cardRadius).Background(p.errorSurface).Children(func() {
-			label(c, warning, sizeCaption, 15, 500, p.errorC)
+		ui.Column().Key(fmt.Sprintf("connection-warning-%d", i)).Style(style.Padding(8), style.Gap(4), style.Radius(cardRadius), style.Background(p.errorSurface)).Children(func() {
+			label(warning, sizeCaption, 15, 500, p.errorC)
 		})
 	}
 }
@@ -112,7 +114,7 @@ func (a *app) testConnection() {
 		if proxyConfig != "" {
 			proxyOK = probe(proxyConfig)
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.connection.testing = false
 			if generation != a.connection.generation || identity != a.connectionIdentity() || !a.reachable {
 				return

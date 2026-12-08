@@ -13,6 +13,7 @@ import (
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -48,7 +49,9 @@ type rulePageState struct {
 	revealGen, revealVHStale           int
 	revealStartY, revealTargetY        float32
 	revealLastVH                       float32
-	entryList, destinations            *ui.ListState
+	conditionRevs                      map[string]*ui.Signal[uint64]
+	detailsScroll                      *ui.ScrollState
+	entryList, destinations            *listState
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
 	busy, more, removing               bool
@@ -270,6 +273,10 @@ func (a *app) saveRule() {
 			st.expanded = d.key
 			st.more = st.more || d.key == "source" || d.key == "sourcePort" || d.key == "protocol"
 			st.err = err.Error()
+			// The invalid filter is opened here, not through the trigger, so
+			// start its reveal too; otherwise the page keeps its old height and
+			// the error sits below the fold.
+			st.triggerReveal()
 			return
 		}
 	}
@@ -289,7 +296,7 @@ func (a *app) saveRule() {
 		} else {
 			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target})
 		}
-		a.post(func() {
+		a.postUI(func() {
 			st.busy = false
 			if err != nil {
 				st.err = humanizeRPCError(err)
@@ -337,7 +344,7 @@ func (a *app) deleteSelectedRule() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
-		a.post(func() {
+		a.postUI(func() {
 			st.busy = false
 			if err != nil {
 				st.err = humanizeRPCError(err)
@@ -387,23 +394,23 @@ func summarizeEntries(key string, entries []string) string {
 	}
 	return first
 }
-func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rulePageState, layout *ruleEditorLayout) {
+func (a *app) ruleConditionsCard(p palette, editing bool, st *rulePageState, layout *ruleEditorLayout) {
 	if !editing {
-		cardBox(c, p, func() {
+		cardBox(p, func() {
 			for i, d := range ruleConditions {
 				if i >= 5 && !st.more && st.values[d.key] == "" {
 					continue
 				}
 				if i > 0 {
-					cardDivider(c, p)
+					cardDivider(p)
 				}
-				subscriptionInfoRow(c, p, d.icon, d.title, st.conditionSummary(d.key))
+				subscriptionInfoRow(p, d.icon, d.title, st.conditionSummary(d.key))
 			}
 		})
 		return
 	}
-	acc := ui.AccordionBase(c)
-	acc.Root.Label("Rule conditions").Radius(cardRadius).Background(p.card).Border(1, p.borderDefault).Clip().Shrink(0).Children(func() {
+	acc := ui.AccordionBase()
+	acc.Root.Label("Rule conditions").Style(style.Radius(cardRadius)).Style(style.Background(p.card)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault)).Style(style.Overflow(style.Clip)).Style(style.Shrink(0)).Children(func() {
 		for i, d := range ruleConditions {
 			if i >= 5 && !st.more && st.values[d.key] == "" {
 				if layout != nil {
@@ -412,18 +419,17 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 				continue
 			}
 			if i > 0 {
-				cardDivider(c, p)
+				cardDivider(p)
 			}
-			section := ui.Column(c.Key(d.key)).Label(d.title + " section").Shrink(0)
+			section := ui.Column().Key(d.key).Label(d.title + " section").Style(style.NoShrink(true))
 			section.Children(func() {
 				open := st.expanded == d.key
-				item := acc.Item(&open)
-				row := item.Trigger.Label(d.title).Disabled(st.busy).Height(40).Padding(0, 10).Gap(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-				if row.Hovered() {
-					row.Background(p.cardHover)
-				}
+				item := a.ruleAccordion(acc, d.key)
+				item.container = section
+				row := item.Trigger.Label(d.title).Disabled(st.busy).Style(style.Height(40)).Style(style.Padding(0, 10)).Style(style.Gap(8)).Style(style.Align(style.Center)).Style(style.Cursor(style.CursorPointer))
+				row.Style(style.Hover(style.Background(p.cardHover)))
 				row.Children(func() {
-					ui.Icon(c, d.icon).FontSize(14).TextColor(p.muted).Shrink(0)
+					ui.Icon(d.icon).Style(style.FontSize(14), style.TextColor(p.muted), style.NoShrink(true))
 					title := d.title
 					switch d.key {
 					case "domain":
@@ -441,28 +447,28 @@ func (a *app) ruleConditionsCard(c *ui.Context, p palette, editing bool, st *rul
 					case "sourcePort":
 						title = "Source ports"
 					}
-					label(c, title, sizeSubhead, 16, 500, p.text).Shrink(0)
-					ui.Row(c).Grow(1).Basis(0).MinWidth(0).Gap(4).AlignItems(ui.Center).Justify(ui.End).Clip().Children(func() { a.ruleSelectionSummary(c, p, d.key, st.values[d.key]) })
+					label(title, sizeSubhead, 16, 500, p.text).Style(style.NoShrink(true))
+					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Gap(4), style.Align(style.Center), style.Justify(style.End), style.Overflow(style.Clip)).Children(func() {
+						ui.Dynamic(func() { a.uiRevision.Get(); a.uiIcons.Get(); a.ruleSelectionSummary(p, d.key, st.values[d.key]) })
+					})
 
-					ui.Icon(c, iconChevronRight).FontSize(12).TextColor(p.tertiary).Rotate(90 * item.Progress())
+					ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 				})
-				if row.Changed() && !st.busy {
-					a.toggleRuleAccordion(d.key)
-				}
-				panel := item.Panel(func() {
-					panelTheme := ruleFormTheme(c, p, true)
-					ui.Themed(c, &panelTheme).Label(d.title + " options").Gap(8).Shrink(0).Children(func() {
+
+				item.Panel(func() {
+					panelTheme := ruleFormTheme(p, true)
+					ui.Themed(&panelTheme).Label(d.title+" options").Style(style.Gap(8), style.NoShrink(true)).Children(func() {
 						if d.key == "process" || d.key == "domain" || d.key == "ip" {
-							a.ruleConditionEditor(c, p, d)
+							a.ruleConditionEditor(p, d)
 						} else {
-							ui.Column(c).Padding(10).Gap(8).Children(func() { a.ruleConditionEditor(c, p, d) })
+							ui.Column().Style(style.Padding(10), style.Gap(8)).Children(func() { a.ruleConditionEditor(p, d) })
 						}
 					})
 				})
 				if layout != nil {
-					layout.recordPanel(c, i, open, item, panel)
+					layout.recordPanel(i, item)
 					if st.reveal && open {
-						layout.markReveal(i, section, item.Progress() >= 1)
+						layout.markReveal(i, section, item.Settled())
 					}
 				}
 			})
@@ -491,6 +497,7 @@ func (st *rulePageState) clearReveal() {
 }
 
 func (a *app) toggleRuleAccordion(key string) {
+	defer a.refreshUI()
 	st := &a.rulePage
 	if strings.TrimSpace(st.entry) != "" {
 		a.addRuleConditionEntry(st.expanded)
@@ -511,180 +518,266 @@ func (a *app) toggleRuleAccordion(key string) {
 	}
 }
 
-func (a *app) ruleEditView(c *ui.Context, p palette) {
+func (a *app) ruleEditView(p palette) {
 	st := &a.rulePage
+	st.conditionRevs = make(map[string]*ui.Signal[uint64], len(ruleConditions))
+	for _, d := range ruleConditions {
+		st.conditionRevs[d.key] = ui.NewSignal(uint64(0))
+	}
 	title := "New Rule"
 	if st.original != "" {
 		title = "Edit Rule"
 	}
-	formTheme := ruleFormTheme(c, p, false)
-	form := ui.Themed(c, &formTheme).Background(ui.Transparent).Fill()
+	formTheme := ruleFormTheme(p, false)
+	form := ui.Themed(&formTheme).Style(style.Background(style.Transparent), style.Width(style.Fill), style.Height(style.Fill))
 	// Outgoing and incoming editor routes can coexist during a page slide.
-	layout := ui.Local(form, "layout", func() ruleEditorLayout { return ruleEditorLayout{} })
+	layout := &ruleEditorLayout{scroll: ui.NewScrollState(), reveal: ui.NewAnimated(0, ruleAccordionScrollAnim)}
 	layout.revealActive = false
 	layout.revealPanelDone = false
-	st.formScroll = &layout.scroll
+	st.formScroll = layout.scroll
 	st.entryList, st.destinations = &layout.entries, &layout.destinations
 	form.Children(func() {
-		ui.Column(c).Bind(&layout.header).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
-			a.pageHeader(c, p, title)
+		ui.Column().Ref(&layout.header).Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
+			a.pageHeader(p, title)
 		})
-		sv := ui.Scroll(c.Key("rule-form")).Bind(&layout.scrollView).Label("Rule form").ObserveInput(func(ev ui.InputEvent) {
+		sv := ui.ScrollView().Key("rule-form").Ref(&layout.scrollView).Label("Rule form").ObserveInput(func(ev ui.InputEvent) {
 			// MyGo observes the press before intercepting scrollbar thumb and
 			// track input. Yield on primary presses anywhere in the form;
 			// controls can still request a new reveal after their own action.
 			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 				st.clearReveal()
 			}
-		}).HandleInput(func(ev ui.InputEvent) bool {
+		}).OnScroll(func(ev ui.ScrollEvent) bool {
 			// Yield before the next reveal write, even for a subpixel gesture
 			// or one arriving before the first write. Leave scrolling to MyGo.
-			if ev.Kind == ui.InputScroll && (ev.DX != 0 || ev.DY != 0) {
+			if ev.DX != 0 || ev.DY != 0 {
 				st.clearReveal()
 			}
 			return false
 		})
-		stepRevealScroll(c, st, layout, sv)
-		sv.TrackScroll(&layout.scroll).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 0).Children(func() {
-			ui.Column(c).Bind(&layout.content).Gap(10).Shrink(0).Children(func() {
-				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, true, st, layout) })
-				moreTitle := "+ more conditions"
-				if st.more {
-					moreTitle = "- less conditions"
-				}
-				more := ui.ButtonBase(c.Key("more-conditions")).Label(moreTitle).AlignSelf(ui.Start).Padding(3, 0).Cursor(ui.CursorPointer).Disabled(st.busy)
-				more.Children(func() { label(c, moreTitle, sizeCaption, 16, 400, p.muted) })
-				if more.Clicked() {
-					st.more = !st.more
-					if !st.more && (st.expanded == "protocol" || st.expanded == "source" || st.expanded == "sourcePort") {
-						st.expanded = ""
+		stepRevealScroll(st, layout, sv)
+		sv.TrackScroll(layout.scroll).Style(style.Grow(1)).Style(style.Basis(0)).Style(style.MinHeight(0)).Style(style.Padding(0, pageInset, 0)).Children(func() {
+			ui.Column().Ref(&layout.content).Style(style.Gap(10), style.NoShrink(true)).Children(func() {
+				titled(p, "MATCH WHEN", nil, func() {
+					ui.DynamicOn(binding(a, func() bool { return st.more }), func(bool) { a.ruleConditionsCard(p, true, st, layout) })
+				})
+
+				ui.DynamicOn(binding(a, func() bool { return st.more }), func(bool) {
+					moreTitle := "+ more conditions"
+					if st.more {
+						moreTitle = "- less conditions"
 					}
-				}
-				label(c, "All specified conditions must match. Entries within a condition match any.", sizeMicro, 15, 400, p.muted).Label("Rule matching explanation")
+					more := ui.ButtonBase().Key("more-conditions").Label(moreTitle).Style(style.AlignSelf(style.Start), style.Padding(3, 0), style.Cursor(style.CursorPointer)).Disabled(st.busy)
+					more.Children(func() { label(moreTitle, sizeCaption, 16, 400, p.muted) })
+					more.OnClick(func() {
+						defer a.refreshUI()
+						st.more = !st.more
+						if !st.more && (st.expanded == "protocol" || st.expanded == "source" || st.expanded == "sourcePort") {
+							st.expanded = ""
+						}
+					})
+				})
+
+				label("All specified conditions must match. Entries within a condition match any.", sizeMicro, 15, 400, p.muted).Label("Rule matching explanation")
 				if len(st.extra) > 0 {
-					label(c, "Additional advanced conditions are preserved.", sizeMicro, 14, 400, p.muted)
+					label("Additional advanced conditions are preserved.", sizeMicro, 14, 400, p.muted)
 				}
-				a.ruleDestinationAccordion(c, p, layout)
+				a.ruleDestinationAccordion(p, layout)
 
 			})
 		})
 
-		ui.Column(c).Bind(&layout.footer).Padding(8, pageInset, pageInset).Gap(8).Shrink(0).Children(func() {
-			field(c, p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil)
-			if st.err != "" {
-				label(c, st.err, sizeCaption, 15, 400, p.errorC).MaxLines(3)
-			}
-			ui.Row(c).Gap(8).Children(func() {
-				ui.Row(c).Grow(1).Basis(0).Gap(8).Children(func() {
-					if st.removing {
-						remove := ui.Button(c.Key("confirm-editor-remove"), "Remove").Label("Confirm remove rule").Height(28).Grow(1).Basis(0).
-							Disabled(st.busy).Background(p.errorSurface).Border(1, p.errorBorder).TextColor(p.errorC)
-						if remove.Clicked() {
-							st.removing = false
-							a.deleteSelectedRule()
+		ui.Column().Ref(&layout.footer).Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(8), style.NoShrink(true)).Children(func() {
+			field(p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil, a)
+			ui.Dynamic(func() {
+				a.uiRevision.Get()
+				if st.err != "" {
+					label(st.err, sizeCaption, 15, 400, p.errorC).Style(style.MaxLines(3))
+				}
+			})
+			ui.Row().Style(style.Gap(8)).Children(func() {
+				ui.Row().Style(style.Grow(1), style.Basis(0), style.Gap(8)).Children(func() {
+					ui.DynamicOn(binding(a, func() bool { return st.removing }), func(bool) {
+						if st.removing {
+							remove := ui.Button("Remove").Key("confirm-editor-remove").Label("Confirm remove rule").Style(style.Height(28), style.Grow(1), style.Basis(0), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC)).Disabled(binding(a, func() bool { return st.busy }))
+							remove.OnClick(func() {
+								defer a.refreshUI()
+								st.removing = false
+								a.deleteSelectedRule()
+							})
+							return
 						}
-						return
-					}
-					if st.original != "" {
-						trash := ui.Button(c.Key("delete-rule"), "").Label("Delete rule").Tooltip("Delete rule").
-							Size(28, 28).Padding(0).Shrink(0).Disabled(st.busy)
-						trash.Children(func() { ui.Icon(c, iconTrash).FontSize(15).TextColor(p.muted) })
-						if trash.Clicked() {
-							st.removing = true
+						if st.original != "" {
+							trash := ui.Button("").Key("delete-rule").Label("Delete rule").Tooltip("Delete rule").Style(style.Width(28), style.Height(28)).Style(style.Padding(0), style.NoShrink(true)).Disabled(binding(a, func() bool { return st.busy }))
+							trash.Children(func() {
+								ui.Icon(iconTrash).Style(style.FontSize(15), style.TextColor(p.muted))
+							})
+							trash.OnClick(func() {
+								defer a.refreshUI()
+								st.removing = true
+							})
 						}
-					}
-					if ui.Button(c.Key("cancel-rule"), "Cancel").Label("Cancel rule editing").Height(28).Grow(1).Basis(0).Disabled(st.busy).Clicked() {
-						a.goBack()
-					}
+						ui.Button("Cancel").Key("cancel-rule").Label("Cancel rule editing").Style(style.Height(28), style.Grow(1), style.Basis(0)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
+							defer a.refreshUI()
+							a.goBack()
+						})
+					})
 				})
-				ui.Column(c).Grow(1).Basis(0).Children(func() {
-					if ui.PrimaryButton(c.Key("save-rule"), "Save rule").Label("Save rule changes").Height(28).Disabled(st.busy).Clicked() {
+				ui.Column().Style(style.Grow(1), style.Basis(0)).Children(func() {
+					ui.PrimaryButton("Save rule").Key("save-rule").Label("Save rule changes").Style(style.Height(28)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
+						defer a.refreshUI()
 						a.saveRule()
-					}
+					})
 				})
 			})
 		})
 	})
-	header, content, footer := layout.header.Bounds(c), layout.content.Bounds(c), layout.footer.Bounds(c)
-	ready := header.H > 0 && content.H > 0 && footer.H > 0
-	var measured float32
-	if ready {
-		measured = min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth(c)))))
+	measure := func() {
+		layout.measurePanels(st)
+		stepRevealScroll(st, layout, layout.scrollView)
+		header, content, footer := layout.header.Bounds(), layout.content.Bounds(), layout.footer.Bounds()
+		ready := header.H > 0 && content.H > 0 && footer.H > 0
+		var measured float32
+		if ready {
+			measured = min(pageOf(ruleEditPath).height, float32(math.Ceil(float64(header.H+content.H+footer.H+2*panelBorderWidth()))))
+		}
+		if !st.reveal {
+			// A filter that is open owns the height the reveal gave it, so
+			// editing or resizing its form does not move the window. Once no
+			// filter is open, ordinary measurement gives the editor back the
+			// height it had before the reveal.
+			a.syncSubpageHeight(ruleEditPath, &st.editHeight, measured, ready && st.expanded == "")
+		}
+		if ready {
+			a.finishReveal(st, layout, header, content, footer)
+		}
+		if a.path == ruleEditPath {
+			a.settleHeight()
+		}
 	}
-	heightChanged := a.syncSubpageHeight(c, ruleEditPath, &st.editHeight, measured, ready)
-	if ready {
-		a.finishReveal(c, st, layout, header, content, footer, heightChanged)
-	}
-	if a.path == ruleEditPath {
-		a.settleHeight()
+	loop := ui.OnFrame(func(ui.Frame) bool {
+		measure()
+		return st.reveal || !layout.reveal.Settled() || a.pageArriving(ruleEditPath)
+	})
+	ui.Watch(a.uiRevision.Get, func(uint64, uint64) { loop.Start() })
+	headerSize, contentSize, footerSize := layout.header.Size(), layout.content.Size(), layout.footer.Size()
+	ui.Watch(func() [3]ui.Size {
+		return [3]ui.Size{headerSize.Get(), contentSize.Get(), footerSize.Get()}
+	}, func([3]ui.Size, [3]ui.Size) { measure() })
+
+}
+
+type ruleDetailsKey struct {
+	tag      string
+	rules    uint64
+	busy     bool
+	err      string
+	removing bool
+}
+
+func (a *app) ruleDetailsKey() ruleDetailsKey {
+	a.uiRevision.Get()
+	a.uiRules.Get()
+	return ruleDetailsKey{
+		tag:      a.rulePage.original,
+		rules:    a.rulesRev,
+		busy:     a.rulePage.busy,
+		err:      a.rulePage.err,
+		removing: a.rulePage.removing,
 	}
 }
-func (a *app) ruleDetailsView(c *ui.Context, p palette) {
+
+func (a *app) ruleDetailsView(p palette) {
+	ui.DynamicOn(a.ruleDetailsKey, func(ruleDetailsKey) {
+		a.ruleDetailsBody(p)
+	})
+}
+func (a *app) ruleDetailsBody(p palette) {
 	st := &a.rulePage
 	r := a.ruleByTag(st.original)
-	ui.Column(c).Fill().Children(func() {
-		ui.Column(c).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
-			a.pageHeader(c, p, "Rule", func() {
-				if r != nil && iconButton(c, "edit-rule", iconPencil, "Edit rule", p, iconSM, variantGhost, 15) && !st.busy {
-					a.editRule(r)
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
+			a.pageHeader(p, "Rule", func() {
+				if r != nil {
+					iconButton("edit-rule", iconPencil, "Edit rule", p, iconSM, variantGhost, 15).OnClick(func() {
+						defer a.refreshUI()
+						if !st.busy {
+							a.editRule(r)
+						}
+					})
 				}
 			})
 		})
 		if r == nil {
-			label(c, "This rule is no longer available.", sizeBody, 18, 400, p.muted).Padding(pageInset)
+			label("This rule is no longer available.", sizeBody, 18, 400, p.muted).Style(style.Padding(pageInset))
 			return
 		}
-		ui.Scroll(c).Grow(1).Basis(0).MinHeight(0).Padding(0, pageInset, 8).Children(func() {
-			ui.Column(c).Gap(10).Shrink(0).Children(func() {
-				label(c, r.RuleTag, sizeTitle, 20, 600, p.text)
-				ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-					a.destinationBadge(c, p, r.Target)
+		if st.detailsScroll == nil {
+			st.detailsScroll = ui.NewScrollState()
+		}
+		ui.ScrollView().Key("rule-details-scroll").Label("Rule details").TrackScroll(st.detailsScroll).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Style(style.Padding(0, pageInset, 8)).Children(func() {
+			ui.Column().Style(style.Gap(10), style.NoShrink(true)).Children(func() {
+				label(r.RuleTag, sizeTitle, 20, 600, p.text)
+				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+					a.destinationBadge(p, r.Target)
 					enabled := !r.Disabled
 					if pending := a.pend.ruleEnabled[r.RuleTag]; pending != nil {
 						if on, ok := pending.get(); ok {
 							enabled = on
 						}
 					}
-					if next, changed := nativeSwitch(c, "rule-enabled", "Enable rule", enabled, switchSubdued, false, st.busy, p); changed {
+					nativeSwitch("rule-enabled", "Enable rule", enabled, switchSubdued, false, st.busy, p, func(next bool) {
+						defer a.refreshUI()
 						a.setRuleEnabled(r.RuleTag, next)
-					}
+					}, func() bool {
+						on := !r.Disabled
+						if pending := a.pend.ruleEnabled[r.RuleTag]; pending != nil {
+							if v, ok := pending.get(); ok {
+								on = v
+							}
+						}
+						return on
+					})
 				})
 				if r.DisabledReason != "" {
-					label(c, r.DisabledReason, sizeCaption, 15, 400, p.errorC)
+					label(r.DisabledReason, sizeCaption, 15, 400, p.errorC)
 				}
-				titled(c, p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(c, p, false, &a.ruleReview, nil) })
-				label(c, "All specified conditions must match.", sizeMicro, 15, 400, p.muted)
+				titled(p, "MATCH WHEN", nil, func() { a.ruleConditionsCard(p, false, &a.ruleReview, nil) })
+				label("All specified conditions must match.", sizeMicro, 15, 400, p.muted)
 				if len(a.ruleReview.extra) > 0 {
 					data, _ := json.MarshalIndent(a.ruleReview.extra, "", "  ")
-					label(c, string(data), sizeCaption, 16, 400, p.muted).Selectable()
+					label(string(data), sizeCaption, 16, 400, p.muted).Selectable()
 				}
 			})
 		})
-		ui.Column(c).Padding(8, pageInset, pageInset).Gap(8).Shrink(0).Children(func() {
+		ui.Column().Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(8), style.NoShrink(true)).Children(func() {
 			if st.err != "" {
-				label(c, st.err, sizeCaption, 15, 400, p.errorC)
+				label(st.err, sizeCaption, 15, 400, p.errorC)
 			}
 			if !st.removing {
-				if button(c, "remove-rule", "Remove rule", false, st.busy, false, p) {
+				button("remove-rule", "Remove rule", false, st.busy, false, p).OnClick(func() {
+					defer a.refreshUI()
 					st.removing = true
-				}
+				})
 			} else {
-				label(c, "Remove this rule?", sizeCaption, 15, 500, p.errorC)
-				if button(c, "confirm-remove-rule", "Remove", true, st.busy, st.busy, p) {
+				label("Remove this rule?", sizeCaption, 15, 500, p.errorC)
+				button("confirm-remove-rule", "Remove", true, st.busy, st.busy, p).OnClick(func() {
+					defer a.refreshUI()
 					a.deleteSelectedRule()
-				}
-				if thinButton(c, "keep-rule", "Keep rule", false, st.busy, false, p) {
+				})
+				thinButton("keep-rule", "Keep rule", false, st.busy, false, p).OnClick(func() {
+					defer a.refreshUI()
 					st.removing = false
-				}
+				})
 			}
 		})
 	})
 }
 
-func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) {
+func (a *app) ruleSelectionSummary(p palette, key, value string) {
 	entries := ruleEntries(key, value)
 	if len(entries) == 0 {
-		label(c, "Any", sizeCaption, 16, 400, p.muted).SingleLine()
+		label("Any", sizeCaption, 16, 400, p.muted).Style(style.SingleLine(true))
 		return
 	}
 	if key == "process" {
@@ -693,20 +786,20 @@ func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) 
 			if !filepath.IsAbs(path) {
 				break
 			}
-			_, bitmap := a.apps.lookupRead(strings.TrimSuffix(path, "/"), a.async, func() { a.post(func() {}) })
+			_, bitmap := a.apps.lookupRead(strings.TrimSuffix(path, "/"), a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 			if bitmap == nil {
 				break
 			}
 			icons = append(icons, bitmap)
 		}
 		if len(icons) > 0 {
-			ui.Box(c).Label("Selected application icons").Size(24+float32(len(icons)-1)*14, 24).Shrink(0).Children(func() {
+			ui.Box().Label("Selected application icons").Style(style.Width(24+float32(len(icons)-1)*14), style.Height(24)).Style(style.NoShrink(true)).Children(func() {
 				for i, bitmap := range icons {
-					ui.Box(c.Key(i)).Label(fmt.Sprintf("Selected application %d", i+1)).Absolute().Left(float32(i)*14).Top(0).Size(24, 24).Radius(6).Background(p.card).Border(1, p.borderDefault).Clip().Center().Children(func() { ui.Image(c, bitmap).Size(24, 24).MarginY(-3) })
+					ui.Box().Key(i).Label(fmt.Sprintf("Selected application %d", i+1)).Style(style.Position(style.Absolute), style.Left(float32(i)*14), style.Top(0), style.Radius(6), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Align(style.Center), style.Justify(style.Center)).Style(style.Width(24), style.Height(24)).Children(func() { ui.Image(bitmap).Style(style.Width(24), style.Height(24)).Style(style.Margin(-3, 0, -3, 0)) })
 				}
 			})
 			if extra := len(entries) - len(icons); extra > 0 {
-				label(c, fmt.Sprintf("+%d", extra), sizeMicro, 16, 500, p.muted).Shrink(0)
+				label(fmt.Sprintf("+%d", extra), sizeMicro, 16, 500, p.muted).Style(style.NoShrink(true))
 			}
 			return
 		}
@@ -720,9 +813,9 @@ func (a *app) ruleSelectionSummary(c *ui.Context, p palette, key, value string) 
 			title = name
 		}
 	}
-	label(c, title, sizeCaption, 16, 400, p.muted).SingleLine().MinWidth(0).MaxWidth(112).Shrink(1)
+	label(title, sizeCaption, 16, 400, p.muted).Style(style.SingleLine(true), style.MinWidth(0), style.MaxWidth(112), style.Shrink(1))
 	if len(entries) > 1 {
-		label(c, fmt.Sprintf("+%d", len(entries)-1), sizeMicro, 16, 500, p.muted).Shrink(0)
+		label(fmt.Sprintf("+%d", len(entries)-1), sizeMicro, 16, 500, p.muted).Style(style.NoShrink(true))
 	}
 }
 
@@ -732,24 +825,22 @@ var ruleDestinationPanelIndex = len(ruleConditions)
 // so accordion height transitions and scroll centering move in lockstep.
 var ruleAccordionScrollAnim = ui.Animation{Duration: 200 * time.Millisecond}
 
-type revealAnimKey struct {
-	gen int
-}
-
 type rulePanelState struct {
-	handle       ui.Handle
-	mounted      bool
-	open         bool
-	laidOutH     float32
-	prevProgress float32
-	prevInnerH   float32
+	part     *ruleAccordionPart
+	handle   ui.Element
+	host     ui.Element
+	mounted  bool
+	open     bool
+	laidOutH float32
 }
 
 // Each route owns the handles used to measure its committed layout.
 type ruleEditorLayout struct {
-	header, content, footer, scrollView ui.Handle
-	scroll                              ui.ScrollState
-	entries, destinations               ui.ListState
+	reveal                              *ui.Animated
+	revealGen                           int
+	header, content, footer, scrollView ui.Element
+	scroll                              *ui.ScrollState
+	entries, destinations               listState
 
 	panels          []rulePanelState
 	revealContainer ui.Element
@@ -770,34 +861,41 @@ func (l *ruleEditorLayout) clearPanel(index int) {
 	ps.mounted = false
 	ps.open = false
 	ps.laidOutH = 0
-	ps.prevProgress = 0
-	ps.prevInnerH = 0
 }
 
-// recordPanel tracks each collapsible panel's previous laid-out height alongside
-// its full natural inner height so the editor knows the final accordion geometry
-// on the first laid-out frame while it opens or closes.
-func (l *ruleEditorLayout) recordPanel(c *ui.Context, index int, open bool, item ui.CollapsibleParts, panel ui.Element) {
-	ps := l.panelAt(index)
-	ps.open = open
-	p := item.Progress()
-	if panel == (ui.Element{}) || (!open && p == 0) {
-		l.clearPanel(index)
-		return
+// recordPanel keeps each collapsible panel's part, so the editor can measure
+// the height the panel actually takes in the content and its full natural
+// height on the first laid-out frame while it opens or closes.
+func (l *ruleEditorLayout) recordPanel(index int, item *ruleAccordionPart) {
+	l.panelAt(index).part = item
+}
+func (l *ruleEditorLayout) measurePanels(st *rulePageState) {
+	l.revealActive = false
+	for i := range l.panels {
+		ps := &l.panels[i]
+		item := ps.part
+		if item == nil {
+			continue
+		}
+		ps.open = item.open.Peek()
+		p := item.progress.Peek()
+		if !item.inner.Valid() {
+			ps.mounted = false
+			continue
+		}
+		ps.handle, ps.host = item.inner, item.host
+		ps.mounted = true
+		// The clipped host is the height the panel actually takes in the
+		// content. Using it, rather than the previous frame's progress,
+		// keeps the final geometry steady while the panel animates.
+		ps.laidOutH = 0
+		if ps.host.Valid() {
+			ps.laidOutH = ps.host.Bounds().H
+		}
+		if st.reveal && ps.open && item.key == st.expanded {
+			l.markReveal(i, item.container, p >= 1)
+		}
 	}
-	panel.Bind(&ps.handle)
-	var innerH float32
-	if ps.mounted {
-		innerH = ps.handle.Bounds(c).H
-	}
-	ps.mounted = true
-	if ps.prevProgress >= 1 {
-		ps.laidOutH = innerH
-	} else {
-		ps.laidOutH = ps.prevProgress * ps.prevInnerH
-	}
-	ps.prevProgress = p
-	ps.prevInnerH = innerH
 }
 
 func (l *ruleEditorLayout) markReveal(index int, container ui.Element, done bool) {
@@ -807,7 +905,7 @@ func (l *ruleEditorLayout) markReveal(index int, container ui.Element, done bool
 	l.revealPanelDone = done
 }
 
-func stepRevealScroll(c *ui.Context, st *rulePageState, layout *ruleEditorLayout, sv ui.Element) {
+func stepRevealScroll(st *rulePageState, layout *ruleEditorLayout, sv ui.Element) {
 	if !st.reveal {
 		return
 	}
@@ -815,20 +913,31 @@ func stepRevealScroll(c *ui.Context, st *rulePageState, layout *ruleEditorLayout
 	if st.revealReady {
 		targetP = 1
 	}
-	p := sv.AnimateTo(revealAnimKey{st.revealGen}, targetP, ruleAccordionScrollAnim)
+	if layout.revealGen != st.revealGen {
+		layout.revealGen = st.revealGen
+		layout.reveal.Jump(0)
+	}
+	layout.reveal.Set(targetP)
+	p := layout.reveal.Peek()
 	st.revealAnimSettled = st.revealReady && p >= 1
+	if layout.revealActive {
+		if part := layout.panelAt(layout.revealIndex).part; part != nil {
+			p = max(p, part.progress.Peek())
+		}
+	}
 	if !st.revealHasTarget {
 		return
 	}
 	desired := st.revealStartY + (st.revealTargetY-st.revealStartY)*p
-	clamped := min(desired, max(0, layout.scroll.MaxY))
+	clamped := desired
 	if abs32(st.revealTargetY-st.revealStartY) > 0.5 || st.revealApplied {
-		layout.scroll.Y = clamped
+		sv.ScrollTo(0, clamped)
 		st.revealApplied = true
 	}
 }
 
-func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorLayout, header, content, footer ui.Rect, heightChanged bool) {
+func (a *app) finishReveal(st *rulePageState, layout *ruleEditorLayout, header, content, footer ui.Rect) {
+	c := ui.Current()
 	if !st.reveal {
 		return
 	}
@@ -838,19 +947,19 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 	}
 	if !st.revealLaidOut {
 		st.revealLaidOut = true
-		c.Invalidate()
+		c.Post(a.refreshUI)
 		return
 	}
-	scrollView := layout.scrollView.Bounds(c)
+	scrollView := layout.scrollView.Bounds()
 	cb := layout.revealContainer.Bounds()
 	k := layout.revealIndex
 	ps := layout.panelAt(k)
 	var bodyH float32
 	if ps.mounted {
-		bodyH = ps.handle.Bounds(c).H
+		bodyH = ps.handle.Bounds().H
 	}
 	if cb.H <= 0 || content.H <= 0 || bodyH <= 0 {
-		c.Invalidate()
+		c.Post(a.refreshUI)
 		return
 	}
 	var closingAbove, closingTotal float32
@@ -866,7 +975,7 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 	}
 	unexpandedSelf := max(0, bodyH-ps.laidOutH)
 
-	chromeH := header.H + footer.H + 2*panelBorderWidth(c)
+	chromeH := header.H + footer.H + 2*panelBorderWidth()
 	finalYTop := (cb.Y - content.Y) - closingAbove
 	finalH := cb.H + unexpandedSelf
 	finalContentH := content.H - closingTotal + unexpandedSelf
@@ -879,6 +988,9 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 	}
 
 	finalMaxY := max(0, finalContentH-finalVH)
+	if layout.revealPanelDone && abs32(finalMaxY-layout.scroll.MaxY()) <= 1.5 {
+		finalMaxY = layout.scroll.MaxY()
+	}
 	var finalTargetY float32
 	if finalH > finalVH {
 		finalTargetY = min(finalYTop, finalMaxY)
@@ -886,16 +998,25 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 		finalTargetY = min(max(0, finalYTop+(finalH-finalVH)/2), finalMaxY)
 	}
 
+	if layout.revealPanelDone && abs32(finalTargetY-finalMaxY) <= 1.5 {
+		finalTargetY = finalMaxY
+	}
+	// Take the page's final height from the reveal's own final geometry, so
+	// the window and the scroll viewport are sized before the scroll lands.
+	st.editHeight = finalEditH
+	if a.path == ruleEditPath {
+		a.toHeight = finalEditH
+	}
 	if !st.revealHasTarget {
-		st.revealStartY = layout.scroll.Y
+		st.revealStartY = layout.scroll.Y()
+		st.revealTargetY = finalTargetY
 		st.revealHasTarget = true
 	}
-	st.revealTargetY = finalTargetY
 	wasReady := st.revealReady
 	st.revealReady = true
 
 	vhSettled := finalVH <= 0 || abs32(vh-finalVH) <= 1.5
-	if !vhSettled && a.motion.settled() && !heightChanged {
+	if !vhSettled && a.motion.settled() {
 		if abs32(vh-st.revealLastVH) <= 0.5 {
 			st.revealVHStale++
 		} else {
@@ -910,14 +1031,14 @@ func (a *app) finishReveal(c *ui.Context, st *rulePageState, layout *ruleEditorL
 		st.revealVHStale = 0
 	}
 
-	expectedFinalY := min(st.revealTargetY, finalMaxY, max(0, layout.scroll.MaxY))
-	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y-expectedFinalY) <= 0.5)
+	expectedFinalY := min(st.revealTargetY, finalMaxY, max(0, layout.scroll.MaxY()))
+	scrolled := abs32(st.revealTargetY-st.revealStartY) <= 0.5 || (st.revealApplied && abs32(layout.scroll.Y()-expectedFinalY) <= 0.5)
 
-	if st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled() && vhSettled && scrolled {
+	if st.revealAnimSettled && layout.revealPanelDone && a.motion.settled() && vhSettled && scrolled {
 		st.clearReveal()
 		return
 	}
-	if !wasReady || (st.revealAnimSettled && layout.revealPanelDone && !heightChanged && a.motion.settled()) {
-		c.Invalidate()
+	if !wasReady || (st.revealAnimSettled && layout.revealPanelDone && a.motion.settled()) {
+		c.Post(a.refreshUI)
 	}
 }

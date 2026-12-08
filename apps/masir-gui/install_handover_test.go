@@ -106,6 +106,7 @@ func TestRemovingTheServiceExplainsTheTunnelDowngrade(t *testing.T) {
 	f.status.Settings.Tun = true
 	a := newTestApp(f)
 	a.binary = "/opt/masir/masir"
+	a.refreshUI()
 	removeServiceFn = func(string) error { return nil }
 	daemonPortWait = func() error { return nil }
 
@@ -125,6 +126,7 @@ func TestRemovingTheServiceSaysNothingAboutATunnelThatWasOff(t *testing.T) {
 	f.status.Settings.Tun = false
 	a := newTestApp(f)
 	a.binary = "/opt/masir/masir"
+	a.refreshUI()
 	removeServiceFn = func(string) error { return nil }
 	daemonPortWait = func() error { return nil }
 
@@ -140,11 +142,13 @@ func TestRemovingTheServiceSaysNothingAboutATunnelThatWasOff(t *testing.T) {
 func TestNoteHandoverFollowsTheReportedSetting(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.status.Settings = &pb.Settings{Tun: false}
+	a.refreshUI()
 	a.noteHandover()
 	if len(a.notices) != 0 {
 		t.Fatalf("notices = %v", a.notices)
 	}
 	a.status.Settings = &pb.Settings{Tun: true}
+	a.refreshUI()
 	a.noteHandover()
 	if !hasNotice(a, "Tunnel mode needs the background service. Masir reconnects through the proxy until you install it again.") {
 		t.Fatalf("notices = %v", a.notices)

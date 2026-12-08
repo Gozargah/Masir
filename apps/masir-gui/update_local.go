@@ -94,7 +94,7 @@ func (a *app) startBundledDaemonUpdate() {
 			dir, err = installedComponents()
 			if err == nil {
 				err = installBundledDaemon(dir, func() {
-					a.post(func() {
+					a.postUI(func() {
 						if a.updates.state.phase == updateAuthorizing {
 							a.updates.state.phase = updateInstalling
 						}
@@ -103,10 +103,10 @@ func (a *app) startBundledDaemonUpdate() {
 			}
 		}
 		if err == nil && unitPending {
-			a.post(func() { a.updates.state.phase = updateAuthorizing })
+			a.postUI(func() { a.updates.state.phase = updateAuthorizing })
 			err = retryServiceUnit()
 		}
-		a.post(func() {
+		a.postUI(func() {
 			if kind, _, ok := elevationKindOf(err); ok && kind == elevationCancelled {
 				a.updates.state.bundleOffer = true
 				a.updates.state.bundleSync = false

@@ -36,6 +36,7 @@ func TestRefreshListsSharesDeadline(t *testing.T) {
 	d := &refreshDeadlineDaemon{}
 	a := newApp(d, "")
 	a.async = func(fn func()) { fn() }
+	a.refreshUI()
 	start := time.Now()
 	a.refreshLists()
 	if len(d.contexts) != 2 {
@@ -112,6 +113,7 @@ func TestStartupRetriesLoadingSavedLatencyAtSameRevision(t *testing.T) {
 	d := &startupLatencyDaemon{fakeDaemon: ukServers(), unavailable: true}
 	a := newApp(d, "")
 	a.async = func(fn func()) { fn() }
+	a.refreshUI()
 	a.applyStatus(d.status)
 
 	d.unavailable = false

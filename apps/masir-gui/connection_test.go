@@ -70,6 +70,7 @@ func TestBothDefaultRoutesConnectWithTunnel(t *testing.T) {
 		f.status.Settings.Fallback = route
 		a := newTestApp(f.fakeDaemon)
 		a.d = f
+		a.refreshUI()
 		a.setPower(true)
 		if len(f.tun) != 1 || !f.tun[0] || !f.called("power on") {
 			t.Fatalf("route=%v tun=%v calls=%v", route, f.tun, f.calls)
@@ -81,6 +82,7 @@ func TestTunnelRefusalDoesNotTurnPowerOn(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers(), tunErr: errors.New("tunnel failed")}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.setPower(true)
 	if f.called("power on") {
 		t.Fatal("power enabled after tunnel refusal")
@@ -95,6 +97,7 @@ func TestDisconnectPreservesTunnelChoice(t *testing.T) {
 	f.status.Settings.Tun = true
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.setPower(false)
 	if len(f.tun) != 0 || !f.called("power off") {
 		t.Fatalf("tun=%v calls=%v", f.tun, f.calls)
@@ -110,7 +113,9 @@ func TestConnectionHealthIncludesAllActiveWarnings(t *testing.T) {
 		t.Fatalf("warnings=%v", got)
 	}
 	a.status.ActiveSubscriptionId = "other"
+	a.refreshUI()
 	a.status.ActiveStale = false
+	a.refreshUI()
 	if got := a.connectionHealth(time.Now()); len(got) != 0 {
 		t.Fatalf("unrelated subscription warning: %v", got)
 	}
@@ -122,6 +127,7 @@ func TestConnectionProbesActualListenerAndReportsRPCFailure(t *testing.T) {
 	f.status.ProxyAddress = "0.0.0.0:7890"
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.testConnection()
 	if len(f.probes) != 2 {
 		t.Fatalf("probes=%v", f.probes)
@@ -145,6 +151,7 @@ func TestConnectWaitsDuringAnUpdate(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	a.updates.state.phase = updateDownloading
+	a.refreshUI()
 	a.setPower(true)
 	if f.called("power on") || f.called("tun") {
 		t.Fatal("connection changed during update")
@@ -164,6 +171,7 @@ func TestConnectionIndicatorOutcomes(t *testing.T) {
 		{true, false, false, "Internet is working"},
 	} {
 		a.connection = connectionState{checked: true, internetOK: tc.internet, proxyOK: tc.proxy, proxyTested: tc.tested, identity: a.connectionIdentity()}
+		a.refreshUI()
 		text, _ := a.connectionMessage()
 		if text != tc.want {
 			t.Fatalf("got %q want %q", text, tc.want)
@@ -179,6 +187,7 @@ func TestHeaderChecksConnectionWithoutExtraStatusLine(t *testing.T) {
 	f.status.ProxyAddress = "127.0.0.1:7890"
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	tt := tester(a)
 	if err := tt.Click("Test connection"); err != nil {
 		t.Fatal(err)
@@ -202,6 +211,7 @@ func TestConnectionResultIsDiscardedAfterDisconnect(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	release := held(a)
 	a.testConnection()
 	a.setUnreachable()
@@ -236,6 +246,7 @@ func TestHeaderClickChecksBothPathsAndShowsEachOutcome(t *testing.T) {
 			}
 			a := newTestApp(f.fakeDaemon)
 			a.d = f
+			a.refreshUI()
 			tt := tester(a)
 			if err := tt.Click("Test connection"); err != nil {
 				t.Fatal(err)
@@ -259,6 +270,7 @@ func TestMissingProxyCannotReportAHealthyConnectedState(t *testing.T) {
 	f.status.XrayRunning = true
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.testConnection()
 	title, subtitle, _, _ := a.statusText()
 	if title != "Connection issue" || subtitle != "Internet OK · Proxy unavailable" {
@@ -273,13 +285,16 @@ func TestHeaderResultReturnsToLiveSession(t *testing.T) {
 	for _, healthy := range []bool{true, false} {
 		a := newTestApp(ukServers())
 		a.status.Settings.Power, a.status.XrayRunning = true, true
+		a.refreshUI()
 		now := time.Now()
 		a.since = now.Add(-83 * time.Second)
+		a.refreshUI()
 		hold := 3 * time.Second
 		if !healthy {
 			hold = 5 * time.Second
 		}
 		a.connection = connectionState{checked: true, internetOK: true, proxyOK: healthy, proxyTested: true, identity: a.connectionIdentity(), resultUntil: now.Add(hold)}
+		a.refreshUI()
 		_, subtitle, _, _ := a.statusTextAt(now)
 		if subtitle != a.connectionResult() {
 			t.Fatalf("result missing: %q", subtitle)
@@ -292,6 +307,7 @@ func TestHeaderResultReturnsToLiveSession(t *testing.T) {
 			t.Fatal("failed check lost its warning")
 		}
 		a.connection.testing = true
+		a.refreshUI()
 		title, subtitle, _, _ = a.statusTextAt(now)
 		if title != "Connected" || subtitle != "Checking connection…" {
 			t.Fatalf("checking changed connection state: %q / %q", title, subtitle)
@@ -319,15 +335,20 @@ func TestSessionClock(t *testing.T) {
 func TestHeaderResultExpiresWithoutInput(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.status.Settings.Power, a.status.XrayRunning = true, true
+	a.refreshUI()
 	initialized := false
-	tt := ui.NewTester(func(c *ui.Context) {
-		a.palette = paletteFor(c)
+	tt := newTestUI(func() {
+		c := ui.Current()
+		a.palette = paletteFor()
+		a.refreshUI()
 		if !initialized {
 			initialized = true
 			a.since = c.Now().Add(-83 * time.Second)
+			a.refreshUI()
 			a.connection = connectionState{checked: true, internetOK: true, proxyOK: true, proxyTested: true, identity: a.connectionIdentity(), resultUntil: c.Now().Add(3 * time.Second)}
+			a.refreshUI()
 		}
-		a.header(c, a.palette)
+		a.header(a.palette)
 	}, panelWidth, 60)
 	tt.Frame()
 	tt.Advance(2 * time.Second)
@@ -342,4 +363,69 @@ func TestHeaderResultExpiresWithoutInput(t *testing.T) {
 	if !tt.HasText("00:01:28") {
 		t.Fatalf("timer stopped ticking: %v", tt.Texts())
 	}
+}
+
+// The raised background of the default-route control slides between the two
+// options instead of jumping with the label.
+func TestModeIndicatorSlidesBetweenTunnelAndDirect(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.motion.mode = spring{x: a.modeIndex(), target: a.modeIndex()}
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 900)
+	tt.Frame()
+	step := func() bool {
+		moved := false
+		for i := 0; i < 60; i++ {
+			tt.Advance(8 * time.Millisecond)
+			tt.Frame()
+			x := a.motion.mode.x
+			if x > 0.01 && x < 0.99 {
+				moved = true
+			}
+			if x == 1 || x == 0 {
+				break
+			}
+		}
+		return moved
+	}
+	if err := tt.Click("Direct"); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatalf("the mode background jumped to Direct at %v", a.motion.mode.x)
+	}
+	if a.motion.mode.x != 1 {
+		t.Fatalf("the mode background rested at %v, want Direct", a.motion.mode.x)
+	}
+	if err := tt.Click("Tunnel"); err != nil {
+		t.Fatal(err)
+	}
+	if !step() {
+		t.Fatalf("the mode background jumped back to Tunnel at %v", a.motion.mode.x)
+	}
+	if a.motion.mode.x != 0 {
+		t.Fatalf("the mode background rested at %v, want Tunnel", a.motion.mode.x)
+	}
+}
+
+// A mode change that arrives only in the status stream must still start the
+// frame loop, or the label moves while the pill stays on the old option.
+func TestModeIndicatorFollowsAStatusOnlyChange(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.motion.instant = false
+	a.motion.mode = spring{}
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 900)
+	tt.Frame()
+	a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+	a.refreshStatus()
+	for i := 0; i < 80; i++ {
+		tt.Advance(8 * time.Millisecond)
+		tt.Frame()
+		if a.motion.mode.x == 1 {
+			return
+		}
+	}
+	t.Fatalf("the mode pill stayed at %v after a status-only change", a.motion.mode.x)
 }

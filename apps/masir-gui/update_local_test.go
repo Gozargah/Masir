@@ -17,6 +17,7 @@ func localUpdateApp(t *testing.T) (*app, *fakeDaemon) {
 	f := ukServers()
 	a := newTestApp(f)
 	a.version = "1.2.0"
+	a.refreshUI()
 	f.status.Version = "1.1.0"
 	f.status.ServiceInstalled = true
 	f.status.Privileged = true
@@ -60,6 +61,7 @@ func TestLocalDaemonUpdateWaitsForClick(t *testing.T) {
 func TestServiceOfferIgnoresBundledCommandFallback(t *testing.T) {
 	a, f := localUpdateApp(t)
 	a.binary = "/Applications/Masir.app/Contents/Resources/bin/masir"
+	a.refreshUI()
 	a.observeUpdates(f.status)
 	if !a.updates.state.bundleOffer {
 		t.Fatal("bundled command fallback hid an installed service upgrade")
@@ -119,6 +121,7 @@ func TestLocalDaemonIgnoresLateJobsAndDuplicateClicks(t *testing.T) {
 	a.observeUpdates(f.status)
 	var work []func()
 	a.async = func(fn func()) { work = append(work, fn) }
+	a.refreshUI()
 	a.startUpdate()
 	a.startUpdate()
 	a.observeUpdates(f.status)
@@ -236,11 +239,14 @@ func TestDaemonOfferReturnsAfterServiceBecomesEligibleAgain(t *testing.T) {
 func TestDaemonClassificationBeforeFirstStatus(t *testing.T) {
 	a, _ := localUpdateApp(t)
 	a.status = nil
+	a.refreshUI()
 	a.binary = "/Applications/Masir.app/Contents/Resources/bin/masir"
+	a.refreshUI()
 	if !a.daemonIsBundled() {
 		t.Fatal("nil status lost bundled path fallback")
 	}
 	a.binary = "/usr/local/bin/masir"
+	a.refreshUI()
 	if a.daemonIsBundled() {
 		t.Fatal("nil status classified standalone path as bundled")
 	}
@@ -254,6 +260,7 @@ func (unavailableUpdateDaemon) GetStatus(context.Context, *pb.GetStatusRequest, 
 func TestUnavailableDaemonDoesNotReportCachedVersionAsRunning(t *testing.T) {
 	a, _ := localUpdateApp(t)
 	a.d = unavailableUpdateDaemon{}
+	a.refreshUI()
 	err := a.waitForDaemon(a.version, time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "didn't come back") || strings.Contains(err.Error(), "still running") {
 		t.Fatalf("misleading unreachable diagnostic: %v", err)

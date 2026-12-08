@@ -3,33 +3,31 @@ package main
 import (
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-func (a *app) ruleDestinationAccordion(c *ui.Context, p palette, layout *ruleEditorLayout) {
+func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 	st := &a.rulePage
 	open := st.expanded == "destination"
-	wrap := ui.Column(c).Padding(0, 0, 8).Shrink(0)
+	wrap := ui.Column().Style(style.Padding(0, 0, 8)).Style(style.NoShrink(true))
 	var settled bool
 	wrap.Children(func() {
-		acc := ui.AccordionBase(c)
-		acc.Root.Label("Rule destination").Radius(cardRadius).Background(p.card).Border(1, p.borderDefault).Clip().Shrink(0).Children(func() {
-			item := acc.Item(&open)
-			row := item.Trigger.Label("Choose destination").Disabled(st.busy).Height(40).Padding(0, 10).Gap(8).AlignItems(ui.Center).Cursor(ui.CursorPointer)
-			if row.Hovered() {
-				row.Background(p.cardHover)
-			}
+		acc := ui.AccordionBase()
+		acc.Root.Label("Rule destination").Style(style.Radius(cardRadius)).Style(style.Background(p.card)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault)).Style(style.Overflow(style.Clip)).Style(style.Shrink(0)).Children(func() {
+			item := a.ruleAccordion(acc, "destination")
+			item.container = wrap
+			row := item.Trigger.Label("Choose destination").Disabled(st.busy).Style(style.Height(40)).Style(style.Padding(0, 10)).Style(style.Gap(8)).Style(style.Align(style.Center)).Style(style.Cursor(style.CursorPointer))
+			row.Style(style.Hover(style.Background(p.cardHover)))
 			row.Children(func() {
-				label(c, "Target", sizeSubhead, 16, 500, p.text).Grow(1).Basis(0).MinWidth(0)
-				a.destinationBadge(c, p, st.target)
-				ui.Icon(c, iconChevronRight).FontSize(12).TextColor(p.tertiary).Rotate(90 * item.Progress())
+				label("Target", sizeSubhead, 16, 500, p.text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+				a.destinationBadge(p, st.target)
+				ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 			})
-			if row.Changed() && !st.busy {
-				a.toggleRuleAccordion("destination")
-			}
-			panel := item.Panel(func() {
-				panelTheme := ruleFormTheme(c, p, true)
-				body := ui.Themed(c, &panelTheme).Label("Destination options").Shrink(0)
+
+			item.Panel(func() {
+				panelTheme := ruleFormTheme(p, true)
+				body := ui.Themed(&panelTheme).Label("Destination options").Style(style.NoShrink(true))
 				body.Children(func() {
 					index := -1
 					switch {
@@ -41,46 +39,62 @@ func (a *app) ruleDestinationAccordion(c *ui.Context, p palette, layout *ruleEdi
 						index = 2
 					}
 					var proxySegment ui.Element
-					ui.Column(c).Padding(8).Gap(6).Children(func() {
-						if ruleSegmentsWith(c, "destination-kind", &index, p, func(i int, seg ui.Element) {
+					ui.Column().Style(style.Padding(8), style.Gap(6)).Children(func() {
+						ruleSegmentsWith("destination-kind", &index, p, func(i int, seg ui.Element, selected *ui.Signal[int]) {
 							if i == 0 {
+								seg.Label("Use Proxy for rule")
 								proxySegment = seg
+								seg.OnClick(func() { selected.Set(0); index = 0; st.target = "proxy"; st.triggerReveal(); a.refreshUI() })
 							}
-						}, "Proxy", "Direct", "Block") {
+						}, "Proxy", "Direct", "Block").OnChange(func() {
 							st.target = []string{"proxy", "direct", "block"}[index]
 							if index == 0 {
 								st.triggerReveal()
 							}
-						} else if index == 0 && strings.HasPrefix(st.target, "config:") && proxySegment.Clicked() {
-							st.target = "proxy"
-						}
-						hint := "Proxy follows your active server."
-						switch {
-						case st.target == "direct":
-							hint = "Connect without the proxy."
-						case st.target == "block":
-							hint = "Reject matching connections."
-						case strings.HasPrefix(st.target, "config:"):
-							hint = "Pinned to the selected server."
-						case strings.HasPrefix(st.target, "outbound:"):
-							hint = "Uses a custom outbound."
-						}
-						label(c, hint, sizeMicro, 15, 400, p.muted)
+							a.refreshUI()
+						})
+						proxySegment.OnPointer(func(ev ui.PointerEvent) {
+							if ev.Kind != ui.PointerRelease {
+								return
+							}
+							if strings.HasPrefix(st.target, "config:") {
+								st.target = "proxy"
+								a.refreshUI()
+							}
+						})
+
+						ui.Dynamic(func() {
+							a.uiRevision.Get()
+							hint := "Proxy follows your active server."
+							switch {
+							case st.target == "direct":
+								hint = "Connect without the proxy."
+							case st.target == "block":
+								hint = "Reject matching connections."
+							case strings.HasPrefix(st.target, "config:"):
+								hint = "Pinned to the selected server."
+							case strings.HasPrefix(st.target, "outbound:"):
+								hint = "Uses a custom outbound."
+							}
+							label(hint, sizeMicro, 15, 400, p.muted)
+						})
 					})
-					if index != 0 {
-						return
-					}
-					if len(a.subscriptions.servers) == 0 {
-						label(c, "Add a subscription to pin a specific server.", sizeCaption, 16, 400, p.muted).Padding(8)
-						return
-					}
-					panelBar(c, p, func() { searchInput(c, "destination-search", &a.ruleDestinationQuery, "Search servers…", p) }, func() {})
-					a.ruleDestinationServers(c, p)
+					ui.DynamicOn(binding(a, func() bool { return st.target == "proxy" || strings.HasPrefix(st.target, "config:") }), func(bool) {
+						if st.target != "proxy" && !strings.HasPrefix(st.target, "config:") {
+							return
+						}
+						if len(a.subscriptions.servers) == 0 {
+							label("Add a subscription to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
+							return
+						}
+						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})
+						a.ruleDestinationServers(p)
+					})
 				})
 			})
-			settled = item.Progress() >= 1
+			settled = item.Settled()
 			if layout != nil {
-				layout.recordPanel(c, ruleDestinationPanelIndex, open, item, panel)
+				layout.recordPanel(ruleDestinationPanelIndex, item)
 			}
 		})
 	})
@@ -89,17 +103,47 @@ func (a *app) ruleDestinationAccordion(c *ui.Context, p palette, layout *ruleEdi
 	}
 }
 
-func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
+type ruleDestinationKey struct {
+	query  string
+	subs   uint64
+	folds  uint64
+	target string
+}
+
+func (a *app) ruleDestinationKey() ruleDestinationKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	folds := &a.ruleServerFolds
+	query := strings.ToLower(strings.TrimSpace(a.ruleDestinationQuery))
+	folds.update(query)
+	foldRev := a.serverFoldRev
+	if query != "" {
+		foldRev = folds.rev
+	}
+	return ruleDestinationKey{
+		query:  a.ruleDestinationQuery,
+		subs:   a.subsRev,
+		folds:  foldRev,
+		target: a.rulePage.target,
+	}
+}
+
+func (a *app) ruleDestinationServers(p palette) {
+	ui.DynamicOn(a.ruleDestinationKey, func(ruleDestinationKey) {
+		a.ruleDestinationRows(p)
+	})
+}
+func (a *app) ruleDestinationRows(p palette) {
 	query := strings.ToLower(strings.TrimSpace(a.ruleDestinationQuery))
 	folds := &a.ruleServerFolds
 	folds.update(query)
 	items, height, _ := a.ruleDestModel.update(a, query, serverKey{}, false, folds)
 	if len(items) == 0 {
-		label(c, "No matching servers.", sizeCaption, 16, 400, p.muted).Padding(12, 8)
+		label("No matching servers.", sizeCaption, 16, 400, p.muted).Style(style.Padding(12, 8))
 		return
 	}
 	if a.rulePage.destinations == nil {
-		a.rulePage.destinations = new(ui.ListState)
+		a.rulePage.destinations = new(listState)
 	}
 	a.rulePage.destinations.Key = func(i int) any { return serverItemKey(items[i]) }
 	a.rulePage.destinations.Header = func(i int) bool { return items[i].group != nil }
@@ -110,29 +154,35 @@ func (a *app) ruleDestinationServers(c *ui.Context, p palette) {
 		_, title, _ := serverDisplay(items[i].srv)
 		return title
 	}
-	containListScroll(ui.List(c, a.rulePage.destinations, len(items), func(i int) {
+	containListScroll(indexedList(a.rulePage.destinations, len(items), func(i int) {
 		it := items[i]
 		if it.group != nil {
 			g := it.group
-			a.groupHeader(c, p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil)
+			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -rulePickerListInset, 0, -rulePickerListInset)).Children(func() {
+				// No details opener here: the picker cannot leave a rule edit
+				// for the subscription, so the main server picker carries the
+				// failed-refresh warning.
+				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil)
+			})
 			return
 		}
-		a.ruleDestinationServer(c, p, it.srv)
-	})).Label("Target servers").Height(min(maxMainListHeight, height)).Shrink(0).Padding(4, 6).Gap(3).ScrollbarInsets(0, 1, 0)
+		a.ruleDestinationServer(p, it.srv)
+	})).Label("Target servers").Style(style.Height(min(maxMainListHeight, height)), style.NoShrink(true), style.Padding(0, rulePickerListInset, 4, rulePickerListInset), style.Gap(3)).ScrollbarInsets(style.Pad(0, 1, 0))
 }
 
-func (a *app) ruleDestinationServer(c *ui.Context, p palette, s server) {
+func (a *app) ruleDestinationServer(p palette, s server) {
 	target := "config:" + s.key.sub + "/" + s.key.cfg
 	pinned := a.rulePage.target == target
 	action := "Pin "
 	if pinned {
 		action = "Unpin "
 	}
-	if a.serverListRow(c, p, s, action+s.subName+" "+s.cfg.Name, pinned, true, a.rulePage.busy) {
+	a.serverListRow(p, s, action+s.subName+" "+s.cfg.Name, pinned, true, a.rulePage.busy).OnClick(func() {
+		defer a.refreshUI()
 		if a.rulePage.target == target {
 			a.rulePage.target = "proxy"
 		} else {
 			a.rulePage.target = target
 		}
-	}
+	})
 }

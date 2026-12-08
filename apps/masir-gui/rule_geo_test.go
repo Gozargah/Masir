@@ -36,8 +36,10 @@ func TestGeoPickerPrefetchAndSearch(t *testing.T) {
 	f := &geoPickerDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	var work []func()
 	a.async = func(fn func()) { work = append(work, fn) }
+	a.refreshUI()
 	a.newRule()
 	if !a.ruleGeo.loading || len(work) != 3 {
 		t.Fatal("geo catalog was not prefetched alongside apps")
@@ -52,6 +54,7 @@ func TestGeoPickerPrefetchAndSearch(t *testing.T) {
 	}
 	for query, code := range map[string]string{"Iran": "ir", "geosite:ir": "ir", "ads": "category-ads-all", "Google": "google", "new topic": "category-new-topic"} {
 		a.ruleGeo.query = query
+		a.refreshUI()
 		a.filterRuleGeo()
 		if len(a.ruleGeo.filtered) == 0 || a.ruleGeo.filtered[0].code != code {
 			t.Fatalf("query %q: %+v", query, a.ruleGeo.filtered)
@@ -62,7 +65,9 @@ func TestGeoPickerPrefetchAndSearch(t *testing.T) {
 		t.Fatal("revalidation discarded usable catalog")
 	}
 	a.rulePage = decodeRule(nil)
+	a.refreshUI()
 	a.rulePage.values["domain"] = "domain:new-draft.example"
+	a.refreshUI()
 	work[3]()
 	if a.rulePage.values["domain"] != "domain:new-draft.example" {
 		t.Fatal("late catalog result modified a newer draft")
@@ -74,26 +79,35 @@ func TestGeoPickerSelectionPreservesOtherDomainMatchers(t *testing.T) {
 		t.Run(fmt.Sprint(dark), func(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.d = &geoPickerDaemon{fakeDaemon: ukServers()}
+			a.refreshUI()
 			a.newRule()
 			a.rulePage.expanded, a.rulePage.domainMode = "domain", 0
+			a.refreshUI()
 			a.rulePage.values["domain"] = "domain:example.com\ngeosite:old-custom"
+			a.refreshUI()
 			tt := tester(a)
 			tt.SetDark(dark)
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 			click := func(s string) {
 				t.Helper()
 				if err := tt.Click(s); err != nil {
 					t.Fatal(err)
 				}
+				a.refreshUI()
 				tt.Frame()
+				a.refreshUI()
 				tt.Frame()
 			}
 			click("Select website list category-ads-all")
 			click("Search category or website…")
 			tt.Type("iran")
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 			click("Select website list ir")
 			click("Clear search")
@@ -122,6 +136,7 @@ func TestGeoPickerKeepsResultsOnRefreshError(t *testing.T) {
 	f := &geoPickerDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.newRule()
 	f.err = errors.New("unavailable")
 	a.prepareRuleGeo()
@@ -134,11 +149,13 @@ func BenchmarkGeoPickerSearch(b *testing.B) {
 	a := &app{rulePage: decodeRule(nil)}
 	for i := range 10000 {
 		a.ruleGeo.all = append(a.ruleGeo.all, geoWebsiteOption(fmt.Sprintf("category-list-%d", i), 100))
+		a.refreshUI()
 	}
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := range b.N {
 		a.ruleGeo.query = fmt.Sprintf("list-%d", i%10)
+		a.refreshUI()
 		a.filterRuleGeo()
 	}
 }
@@ -147,29 +164,38 @@ func TestGeoIPPickerUsesIPCatalogAndPreservesManualRanges(t *testing.T) {
 	f := &geoPickerDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.newRule()
 	if len(f.kinds) != 2 || f.kinds[0] != pb.GeoKind_GEO_KIND_SITE || f.kinds[1] != pb.GeoKind_GEO_KIND_IP {
 		t.Fatalf("wrong catalog requests: %v", f.kinds)
 	}
 	a.rulePage.expanded = "ip"
+	a.refreshUI()
 	a.rulePage.values["domain"] = "geosite:google"
+	a.refreshUI()
 	tt := tester(a)
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
+	a.refreshUI()
 	tt.Frame()
+	a.refreshUI()
 	tt.Frame()
 	click := func(label string) {
 		t.Helper()
 		if err := tt.Click(label); err != nil {
 			t.Fatal(err)
 		}
+		a.refreshUI()
 		tt.Frame()
+		a.refreshUI()
 		tt.Frame()
 	}
 	if !tt.Focused("Search country or GeoIP category…") {
 		t.Fatal("GeoIP search did not autofocus")
 	}
 	tt.Type("iran")
+	a.refreshUI()
 	tt.Frame()
+	a.refreshUI()
 	tt.Frame()
 	if len(a.ruleGeoIP.filtered) != 1 || a.ruleGeoIP.filtered[0].code != "ir" {
 		t.Fatal("country search failed")
@@ -180,6 +206,7 @@ func TestGeoIPPickerUsesIPCatalogAndPreservesManualRanges(t *testing.T) {
 		t.Fatal("manual IP input did not autofocus")
 	}
 	tt.Type("10.0.0.0/8")
+	a.refreshUI()
 	tt.Frame()
 	if got := a.rulePage.values["ip"]; got != "geoip:ir\n10.0.0.0/8" {
 		t.Fatalf("manual edit lost categories: %q", got)
@@ -210,15 +237,20 @@ func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
 			f := &geoPickerDaemon{fakeDaemon: ukServers()}
 			a := newTestApp(f.fakeDaemon)
 			a.d = f
+			a.refreshUI()
 			a.newRule()
 			a.rulePage.expanded = tc.key
+			a.refreshUI()
 			tt := tester(a)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 			if tc.key == "ip" {
-				tt.Scroll(panelWidth/2, 100, 0, 90)
+				tt.Scroll(ui.Point{X: panelWidth / 2, Y: 100}, 0, 90)
+				a.refreshUI()
 				tt.Frame()
 			}
 
@@ -239,7 +271,9 @@ func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
 			if err := tt.Click(tc.optionClick); err != nil {
 				t.Fatal(err)
 			}
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 
 			sel, ok := tt.Find("1 selected")
@@ -257,7 +291,9 @@ func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
 			if err := tt.Click(tc.switchTab); err != nil {
 				t.Fatal(err)
 			}
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 			if !tt.HasText("1 selected") {
 				t.Fatalf("manual tab %q lost selection count", tc.switchTab)
@@ -266,12 +302,15 @@ func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
 			if err := tt.Click("Reset to Any"); err != nil {
 				t.Fatal(err)
 			}
+			a.refreshUI()
 			tt.Frame()
+			a.refreshUI()
 			tt.Frame()
 			if a.rulePage.values[tc.key] != "" || !tt.HasText(tc.emptyLabel) {
 				t.Fatalf("reset failed: value=%q", a.rulePage.values[tc.key])
 			}
 			a.rulePage.values[tc.key] = tc.sampleValue
+			a.refreshUI()
 			tt.Frame()
 			if !tt.HasText("1 selected") {
 				t.Fatalf("manual entry did not update selection status for %s", tc.key)

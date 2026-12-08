@@ -1,4 +1,5 @@
 diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
+index bb8040c..d6fe9c6 100644
 --- a/cmd/mygo/build.go
 +++ b/cmd/mygo/build.go
 @@ -4,6 +4,7 @@ import (
@@ -9,16 +10,16 @@ diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
  	"path/filepath"
  	"runtime"
  	"slices"
-@@ -344,7 +345,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
- 		if runtime.GOOS == "darwin" {
- 			t = con.start("Signing " + filepath.Base(app))
+@@ -358,7 +359,7 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
  		}
--		if err := t.end(codesign(c, app, opts.sign, true), "Signed "+filepath.Base(app)); err != nil {
-+		if err := t.end(codesignPrepared(c, app, opts.sign, true, func() error { return prepareResources(c, filepath.Join(app, "Contents", "Resources"), goos, goarch) }), "Signed "+filepath.Base(app)); err != nil {
+ 		// Before the disk image and the update files, which take the
+ 		// bundle as signed.
+-		if err := signApp(c, app, opts.sign); err != nil {
++		if err := signAppPrepared(c, app, opts.sign, func() error { return prepareResources(c, filepath.Join(app, "Contents", "Resources"), goos, goarch) }); err != nil {
  			return nil, err
  		}
  		artifacts = append(artifacts, app)
-@@ -375,6 +376,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
+@@ -389,6 +390,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
  				return nil, err
  			}
  		}
@@ -28,7 +29,7 @@ diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
  		artifacts = append(artifacts, exe)
  	default:
  		exe := filepath.Join(stage, c.slug())
-@@ -388,6 +392,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
+@@ -402,6 +406,9 @@ func buildPlatform(c *Config, goos, goarch string, opts buildOptions) ([]string,
  		if err := copyResources(res, stage); err != nil {
  			return nil, err
  		}
@@ -38,14 +39,12 @@ diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
  		artifacts = append(append(artifacts, exe), files...)
  	}
  
-@@ -747,3 +754,18 @@ func linuxDesktopEntry(c *Config, exec, icon string) string {
+@@ -779,3 +786,16 @@ func linuxDesktopEntry(c *Config, exec, icon string) string {
  	}
  	return b.String()
  }
 +
-+// prepareResources runs a build-time finalizer after nested executable signing and
-+// before bundle sealing, packages and updater archives. The executable comes from
-+// the trusted build environment, never an update feed.
++// prepareResources finalizes verified components before sealing and packaging.
 +func prepareResources(c *Config, dir, goos, goarch string) error {
 +	tool := os.Getenv("MYGO_PREPARE_RESOURCES")
 +	if tool == "" {
@@ -58,20 +57,32 @@ diff --git a/cmd/mygo/build.go b/cmd/mygo/build.go
 +	return nil
 +}
 diff --git a/cmd/mygo/bundle.go b/cmd/mygo/bundle.go
+index 2cd87f8..1e9d9a4 100644
 --- a/cmd/mygo/bundle.go
 +++ b/cmd/mygo/bundle.go
-@@ -393,6 +393,10 @@ var errProfileAdHoc = errors.New("macos.provisioningProfile needs a signing iden
- // macOS: elsewhere only the executable's ad-hoc signature from the Go linker
- // remains.
+@@ -401,6 +401,9 @@ var errProfileAdHoc = errors.New("macos.provisioningProfile needs a signing iden
+ // extensions. Signing needs macOS: elsewhere only the executable's ad-hoc
+ // signature from the Go linker remains.
  func codesign(c *Config, path, identity string, production bool) error {
 +	return codesignPrepared(c, path, identity, production, nil)
 +}
-+
 +func codesignPrepared(c *Config, path, identity string, production bool, prepare func() error) error {
  	if c.MacOS.ProvisioningProfile != "" && identity == "-" {
  		if production {
  			return errProfileAdHoc
-@@ -408,6 +412,11 @@ func codesign(c *Config, path, identity string, production bool) error {
+@@ -408,6 +411,11 @@ func codesign(c *Config, path, identity string, production bool) error {
+ 		return fmt.Errorf(`macos.provisioningProfile needs a signing identity, not ad-hoc signing: pass -sign, or leave the profile out when the command is "dev"`)
+ 	}
+ 	if runtime.GOOS != "darwin" {
++		if prepare != nil {
++			if err := prepare(); err != nil {
++				return err
++			}
++		}
+ 		if identity != "-" {
+ 			warnf("Not signing %s: code signing needs macOS", filepath.Base(path))
+ 		}
+@@ -416,6 +424,11 @@ func codesign(c *Config, path, identity string, production bool) error {
  	if err := signNestedCode(c, path, identity, production); err != nil {
  		return err
  	}
@@ -83,8 +94,33 @@ diff --git a/cmd/mygo/bundle.go b/cmd/mygo/bundle.go
  	entitlements, err := nativeEntitlements(c, filepath.Dir(path))
  	if err != nil {
  		return err
+@@ -438,9 +451,13 @@ func codesign(c *Config, path, identity string, production bool) error {
+ 
+ // signApp signs the bundle of a build: with macos.signCommand when there
+ // is one, on any system, else with codesign, which needs macOS.
+-func signApp(c *Config, app, identity string) error {
++func signApp(c *Config, app, identity string) error { return signAppPrepared(c, app, identity, nil) }
++func signAppPrepared(c *Config, app, identity string, prepare func() error) error {
+ 	name := filepath.Base(app)
+ 	if c.MacOS.SignCommand != "" {
++		if prepare != nil && os.Getenv("MYGO_PREPARE_RESOURCES") != "" {
++			return fmt.Errorf("MYGO_PREPARE_RESOURCES requires local macOS signing so nested code can be finalized before the bundle seal")
++		}
+ 		t := con.start("Signing " + name)
+ 		return t.end(runSignCommand(c, "macos.signCommand", c.MacOS.SignCommand, app), "Signed "+name)
+ 	}
+@@ -448,7 +465,7 @@ func signApp(c *Config, app, identity string) error {
+ 	if runtime.GOOS == "darwin" {
+ 		t = con.start("Signing " + name)
+ 	}
+-	return t.end(codesign(c, app, identity, true), "Signed "+name)
++	return t.end(codesignPrepared(c, app, identity, true, prepare), "Signed "+name)
+ }
+ 
+ // leavesAppUnsigned tells whether `mygo build` leaves the macOS bundle as
 diff --git a/cmd/mygo/masir_prepared_test.go b/cmd/mygo/masir_prepared_test.go
 new file mode 100644
+index 0000000..f13034e
 --- /dev/null
 +++ b/cmd/mygo/masir_prepared_test.go
 @@ -0,0 +1,59 @@

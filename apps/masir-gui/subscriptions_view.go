@@ -4,15 +4,18 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 type subscriptionPageState struct {
+	session                 *int
 	id, name, url, interval string
 	removing, busy          bool
 	editHeight              float32
@@ -20,8 +23,9 @@ type subscriptionPageState struct {
 }
 
 func (a *app) openSubscription(id string) {
-	a.subscriptionPage = subscriptionPageState{id: id}
-	a.subscriptionNodes = ui.ListState{}
+	a.subscriptionPage = subscriptionPageState{id: id, session: new(int)}
+	a.subscriptionNodes = listState{}
+
 	a.openPage(subscriptionDetailsPath)
 }
 
@@ -87,29 +91,63 @@ func refreshTime(ms int64) string {
 	return time.UnixMilli(ms).Local().Format("Jan 2, 15:04")
 }
 
-func (a *app) subscriptionsView(c *ui.Context, p palette) {
+type subscriptionsKey struct {
+	subs       uint64
+	active     serverKey
+	hasActive  bool
+	refreshing string
+}
+
+func (a *app) subscriptionsKey() subscriptionsKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	a.uiStatus.Get()
+	active, hasActive := a.activeKey()
+	ids := make([]string, 0, len(a.subscriptionRefreshing))
+	for id, on := range a.subscriptionRefreshing {
+		if on {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return subscriptionsKey{
+		subs:       a.subsRev,
+		active:     active,
+		hasActive:  hasActive,
+		refreshing: strings.Join(ids, ","),
+	}
+}
+
+func (a *app) subscriptionsView(p palette) {
+	ui.DynamicOn(a.subscriptionsKey, func(subscriptionsKey) {
+		a.subscriptionsBody(p)
+	})
+}
+func (a *app) subscriptionsBody(p palette) {
 	subs := a.subscriptions.subscriptions
-	ui.Column(c).Fill().Children(func() {
-		ui.Column(c).Padding(pageInset, pageInset, 0).Shrink(0).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			add := func() {
-				if iconButton(c, "subscriptions-add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18) {
+				iconButton("subscriptions-add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18).OnClick(func() {
+					defer a.refreshUI()
 					a.openPage(addSubscriptionPath)
-				}
+				})
 			}
 			if len(subs) == 0 {
-				a.pageHeader(c, p, "Subscriptions", add)
+				a.pageHeader(p, "Subscriptions", add)
 				return
 			}
-			a.pageHeader(c, p, "Subscriptions", func() {
-				if iconButton(c, "subscriptions-refresh-all", iconRefresh, "Refresh all subscriptions", p, iconSM, variantGhost, 16) {
+			a.pageHeader(p, "Subscriptions", func() {
+				iconButton("subscriptions-refresh-all", iconRefresh, "Refresh all subscriptions", p, iconSM, variantGhost, 16).OnClick(func() {
+					defer a.refreshUI()
 					for _, sub := range subs {
 						a.refreshSubscription(sub.Id)
 					}
-				}
+				})
 			}, add)
 		})
 		if len(subs) == 0 {
-			label(c, "No subscriptions yet. Add a subscription to import servers.", sizeBody, 18, 400, p.muted).Padding(0, pageInset, pageInset)
+			label("No subscriptions yet. Add a subscription to import servers.", sizeBody, 18, 400, p.muted).Style(style.Padding(0, pageInset, pageInset))
 			return
 		}
 		a.subscriptionList.Key = func(i int) any {
@@ -118,15 +156,16 @@ func (a *app) subscriptionsView(c *ui.Context, p palette) {
 			}
 			return a.subscriptions.subscriptions[i].Id
 		}
-		containListScroll(ui.List(c, &a.subscriptionList, len(subs), func(i int) {
+		containListScroll(indexedList(&a.subscriptionList, len(subs), func(i int) {
 			s := a.subscriptions.subscriptions[i]
-			a.subscriptionCard(c, p, s)
+			a.subscriptionCard(p, s)
 
-		})).Label("Subscription list").Padding(0, pageInset, pageInset).ScrollbarInsets(0, 2, 0).Gap(8).Grow(1).Basis(0).MinHeight(0)
+		})).Label("Subscription list").Style(style.Padding(0, pageInset, pageInset)).ScrollbarInsets(style.Pad(0, 2, 0)).Style(style.Gap(8), style.Grow(1), style.Basis(0), style.MinHeight(0))
 	})
 }
 
 func (a *app) saveSubscription() {
+	defer a.refreshUI()
 	st := &a.subscriptionPage
 	interval, err := strconv.ParseUint(strings.TrimSpace(st.interval), 10, 32)
 	if err != nil {
@@ -167,7 +206,7 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		case "remove":
 			_, err = a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
 		}
-		a.post(func() {
+		a.postUI(func() {
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
 			if a.subscriptionPage.id != id {
@@ -201,42 +240,41 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 }
 
 // The card opens Details; its refresh action stays on the list.
-func (a *app) subscriptionCard(c *ui.Context, p palette, s *pb.Subscription) {
-	cardBox(c, p, func() {
+func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
+	c := ui.Current()
+	cardBox(p, func() {
 		handled := false
-		b := ui.ButtonBase(c.Key(s.Id)).Label("Open "+subscriptionName(s)).FillWidth().MinWidth(0).Padding(8, 10, 6).Cursor(ui.CursorPointer)
-		if b.Hovered() {
-			b.Background(p.cardHover)
-		}
+		b := ui.ButtonBase().Key(s.Id).Label("Open "+subscriptionName(s)).Style(style.Width(style.Fill), style.MinWidth(0), style.Cursor(style.CursorPointer)).Style(style.Padding(8, 10, 6))
+		b.Style(style.Hover(style.Background(p.cardHover)))
 		b.Children(func() {
-			ui.Column(c).FillWidth().MinWidth(0).Gap(tw(2)).Children(func() {
-				ui.Column(c).FillWidth().MinWidth(0).Gap(tw(1)).Children(func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
-							label(c, subscriptionName(s), sizeBody, 18, 600, p.text).SingleLine().MinWidth(0).Shrink(1)
-							a.subscriptionActiveBadge(c, p, s.Id)
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(2))).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.MinWidth(0), style.Gap(tw(1))).Children(func() {
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Row().Style(style.Align(style.Center), style.Gap(5)).Children(func() {
+							label(subscriptionName(s), sizeBody, 18, 600, p.text).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
+							a.subscriptionActiveBadge(p, s.Id)
 						})
-						ui.Icon(c, iconChevronRight).FontSize(13).TextColor(p.tertiary)
+						ui.Icon(iconChevronRight).Style(style.FontSize(13), style.TextColor(p.tertiary))
 					})
 
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
-						label(c, subscriptionProvider(s), sizeCaption, 14, 400, p.muted).SingleLine()
+					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
+						label(subscriptionProvider(s), sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
 						n := fmt.Sprintf("%d nodes", s.ConfigCount)
 						if s.ConfigCount == 1 {
 							n = "1 node"
 						}
-						label(c, n, sizeCaption, 14, 400, p.muted)
+						label(n, sizeCaption, 14, 400, p.muted)
 					})
 				})
 
 				u := s.GetUsage()
 				if u == nil {
-					label(c, "Usage not shared by provider", sizeCaption, 15, 400, p.tertiary)
+					label("Usage not shared by provider", sizeCaption, 15, 400, p.tertiary)
 				} else {
 					used := max(0, float64(u.UploadBytes)+float64(u.DownloadBytes))
-					ui.Column(c).Gap(5).Children(func() {
-						ui.Row(c).Justify(ui.SpaceBetween).Gap(8).Children(func() {
-							label(c, subscriptionBytes(used)+" used", sizeCaption, 15, 500, p.text).SingleLine()
+					ui.Column().Style(style.Gap(5)).Children(func() {
+						ui.Row().Style(style.Justify(style.SpaceBetween), style.Gap(8)).Children(func() {
+							label(subscriptionBytes(used)+" used", sizeCaption, 15, 500, p.text).Style(style.SingleLine(true))
 							remaining := "Unlimited"
 							color := p.muted
 							if u.TotalBytes > 0 {
@@ -245,10 +283,10 @@ func (a *app) subscriptionCard(c *ui.Context, p palette, s *pb.Subscription) {
 									color = p.errorC
 								}
 							}
-							label(c, remaining, sizeCaption, 15, 400, color).SingleLine().Shrink(0)
+							label(remaining, sizeCaption, 15, 400, color).Style(style.SingleLine(true), style.NoShrink(true))
 						})
 						if u.TotalBytes > 0 {
-							subscriptionUsageBar(c, p, float32(min(1, used/float64(u.TotalBytes))))
+							subscriptionUsageBar(p, float32(min(1, used/float64(u.TotalBytes))))
 						}
 					})
 				}
@@ -260,30 +298,33 @@ func (a *app) subscriptionCard(c *ui.Context, p palette, s *pb.Subscription) {
 					} else if time.UnixMilli(ms).Sub(now) < 7*24*time.Hour {
 						color = p.degraded
 					}
-					label(c, subscriptionCardExpiry(s, now), sizeCaption, 15, 400, color)
+					label(subscriptionCardExpiry(s, now), sizeCaption, 15, 400, color)
 				}
-				ui.Column(c).Gap(4).Children(func() {
-					ui.Box(c).Height(0.5).Background(p.borderSubtle)
-					ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(6).Children(func() {
-						label(c, subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).SingleLine().Grow(1).Basis(0).MinWidth(0)
-						label(c, subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).SingleLine().Shrink(0)
-						handled = a.subscriptionRefreshButton(c, p, s)
+				ui.Column().Style(style.Gap(4)).Children(func() {
+					ui.Box().Style(style.Height(0.5), style.Background(p.borderSubtle))
+					ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
+						label(subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+						label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
+						a.subscriptionRefreshButton(p, s)
 					})
 				})
 				if s.LastError != "" {
-					ui.Row(c).Padding(5, 7).Radius(5).Background(p.errorSurface).Children(func() {
+					ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
 						message := "Refresh failed · Existing nodes kept"
 						if s.ConfigCount == 0 {
 							message = "Refresh failed · No servers available"
 						}
-						label(c, message, sizeCaption, 15, 500, p.errorC)
+						label(message, sizeCaption, 15, 500, p.errorC)
 					})
 				}
 			})
 		})
-		if b.Clicked() && !handled {
-			a.openSubscription(s.Id)
-		}
+		b.OnClick(func() {
+			defer a.refreshUI()
+			if !handled {
+				a.openSubscription(s.Id)
+			}
+		})
 	})
 }
 
@@ -309,19 +350,19 @@ func subscriptionBytes(n float64) string {
 	}
 }
 
-func subscriptionUsageBar(c *ui.Context, p palette, fraction float32) {
+func subscriptionUsageBar(p palette, fraction float32) {
 	color := p.accent
 	if fraction >= 1 {
 		color = p.errorC
 	} else if fraction >= 0.9 {
 		color = p.degraded
 	}
-	ui.Row(c).Height(4).Radius(2).Background(p.subdued).Clip().Children(func() {
+	ui.Row().Style(style.Height(4), style.Radius(2), style.Background(p.subdued), style.Overflow(style.Clip)).Children(func() {
 		if fraction > 0 {
-			ui.Box(c).Height(4).Grow(fraction).Basis(0).Background(color)
+			ui.Box().Style(style.Height(4), style.Grow(fraction), style.Basis(0), style.Background(color))
 		}
 		if fraction < 1 {
-			ui.Box(c).Height(4).Grow(1 - fraction).Basis(0)
+			ui.Box().Style(style.Height(4), style.Grow(1-fraction), style.Basis(0))
 		}
 	})
 }
@@ -371,27 +412,28 @@ func subscriptionCardExpiry(s *pb.Subscription, now time.Time) string {
 	}
 }
 
-func (a *app) subscriptionActiveBadge(c *ui.Context, p palette, id string) {
+func (a *app) subscriptionActiveBadge(p palette, id string) {
 	if key, ok := a.activeKey(); ok && key.sub == id {
-		badge(c, "Active", nil, p.healthy, p.healthySurface, 16, 0)
+		badge("Active", nil, p.healthy, p.healthySurface, 16, 0)
 	}
 }
 
-func (a *app) subscriptionRefreshButton(c *ui.Context, p palette, s *pb.Subscription) bool {
+func (a *app) subscriptionRefreshButton(p palette, s *pb.Subscription) ui.Element {
 	busy := a.subscriptionRefreshing[s.Id]
-	b := ui.ButtonBase(c.Key("refresh-"+s.Id)).Label("Refresh "+subscriptionName(s)).Tooltip("Refresh subscription").Size(16, 16).Radius(4).Center().Cursor(ui.CursorPointer)
-	if b.Hovered() {
-		b.Background(p.cardHover)
-	}
+	b := ui.ButtonBase().Key("refresh-"+s.Id).Label("Refresh "+subscriptionName(s)).Tooltip("Refresh subscription").Style(style.Width(16), style.Height(16)).Style(style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer))
+	b.Style(style.Hover(style.Background(p.cardHover)))
 	b.Children(func() {
 		if busy {
-			ui.Spinner(c).Size(10, 10)
+			ui.Spinner().Style(style.Width(10), style.Height(10))
 		} else {
-			ui.Icon(c, iconRefresh).FontSize(12).TextColor(p.muted)
+			ui.Icon(iconRefresh).Style(style.FontSize(12), style.TextColor(p.muted))
 		}
 	})
-	if b.Clicked() && !busy {
-		a.refreshSubscription(s.Id)
-	}
-	return b.Clicked()
+	b.OnClick(func() {
+		defer a.refreshUI()
+		if !busy {
+			a.refreshSubscription(s.Id)
+		}
+	})
+	return b
 }

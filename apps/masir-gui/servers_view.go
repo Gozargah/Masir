@@ -4,40 +4,89 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-func (a *app) serverPicker(c *ui.Context, p palette) {
+// serverPickerKey is what decides the picker's rows. Latency, traffic and
+// status samples are read by bindings inside the rows, not here, so a status
+// tick that only changes traffic does not rebuild the list or its tooltips.
+type serverPickerKey struct {
+	query     string
+	rows      uint64
+	folds     uint64
+	active    serverKey
+	hasActive bool
+}
+
+func (a *app) serverPickerKey() serverPickerKey {
+	a.uiRevision.Get()
+	a.uiSubs.Get()
+	a.uiStatus.Get()
+	query := strings.ToLower(strings.TrimSpace(a.query))
+	a.mainServerFolds.update(query)
+	foldRev := a.serverFoldRev
+	if query != "" {
+		foldRev = a.mainServerFolds.rev
+	}
+	active, ok := a.activeKey()
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok}
+}
+
+func (a *app) serverPicker(p palette) {
+	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
+		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+			// Only the busy state changes this button. Results bump uiLatency
+			// once per node; rebuilding on each would drop its tooltip and
+			// restart its hover while the test is running.
+			ui.DynamicOn(func() bool {
+				a.uiLatency.Get()
+				return len(a.testing) > 0
+			}, func(busy bool) {
+				iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
+					if !busy {
+						a.testServers()
+					}
+				})
+			})
+		})
+	})
+	ui.DynamicOn(a.serverPickerKey, func(serverPickerKey) { a.serverPickerRows(p) })
+}
+
+func (a *app) serverPickerRows(p palette) {
+
+	if a.lastServerQuery == "" && a.query != "" {
+		saved := a.query
+		a.query = ""
+		a.rememberListScroll(sectionServers)
+		a.query = saved
+	}
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	folds := &a.mainServerFolds
-	folds.update(query)
 	active, _ := a.activeKey()
 	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
 	a.serverItems = items
 
-	panelBar(c, p, func() { searchInput(c, "server-search", &a.query, "Search servers…", p) }, func() {
-		ui.Row(c).Gap(tw(1)).AlignItems(ui.Center).Children(func() {
-			busy := len(a.testing) > 0
-			if iconButton(c, "test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12) && !busy {
-				a.testServers()
-			}
-		})
-	})
 	height := a.serverListH
 	if height <= 0 {
 		height = maxMainListHeight
 	}
 	if !hasServers {
-		ui.Column(c.Key("server-empty")).Height(height).AlignItems(ui.Center).Justify(ui.Center).Gap(tw(1)).Children(func() {
-			label(c, "No matching servers", sizeSubhead, 18, 500, p.muted)
-			label(c, "Try a different search term", sizeMicro, 14, 400, p.tertiary)
+		ui.Column().Key("server-empty").Style(style.Height(height), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
+			label("No matching servers", sizeSubhead, 18, 500, p.muted)
+			label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
 		})
 		return
 	}
 	queryCleared := a.query == "" && a.lastServerQuery != ""
+	if a.query != "" && a.query != a.lastServerQuery {
+		a.serversList.ScrollTo(0, style.Start)
+	}
 	a.lastServerQuery = a.query
 	if a.scrollToSubID != "" && len(items) > 0 {
 		target := -1
@@ -48,22 +97,21 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 			}
 		}
 		if target >= 0 {
-			a.serversList.ScrollTo(target, ui.Start)
+			a.serversList.ScrollTo(target, style.Start)
 			a.serverScrollRow = target
 			a.serverScrollKey = serverItemKey(items[target])
 			a.lastServerTop = target
-			a.scrollToSubID = ""
 			a.serverScrollRestored = true
 		}
-	} else if (!a.serverScrollRestored || queryCleared) && len(items) > 0 {
+	} else if a.open == sectionServers && (!a.serverScrollRestored || queryCleared) && len(items) > 0 {
 		target := findServerScrollRow(items, a.serverScrollKey, a.serverScrollRow)
 		if target > 0 {
-			a.serversList.ScrollTo(target, ui.Start)
+			a.serversList.ScrollTo(target, style.Start)
 		}
 		a.serverScrollRestored = true
 		a.lastServerTop = target
 	}
-	list := containListScroll(ui.List(c, &a.serversList, len(items), func(i int) {
+	list := containListScroll(indexedList(&a.serversList, len(items), func(i int) {
 		it := a.serverItems[i]
 		if it.group != nil {
 			g := it.group
@@ -71,42 +119,62 @@ func (a *app) serverPicker(c *ui.Context, p palette) {
 			if g.id != "custom" {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
-			ui.Column(c).Background(p.listHeader).Children(func() {
-				a.groupHeader(c, p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
-				if errMsg := a.subscriptionLastError(g.id); errMsg != "" {
-					label(c, "Refresh failed: "+errMsg, sizeCaption, 15, 400, p.errorC).Padding(0, tw(2), tw(1)).MaxLines(2)
-				}
+			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
+				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
 			})
 			return
 		}
-		a.serverItem(c, p, it.srv)
-	})).Padding(0, tw(1.5), 0, tw(1)).Gap(2).Shrink(0)
+		a.serverItem(p, it.srv)
+	})).Style(style.Padding(0, tw(1.5), 0, tw(1)), style.Gap(2), style.NoShrink(true))
 	if a.query == "" {
-		list.MaxHeight(maxMainListHeight)
-		if h := list.Bounds().H; h > 0 {
-			a.serverListH = h
-		}
-	} else {
-		list.Height(height)
-	}
-	first, last := a.serversList.Visible()
-	if first >= 0 && last >= first && a.serverScrollRestored && a.query == "" {
-		if a.lastServerTop >= 0 && first != a.lastServerTop {
-			a.lastServerTop = first
-			a.serverScrollRow = first
-			if first < len(a.serverItems) {
-				a.serverScrollKey = serverItemKey(a.serverItems[first])
+		list.Style(style.MaxHeight(maxMainListHeight))
+		ui.Watch(list.Size().Get, func(v, _ ui.Size) {
+			if v.Height > 0 {
+				a.serverListH = v.Height
 			}
-			a.saveGUISettingsDebounced()
-		} else if a.lastServerTop < 0 {
-			a.lastServerTop = first
-		}
+		})
+	} else {
+		list.Style(style.Height(height))
 	}
+	presented := false
+	ui.OnFrame(func(ui.Frame) bool { presented = true; return false })
+	ui.Watch(func() float32 { return a.serversList.scroll.Y() }, func(float32, float32) {
+		if !presented {
+			return
+		}
+		first, last := a.serversList.Visible()
+		if a.menu.open {
+			a.closeMenu()
+		}
+		if a.scrollToSubID != "" {
+			for i, it := range a.serverItems {
+				if it.group != nil && it.group.id == a.scrollToSubID && first <= i && i < last {
+					a.scrollToSubID = ""
+					break
+				}
+			}
+		}
+
+		if first >= 0 && last >= first && a.serverScrollRestored && a.query == "" {
+			if a.lastServerTop >= 0 && first != a.lastServerTop {
+				a.lastServerTop = first
+				a.serverScrollRow = first
+				if first < len(a.serverItems) {
+					a.serverScrollKey = serverItemKey(a.serverItems[first])
+				}
+				a.saveGUISettingsDebounced()
+			} else if a.lastServerTop < 0 {
+				a.lastServerTop = first
+			}
+		}
+
+	})
+
 }
 
 func (a *app) subscriptionLastError(id string) string {
-	if a.subscriptions.errors != nil {
-		return a.subscriptions.errors[id]
+	if msg := a.subscriptions.errors[id]; msg != "" {
+		return msg
 	}
 	for _, sub := range a.subscriptions.subscriptions {
 		if sub.Id == id && sub.LastError != "" {
@@ -136,7 +204,7 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 		foldState = folds.rev
 	}
 	sameSrc := slices.EqualFunc(m.src, a.subscriptions.servers, func(x, y server) bool { return x.key == y.key })
-	if m.built && m.rev == a.subsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
+	if m.built && m.rev == a.serverRowsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
 		return m.items, m.height, m.hasAny
 	}
 	servers := a.serversMatching(query)
@@ -160,7 +228,7 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 	m.height = height
 	m.hasAny = len(servers) > 0
 	m.built = true
-	m.rev = a.subsRev
+	m.rev = a.serverRowsRev
 	m.query = query
 	m.active = active
 	m.foldRev = foldState
@@ -274,19 +342,19 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 	f.rev++
 }
 
-func (a *app) groupHeader(c *ui.Context, p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
-	ui.Column(c).Label(headerLabel).Background(p.listHeader).Shrink(0).Children(func() {
-		ui.Row(c).Padding(tw(1), tw(2), tw(1), tw(1)).Gap(tw(1.5)).AlignItems(ui.Center).Shrink(0).Children(func() {
+func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
+	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
+		ui.Row().Style(style.Padding(tw(0.75), tw(4), tw(0.75), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
-				label(c, strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).LetterSpacing(0.5).SingleLine().Grow(1).MinWidth(0)
+				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
 			n := fmt.Sprintf("%d nodes", countServers)
 			if countServers == 1 {
 				n = "1 node"
 			}
-			drawCount := func() { label(c, n, sizeCaption, 18, 400, p.muted) }
+			drawCount := func() { label(n, sizeCaption, 18, 400, p.muted) }
 			if toggle == nil {
-				ui.Row(c).Height(22).PaddingStart(tw(1)).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Clip().Children(drawTitle)
+				ui.Row().Style(style.Height(18), style.PaddingStart(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(drawTitle)
 				drawCount()
 			} else {
 				chevron := iconChevronDown
@@ -295,19 +363,24 @@ func (a *app) groupHeader(c *ui.Context, p palette, id, title string, countServe
 					chevron = iconChevronRight
 					collapseTitle = "Expand " + title
 				}
-				name := ui.ButtonBase(c.Key("group-collapse-" + id)).Label(collapseTitle).Height(22).
-					Gap(tw(1)).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).Clip().Cursor(ui.CursorPointer)
+				name := ui.ButtonBase().Key("group-collapse-"+id).Label(collapseTitle).Style(style.Height(18), style.Gap(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip), style.Cursor(style.CursorPointer))
 				name.Children(func() {
-					ui.Icon(c, chevron).Size(12, 12).TextColor(p.muted).Shrink(0)
+					ui.Icon(chevron).Style(style.Width(12), style.Height(12)).Style(style.TextColor(p.muted), style.NoShrink(true))
 					drawTitle()
 				})
-				count := ui.ButtonBase(c.Key("group-count-" + id)).Cursor(ui.CursorPointer).Shrink(0)
+				count := ui.ButtonBase().Key("group-count-"+id).Label("Toggle "+title+" servers").Style(style.Cursor(style.CursorPointer), style.NoShrink(true))
 				count.Children(drawCount)
-				if name.Clicked() || count.Clicked() {
+				name.OnClick(func() {
+					defer a.refreshUI()
 					toggle()
-				}
+				})
+				count.OnClick(func() {
+					defer a.refreshUI()
+					toggle()
+				})
 			}
-			if iconButton(c, "group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10) {
+			iconButton("group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10).OnClick(func() {
+				defer a.refreshUI()
 				var targets []server
 				for _, s := range a.subscriptions.servers {
 					if s.key.sub == id || (id == "custom" && s.key.sub == "") {
@@ -317,126 +390,153 @@ func (a *app) groupHeader(c *ui.Context, p palette, id, title string, countServe
 				if len(targets) > 0 {
 					a.testServers(targets...)
 				}
-			}
-			if openDetails != nil && iconButton(c, "group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11) {
-				openDetails()
+			})
+			if openDetails != nil {
+				if a.subscriptionLastError(id) != "" {
+					// One target for the warning and the way in: a failed
+					// update is a generic warning, and the raw daemon error
+					// belongs to the subscription page, not a tooltip.
+					b := ui.ButtonBase().Key("group-details-"+id).Label("Last update failed. Open "+title+" subscription").Tooltip("Last update failed").Style(style.Height(tw(5)), style.Padding(0, 4), style.Gap(2), style.Radius(4), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}), style.Hover(style.Background(p.cardHover)))
+					b.Children(func() {
+						ui.Icon(iconWarning).Style(style.FontSize(11), style.TextColor(p.errorC), style.NoShrink(true))
+						ui.Icon(iconChevronRight).Style(style.FontSize(11), style.TextColor(p.muted), style.NoShrink(true))
+					})
+					b.OnClick(func() {
+						defer a.refreshUI()
+						openDetails()
+					})
+				} else {
+					iconButton("group-details-"+id, iconChevronRight, "Open "+title+" subscription", p, iconXS, variantGhost, 11).OnClick(func() {
+						defer a.refreshUI()
+						openDetails()
+					})
+				}
 			}
 		})
 	})
 }
 
-func (a *app) serverItem(c *ui.Context, p palette, s server) {
+func (a *app) serverItem(p palette, s server) {
 	active, ok := a.activeKey()
-	if a.serverListRow(c, p, s, "Use "+s.cfg.GetName(), ok && active == s.key, false, false) {
+	a.serverListRow(p, s, "Use "+s.cfg.GetName(), ok && active == s.key, false, false).OnClick(func() {
+		defer a.refreshUI()
 		a.selectServer(s)
-	}
+	})
 }
 
-func (a *app) serverListRow(c *ui.Context, p palette, s server, action string, selected, pinned, disabled bool) bool {
-	row := ui.ButtonBase(c.Key(s.key)).Label(action).Disabled(disabled).
-		Padding(tw(1.5), tw(1), tw(1.5), tw(2)).Radius(tw(2)).MinHeight(38).Cursor(ui.CursorPointer).
-		AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0)
-	bg := ui.Color{}
+func (a *app) serverListRow(p palette, s server, action string, selected, pinned, disabled bool) ui.Element {
+	row := ui.ButtonBase().Key(s.key).Label(action).Disabled(disabled).
+		Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(2)), style.Radius(tw(2)), style.MinHeight(38), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
+	bg := style.Color{}
 	switch {
-	case a.menu.open && a.menu.config != nil && a.menu.configKey == s.key:
-		bg = p.cardHover
 	case selected && pinned:
 		bg = p.pinnedSurface
 	case selected:
 		bg = p.healthySurface
-	case row.Hovered():
-		bg = p.cardHover
 	}
-	tint(row, bg)
-	probe := false
+	a.rowSurface(row, "server:"+s.key.sub+"/"+s.key.cfg, bg, p, func() bool {
+		return a.menu.open && a.menu.config != nil && a.menu.configKey == s.key
+	})
 	row.Children(func() {
-		serverIdentity(c, p, s)
-		ui.Row(c).Gap(tw(1.5)).AlignItems(ui.Center).Shrink(0).Children(func() {
+		serverIdentity(p, s)
+		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			if selected && pinned {
-				ui.Icon(c, iconCheck).FontSize(12).TextColor(p.pinned).Shrink(0)
+				ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.pinned), style.NoShrink(true))
 			}
-			probe = latencyBadge(c, "lat", a.latency[s.key], a.testing[s.key], p)
+			latencyBadge("lat", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() { a.testServers(s); a.refreshUI() })
 		})
 	})
-	if probe {
-		a.testServers(s)
-	}
-	if row.RightClicked() {
-		px, py, _ := row.PointerPosition()
-		b := row.Bounds()
-		a.menu = ruleMenu{open: true, configKey: s.key, config: s.cfg, x: b.X + px, y: b.Y + py}
-	}
-	return row.Clicked() && !probe
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && ev.Button == 1 {
+			b := row.Bounds()
+			a.showMenu(ruleMenu{configKey: s.key, config: s.cfg, x: b.X + ev.X, y: b.Y + ev.Y})
+		}
+	})
+	return row
 }
 
 // serverIdentity gives server rows a common flag and title layout.
-func serverIdentity(c *ui.Context, p palette, s server) {
+func serverIdentity(p palette, s server) {
 	flag, title, detail := serverDisplay(s)
-	ui.Row(c).Gap(tw(2.5)).AlignItems(ui.Center).Grow(1).Basis(0).MinWidth(0).MarginEnd(tw(2)).Children(func() {
-		iconTile(c, p, func() { flagElement(c, flag, 18) })
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			ltrLabel(c, title, sizeBody, 16, 600, p.text)
+	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(2))).Children(func() {
+		iconTile(p, func() { flagElement(flag, 18) })
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			ltrLabel(title, sizeBody, 16, 600, p.text)
 			if detail != "" {
-				ltrLabel(c, detail, sizeCaption, 14, 400, p.muted)
+				ltrLabel(detail, sizeCaption, 14, 400, p.muted)
 			}
 		})
 	})
 }
 
 // serverRow shows the selected server, or guidance when none is selected.
-func (a *app) serverRow(c *ui.Context, p palette) {
-	s, ok := a.active()
-	row := ui.ButtonBase(c.Key("server-row")).Padding(tw(2.5), tw(3)).Gap(tw(2)).Cursor(ui.CursorPointer).
-		AlignItems(ui.Center).Justify(ui.SpaceBetween).Shrink(0)
-	bg := ui.Color{}
-	if row.Hovered() {
-		bg = p.cardHover
-	}
-	tint(row, bg)
-	row.Children(func() {
-		var flag, title, detail string
-		if ok {
-			flag, title, detail = serverDisplay(s)
-		} else {
-			flag, title, detail = "🌐", "Select a server", ""
+func (a *app) serverRow(p palette) {
+	ui.DynamicOn(func() string {
+		a.uiStatus.Get()
+		a.uiSubs.Get()
+		a.uiRevision.Get()
+		srv, ok := a.active()
+		if !ok {
+			// Only the no-selection guidance depends on reachability.
+			return fmt.Sprint(!a.reachable && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
 		}
-		ui.Column(c).Grow(1).Basis(0).MinWidth(0).Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(tw(1)).Children(func() {
-				flagElementSize(c, flag, 13*4.0/3, 13)
-				ltrLabel(c, title, sizeTitle, 17, 600, p.text)
-			})
-			subtitle := "Choose a server to connect"
-			if !ok && len(a.subscriptions.servers) == 0 {
-				subtitle = "Add a subscription to get started"
-				if !a.reachable {
-					subtitle = "Waiting for available servers"
-				}
-			}
+		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback())
+	}, func(string) {
+		s, ok := a.active()
+		row := ui.ButtonBase().Key("server-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(2)), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
+		bg := style.Color{}
+		a.rowSurface(row, "server-row", bg, p)
+		row.Children(func() {
+			var flag, title, detail string
 			if ok {
-				sub := s.subName
-				extra := detail
-				if extra == "" {
-					extra = "Default server"
-					if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
-						extra = "Proxy server"
+				flag, title, detail = serverDisplay(s)
+			} else {
+				flag, title, detail = "🌐", "Select a server", ""
+			}
+			ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(tw(1))).Children(func() {
+					flagElementSize(flag, 13*4.0/3, 13)
+					ltrLabel(title, sizeTitle, 17, 600, p.text)
+				})
+				subtitle := "Choose a server to connect"
+				if !ok && len(a.subscriptions.servers) == 0 {
+					subtitle = "Add a subscription to get started"
+					if !a.reachable {
+						subtitle = "Waiting for available servers"
 					}
 				}
-				subtitle = sub + " • " + extra
-			}
-			ltrLabel(c, subtitle, sizeCaption, 14, 400, p.muted).MaxWidth(180)
-		})
-		ui.Row(c).Gap(tw(1)).AlignItems(ui.Center).Shrink(0).Children(func() {
-			if ok {
-				if latencyBadge(c, "active-latency", a.latency[s.key], a.testing[s.key], p) {
-					a.testServers(s)
+				if ok {
+					sub := s.subName
+					extra := detail
+					if extra == "" {
+						extra = "Default server"
+						if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
+							extra = "Proxy server"
+						}
+					}
+					subtitle = sub + " • " + extra
 				}
-			}
-			ui.Box(c).Size(tw(4), tw(4)).Center().Shrink(0).Children(func() {
-				ui.Icon(c, iconChevronDown).FontSize(15).TextColor(p.tertiary).Rotate(180 * a.motion.servers.x)
+				ltrLabel(subtitle, sizeCaption, 14, 400, p.muted).Style(style.MaxWidth(180))
+			})
+			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if ok {
+					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
+						defer a.refreshUI()
+						a.testServers(s)
+					})
+				}
+				ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Icon(iconChevronDown).Style(style.FontSize(15), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 {
+						a.uiFrame.Get()
+						a.uiRevision.Get()
+						return 180 * float64(a.motion.servers.x)
+					}))
+				})
 			})
 		})
+		row.OnClick(func() {
+			defer a.refreshUI()
+			a.toggle(sectionServers)
+		})
 	})
-	if row.Clicked() {
-		a.toggle(sectionServers)
-	}
 }

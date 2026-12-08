@@ -18,9 +18,10 @@ func b2f(b bool) float32 {
 // the display's, so the view and the window change together and only as often as they
 // can be seen. A frame may build the view more than once; only its first pass steps the
 // springs.
-func (a *app) aimMotion(c *ui.Context) {
+func (a *app) aimMotion() {
+	c := ui.Current()
 	pageTarget := b2f(!pageOf(a.path).main)
-	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget)
+	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, a.modeIndex())
 	now := c.Now()
 	first := a.lastMotion.IsZero() || now.After(a.lastMotion)
 	if first {
@@ -30,7 +31,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		if !a.motion.instant && pageTarget == 1 && a.motion.page.x == 0 && !a.warmed[a.path] {
 			a.warmed[a.path] = true
 			a.lastMotion = now
-			c.AnimationFrame()
+			a.animateNext()
 			return
 		}
 	}
@@ -41,7 +42,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		// move instead of eating the first half of the slide.
 		a.holdPage = false
 		a.pinMotion = true
-		c.AnimationFrame()
+		a.animateNext()
 		return
 	}
 	if a.pinMotion {
@@ -49,7 +50,16 @@ func (a *app) aimMotion(c *ui.Context) {
 		// so the spring's first step is one frame, not the whole block.
 		a.pinMotion = false
 		a.lastMotion = now
-		c.AnimationFrame()
+		a.animateNext()
+		return
+	}
+	if changed && !a.motion.settled() {
+		// A spring that starts after the panel sat still must not take the pause
+		// as its first step: the frame loop stops at rest, so lastMotion can be
+		// as old as the idle time. Start its clock in this frame and let the
+		// next frame move it by one display frame, as a freshly built view did.
+		a.lastMotion = now
+		a.animateNext()
 		return
 	}
 	switch {
@@ -82,7 +92,7 @@ func (a *app) aimMotion(c *ui.Context) {
 		a.requestHeight()
 	}
 	if !a.motion.settled() {
-		c.AnimationFrame()
+		a.animateNext()
 	}
 }
 
@@ -112,7 +122,8 @@ func (a *app) requestHeight() {
 func (a *app) willMove() bool {
 	return a.motion.servers.x != b2f(a.open == sectionServers) ||
 		a.motion.rules.x != b2f(a.open == sectionRules) ||
-		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled()
+		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled() ||
+		a.motion.mode.x != a.modeIndex()
 }
 
 // windowHeight is the window's height for the springs as they are: the main page with its

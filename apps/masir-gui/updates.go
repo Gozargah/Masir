@@ -228,7 +228,7 @@ func (a *app) noteVersionGap(st *pb.Status) {
 		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
 			return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
 		})
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.checking = false
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
@@ -320,7 +320,7 @@ func (a *app) checkDaemonRelease(maxAge time.Duration) {
 		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
 			return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{MaxAgeMs: maxAge.Milliseconds()})
 		})
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.checking = false
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
@@ -359,7 +359,7 @@ func (a *app) checkAppRelease() {
 		ctx, cancel := rpc()
 		u, err := checkAppUpdate(ctx)
 		cancel()
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.appChecking = false
 			if err == nil {
 				a.updates.state.app = u
@@ -585,7 +585,7 @@ func (a *app) startDaemonUpdate() {
 			// The service is the supervisor. Starting a session root daemon here would
 			// replace it (launchd doesn't restart a clean exit), so ask the person to
 			// start the service instead of quietly taking over.
-			a.post(func() {
+			a.postUI(func() {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = "the background service isn't running; start it in Settings"
 				a.notifyError("The update failed: " + a.updates.state.err)
@@ -597,7 +597,7 @@ func (a *app) startDaemonUpdate() {
 			Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, Trigger: "user", ClientBinary: client,
 		})
 		cancel()
-		a.post(func() {
+		a.postUI(func() {
 			if err != nil {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = describe(err)
@@ -624,7 +624,7 @@ func (a *app) watchDaemonUpdate() {
 		stream, err := a.d.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 		if err != nil {
 			cancel()
-			a.post(func() {
+			a.postUI(func() {
 				if a.updates.state.watchGen != gen {
 					return
 				}
@@ -654,11 +654,17 @@ func (a *app) watchDaemonUpdate() {
 				if a.updates.state.watchGen != gen {
 					return
 				}
+				phase := a.updates.state.phase
 				a.applyJob(job)
+				if a.updates.state.phase != phase {
+					a.refreshUI() // visibility and the footer key follow the phase
+				} else {
+					bump(a.uiUpdates)
+				}
 			})
 		}
 		cancel()
-		a.post(func() {
+		a.postUI(func() {
 			if a.updates.state.watchGen != gen {
 				return
 			}
@@ -774,14 +780,14 @@ func (a *app) awaitDaemon(version string) {
 			if service.Installed() {
 				msg += "; run `masir daemon rollback` to put the previous version back"
 			}
-			a.post(func() {
+			a.postUI(func() {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = msg
 				a.notifyError("The update failed: " + a.updates.state.err)
 			})
 			return
 		}
-		a.post(a.daemonFinished)
+		a.postUI(a.daemonFinished)
 	})
 }
 
@@ -906,6 +912,7 @@ func (a *app) startAppUpdate() {
 			lastPct, lastAt = pct, time.Now()
 			a.post(func() {
 				if run == a.updates.state.appRun && (a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateVerifying) {
+					phase := a.updates.state.phase
 					a.updates.state.phase = updateAppDownloading
 					a.updates.state.progress, a.updates.state.total = done, total
 					if total > 0 && done >= total {
@@ -913,6 +920,11 @@ func (a *app) startAppUpdate() {
 						if waitForInstall {
 							a.updates.state.phase = updateVerifying
 						}
+					}
+					if a.updates.state.phase != phase {
+						a.refreshUI()
+					} else {
+						bump(a.uiUpdates)
 					}
 				}
 			})
@@ -922,7 +934,7 @@ func (a *app) startAppUpdate() {
 			err = installPreparedAppUpdate(ctx, u, progress, func(dir string) error {
 				if waitForInstall {
 					approved := make(chan struct{})
-					a.post(func() {
+					a.postUI(func() {
 						if run == a.updates.state.appRun && !a.updates.state.appPaused {
 							a.updates.state.installReady = func() { close(approved) }
 							a.updates.state.phase = updateReady
@@ -942,9 +954,9 @@ func (a *app) startAppUpdate() {
 						}
 						// MyGo authenticated the full staged archive before this hook.
 						// The helper verifies the signed components again in root staging.
-						a.post(func() { a.updates.state.phase = updateAuthorizing })
+						a.postUI(func() { a.updates.state.phase = updateAuthorizing })
 						return installLegacyDesktopComponents(components, u.Version, func() {
-							a.post(func() { a.updates.state.phase = updateInstalling })
+							a.postUI(func() { a.updates.state.phase = updateInstalling })
 						})
 					}
 					return importSharedComponents(ctx, a.d, dir, u.Version)
@@ -956,7 +968,7 @@ func (a *app) startAppUpdate() {
 		}
 		cancel()
 		close(done)
-		a.post(func() {
+		a.postUI(func() {
 			if run != a.updates.state.appRun {
 				return // a pause and resume started a newer attempt
 			}
@@ -1010,7 +1022,7 @@ func (a *app) pauseUpdate() {
 			ctx, cancel := rpc()
 			res, err := a.d.PauseUpdate(ctx, &pb.PauseUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 			cancel()
-			a.post(func() {
+			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
 					a.updates.state.err = describe(err)
@@ -1037,7 +1049,7 @@ func (a *app) resumeUpdate() {
 			ctx, cancel := rpc()
 			res, err := a.d.ResumeUpdate(ctx, &pb.ResumeUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 			cancel()
-			a.post(func() {
+			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
 					a.updates.state.err = describe(err)
@@ -1067,7 +1079,7 @@ func (a *app) cancelUpdate() {
 			ctx, cancel := rpc()
 			res, err := a.d.StopUpdate(ctx, &pb.StopUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 			cancel()
-			a.post(func() {
+			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
 					a.updates.state.err = describe(err)
@@ -1159,7 +1171,7 @@ func (a *app) ignoreUpdate() {
 		ctx, cancel := rpc()
 		res, err := a.d.IgnoreUpdate(ctx, &pb.IgnoreUpdateRequest{Version: version})
 		cancel()
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.ignoreBusy = false
 			if err != nil {
 				a.fail("Couldn't ignore the update: ", err)
@@ -1327,7 +1339,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 			if service.Installed() {
 				msg += "; run `masir daemon rollback` to put the previous version back"
 			}
-			a.post(func() {
+			a.postUI(func() {
 				a.updates.state.restarting = false
 				a.updates.state.relaunchAfterRestart = false
 				a.updates.state.phase = updateFailed
@@ -1350,7 +1362,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 				log.Printf("service definition: %v", err)
 			}
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.updates.state.restarting = false
 			if a.updates.state.bundleSync {
 				// The old service's cached release still calls its version outdated.

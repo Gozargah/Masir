@@ -9,3 +9,5 @@ package main
 func setPageTransition(a *app) {
 	a.router.PageTransition = a.pageTransition
 }
+
+func pageTransitionInstalled(a *app) bool { return a.router != nil && a.router.PageTransition != nil }

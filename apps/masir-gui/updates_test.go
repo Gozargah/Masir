@@ -61,8 +61,11 @@ func TestUpdatePercentAndLabels(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
 	a.updates.state.parts = 1
+	a.refreshUI()
 	a.updates.state.phase = updateDownloading
+	a.refreshUI()
 	a.updates.state.job = &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 42, BytesTotal: 100}
+	a.refreshUI()
 	if got := a.updatePercent(); got != 42 {
 		t.Fatalf("percent = %d", got)
 	}
@@ -71,6 +74,7 @@ func TestUpdatePercentAndLabels(t *testing.T) {
 		t.Fatalf("label = %q", got)
 	}
 	a.updates.state.phase = updatePaused
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Paused · 42%" {
 		t.Fatalf("paused label = %q", got)
 	}
@@ -83,8 +87,11 @@ func TestTwoPartUpdateLabels(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
 	a.updates.state.parts = 2
+	a.refreshUI()
 	a.updates.state.phase = updateDownloading
+	a.refreshUI()
 	a.updates.state.job = &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 42, BytesTotal: 100}
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Part 1/2 · 42%" {
 		t.Fatalf("part 1 label = %q", got)
 	}
@@ -92,13 +99,17 @@ func TestTwoPartUpdateLabels(t *testing.T) {
 		t.Fatalf("part 1 tooltip = %q", got)
 	}
 	a.updates.state.phase = updatePaused
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Paused 1/2 · 42%" {
 		t.Fatalf("part 1 paused = %q", got)
 	}
 	// The app's share is its own progress, reported by the app updater.
 	a.updates.state.phase = updateAppDownloading
+	a.refreshUI()
 	a.updates.state.progress, a.updates.state.total = 74, 100
+	a.refreshUI()
 	a.updates.state.job = nil
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Part 2/2 · 74%" {
 		t.Fatalf("part 2 label = %q", got)
 	}
@@ -106,6 +117,7 @@ func TestTwoPartUpdateLabels(t *testing.T) {
 		t.Fatalf("part 2 tooltip = %q", got)
 	}
 	a.updates.state.phase = updateAppPaused
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Paused 2/2 · 74%" {
 		t.Fatalf("part 2 paused = %q", got)
 	}
@@ -118,6 +130,7 @@ func TestTwoPartUpdateLabels(t *testing.T) {
 		updateAppInstalling: "Installing...",
 	} {
 		a.updates.state.phase = phase
+		a.refreshUI()
 		if got := a.updateLabel(); got != want {
 			t.Errorf("phase %v label = %q, want %q", phase, got, want)
 		}
@@ -134,16 +147,20 @@ func TestTheUpdateCountsItsDownloads(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	if got := a.updatePartCount(); got != 2 {
 		t.Fatalf("service daemon and app: %d parts", got)
 	}
 	a.updates.state.app = nil
+	a.refreshUI()
 	if got := a.updatePartCount(); got != 1 {
 		t.Fatalf("daemon only: %d parts", got)
 	}
 	// A bundled daemon belongs to the app updater.
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	a.binary = "/Applications/Masir.app/Contents/MacOS/Masir"
+	a.refreshUI()
 	if got := a.updatePartCount(); got != 1 {
 		t.Fatalf("bundled daemon: %d parts", got)
 	}
@@ -155,14 +172,17 @@ func TestDaemonUpdatePauseResumeAndStop(t *testing.T) {
 	f.updateJob = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_PAUSED, BytesDone: 30, BytesTotal: 100}
 	a := newTestApp(f)
 	a.updates.state.phase = updateDownloading
+	a.refreshUI()
 	a.updates.state.job = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 30, BytesTotal: 100}
+	a.refreshUI()
 
 	a.pauseUpdate()
 	if a.updates.state.phase != updatePaused || !f.called("pause update") {
 		t.Fatalf("phase=%v calls=%v", a.updates.state.phase, f.calls)
 	}
 	f.updateJob = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 30, BytesTotal: 100}
-	a.updates.state.watchCancel = func() {} // the watch from the start of the job is still open
+	a.updates.state.watchCancel = func() {}
+	a.refreshUI() // the watch from the start of the job is still open
 	a.resumeUpdate()
 	if a.updates.state.phase != updateDownloading || !f.called("resume update") {
 		t.Fatalf("phase=%v calls=%v", a.updates.state.phase, f.calls)
@@ -182,9 +202,12 @@ func TestDaemonUpdateThenAppUpdateRelaunches(t *testing.T) {
 	f.updateJob = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_RESTARTING, Version: "v0.2.0"}
 	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{f.updateJob}}
 	a.updates.state.rel = releaseInfo("0.1.0", "v0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	app := &mygo.Update{Version: "0.2.0"}
 	a.updates.state.app = app
+	a.refreshUI()
 	installed, relaunched := false, false
 	oldInstall, oldRelaunch := installAppUpdate, relaunchApp
 	installAppUpdate = func(_ context.Context, u *mygo.Update, progress func(int64, int64)) error {
@@ -221,7 +244,9 @@ func TestAppUpdatePauseAndResume(t *testing.T) {
 	a := newTestApp(f)
 	app := &mygo.Update{Version: "0.2.0"}
 	a.updates.state.app = app
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	installs := 0
 	oldInstall := installAppUpdate
 	installAppUpdate = func(context.Context, *mygo.Update, func(int64, int64)) error {
@@ -239,10 +264,14 @@ func TestAppUpdatePauseAndResume(t *testing.T) {
 		t.Fatalf("phase = %v", a.updates.state.phase)
 	}
 	a.updates.state.phase = updateAppDownloading
+	a.refreshUI()
 	a.updates.state.progress, a.updates.state.total = 40, 100
+	a.refreshUI()
 	a.updates.state.appPaused = false
+	a.refreshUI()
 	cancelled := false
 	a.updates.state.appCancel = func() { cancelled = true }
+	a.refreshUI()
 	a.pauseUpdate()
 	if !cancelled || a.updates.state.phase != updateAppPaused {
 		t.Fatalf("paused: cancelled=%v phase=%v", cancelled, a.updates.state.phase)
@@ -272,9 +301,13 @@ func TestDaemonStartForgetsAnIgnoredPrompt(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
 	a.updates.state.rel = &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true, IgnoredVersion: "v0.2.0", CheckedAtMs: time.Now().UnixMilli()}
+	a.refreshUI()
 	a.updates.state.phase = updateIdle
+	a.refreshUI()
 	a.updates.state.lastStart = 123
+	a.refreshUI()
 	a.updates.state.lastAttempt = time.Now()
+	a.refreshUI()
 	calls := len(f.calls)
 
 	a.applyStatus(&pb.Status{
@@ -298,6 +331,7 @@ func TestAVersionGapCatchesTheDaemonUp(t *testing.T) {
 	f.status.Version = "0.4.0"
 	f.release = releaseInfo("0.4.0", "v0.4.1")
 	a.version = "0.4.1"
+	a.refreshUI()
 	calls := len(f.calls)
 	a.applyStatus(f.status)
 	if !f.called("check update force") {
@@ -322,11 +356,13 @@ func TestAWatchedRestartWaitsForTheNewVersion(t *testing.T) {
 	f.status.Version = "0.4.3"
 	a := newTestApp(f)
 	a.updates.state.phase = updateRestarting
+	a.refreshUI()
 	a.updates.state.job = &pb.UpdateJob{
 		Target:  pb.UpdateTarget_UPDATE_TARGET_MASIR,
 		State:   pb.UpdateState_UPDATE_STATE_RESTARTING,
 		Version: "v0.4.3",
 	}
+	a.refreshUI()
 
 	a.daemonWatchEnded()
 	if a.updates.state.phase != updateIdle {
@@ -342,7 +378,9 @@ func TestADaemonUpdateWithoutAnAppUpdateFinishes(t *testing.T) {
 	f.updateJob = &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_RESTARTING, Version: "v0.2.0"}
 	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{f.updateJob}}
 	a.updates.state.rel = releaseInfo("0.1.0", "v0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 
 	a.startUpdate()
 	if !f.called("start update") {
@@ -365,7 +403,9 @@ func TestABundledDaemonIsUpdatedByTheAppOnly(t *testing.T) {
 		t.Fatal("the bundled daemon offered a daemon update")
 	}
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	installed, relaunched := false, false
 	oldInstall, oldRelaunch := installAppUpdate, relaunchApp
 	installAppUpdate = func(context.Context, *mygo.Update, func(int64, int64)) error { installed = true; return nil }
@@ -397,6 +437,7 @@ func TestADaemonWithoutTheTunnelIsAFailedUpdate(t *testing.T) {
 	f.restartVersion = "0.2.0"
 	a := newTestApp(f)
 	a.updates.state.tunWasOn = true
+	a.refreshUI()
 	old := daemonWaitTimeout
 	daemonWaitTimeout = 60 * time.Millisecond
 	t.Cleanup(func() { daemonWaitTimeout = old })
@@ -415,8 +456,10 @@ func TestABundledDaemonPathIsNotOfferedADaemonUpdate(t *testing.T) {
 	f := ukServers()
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
-	a.status.Bundled = false // a daemon built before the field existed
+	a.status.Bundled = false
+	a.refreshUI() // a daemon built before the field existed
 	a.binary = "/Applications/Masir.app/Contents/Resources/bin/masir"
+	a.refreshUI()
 	if a.daemonUpdateAvailable() {
 		t.Fatal("a daemon inside the app bundle was offered a daemon update")
 	}
@@ -449,6 +492,7 @@ func TestOpeningThePanelAsksForAReleaseEveryTenMinutes(t *testing.T) {
 	}
 	// The release is a day old: the next open must ask again.
 	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	waitCalls(t, f, "check update", 2)
 	if got := f.ageAsked(); got != updateForegroundEvery {
@@ -457,7 +501,9 @@ func TestOpeningThePanelAsksForAReleaseEveryTenMinutes(t *testing.T) {
 	// The same open twice, and a second one a moment later: nothing new is asked.
 	for _, age := range []time.Duration{0, 5 * time.Minute} {
 		a.updates.state.lastForeground = time.Now().Add(-age)
+		a.refreshUI()
 		a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+		a.refreshUI()
 		a.checkForUpdateOnForeground()
 	}
 	time.Sleep(50 * time.Millisecond)
@@ -502,9 +548,12 @@ func TestTheAppFeedIsAskedOncePerRelease(t *testing.T) {
 	waitFeed(1)
 	// A release the feed has answered for: a new foreground check doesn't ask again.
 	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.refreshUI()
 	a.updates.state.lastForeground = time.Time{}
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	a.updates.state.lastForeground = time.Time{}
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
@@ -515,8 +564,11 @@ func TestTheAppFeedIsAskedOncePerRelease(t *testing.T) {
 	mu.Unlock()
 	// Six hours on, it is asked again: the app may be released apart from the daemon.
 	a.updates.state.appCheckedAt = time.Now().Add(-updateFeedEvery - time.Minute)
+	a.refreshUI()
 	a.updates.state.appAttempt = time.Time{}
+	a.refreshUI()
 	a.updates.state.lastForeground = time.Time{}
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	waitFeed(2)
 }
@@ -556,7 +608,9 @@ func TestTheAppFeedIsAskedWithoutADaemon(t *testing.T) {
 	}
 	// And not again on the next open, since the feed answered moments ago.
 	a.updates.state.lastForeground = time.Time{}
+	a.refreshUI()
 	a.updates.state.lastAttempt = time.Time{}
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	time.Sleep(50 * time.Millisecond)
 	mu.Lock()
@@ -578,6 +632,7 @@ func TestAnIgnoredUpdateStaysHiddenAcrossChecks(t *testing.T) {
 		t.Fatal("an ignored update was offered")
 	}
 	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.refreshUI()
 	a.checkForUpdateOnForeground()
 	time.Sleep(20 * time.Millisecond)
 	if !a.ignored("v0.2.0") || a.updates.state.phase == updateAvailable {
@@ -594,13 +649,17 @@ func TestThePartLabelsFitTheUpdateControl(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "v0.2.0")
 	a := newTestApp(f)
 	a.updates.state.parts = 2
+	a.refreshUI()
 	a.updates.state.job = &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 100, BytesTotal: 100}
+	a.refreshUI()
 	room := utf8.RuneCountInString("Paused 1/2 · 100%")
 	for phase, part := range map[updatePhase]int{
 		updateDownloading: 1, updatePaused: 1, updateAppDownloading: 2, updateAppPaused: 2,
 	} {
 		a.updates.state.phase = phase
+		a.refreshUI()
 		a.updates.state.progress, a.updates.state.total = 100, 100
+		a.refreshUI()
 		got := a.updateLabel()
 		if n := utf8.RuneCountInString(got); n > room {
 			t.Errorf("phase %v label %q is %d characters, more than %q (%d)", phase, got, n, "Paused 1/2 · 100%", room)
@@ -614,6 +673,7 @@ func TestThePartLabelsFitTheUpdateControl(t *testing.T) {
 func TestPasswordAndFinishLabelsFitTheUpdateControl(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.phase = updateAuthorizing
+	a.refreshUI()
 	for _, got := range []string{a.updateLabel(), "Finish Update"} {
 		if n := utf8.RuneCountInString(got); n > 17 {
 			t.Errorf("label %q is %d characters", got, n)
@@ -627,9 +687,13 @@ func TestSharedDesktopUpdateUsesOneDownloadAndImportsBeforeCommit(t *testing.T) 
 	f.status.Version = "0.2.0"
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "v0.2.0")
+	a.refreshUI()
 	a.updates.state.rel.DesktopImportSupported = true
+	a.refreshUI()
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	oldEnabled, oldInstall, oldImport, oldRelaunch := preparedUpdatesEnabled, installPreparedAppUpdate, importSharedComponents, relaunchApp
 	defer func() {
 		preparedUpdatesEnabled, installPreparedAppUpdate, importSharedComponents, relaunchApp = oldEnabled, oldInstall, oldImport, oldRelaunch
@@ -671,7 +735,9 @@ func TestSharedDesktopUpdateRequiresCapabilityOrServiceAndMatchingRelease(t *tes
 	f.status.Privileged = true
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	old := preparedUpdatesEnabled
 	defer func() { preparedUpdatesEnabled = old }()
 	preparedUpdatesEnabled = func() bool { return true }
@@ -679,10 +745,12 @@ func TestSharedDesktopUpdateRequiresCapabilityOrServiceAndMatchingRelease(t *tes
 		t.Fatal("old daemon accepted shared update")
 	}
 	a.updates.state.rel.DesktopImportSupported = true
+	a.refreshUI()
 	if !a.canShareDesktopUpdate() {
 		t.Fatal("matching release cannot share")
 	}
 	a.updates.state.app.Version = "0.3.0"
+	a.refreshUI()
 	if a.canShareDesktopUpdate() {
 		t.Fatal("shared different releases")
 	}
@@ -693,9 +761,13 @@ func TestSharedDesktopImportFailureStopsAppCommit(t *testing.T) {
 	f.status.Privileged = true
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.rel.DesktopImportSupported = true
+	a.refreshUI()
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	oldEnabled, oldInstall, oldImport, oldRelaunch := preparedUpdatesEnabled, installPreparedAppUpdate, importSharedComponents, relaunchApp
 	defer func() {
 		preparedUpdatesEnabled, installPreparedAppUpdate, importSharedComponents, relaunchApp = oldEnabled, oldInstall, oldImport, oldRelaunch
@@ -725,13 +797,18 @@ func TestSharedDesktopImportFailureStopsAppCommit(t *testing.T) {
 func TestSingleDesktopDownloadUsesUnnumberedLabels(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.parts = 1
+	a.refreshUI()
 	a.updates.state.progress = 42
+	a.refreshUI()
 	a.updates.state.total = 100
+	a.refreshUI()
 	a.updates.state.phase = updateAppDownloading
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Downloading 42%" {
 		t.Fatalf("label=%s", got)
 	}
 	a.updates.state.phase = updateAppPaused
+	a.refreshUI()
 	if got := a.updateLabel(); got != "Paused · 42%" {
 		t.Fatalf("label=%s", got)
 	}
@@ -741,9 +818,12 @@ func TestPreparedDesktopUpdateWaitsForInstall(t *testing.T) {
 	for _, confirm := range []bool{false, true} {
 		a := newTestApp(ukServers())
 		a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+		a.refreshUI()
 		posts := make(chan func(), 4)
 		a.post = func(fn func()) { posts <- fn }
+		a.refreshUI()
 		a.async = func(fn func()) { go fn() }
+		a.refreshUI()
 
 		oldConfirm, oldInstall, oldRelaunch := confirmPreparedUpdates, installPreparedAppUpdate, relaunchApp
 		confirmPreparedUpdates = func() bool { return true }
@@ -805,7 +885,9 @@ func TestUpdateWaitsForDesktopFeedBeforeStartingDaemon(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
 	defer func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck }()
 	appUpdatesEnabled = func() bool { return true }
@@ -829,7 +911,9 @@ func TestOlderServiceCanPrepareDesktopComponentsBeforeInstalling(t *testing.T) {
 	f.status.ServiceInstalled = true
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.refreshUI()
 	old := preparedUpdatesEnabled
 	defer func() { preparedUpdatesEnabled = old }()
 	preparedUpdatesEnabled = func() bool { return true }
@@ -841,12 +925,15 @@ func TestOlderServiceCanPrepareDesktopComponentsBeforeInstalling(t *testing.T) {
 func TestUpdateClickJoinsPendingDesktopCheck(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
 	defer func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck }()
 	appUpdatesEnabled = func() bool { return true }
 	queued := []func(){}
 	a.async = func(fn func()) { queued = append(queued, fn) }
+	a.refreshUI()
 	checks := 0
 	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
 		checks++
@@ -870,7 +957,9 @@ func TestLegacyDesktopUpdateWaitsForInstallBeforeChangingEitherCopy(t *testing.T
 	f.status.Version = "0.2.0"
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "Masir.app"), 0700); err != nil {
 		t.Fatal(err)
@@ -899,7 +988,9 @@ func TestLegacyDesktopUpdateWaitsForInstallBeforeChangingEitherCopy(t *testing.T
 	confirmPreparedUpdates = func() bool { return true }
 	posts := make(chan func(), 8)
 	a.post = func(fn func()) { posts <- fn }
+	a.refreshUI()
 	a.async = func(fn func()) { go fn() }
+	a.refreshUI()
 	imported, committed, relaunched := false, false, false
 	installPreparedAppUpdate = func(ctx context.Context, _ *mygo.Update, progress func(int64, int64), prepare func(string) error) error {
 		progress(100, 100)
@@ -957,7 +1048,9 @@ func TestLegacyUpdateAlwaysVerifiesDaemonBeforeRelaunch(t *testing.T) {
 			f.status.Version = "0.1.0"
 			a := newTestApp(f)
 			a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+			a.refreshUI()
 			a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+			a.refreshUI()
 			dir := t.TempDir()
 			if err := os.Mkdir(filepath.Join(dir, "Masir.app"), 0700); err != nil {
 				t.Fatal(err)
@@ -1008,10 +1101,15 @@ func TestAppUpdatePreservesPreInstallTunnelRequirement(t *testing.T) {
 			f.status.TunRunning = false
 			a := newTestApp(f)
 			a.status = &pb.Status{Version: "0.1.0", TunRunning: true, Privileged: true, Bundled: bundled}
+			a.refreshUI()
 			a.reachable = true
+			a.refreshUI()
 			a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+			a.refreshUI()
 			a.updates.state.rel.DesktopImportSupported = true
+			a.refreshUI()
 			a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+			a.refreshUI()
 			oldEnabled, oldConfirm, oldPrepared := preparedUpdatesEnabled, confirmPreparedUpdates, installPreparedAppUpdate
 			oldInstall, oldImport, oldRelaunch, oldTimeout := installAppUpdate, importSharedComponents, relaunchApp, daemonWaitTimeout
 			defer func() {
@@ -1022,7 +1120,10 @@ func TestAppUpdatePreservesPreInstallTunnelRequirement(t *testing.T) {
 			confirmPreparedUpdates = func() bool { return false }
 			daemonWaitTimeout = time.Millisecond
 			importSharedComponents = func(context.Context, pb.DaemonServiceClient, string, string) error { return nil }
-			finish := func() { a.status = &pb.Status{Version: "0.1.0", Bundled: bundled, TunRunning: false} }
+			finish := func() {
+				a.status = &pb.Status{Version: "0.1.0", Bundled: bundled, TunRunning: false}
+				a.refreshUI()
+			}
 			installPreparedAppUpdate = func(_ context.Context, _ *mygo.Update, _ func(int64, int64), prepare func(string) error) error {
 				if err := prepare("staged"); err != nil {
 					return err
@@ -1043,13 +1144,16 @@ func TestAppUpdatePreservesPreInstallTunnelRequirement(t *testing.T) {
 func TestPendingDesktopFeedDoesNotDisplaceAnExternalJob(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.refreshUI()
 	a.updates.state.phase = updateAvailable
+	a.refreshUI()
 	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
 	defer func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck }()
 	appUpdatesEnabled = func() bool { return true }
 	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return &mygo.Update{Version: "0.2.0"}, nil }
 	var pending func()
 	a.async = func(fn func()) { pending = fn }
+	a.refreshUI()
 	a.startUpdate()
 	a.applyJob(&pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING})
 	pending()
@@ -1061,6 +1165,7 @@ func TestPendingDesktopFeedDoesNotDisplaceAnExternalJob(t *testing.T) {
 func TestCancelledExternalJobDoesNotRevivePendingDesktopRequest(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.wantUpdate = true
+	a.refreshUI()
 	a.applyJob(&pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING})
 	a.applyJob(&pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_STOPPED})
 	if a.updates.state.wantUpdate {

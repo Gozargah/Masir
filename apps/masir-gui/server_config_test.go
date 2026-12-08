@@ -86,6 +86,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 func TestServerContextMenuRequiresOriginalJSON(t *testing.T) {
 	a := newTestApp(multiSubDaemon())
 	a.open = sectionServers
+	a.refreshUI()
 	opened := false
 	openFileIn = func(string) error { opened = true; return nil }
 	t.Cleanup(func() { openFileIn = openFile })

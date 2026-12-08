@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"image"
 	"path/filepath"
@@ -64,16 +65,17 @@ func TestRuleValidation(t *testing.T) {
 func TestSourceIPsAcceptCommaSeparatedBatch(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.rulePage = decodeRule(nil)
+	a.refreshUI()
 	d := ruleCondition{key: "source", title: "Source addresses", icon: iconLayers}
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Gap(8).Children(func() { a.ruleConditionEditor(c, paletteFor(c), d) })
+	tt := newTestUI(func() {
+		ui.Column().Style(s.Gap(8)).Children(func() { a.ruleConditionEditor(paletteFor(), d) })
 	}, 320, 400)
 	tt.Frame()
 	if err := tt.Click("IP addresses or ranges"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Type("1.1.1.1, 10.0.0.0/8, 2001:db8::/32, 1.1.1.1")
-	tt.KeyDown(ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyEnter)
 	tt.Frame()
 	if got := a.rulePage.values["source"]; got != "1.1.1.1, 10.0.0.0/8, 2001:db8::/32, 1.1.1.1" || a.rulePage.entry != "" {
 		t.Fatalf("batch was not added as separate unique IPs: %q (%s)", got, a.rulePage.err)
@@ -86,6 +88,7 @@ func TestSourceIPsAcceptCommaSeparatedBatch(t *testing.T) {
 		t.Fatal("IP input still needs an Add button")
 	}
 	a.rulePage.values["source"] = "192.168.0.1, invalid-ip"
+	a.refreshUI()
 	if _, err := a.rulePage.matchJSON(); err == nil {
 		t.Fatal("saved an invalid IP batch")
 	}
@@ -96,11 +99,12 @@ func TestProtocolButtonsAllowMultipleSelections(t *testing.T) {
 		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.rulePage = decodeRule(nil)
+			a.refreshUI()
 			d := ruleCondition{key: "protocol", title: "Application protocols"}
-			tt := ui.NewTester(func(c *ui.Context) {
-				p := paletteFor(c)
-				theme := ruleFormTheme(c, p, true)
-				ui.Themed(c, &theme).Gap(8).Children(func() { a.ruleConditionEditor(c, p, d) })
+			tt := newTestUI(func() {
+				p := paletteFor()
+				theme := ruleFormTheme(p, true)
+				ui.Themed(&theme).Style(s.Gap(8)).Children(func() { a.ruleConditionEditor(p, d) })
 			}, 320, 180)
 			tt.SetDark(dark)
 			tt.Frame()
@@ -156,16 +160,20 @@ func TestRuleEditorSave(t *testing.T) {
 			f := &ruleEditorDaemon{fakeDaemon: ukServers()}
 			a := newTestApp(f.fakeDaemon)
 			a.d = f
+			a.refreshUI()
 			old := &pb.RoutingRule{RuleTag: "old", RuleJson: `{"domain":["domain:example.com"]}`, Target: "direct", Disabled: true}
 			if edit {
 				a.rules.rules = append(a.rules.rules, old)
+				a.refreshUI()
 				a.openRule(old)
 				a.editRule(old)
 			} else {
 				a.newRule()
 				a.rulePage.values["domain"] = "domain:example.com"
+				a.refreshUI()
 			}
 			a.rulePage.name = "new"
+			a.refreshUI()
 			a.saveRule()
 			if a.rulePage.busy || a.rulePage.err != "" {
 				t.Fatalf("save failed: %+v", a.rulePage)
@@ -191,9 +199,12 @@ func TestRuleEditorFailureRetainsDraft(t *testing.T) {
 	f := &ruleEditorDaemon{fakeDaemon: ukServers(), err: errors.New("save failed")}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.newRule()
 	a.rulePage.name = "work"
+	a.refreshUI()
 	a.rulePage.values["port"] = "443"
+	a.refreshUI()
 	a.saveRule()
 	if a.path != ruleEditPath || a.rulePage.busy || !strings.Contains(a.rulePage.err, "save failed") || a.ruleByTag("work") != nil {
 		t.Fatalf("failed save lost draft: %+v", a.rulePage)
@@ -233,13 +244,22 @@ func TestRuleAccordionsEditInlineAndKeepOneOpen(t *testing.T) {
 	a.newRule()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	click := func(title string) {
 		t.Helper()
 		if err := tt.Click(title); err != nil {
-			t.Fatal(err)
+			if view, ok := tt.Find("Rule form"); ok {
+				if b, ok := tt.Find(title); ok {
+					dy := b.Y - (view.Y + view.H/2)
+					tt.Scroll(ui.Point{X: view.X + 10, Y: view.Y + 20}, 0, dy)
+					tt.Advance(300 * time.Millisecond)
+				}
+			}
+			if err := tt.Click(title); err != nil {
+				t.Fatal(err)
+			}
 		}
 		tt.Frame()
 		tt.Frame()
@@ -281,7 +301,7 @@ func TestRuleAccordionsEditInlineAndKeepOneOpen(t *testing.T) {
 		t.Fatal("destination not applied inline")
 	}
 	// Opening a condition also closes the destination.
-	tt.Scroll(150, 200, 0, -1000)
+	tt.Scroll(ui.Point{X: 150, Y: 200}, 0, -1000)
 	tt.Frame()
 	click("Websites and domains")
 	if _, ok := tt.Find("Destination options"); ok {
@@ -298,7 +318,7 @@ func TestRuleThenFollowsExplanationAndFooterFits(t *testing.T) {
 	tt := tester(a)
 	tt.Frame()
 	tt.Frame()
-	tt.SetSize(panelWidth, int(a.restHeight()))
+	tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
 	tt.Frame()
 	tt.Frame()
 	explanation, ok := tt.Find("Rule matching explanation")
@@ -337,11 +357,13 @@ func TestRuleAppsApplyImmediatelyInsideAccordion(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	a.ruleApps = ruleAppState{all: []ruleApp{{Name: "Example", Path: "/Example.app/", Icon: "/Example.app"}}, selected: map[string]bool{}}
+	a.refreshUI()
 	a.filterRuleApps()
 	a.rulePage.expanded = "process"
+	a.refreshUI()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("Select Example"); err != nil {
@@ -365,13 +387,17 @@ func TestRuleAccordionCommitsPendingEntryAndPreservesInvalidInput(t *testing.T) 
 	a := newTestApp(ukServers())
 	a.newRule()
 	a.rulePage.expanded = "ip"
+	a.refreshUI()
 	a.rulePage.entry = "1.1.1.1"
+	a.refreshUI()
 	a.toggleRuleAccordion("destination")
 	if a.rulePage.values["ip"] != "1.1.1.1" || a.rulePage.expanded != "destination" {
 		t.Fatal("pending address not committed")
 	}
 	a.rulePage.expanded = "ip"
+	a.refreshUI()
 	a.rulePage.entry = "invalid"
+	a.refreshUI()
 	a.toggleRuleAccordion("domain")
 	if a.rulePage.expanded != "ip" || a.rulePage.entry != "invalid" || a.rulePage.err == "" {
 		t.Fatal("invalid entry silently lost")
@@ -380,9 +406,10 @@ func TestRuleAccordionCommitsPendingEntryAndPreservesInvalidInput(t *testing.T) 
 
 func TestRuleNativeAccordionAnimatesOpenAndClosed(t *testing.T) {
 	a := newTestApp(ukServers())
+	a.motion.instant = false
 	a.newRule()
 	tt := tester(a)
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	nextY := func() float32 {
@@ -422,11 +449,13 @@ func TestRuleNativeControlsHaveDistinctSurfaceDepths(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.newRule()
 			a.rulePage.expanded = "domain"
+			a.refreshUI()
 			a.rulePage.domainMode = 1
+			a.refreshUI()
 			tt := tester(a)
 			tt.SetDark(dark)
 			tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
 			tt.Frame()
 			panel, ok := tt.Find("Websites and domains options")
@@ -467,7 +496,7 @@ func TestRuleNativeAccordionKeyboardNavigation(t *testing.T) {
 	a.newRule()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	if err := tt.Click("Applications"); err != nil {
@@ -482,13 +511,12 @@ func TestRuleNativeAccordionKeyboardNavigation(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	tt.KeyDown(ui.KeyDown)
+	tt.KeyPress(0, ui.KeyDown)
 	tt.Frame()
 	if !tt.Focused("Websites and domains") {
-
 		t.Fatal("native accordion arrow navigation did not move focus")
 	}
-	tt.KeyDown(ui.KeyEnter)
+	tt.KeyPress(0, ui.KeyEnter)
 	tt.Frame()
 	tt.Frame()
 	if a.rulePage.expanded != "domain" || a.path != ruleEditPath {
@@ -503,6 +531,7 @@ func TestRuleAccordionHeadersStayOnOneLineWithSelections(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	a.rulePage.values["domain"] = "domain:averylongwebsitename.example\nfull:second.example"
+	a.refreshUI()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -525,6 +554,7 @@ func TestRulePortEditorHasNoSuggestedPorts(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	a.rulePage.expanded = "port"
+	a.refreshUI()
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Frame()
@@ -549,9 +579,11 @@ func TestSelectedApplicationSummaryStacksIcons(t *testing.T) {
 		// drive letter on Windows. Unix-rooted fixtures skip that branch there.
 		path := filepath.Join(dir, name)
 		a.apps.known[path] = &appMeta{name: path, icon: ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, 32, 32)))}
+		a.refreshUI()
 		matches = append(matches, path+"/")
 	}
 	a.rulePage.values["process"] = strings.Join(append(matches, "my-worker"), "\n")
+	a.refreshUI()
 	tt := tester(a)
 	tt.Frame()
 	tt.Frame()
@@ -571,13 +603,16 @@ func TestSelectedApplicationSummaryStacksIcons(t *testing.T) {
 func TestDomainMatchersPreservePrefixesAndRegexCommas(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.rulePage = decodeRule(nil)
+	a.refreshUI()
 	a.rulePage.entry = `regexp:^[a-z]{1,3}\.example\.com$`
+	a.refreshUI()
 	a.addRuleConditionEntry("domain")
 	want := a.rulePage.values["domain"]
 	if want != `regexp:^[a-z]{1,3}\.example\.com$` {
 		t.Fatalf("changed regex: %q", want)
 	}
 	a.rulePage.entry = "example.com, full:www.example.org, keyword:news"
+	a.refreshUI()
 	a.addRuleConditionEntry("domain")
 	if got := a.rulePage.values["domain"]; got != want+"\ndomain:example.com\nfull:www.example.org\nkeyword:news" {
 		t.Fatalf("changed matcher semantics: %q", got)
@@ -607,10 +642,13 @@ func TestRuleConditionInputsAutofocusOnEveryOpen(t *testing.T) {
 			a := newTestApp(ukServers())
 			a.newRule()
 			a.rulePage.more = true
+			a.refreshUI()
 			a.rulePage.domainMode, a.rulePage.ipMode = tc.mode, tc.mode
+			a.refreshUI()
 			a.ruleApps.tab = tc.mode
+			a.refreshUI()
 			tt := tester(a)
-			tt.SetSize(panelWidth, 620)
+			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
 			if tt.Focused("Rule name") {
 				t.Fatal("rule name took initial focus")
@@ -641,7 +679,7 @@ func TestRuleNameFollowsConditionsAndTarget(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	tt := tester(a)
-	tt.SetSize(panelWidth, 620)
+	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
 	name, _ := tt.Find("Rule name input")
@@ -668,11 +706,15 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
+	a.refreshUI()
 	a.newRule()
 	a.rulePage.name = "new"
+	a.refreshUI()
 	a.rulePage.values["domain"] = "domain:example.com"
+	a.refreshUI()
 	var pending []func()
 	a.post = func(fn func()) { pending = append(pending, fn) }
+	a.refreshUI()
 	a.saveRule()
 	// The daemon's revision refresh reaches the UI before AddRouting's completion.
 	f.rules = append([]*pb.RoutingRule{{RuleTag: "new", RuleJson: `{"domain":["domain:example.com"]}`, Target: "proxy"}}, f.rules...)
@@ -690,5 +732,78 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	}
 	if rows != 1 {
 		t.Fatalf("new rule appears in %d UI rows; storage contains one", rows)
+	}
+}
+
+// A failed save opens the filter that holds the invalid value and starts its
+// reveal, so the message is brought into view instead of waiting below the fold.
+func TestSavingWithAnInvalidConditionRevealsIt(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.name = "Broken rule"
+	a.rulePage.values["port"] = "70000"
+	a.saveRule()
+	st := &a.rulePage
+	if st.expanded != "port" {
+		t.Fatalf("expanded %q, want the invalid port filter", st.expanded)
+	}
+	if st.err == "" {
+		t.Fatal("missing validation error")
+	}
+	if !st.reveal {
+		t.Fatal("the invalid filter opened without a reveal")
+	}
+}
+
+// Reset to Any must clear the control built from the value, not only
+// st.values, or the next keystroke writes the reset value back.
+func TestResetToAnyClearsTheConditionControl(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.values["port"] = "4843"
+	a.rulePage.expanded = "port"
+	a.refreshUI()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	if err := tt.Click("Reset to Any"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := a.rulePage.values["port"]; got != "" {
+		t.Fatalf("reset kept %q", got)
+	}
+	if err := tt.Click("Ports or ranges"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("8")
+	tt.Frame()
+	if got := a.rulePage.values["port"]; got != "8" {
+		t.Fatalf("typing after reset saved %q, want %q", got, "8")
+	}
+}
+
+// The entry list is keyed on the condition's value but must re-evaluate that
+// key when the value changes; a static memo would hide a newly added entry.
+func TestAddedConditionEntryAppearsInTheList(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.rulePage.domainMode = 1
+	a.rulePage.values["domain"] = "domain:a.example"
+	a.rulePage.expanded = "domain"
+	a.refreshUI()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	a.rulePage.entry = "b.example"
+	a.addRuleConditionEntry("domain")
+	a.refreshUI()
+	tt.Frame()
+	if !tt.HasText("b.example") {
+		t.Fatalf("added entry missing from the list: %v", tt.Texts())
 	}
 }

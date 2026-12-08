@@ -48,6 +48,7 @@ func (a *app) refreshServiceState() {
 				a.lastServiceInstalled = info.Installed
 				a.binary = daemonBinary()
 			}
+			a.refreshStatus()
 		})
 	})
 }
@@ -164,7 +165,7 @@ func (a *app) autoInstallCLI() {
 		if err != nil {
 			log.Printf("cli: %v", err)
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.cliBusy = false
 			a.cli, a.cliChecked = st, true
 			if err == nil && st.installed && st.ours && !done {
@@ -180,7 +181,7 @@ func (a *app) refreshCLIState() {
 	bin := a.cliBinary()
 	a.async(func() {
 		st := cliStatusNow(bin)
-		a.post(func() {
+		a.postUI(func() {
 			a.cli, a.cliChecked = st, true
 		})
 	})
@@ -207,7 +208,7 @@ func (a *app) installCommandLine() {
 	a.cliBusy = true
 	a.async(func() {
 		st, err := installCLI(bin)
-		a.post(func() {
+		a.postUI(func() {
 			a.cliBusy = false
 			if err != nil {
 				a.fail("Couldn't install the command line tool: ", err)
@@ -245,7 +246,7 @@ func (a *app) installDaemonService() {
 	bin := a.binary
 	a.async(func() {
 		err := installService(bin)
-		a.post(func() {
+		a.postUI(func() {
 			a.serviceBusy = false
 			if err != nil {
 				a.fail("Couldn't install the background service: ", err)
@@ -271,7 +272,7 @@ func (a *app) startDaemonService() {
 	a.serviceBusy = true
 	a.async(func() {
 		err := startService(bin)
-		a.post(func() {
+		a.postUI(func() {
 			a.serviceBusy = false
 			if err != nil {
 				a.fail("Couldn't start the background service: ", err)
@@ -303,7 +304,7 @@ func (a *app) removeDaemonService() {
 			// "address already in use" for a proxy nobody else was using.
 			err = daemonPortWait()
 		}
-		a.post(func() {
+		a.postUI(func() {
 			a.serviceBusy = false
 			if err != nil {
 				a.fail("Couldn't remove the background service: ", err)

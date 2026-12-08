@@ -18,6 +18,7 @@ func TestHeightForOpenUsesTheRememberedHeight(t *testing.T) {
 	}
 	a := newTestApp(ukServers())
 	a.heightFile = path
+	a.refreshUI()
 	a.loadPanelHeight()
 	if got := a.heightForOpen(); got != 318 {
 		t.Fatalf("heightForOpen = %v, want the remembered 318", got)
@@ -33,6 +34,7 @@ func TestRememberedHeightIgnoresWhatItCannotTrust(t *testing.T) {
 			}
 			a := newTestApp(ukServers())
 			a.heightFile = path
+			a.refreshUI()
 			a.loadPanelHeight()
 			if a.baseHeight != 0 {
 				t.Fatalf("%q was trusted as %v", text, a.baseHeight)
@@ -81,7 +83,9 @@ func TestOpeningResetsToTheMainPageBeforeSizing(t *testing.T) {
 	}
 
 	a.path, a.open = settingsPath, sectionServers
+	a.refreshUI()
 	a.measuredOpen, a.mainHeight = sectionServers, 700
+	a.refreshUI()
 	a.resetForOpen()
 	if got := a.heightForOpen(); got != closed {
 		t.Fatalf("heightForOpen = %v, want the main page's %v", got, closed)
@@ -96,6 +100,7 @@ func TestTheDrawnHeightIsRemembered(t *testing.T) {
 	a := newTestApp(ukServers())
 	path := filepath.Join(t.TempDir(), "panel-height")
 	a.heightFile = path
+	a.refreshUI()
 	tester(a).Frame()
 	if a.baseHeight <= 0 {
 		t.Fatal("the frame did not measure the main page")
@@ -118,11 +123,14 @@ func TestQuitHeightWinsOverAPendingWrite(t *testing.T) {
 	a := newTestApp(ukServers())
 	path := filepath.Join(t.TempDir(), "panel-height")
 	a.heightFile = path
+	a.refreshUI()
 	var pending []func()
 	a.async = func(fn func()) { pending = append(pending, fn) }
+	a.refreshUI()
 
 	a.rememberPanelHeight(300) // scheduled, not yet written
 	a.baseHeight = 310
+	a.refreshUI()
 	a.flushPanelHeight()
 	for _, fn := range pending {
 		fn()

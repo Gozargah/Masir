@@ -90,6 +90,7 @@ func latencyOf(r *pb.LatencyResult) int64 {
 func (a *app) recordLatency(key serverKey, result *pb.LatencyResult) {
 	a.latency[key] = latencyOf(result)
 	a.latencyAt[key] = result.GetTestedAtMs()
+	bump(a.uiLatency)
 }
 
 const activeLatencyInterval = 30 * time.Second
@@ -136,12 +137,17 @@ func (a *app) testServers(only ...server) {
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
+	started := false
 	for _, s := range targets {
 		if a.testing[s.key] {
 			continue
 		}
 		a.testing[s.key] = true
+		started = true
 		bySub[s.key.sub] = append(bySub[s.key.sub], s.key.cfg)
+	}
+	if started {
+		bump(a.uiLatency)
 	}
 	subIDs := make([]string, 0, len(bySub))
 	for id := range bySub {
@@ -168,6 +174,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					a.post(func() {
 						a.recordLatency(k, res.Result)
 						delete(a.testing, k)
+						bump(a.uiLatency)
 					})
 				}
 				if len(done) < len(cfgs) {
@@ -187,6 +194,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				if !quiet && err != nil && !errors.Is(err, io.EOF) {
 					a.fail("Couldn't complete the latency test: ", err)
 				}
+				bump(a.uiLatency)
 			})
 		})
 	}
@@ -221,7 +229,7 @@ func (a *app) refreshSubscription(id string) {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id})
-		a.post(func() {
+		a.postUI(func() {
 			delete(a.subscriptionRefreshing, id)
 			a.refreshLists() // failed fetches also change last_error and checked_at
 			if a.subscriptionPage.id == id {
@@ -251,7 +259,7 @@ func (a *app) addSubscription() {
 			Name:                        name,
 			CustomUpdateIntervalMinutes: interval,
 		})
-		a.post(func() {
+		a.postUI(func() {
 			a.subBusy = false
 			if err != nil {
 				a.subError = describe(err)

@@ -3,8 +3,6 @@ package main
 import (
 	"testing"
 	"time"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // TestPageResizeAtOnce checks that a page change asks for the new page's height in the
@@ -13,9 +11,11 @@ import (
 func TestPageResizeAtOnce(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	asked = nil
 
@@ -59,9 +59,11 @@ func TestPageResizeAtOnce(t *testing.T) {
 func TestListResizeOnlyAtRest(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	asked = nil
 
@@ -92,9 +94,11 @@ func TestListResizeOnlyAtRest(t *testing.T) {
 func TestListGivesItsHeightBackAtOnce(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	a.toggle(sectionServers)
 	tt.Frame()
@@ -126,10 +130,13 @@ func TestListGivesItsHeightBackAtOnce(t *testing.T) {
 func TestWindowHeightFollowsThePage(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.frameSize = true
+	a.refreshUI()
 	a.motion.instant = false
+	a.refreshUI()
 	var heights []float32
 	a.onHeight = func(h float32) { heights = append(heights, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	mainHeight := a.restHeight()
 	heights = nil
@@ -195,9 +202,11 @@ func TestWindowHeightFollowsThePage(t *testing.T) {
 func TestWindowHeightInstantChange(t *testing.T) {
 	a := newTestApp(ukServers()) // instant motion
 	a.frameSize = true
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	asked = nil
 	if err := tt.Click("Settings"); err != nil {
@@ -214,7 +223,8 @@ func TestWindowHeightInstantChange(t *testing.T) {
 func TestSpringsFollowTheFrameClock(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	if !a.motion.settled() {
 		t.Fatal("the panel should open at rest")
@@ -255,10 +265,13 @@ func TestHeightSettlesWhenDataArrivesAtRest(t *testing.T) {
 	f := ukServers()
 	a := newApp(f, "")
 	a.async = func(fn func()) { fn() }
+	a.refreshUI()
 	a.motion.instant = true
+	a.refreshUI()
 	var asked []float32
 	a.onHeight = func(h float32) { asked = append(asked, h) }
-	tt := ui.NewTester(a.view, panelWidth, 900)
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	asked = nil
 

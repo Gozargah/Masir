@@ -12,6 +12,7 @@ import (
 func TestDaemonStepWaitsWhileAServiceActionRuns(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.serviceBusy = true
+	a.refreshUI()
 	serviceDefined = func() bool { return true }
 	if got := a.daemonStep(); got != daemonWait {
 		t.Fatalf("step = %v, want daemonWait", got)
@@ -40,6 +41,7 @@ func TestDaemonStepStartsADaemonWithoutAService(t *testing.T) {
 func TestDaemonStepIgnoresAStaleServiceStatus(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.status.ServiceInstalled = true
+	a.refreshUI()
 	serviceDefined = func() bool { return false }
 	if got := a.daemonStep(); got != daemonStart {
 		t.Fatalf("step = %v, want daemonStart", got)
@@ -49,6 +51,7 @@ func TestDaemonStepIgnoresAStaleServiceStatus(t *testing.T) {
 func TestDaemonStepWaitsDuringAnUpdate(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.updates.state.phase = updateDownloading
+	a.refreshUI()
 	if got := a.daemonStep(); got != daemonWait {
 		t.Fatalf("step = %v, want daemonWait", got)
 	}
@@ -118,7 +121,8 @@ func TestConnectIsAvailableWhileTheServiceIsStopped(t *testing.T) {
 	f.status.ServiceRunning = false
 	f.status.ServiceEnabled = true
 	a := newTestApp(f)
-	a.reachable = false // the panel has nothing to show yet
+	a.reachable = false
+	a.refreshUI() // the panel has nothing to show yet
 	daemonAlive = func() bool { return false }
 	readService = func() service.Info { return service.Info{Installed: true, Running: false, Enabled: true} }
 	serviceDefined = func() bool { return true }

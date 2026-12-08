@@ -1,70 +1,95 @@
 package main
 
 import (
-	"runtime"
-
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"runtime"
 )
 
-// view is the panel's content: the page the person is on, over the system's material.
-func (a *app) view(c *ui.Context) {
-	p := paletteFor(c)
-	a.palette = p
-	a.tuneTheme(c, p)
-	c.Root().Background(ui.Transparent)
-
-	for _, msg := range a.notices {
-		c.AddToast(ui.Toast{ID: msg, Title: msg, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg])})
+func (a *app) view() {
+	c := ui.Current()
+	if a.motion.instant {
+		a.router.Transition = ui.PageNone
 	}
-	a.notices = nil
-	clear(a.noticeTypes)
-
-	// The native popover owns both its body and arrow. Keep the content
-	// transparent so a tint on the material covers the whole shape.
-	root := ui.Box(c).Fill().TextColor(p.text).FontSize(sizeBody).FixedLineHeight(18).Clip()
-	if !c.Vibrancy() {
-		root.Background(c.Theme().Surface)
-		if runtime.GOOS == "darwin" {
-			root.Radius(panelRadius).Border(panelBorderWidth(c), p.borderDefault)
-		}
-	}
-	root.Children(func() {
+	c.Root().Style(s.Background(s.Transparent))
+	a.aimMotion()
+	loop := ui.OnFrame(func(ui.Frame) bool {
 		a.syncPage()
-		a.aimMotion(c)
-
-		// The settings page lays out about a hundred labels and draws in about
-		// fifty batches the first time it is built, which is the one frame of
-		// its slide that costs more than a millisecond. Build and paint it
-		// once, all but invisible and inert, as the panel opens: the next
-		// frame drops it, so it is never seen or read.
-		if !a.noWarm && !a.warmed[settingsPath] && a.router.Path() != string(settingsPath) {
-			a.warmed[settingsPath] = true
-			// On screen but all but invisible: off screen the paint is culled,
-			// and its GPU pipelines would still be built on the frame that
-			// first draws the page.
-			warm := ui.Box(c).Absolute().Top(0).Left(0).Width(panelWidth).
-				Height(pageOf(settingsPath).height).Opacity(0.002).Role(ui.RoleNone)
-			warm.Children(func() {
-				pageOf(settingsPath).build(a, c, p)
-			})
-			c.AnimationFrame() // the next frame leaves it out
-		}
-
-		a.router.View(c, func(r *ui.Route) {
-			if pg, ok := pageAt(pagePath(r.Path())); ok {
-				r.Title(pg.title)
-				pg.build(a, c, p)
-			}
-		})
-		a.contextMenu(c, p)
+		a.aimMotion()
+		a.uiFrame.Notify()
+		return a.willMove() || a.holdPage || a.pinMotion
 	})
-	a.toastViewport(c, p)
-}
+	prev, prevLive := a.frameLoop, a.frameLive
+	a.frameLoop, a.frameLive = loop, true
+	ui.OnCleanup(func() {
+		// A rebuilt root makes a new loop before the old component is
+		// disposed; leave that loop in place. A rebuild that aborts keeps the
+		// old root, so put its loop back rather than leaving a live loop
+		// unreachable behind a nil field.
+		if a.frameLoop == loop {
+			a.frameLoop, a.frameLive = prev, prevLive
+		}
+	})
 
-// panelBorderWidth is the space the fallback surface takes around its pages.
-// Native vibrancy supplies the panel frame itself.
-func panelBorderWidth(c *ui.Context) float32 {
-	if !c.Vibrancy() && runtime.GOOS == "darwin" {
+	delivered := map[string]bool{}
+	ui.Watch(a.uiNotices.Get, func(uint64, uint64) {
+		for _, msg := range append([]string(nil), a.notices...) {
+			if delivered[msg] {
+				continue
+			}
+			delivered[msg] = true
+			c.AddToast(ui.Toast{ID: msg, Title: msg, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg]), OnClose: func() {
+				delete(delivered, msg)
+				delete(a.noticeTypes, msg)
+				for i, v := range a.notices {
+					if v == msg {
+						a.notices = append(a.notices[:i], a.notices[i+1:]...)
+						break
+					}
+				}
+				bump(a.uiNotices)
+			}})
+		}
+	})
+
+	ui.DynamicOn(func() bool { return c.Theme().Dark }, func(bool) {
+		p := paletteFor()
+		a.palette = p
+
+		root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.TextColor(p.text), s.FontSize(sizeBody), s.FixedLineHeight(18), s.Overflow(s.Clip))
+		root.Style(s.Dynamic(func() s.Attr {
+			if c.Vibrancy().Get() {
+				return s.Attr{}
+			}
+			st := s.Background(c.Theme().Surface)
+			if runtime.GOOS == "darwin" {
+				st = s.Of(st, s.Radius(panelRadius), s.BorderWidth(1), s.BorderColor(p.borderDefault))
+			}
+			return st
+		}))
+		theme := *c.Theme()
+		theme.ScrollbarWidth = 4
+		theme.Scrollbar = p.scrollbar
+		root.Children(func() {
+			ui.Themed(&theme).Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Transparent)).Children(func() {
+				ui.DynamicOn(binding(a, func() *ui.Router { return a.router }), func(router *ui.Router) {
+					ui.Watch(router.Path, func(string, string) { a.syncPage(); a.refreshUI() })
+					router.View(func(r *ui.Route) {
+						if pg, ok := pageAt(pagePath(r.Path())); ok {
+							r.Title(pg.title)
+							pg.build(a, p)
+						}
+					})
+				})
+
+				a.contextMenu(p)
+			})
+		})
+		a.toastViewport(p)
+	})
+}
+func panelBorderWidth() float32 {
+	if !ui.Current().Vibrancy().Get() && runtime.GOOS == "darwin" {
 		return 1
 	}
 	return 0

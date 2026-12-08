@@ -6,42 +6,39 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-func (a *app) mainView(c *ui.Context, p palette) {
-	layer := ui.Box(c.Key("main-layer")).Absolute().Top(0).Left(0).Width(panelWidth)
+func (a *app) mainView(p palette) {
+	layer := ui.Box().Key("main-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(panelWidth))
 	layer.Children(func() {
-		col := ui.Column(c.Key("main-col")).Padding(12, 12, 10).Gap(tw(2.5)).Shrink(0)
-		// Bounds below belongs to the previous layout. If this frame changes
-		// the content height, rebuild once to measure it and let settleHeight
-		// ask the shell to resize. A static warning must not depend on another
-		// animation or status event arriving to get that measurement.
-		col.Draw(func(_ *ui.Painter, r ui.Rect) {
-			if pageOf(a.path).main && abs32(r.H-a.mainHeight) > 0.5 {
-				c.Invalidate()
-			}
-		})
+		col := ui.Column().Key("main-col").Style(style.Padding(12, 12, 10)).Style(style.Gap(tw(2.5)), style.NoShrink(true))
+
 		col.Children(func() {
-			a.header(c, p)
-			a.banner(c, p)
-			if a.reachable && len(a.subscriptions.servers) == 0 {
-				a.emptyState(c, p)
-			} else {
-				a.modeSection(c, p)
-				a.routingCard(c, p)
-			}
-			a.footer(c, p)
+			a.header(p)
+			a.banner(p)
+			ui.Show(func() bool {
+				a.uiStatus.Get()
+				a.uiSubs.Get()
+				return a.reachable && len(a.subscriptions.servers) == 0
+			}, func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
+			a.footer(p)
 		})
-		if h := col.Bounds().H; h > 0 {
-			a.mainHeight, a.measuredOpen = h, a.open
-			if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
-				a.baseHeight = h
-				a.rememberPanelHeight(h) // for the first open of the next launch
+		ui.Watch(col.Size().Get, func(size, prev ui.Size) {
+			if size.Height > 0 {
+				a.mainHeight, a.measuredOpen = size.Height, a.open
+				if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
+					a.baseHeight = size.Height
+					a.rememberPanelHeight(size.Height)
+				}
+				if pageOf(a.path).main {
+					a.settleHeight()
+				}
 			}
-		}
+		})
 	})
 	if pageOf(a.path).main {
 		a.settleHeight()
@@ -50,11 +47,11 @@ func (a *app) mainView(c *ui.Context, p palette) {
 
 // ---- header ----
 
-func (a *app) statusText() (title, subtitle string, color ui.Color, pulse bool) {
+func (a *app) statusText() (title, subtitle string, color style.Color, pulse bool) {
 	return a.statusTextAt(time.Now())
 }
 
-func (a *app) statusTextAt(now time.Time) (title, subtitle string, color ui.Color, pulse bool) {
+func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.Color, pulse bool) {
 	p := a.palette
 	switch {
 	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():
@@ -92,57 +89,73 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color ui.Colo
 	return "Disconnected", "Ready to connect", p.neutral, false
 }
 
-func (a *app) header(c *ui.Context, p palette) {
-	now := c.Now()
-	title, sub, color, pulse := a.statusTextAt(now)
-	if a.connected() && !a.since.IsZero() {
-		// The frame scheduler wakes only for the next clock tick or result expiry.
-		c.After(time.Second - max(0, now.Sub(a.since))%time.Second)
-	}
-	if a.connected() {
-		if remaining := a.connection.resultUntil.Sub(now); remaining > 0 {
-			c.After(remaining)
+func (a *app) header(p palette) {
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiStatus.Get()
+		c := ui.Current()
+		now := c.Now()
+		title, _, color, pulse := a.statusTextAt(now)
+		if a.connected() {
+			if remaining := a.connection.resultUntil.Sub(now); remaining > 0 {
+				ui.OnCleanup(c.After(remaining, a.refreshStatus))
+			}
 		}
-	}
-	connecting := pulse
-	ui.Row(c).Padding(0, tw(0.5), tw(0.5)).Gap(tw(2)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		detail, _ := a.connectionMessage()
-		status := ui.ButtonBase(c.Key("test-connection")).Label("Test connection").Tooltip(detail + "\nClick to check connection").Cursor(ui.CursorPointer).Disabled(!a.reachable || a.busy != "").AlignItems(ui.Start).Gap(tw(2)).Grow(1).Basis(0).MinWidth(0)
-		status.Children(func() {
-			dot := ui.Box(c).Size(tw(2.5), tw(2.5)).Radius(tw(1.25)).Margin(tw(1.5), 0, 0).Shrink(0)
-			statusDot(c, dot, color, connecting, a.connected(), p)
-			ui.Column(c).MinHeight(31).Justify(ui.Center).Grow(1).Basis(0).MinWidth(0).Children(func() {
-				label(c, title, sizeTitle, 17, 600, p.text).TextAlign(ui.Start).SingleLine()
-				subColor := p.muted
-				if a.connected() && p.dark {
-					subColor = p.text.Alpha(0.65)
-				}
-				if connecting {
-					subColor = p.degraded
-				}
-				w := 400
-				if connecting {
-					w = 500
-				}
-				label(c, sub, sizeCaption, 14, w, subColor).FontFeatures("tnum").SingleLine()
+		connecting := pulse
+		ui.Row().Style(style.Padding(0, tw(0.5), tw(0.5))).Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			detail, _ := a.connectionMessage()
+			status := ui.ButtonBase().Key("test-connection").Label("Test connection").Tooltip(detail+"\nClick to check connection").Style(style.Cursor(style.CursorPointer), style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Disabled(!a.reachable || a.busy != "")
+			status.Children(func() {
+				dot := ui.Box().Style(style.Width(tw(2.5)), style.Height(tw(2.5))).Style(style.Radius(tw(1.25)), style.NoShrink(true)).Style(style.Margin(tw(1.5), 0, 0))
+				statusDot(dot, color, connecting, a.connected(), p)
+				ui.Column().Style(style.MinHeight(31), style.Justify(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+					label(title, sizeTitle, 17, 600, p.text).Style(style.TextAlign(style.Start), style.SingleLine(true))
+					ui.Dynamic(func() {
+						a.uiClock.Get()
+						c := ui.Current()
+						now := c.Now()
+						_, sub, _, _ := a.statusTextAt(now)
+						if a.connected() && !a.since.IsZero() {
+							// The frame scheduler wakes only for the next clock tick.
+							ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
+						}
+						subColor := p.muted
+						if a.connected() && p.dark {
+							subColor = p.text.Alpha(0.65)
+						}
+						if connecting {
+							subColor = p.degraded
+						}
+						w := 400
+						if connecting {
+							w = 500
+						}
+						label(sub, sizeCaption, 14, w, subColor).Style(style.FontFeatures("tnum"), style.SingleLine(true))
+					})
+				})
 			})
-		})
-		if status.Clicked() && a.reachable && a.busy == "" {
-			a.testConnection()
-		}
-		ui.Row(c).AlignItems(ui.Center).Gap(tw(2.5)).Shrink(0).Children(func() {
-			on := a.wantsOn() && a.connected() || a.busy == "Connecting…"
-			// With the daemon down the server list is unknown, but connect can bring it
-			// up (starting a stopped service, or a root daemon when none is installed);
-			// only an empty list while the daemon answers keeps the switch off.
-			disabled := a.busy != "" || a.serviceBusy || (a.reachable && len(a.subscriptions.servers) == 0)
-			if next, changed := nativeSwitch(c, "power", "Connect", on, switchDefault, disabled, a.busy != "", p); changed {
-				a.setPower(next)
-			}
-			a.subscriptionsButton(c, p)
-			if iconButton(c, "add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18) {
-				a.openPage(addSubscriptionPath)
-			}
+			status.OnClick(func() {
+				defer a.refreshUI()
+				if a.reachable && a.busy == "" {
+					a.testConnection()
+				}
+			})
+			ui.Row().Style(style.Align(style.Center), style.Gap(tw(2.5)), style.NoShrink(true)).Children(func() {
+				on := a.wantsOn() && a.connected() || a.busy == "Connecting…"
+				// With the daemon down the server list is unknown, but connect can bring it
+				// up (starting a stopped service, or a root daemon when none is installed);
+				// only an empty list while the daemon answers keeps the switch off.
+				disabled := a.busy != "" || a.serviceBusy || (a.reachable && len(a.subscriptions.servers) == 0)
+				nativeSwitch("power", "Connect", on, switchDefault, disabled, a.busy != "", p, func(next bool) {
+					defer a.refreshUI()
+					a.setPower(next)
+				})
+				a.subscriptionsButton(p)
+				iconButton("add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18).OnClick(func() {
+					defer a.refreshUI()
+					a.openPage(addSubscriptionPath)
+				})
+			})
 		})
 	})
 }
@@ -157,91 +170,116 @@ func sessionClock(elapsed time.Duration) string {
 func triangle(t float32) float32 { return float32(1 - math.Abs(float64(2*t-1))) }
 
 // banner shows what the daemon says is wrong with what runs.
-func (a *app) banner(c *ui.Context, p palette) {
-	a.connectionWarnings(c, p)
-	if a.status == nil || a.status.LastError == "" || a.status.LastError == a.dismissed {
-		return
-	}
-	ui.Row(c).Gap(tw(1.5)).Padding(tw(2.5), tw(3)).Radius(cardRadius).Background(p.errorSurface).Border(1, p.errorBorder).AlignItems(ui.Start).Children(func() {
-		ui.Column(c).Grow(1).Gap(tw(1.5)).Children(func() {
-			label(c, "Connection Failed", sizeSubhead, 16, 600, p.errorC)
-			mono(c, a.status.LastError, sizeCaption, 14, 400, p.text).MaxLines(4).Selectable()
-		})
-		if iconButton(c, "dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11) {
-			a.dismissed = a.status.LastError
+func (a *app) banner(p palette) {
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiStatus.Get()
+		a.connectionWarnings(p)
+		if a.status == nil || a.status.LastError == "" || a.status.LastError == a.dismissed {
+			return
 		}
+		ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
+				label("Connection Failed", sizeSubhead, 16, 600, p.errorC)
+				mono(a.status.LastError, sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+			})
+			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
+				defer a.refreshUI()
+				a.dismissed = a.status.LastError
+			})
+		})
 	})
 }
 
-func (a *app) emptyState(c *ui.Context, p palette) {
-	ui.Column(c).AlignItems(ui.Center).Gap(tw(3.5)).Padding(tw(6)).Radius(cardRadius).Background(p.card).Border(1, p.borderDefault).Children(func() {
-		ui.Box(c).Size(tw(12), tw(12)).Radius(tw(4)).Background(p.accentSurface).Center().Children(func() {
-			ui.Icon(c, iconLayers).FontSize(24).TextColor(p.accent)
+func (a *app) emptyState(p palette) {
+	ui.Column().Style(style.Align(style.Center), style.Gap(tw(3.5)), style.Padding(tw(6)), style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(p.accentSurface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(iconLayers).Style(style.FontSize(24), style.TextColor(p.accent))
 		})
-		label(c, "No Subscriptions Added", sizeTitle, 17, 600, p.text)
-		label(c, "Add a subscription URL to import servers and configure routing rules.", sizeCaption, 15, 400, p.muted).TextAlign(ui.Center)
-		btn := ui.ButtonBase(c.Key("empty-add")).Height(36).Padding(0, tw(3.5)).Radius(tw(2)).Background(p.accent).Gap(tw(1.5)).Center().Cursor(ui.CursorPointer).Margin(tw(1), 0, 0)
+		label("No Subscriptions Added", sizeTitle, 17, 600, p.text)
+		label("Add a subscription URL to import servers and configure routing rules.", sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+		btn := ui.ButtonBase().Key("empty-add").Style(style.Height(36), style.Padding(0, tw(3.5)), style.Radius(tw(2)), style.Background(p.accent), style.Gap(tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Style(style.Margin(tw(1), 0, 0))
 		btn.Children(func() {
-			ui.Icon(c, iconPlus).FontSize(15).TextColor(ui.Hex("#ffffff"))
-			label(c, "Add Subscription", sizeBody, 18, 500, ui.Hex("#ffffff"))
+			ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(style.Hex("#ffffff")))
+			label("Add Subscription", sizeBody, 18, 500, style.Hex("#ffffff"))
 		})
-		if btn.Clicked() {
+		btn.OnClick(func() {
+			defer a.refreshUI()
 			a.openPage(addSubscriptionPath)
-		}
+		})
 	})
 }
 
 // ---- mode ----
 
-func (a *app) modeSection(c *ui.Context, p palette) {
-	idx := 0
+// modeIndex is the default route as the segmented control's position: the
+// raised background springs to that index.
+func (a *app) modeIndex() float32 {
 	if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
-		idx = 1
+		return 1
 	}
-	ui.Column(c).Gap(tw(1.5)).Children(func() {
-		if next, changed := segmented(c, "mode", []string{"Tunnel", "Direct"}, idx, p); changed {
+	return 0
+}
+
+func (a *app) modeSection(p palette) {
+	mode := ui.NewSignal(int(a.modeIndex()))
+	ui.Watch(binding(a, func() float32 { return a.modeIndex() }), func(v, _ float32) {
+		mode.Set(int(v))
+		a.animateNext()
+	})
+	ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
+		segmented("mode", []string{"Tunnel", "Direct"}, mode, p, frameBinding(a, func() float32 {
+			return a.motion.mode.x
+		}), func(next int) {
+			defer a.refreshUI()
 			if next == 0 {
 				a.setFallback(pb.Fallback_FALLBACK_PROXY)
 			} else {
 				a.setFallback(pb.Fallback_FALLBACK_DIRECT)
 			}
-		}
-		text := "Traffic uses the tunnel unless a rule matches."
-		if idx == 1 {
-			text = "Traffic goes direct unless a rule matches."
-		}
-		ui.Row(c).AlignItems(ui.Center).Gap(4).PaddingEnd(tw(1)).Children(func() {
-			label(c, text, sizeCaption, 15, 400, p.muted).SingleLine().Grow(1).Basis(0).MinWidth(0)
+		})
+		ui.Dynamic(func() {
+			a.uiRevision.Get()
+			a.uiStatus.Get()
+			text := "Traffic uses the tunnel unless a rule matches."
+			if a.modeIndex() == 1 {
+				text = "Traffic goes direct unless a rule matches."
+			}
+			ui.Row().Style(style.Align(style.Center), style.Gap(4), style.PaddingEnd(tw(1))).Children(func() {
+				label(text, sizeCaption, 15, 400, p.muted).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			})
 		})
 	})
 }
 
-func (a *app) subscriptionsButton(c *ui.Context, p palette) {
-	if iconButton(c, "manage-subscriptions", iconLayers, "Subscriptions", p, iconSM, variantGhost, 15) {
+func (a *app) subscriptionsButton(p palette) {
+	iconButton("manage-subscriptions", iconLayers, "Subscriptions", p, iconSM, variantGhost, 15).OnClick(func() {
+		defer a.refreshUI()
 		a.subscriptionPage = subscriptionPageState{}
 		a.openPage(subscriptionsPath)
-	}
+	})
 }
 
 // ---- routing card ----
 
-func (a *app) routingCard(c *ui.Context, p palette) {
-	card := ui.Column(c).Radius(cardRadius).Background(p.card).Border(1, p.borderDefault).Clip().Shrink(0)
+func (a *app) routingCard(p palette) {
+	card := ui.Column().Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.NoShrink(true))
 	if p.dark {
-		card.Shadow(0, 1, 4, 0, ui.RGBA(0, 0, 0, 0.2))
+		card.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 4, Spread: 0, Color: style.RGBA(0, 0, 0, 0.2)}))
 	} else {
-		card.Shadow(0, 1, 3, 0, ui.RGBA(0, 0, 0, 0.05))
+		card.Style(style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Spread: 0, Color: style.RGBA(0, 0, 0, 0.05)}))
 	}
 	card.Children(func() {
-		a.serverRow(c, p)
-		a.accordion(c, "servers", a.motion.servers.x, a.open == sectionServers, func() { a.serverPicker(c, p) })
-		ui.Box(c).Height(0.7).Background(p.borderSubtle).Shrink(0)
-		a.rulesHeader(c, p)
-		a.accordion(c, "rules", a.motion.rules.x, a.open == sectionRules, func() { a.rulesPanel(c, p) })
+		a.serverRow(p)
+		a.accordion("servers", a.open == sectionServers, func() { a.serverPicker(p) })
+		ui.Box().Style(style.Height(0.7), style.Background(p.borderSubtle), style.NoShrink(true))
+		a.rulesHeader(p)
+		a.accordion("rules", a.open == sectionRules, func() { a.rulesPanel(p) })
 	})
 }
 
 func (a *app) onSectionClosed(s section) {
+	a.rememberListScroll(s)
 	switch s {
 	case sectionServers:
 		a.serverScrollRestored = false
@@ -258,6 +296,7 @@ func (a *app) onSectionClosed(s section) {
 }
 
 func (a *app) toggle(s section) {
+	defer a.refreshUI()
 	if a.open == s {
 		a.onSectionClosed(s)
 		a.open = sectionNone
@@ -290,36 +329,39 @@ func (a *app) clearSearch(s section) {
 const maxMainListHeight float32 = 300
 
 // panelBar is the search row at the top of the open panels: the field and a button.
-func panelBar(c *ui.Context, p palette, field func(), button func()) {
-	ui.Column(c).Children(func() {
-		ui.Box(c).Height(1).Background(p.borderSubtle).Shrink(0)
-		ui.Row(c).Padding(tw(2)).Gap(tw(1)).AlignItems(ui.Center).Shrink(0).Children(func() {
+func panelBar(p palette, field func(), button func()) {
+	ui.Column().Children(func() {
+		ui.Box().Style(style.Height(1), style.Background(p.borderSubtle), style.NoShrink(true))
+		ui.Row().Style(style.Padding(tw(2)), style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			field()
 			button()
 		})
-		ui.Box(c).Height(1).Background(p.borderSubtle).Shrink(0)
+		ui.Box().Style(style.Height(1), style.Background(p.borderSubtle), style.NoShrink(true))
 	})
 }
 
-func (a *app) footer(c *ui.Context, p palette) {
-	ui.Column(c).Shrink(0).Children(func() {
-		ui.Row(c).Padding(0, tw(0.5), 0).MinHeight(tw(6)).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			if a.showUpdateControl() {
-				ui.Row(c).Gap(tw(1)).AlignItems(ui.Center).Children(func() {
-					a.updateControl(c, p, false)
-				})
-			} else {
-				label(c, "Masir "+versionLabel(a.version), sizeCaption, 15, 400, p.muted).LetterSpacing(0.275)
-			}
-			ui.Row(c).Gap(tw(2)).AlignItems(ui.Center).Children(func() {
-				ui.Row(c).Gap(tw(2)).AlignItems(ui.Center).Children(func() {
-					a.speedLabel(c, p, "down", a.down, "↓")
-					label(c, "•", sizeMicro, 14, 400, p.quaternary)
-					a.speedLabel(c, p, "up", a.up, "↑")
-				})
-				if iconButton(c, "settings", iconSettings, "Settings", p, iconXS, variantGhost, 14) {
-					a.openPage(settingsPath)
+func (a *app) footer(p palette) {
+	ui.DynamicOn(binding(a, func() bool { return a.showUpdateControl() }), func(bool) {
+		ui.Column().Style(style.NoShrink(true)).Children(func() {
+			ui.Row().Style(style.Padding(0, tw(0.5), 0)).Style(style.MinHeight(tw(6)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+				if a.showUpdateControl() {
+					ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
+						a.updateControl(p, false)
+					})
+				} else {
+					label("Masir "+versionLabel(a.version), sizeCaption, 15, 400, p.muted).Style(style.LetterSpacing(0.275))
 				}
+				ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
+					ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
+						a.speedLabel(p, "down", a.down, "↓")
+						label("•", sizeMicro, 14, 400, p.quaternary)
+						a.speedLabel(p, "up", a.up, "↑")
+					})
+					iconButton("settings", iconSettings, "Settings", p, iconXS, variantGhost, 14).OnClick(func() {
+						defer a.refreshUI()
+						a.openPage(settingsPath)
+					})
+				})
 			})
 		})
 	})
@@ -336,10 +378,50 @@ func versionLabel(v string) string {
 }
 
 // speedLabel shows a speed as the footer does: the number rolls, the unit and arrow stay.
-func (a *app) speedLabel(c *ui.Context, p palette, key string, bps uint64, arrow string) {
+func (a *app) speedLabel(p palette, key string, bps uint64, arrow string) {
 	num, unit := speedParts(bps)
-	ui.Row(c).AlignItems(ui.Center).Shrink(0).Children(func() {
-		rollingNumber(c, key, float64(bps), num, sizeMicro, 14, 400, p.muted, true)
-		mono(c, unit+arrow, sizeMicro, 14, 400, p.muted)
+	ui.Row().Style(style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		rollingNumber(key, num, sizeMicro, 14, 400, p.muted, true, func() string {
+			a.uiTraffic.Get()
+			v := a.up
+			if key == "down" {
+				v = a.down
+			}
+			n, _ := speedParts(v)
+			return n
+		})
+		_ = unit
+		ui.Text(func() string {
+			a.uiTraffic.Get()
+			v := a.up
+			if key == "down" {
+				v = a.down
+			}
+			_, u := speedParts(v)
+			return u + arrow
+		}).Style(style.Font("monospace"), style.FontSize(sizeMicro), style.FixedLineHeight(14), style.TextColor(p.muted))
 	})
+}
+
+func (a *app) rememberListScroll(s section) {
+	switch s {
+	case sectionServers:
+		if a.query != "" {
+			return
+		}
+		first, last := a.serversList.Visible()
+		if first >= 0 && last > first && first < len(a.serverItems) {
+			a.serverScrollRow = first
+			a.serverScrollKey = serverItemKey(a.serverItems[first])
+		}
+	case sectionRules:
+		if a.ruleQuery != "" {
+			return
+		}
+		first, last := a.rulesList.Visible()
+		if first >= 0 && last > first && first < len(a.ruleItems) {
+			a.ruleScrollRow = first
+			a.ruleScrollKey = ruleItemKey(a.ruleItems[first])
+		}
+	}
 }

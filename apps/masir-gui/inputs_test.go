@@ -1,6 +1,7 @@
 package main
 
 import (
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"testing"
 )
@@ -9,13 +10,13 @@ func TestAllTextEntriesUseTheSameMetricsAndSurface(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {
 			var first, second, manual string
-			tt := ui.NewTester(func(c *ui.Context) {
-				p := paletteFor(c)
-				ui.Column(c).Padding(12).Gap(10).Children(func() {
-					field(c, p, "name", "Name", &first, "Name", iconTag, p.muted, nil)
-					field(c, p, "url", "Website address", &second, "https://…", iconLink, p.muted, nil)
+			tt := newTestUI(func() {
+				p := paletteFor()
+				ui.Column().Style(s.Padding(12), s.Gap(10)).Children(func() {
+					field(p, "name", "Name", &first, "Name", iconTag, p.muted, nil)
+					field(p, "url", "Website address", &second, "https://…", iconLink, p.muted, nil)
 
-					labeledInput(c, p, "manual", "Manual", &manual, "Paths", iconTerminal, p.muted, 96, nil)
+					labeledInput(p, "manual", "Manual", &manual, "Paths", iconTerminal, p.muted, 96, nil)
 				})
 			}, 300, 320)
 			tt.SetDark(dark)
@@ -68,9 +69,9 @@ func TestAllTextEntriesUseTheSameMetricsAndSurface(t *testing.T) {
 
 func TestSearchRetainsTransparentUnpaddedStyle(t *testing.T) {
 	var query string
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Width(260).Background(ui.Hex("#536171")).Children(func() {
-			ui.Row(c).Label("Search row").Shrink(0).Children(func() { searchInput(c, "search", &query, "Search…", paletteFor(c), false) })
+	tt := newTestUI(func() {
+		ui.Column().Style(s.Width(260), s.Background(s.Hex("#536171"))).Children(func() {
+			ui.Row().Label("Search row").Style(s.NoShrink(true)).Children(func() { searchInput("search", &query, "Search…", paletteFor(), false) })
 		})
 	}, 300, 60)
 	tt.Frame()

@@ -22,7 +22,9 @@ func autoTestApp(t *testing.T) (*app, string) {
 	writeExecutable(t, bin)
 	a := newTestApp(ukServers())
 	a.binary = bin
+	a.refreshUI()
 	a.cliFile = filepath.Join(home, "cli-install")
+	a.refreshUI()
 	return a, home
 }
 
@@ -110,6 +112,7 @@ func TestSettingsShowsAStoppedServiceAndOffersToStartIt(t *testing.T) {
 	a := newTestApp(f)
 	readService = func() service.Info { return service.Info{Installed: true, Running: false, Enabled: true} }
 	a.serviceChecked = time.Time{}
+	a.refreshUI()
 	a.openPage(settingsPath)
 	tt := tester(a)
 	if !tt.HasText("Stopped") {

@@ -13,6 +13,7 @@ func TestSubscriptionEditFitsContentAndResizesForErrors(t *testing.T) {
 	a.openSubscriptionEdit()
 	var requested float32
 	a.onHeight = func(h float32) { requested = h }
+	a.refreshUI()
 	tt := tester(a)
 	tt.Advance(time.Second)
 	normal := a.restHeight()
@@ -21,7 +22,7 @@ func TestSubscriptionEditFitsContentAndResizesForErrors(t *testing.T) {
 	}
 	assertFit := func() {
 		t.Helper()
-		tt.SetSize(panelWidth, int(a.restHeight()+0.5))
+		tt.Resize(float32(panelWidth), float32(int(a.restHeight()+0.5)))
 		tt.Frame()
 		content, ok := tt.Find("Subscription edit content")
 		if !ok {
@@ -36,6 +37,7 @@ func TestSubscriptionEditFitsContentAndResizesForErrors(t *testing.T) {
 	}
 	assertFit()
 	a.subscriptionPage.interval = "invalid"
+	a.refreshUI()
 	a.saveSubscription()
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -44,6 +46,7 @@ func TestSubscriptionEditFitsContentAndResizesForErrors(t *testing.T) {
 	}
 	assertFit()
 	a.subscriptionPage.err = ""
+	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
 	if abs32(a.restHeight()-normal) > 1 {
@@ -62,9 +65,12 @@ func TestSubscriptionEditFitsContentAndResizesForErrors(t *testing.T) {
 func TestSubscriptionEditSlidesIntoNestedRouteAndBack(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.motion.instant = false
+	a.refreshUI()
 	a.frameSize = true
+	a.refreshUI()
 	var sizes []float32
 	a.onHeight = func(h float32) { sizes = append(sizes, h) }
+	a.refreshUI()
 	tt := tester(a)
 	a.openSubscription("s1")
 	tt.Frame()

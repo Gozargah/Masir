@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -11,8 +12,8 @@ import (
 // scrolling under it: a translucent tint would let their text show through.
 func TestListHeaderIsOpaque(t *testing.T) {
 	for _, dark := range []bool{false, true} {
-		tt := ui.NewTester(func(c *ui.Context) {
-			if p := paletteFor(c); p.listHeader.A != 255 {
+		tt := newTestUI(func() {
+			if p := paletteFor(); p.listHeader.A != 255 {
 				t.Errorf("dark=%v: the list header's alpha is %d, want opaque", dark, p.listHeader.A)
 			}
 		}, 10, 10)
@@ -30,7 +31,7 @@ func TestMaterialKeepsContentTransparent(t *testing.T) {
 			if path == subscriptionDetailsPath {
 				a.openSubscription("s1")
 			}
-			tt := ui.NewTester(a.view, panelWidth, 560)
+			tt := newTestUI(a.view, panelWidth, 560)
 			tt.SetDark(dark)
 			tt.SetVibrancy(true)
 			tt.Frame()
@@ -51,14 +52,14 @@ func TestMaterialKeepsContentTransparent(t *testing.T) {
 // Small status labels need darker ink in light mode; using the vivid switch
 // green for these labels made them disappear into their pale badge surfaces.
 func TestLightPaletteTextAndSwitchContrast(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := paletteFor(c)
-		white := ui.Hex("#ffffff")
-		for _, material := range []ui.Color{ui.Hex("#b8bdc5"), white} {
+	tt := newTestUI(func() {
+		p := paletteFor()
+		white := s.Hex("#ffffff")
+		for _, material := range []s.Color{s.Hex("#b8bdc5"), white} {
 			card := p.card.Over(material)
 			for _, state := range []struct {
 				name      string
-				ink, fill ui.Color
+				ink, fill s.Color
 			}{
 				{"healthy", p.healthy, p.healthySurface},
 				{"warning", p.degraded, p.degradedSurface},
@@ -84,8 +85,8 @@ func TestLightPaletteTextAndSwitchContrast(t *testing.T) {
 	tt.Frame()
 }
 
-func textContrast(a, b ui.Color) float64 {
-	luminance := func(c ui.Color) float64 {
+func textContrast(a, b s.Color) float64 {
+	luminance := func(c s.Color) float64 {
 		linear := func(v uint8) float64 {
 			x := float64(v) / 255
 			if x <= 0.04045 {
@@ -103,7 +104,8 @@ func TestSubscriptionServerHeaderIsDarkerThanItsList(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		a := newTestApp(ukServers())
 		a.subscriptionPage.id = "s1"
-		tt := ui.NewTester(func(c *ui.Context) { a.subscriptionDetailsView(c, paletteFor(c)) }, panelWidth, 560)
+		a.refreshUI()
+		tt := newTestUI(func() { a.subscriptionDetailsView(paletteFor()) }, panelWidth, 560)
 		tt.SetDark(dark)
 		tt.Frame()
 		header, ok := tt.Find("Subscription server header")
@@ -126,10 +128,10 @@ func TestSubscriptionServerHeaderIsDarkerThanItsList(t *testing.T) {
 // Native dark glass becomes brighter over a white window. The nested input
 // surface and its focused placeholder must keep their contrast there too.
 func TestFocusedDarkPlaceholderOverBrightMaterial(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
-		p := paletteFor(c)
+	tt := newTestUI(func() {
+		p := paletteFor()
 		background, _, placeholder := inputColors(p, true)
-		for _, material := range []ui.Color{ui.Hex("#303034"), ui.Hex("#808080")} {
+		for _, material := range []s.Color{s.Hex("#303034"), s.Hex("#808080")} {
 			surface := background.Over(p.card.Over(material))
 			if ratio := textContrast(placeholder.Over(surface), surface); ratio < 4.5 {
 				t.Errorf("focused placeholder contrast %.2f:1 over %v; want 4.5:1", ratio, material)
@@ -141,12 +143,13 @@ func TestFocusedDarkPlaceholderOverBrightMaterial(t *testing.T) {
 }
 
 func TestDarkPinnedBadgeContrastOverNativeMaterial(t *testing.T) {
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newTestUI(func() {
+		c := ui.Current()
 		if !c.Theme().Dark {
 			return
 		}
-		p := paletteFor(c)
-		for _, material := range []ui.Color{ui.Hex("#1e1e20"), ui.Hex("#60646c"), ui.Hex("#a0a4ac"), ui.Hex("#ffffff")} {
+		p := paletteFor()
+		for _, material := range []s.Color{s.Hex("#1e1e20"), s.Hex("#60646c"), s.Hex("#a0a4ac"), s.Hex("#ffffff")} {
 			background := p.pinnedSurface.Over(p.card.Over(material))
 			if ratio := textContrast(p.pinned, background); ratio < 4.5 {
 				t.Errorf("pinned badge contrast %.2f:1 over %v, want at least 4.5:1", ratio, material)

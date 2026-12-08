@@ -4,6 +4,7 @@ import (
 	"math"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -38,9 +39,9 @@ func (latencyShimmer) EffectMargin() ui.Point { return ui.Point{} }
 func (s latencyShimmer) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap, inset ui.Point) {
 	now := p.Now()
 	if s.testing || now.Sub(s.start) < latencyPulseSettle {
-		p.AnimationFrameRate(60)
+		p.RepaintAfter(time.Second / 60)
 	}
 	scale := p.Scale()
 	src := ui.Rect{X: inset.X, Y: inset.Y, W: box.W * scale, H: box.H * scale}
-	p.ImageRegion(content, src, box, ui.ImageOptions{Tint: ui.RGBA(255, 255, 255, s.opacity(now))})
+	p.ImageRegion(content, src, box, ui.ImageOptions{Tint: style.RGBA(255, 255, 255, s.opacity(now))})
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -48,6 +49,27 @@ type textSetting struct {
 // app is everything the panel shows and does. It is read and changed on the main thread
 // only: the daemon's streams and calls hand their results over with post.
 type app struct {
+	uiRevision *ui.Signal[uint64]
+	uiFrame    *ui.Signal[uint64]
+	uiTexts    map[*string]*ui.Signal[string]
+
+	// Background updates have revisions of their own. A status, traffic sample
+	// or latency result must wake what shows it, not every view on the panel.
+	uiStatus  *ui.Signal[uint64]
+	uiClock   *ui.Signal[uint64]
+	uiTraffic *ui.Signal[uint64]
+	uiSubs    *ui.Signal[uint64]
+	uiRules   *ui.Signal[uint64]
+	uiLatency *ui.Signal[uint64]
+	uiHover   *ui.Signal[uint64]
+	uiIcons   *ui.Signal[uint64]
+	uiMenu    *ui.Signal[uint64]
+	uiNotices *ui.Signal[uint64]
+	uiUpdates *ui.Signal[uint64]
+	hoverKey  string
+	frameLive bool
+	frameLoop *ui.FrameLoop
+
 	// post runs fn on the main thread and redraws; async runs slow work off it. Tests
 	// run both inline.
 	post  func(fn func())
@@ -91,9 +113,9 @@ type app struct {
 	// What the person is doing.
 	path                   pagePath
 	open                   section
-	subscriptionNodes      ui.ListState
+	subscriptionNodes      listState
 	subscriptionRefreshing map[string]bool
-	subscriptionList       ui.ListState
+	subscriptionList       listState
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
 	busy                   string          // what a running action is called, e.g. "Connecting…"
@@ -111,7 +133,7 @@ type app struct {
 	subBusy                                   bool
 	subError                                  string
 	importHeight                              float32
-	importHeader, importContent, importFooter ui.Handle
+	importHeader, importContent, importFooter ui.Element
 
 	// Settings form.
 	portText     string // digits only; synced from the daemon when not editing
@@ -173,8 +195,7 @@ type app struct {
 	subpageMove  bool               // slide between two subpages, independently of the main page
 	holdPage     bool               // the frame a page change starts, held for its pages
 	pinMotion    bool               // the frame after it, so that frame's work is not stepped
-	noWarm       bool               // tests skip the off-screen warm of the settings page
-	warmed       map[pagePath]bool  // and the pages that were built that way
+	warmed       map[pagePath]bool  // pages that held their first frame in aimMotion
 	lastSub      pagePath           // the page that slides over the main one, kept while it slides out
 	fromHeight   float32            // the height of the page a change leaves
 	toHeight     float32            // and of the page it goes to
@@ -199,7 +220,7 @@ type app struct {
 	apps            *appInfos
 	favicons        *faviconStore
 	rulesMetas      map[string]ruleMeta
-	rulesList       ui.ListState
+	rulesList       listState
 	ruleItems       []ruleListItem
 	rulesRev        uint64
 	ruleCollapseRev uint64
@@ -211,9 +232,10 @@ type app struct {
 	cachedRuleSrc   []*pb.RoutingRule
 	lastRuleTop     int
 	lastRuleEnd     int
-	serversList     ui.ListState
+	serversList     listState
 	serverItems     []serverListItem
-	subsRev         uint64
+	subsRev         uint64 // subscriptions as the cards show them
+	serverRowsRev   uint64 // server rows as the picker shows and searches them
 	serverFoldRev   uint64
 	mainServerModel serverListModel
 	ruleDestModel   serverListModel
@@ -227,6 +249,20 @@ type app struct {
 
 func newApp(d pb.DaemonServiceClient, binary string) *app {
 	a := &app{
+		uiRevision:     ui.NewSignal(uint64(0)),
+		uiFrame:        ui.NewSignal(uint64(0)),
+		uiStatus:       ui.NewSignal(uint64(0)),
+		uiClock:        ui.NewSignal(uint64(0)),
+		uiTraffic:      ui.NewSignal(uint64(0)),
+		uiSubs:         ui.NewSignal(uint64(0)),
+		uiRules:        ui.NewSignal(uint64(0)),
+		uiLatency:      ui.NewSignal(uint64(0)),
+		uiHover:        ui.NewSignal(uint64(0)),
+		uiIcons:        ui.NewSignal(uint64(0)),
+		uiMenu:         ui.NewSignal(uint64(0)),
+		uiNotices:      ui.NewSignal(uint64(0)),
+		uiUpdates:      ui.NewSignal(uint64(0)),
+		uiTexts:        map[*string]*ui.Signal[string]{},
 		d:              d,
 		binary:         binary,
 		disconnectQuit: true,
@@ -250,29 +286,8 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		version:        version,
 	}
 	a.installRouter()
-	a.rulesList.Key = func(i int) any {
-		if i < 0 || i >= len(a.ruleItems) {
-			return nil
-		}
-		it := a.ruleItems[i]
-		if it.rule == nil {
-			return "h:" + it.title
-		}
-		return it.rule.RuleTag
-	}
-	a.rulesList.Header = func(i int) bool {
-		return i >= 0 && i < len(a.ruleItems) && a.ruleItems[i].rule == nil
-	}
-	a.rulesList.Label = func(i int) string {
-		if i < 0 || i >= len(a.ruleItems) {
-			return ""
-		}
-		it := a.ruleItems[i]
-		if it.rule == nil {
-			return it.title
-		}
-		return a.metaFor(it.rule).info.title
-	}
+	// rulesPanelRows binds the rules list's key and labels to the items of the
+	// list it is about to build.
 	a.serversList.Key = func(i int) any {
 		if i < 0 || i >= len(a.serverItems) {
 			return nil
@@ -329,7 +344,25 @@ func describe(err error) string {
 
 // applyStatus takes a status from the stream and refetches the lists when something they
 // show changed.
+// sameStatus compares what the views show; uptime and traffic counters change
+// without telling them anything, and the traffic stream has its own signal.
+func sameStatus(old, next *pb.Status) bool {
+	if old == nil || next == nil {
+		return old == next
+	}
+	a, b := proto.Clone(old).(*pb.Status), proto.Clone(next).(*pb.Status)
+	a.UptimeSeconds, b.UptimeSeconds = 0, 0
+	a.OutboundTraffic, b.OutboundTraffic = nil, nil
+	return proto.Equal(a, b)
+}
+
 func (a *app) applyStatus(st *pb.Status) {
+	previousStatus := a.status
+	defer func() {
+		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
+			a.refreshStatus()
+		}
+	}()
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
@@ -361,10 +394,18 @@ func (a *app) applyStatus(st *pb.Status) {
 }
 
 func (a *app) setUnreachable() {
+	hadTraffic := a.down != 0 || a.up != 0
+	changed := a.reachable || hadTraffic
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
 	a.down, a.up = 0, 0
+	if changed {
+		a.refreshStatus()
+	}
+	if hadTraffic {
+		bump(a.uiTraffic)
+	}
 	a.refreshServiceState()
 }
 
@@ -437,17 +478,26 @@ func (a *app) refreshLists() {
 			if refresh != a.listRefresh {
 				return
 			}
-			a.subscriptions.subscriptions = subs
-			a.subscriptions.servers = servers
-			a.subscriptions.byKey = byKey
-			a.subscriptions.errors = subErrors
-			a.subsRev++
-			for _, s := range servers {
-				if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
-					a.recordLatency(s.key, r)
+			// A status revision refetches the lists even when nothing in them
+			// changed. Only wake their views when the data actually differs.
+			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
+				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
+				a.subscriptions.subscriptions = subs
+				a.subscriptions.servers = servers
+				a.subscriptions.byKey = byKey
+				a.subscriptions.errors = subErrors
+				a.subsRev++
+				if rowsChanged {
+					a.serverRowsRev++
 				}
+				for _, s := range servers {
+					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
+						a.recordLatency(s.key, r)
+					}
+				}
+				bump(a.uiSubs)
 			}
-			if rerr == nil {
+			if rerr == nil && !sameRules(a.rules.rules, rules) {
 				a.rules.rules = rules
 				a.rulesMetas = metas
 				a.rulesRev++
@@ -462,9 +512,54 @@ func (a *app) refreshLists() {
 				}
 				a.prefetchAppIcons()
 				a.prefetchFavicons()
+				bump(a.uiRules)
 			}
+			a.validateMenu()
 		})
 	})
+}
+
+// sameSubscriptions reports whether a refetch brought the same subscriptions,
+// configs and errors, so the lists that show them need no rebuild.
+func sameSubscriptions(old, next []*pb.Subscription, oldErrors, nextErrors map[string]string) bool {
+	if len(old) != len(next) || !maps.Equal(oldErrors, nextErrors) {
+		return false
+	}
+	for i := range old {
+		if !proto.Equal(old[i], next[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// sameServerRows reports whether the server rows a picker shows and searches
+// are unchanged, so a latency- or usage-only refetch need not rebuild them.
+func sameServerRows(old, next []server, oldErrors, nextErrors map[string]string) bool {
+	if len(old) != len(next) || !maps.Equal(oldErrors, nextErrors) {
+		return false
+	}
+	for i := range old {
+		a, b := old[i], next[i]
+		if a.key != b.key || a.subName != b.subName || a.flag != b.flag ||
+			a.title != b.title || a.detail != b.detail || a.search != b.search {
+			return false
+		}
+	}
+	return true
+}
+
+// sameRules reports whether a refetch brought the same routing rules.
+func sameRules(old, next []*pb.RoutingRule) bool {
+	if len(old) != len(next) {
+		return false
+	}
+	for i := range old {
+		if !proto.Equal(old[i], next[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // watchTraffic streams speeds while the panel is open.
@@ -482,7 +577,7 @@ func (a *app) watchTraffic() {
 				return
 			}
 			sent, lastDown, lastUp = true, down, up
-			a.post(func() { a.down, a.up = down, up })
+			a.post(func() { a.down, a.up = down, up; bump(a.uiTraffic) })
 		}
 		for ctx.Err() == nil {
 			stream, err := a.d.WatchTraffic(ctx, &pb.WatchTrafficRequest{IntervalMs: 1000}, grpc.WaitForReady(false))
