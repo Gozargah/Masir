@@ -8,12 +8,16 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"golang.org/x/mod/semver"
+
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -37,6 +41,22 @@ func cmdUpdate(a args) error {
 		sp.Stop(fmt.Sprintf("masir %s is available %s", ui.Green(rel.LatestVersion), ui.Dim("(you have "+rel.CurrentVersion+")")))
 		ui.Message(ui.Dim(rel.Url))
 	case !force:
+		if releaseNewer(rel.CurrentVersion, version) {
+			sp.Stop(fmt.Sprintf("The masir %s daemon is up to date; this command line is %s.", rel.CurrentVersion, version))
+			if a.boolean("check", false) {
+				ui.Info("For a standalone copy, run `masir update`; if the Masir app supplies this command, update the app.")
+				return nil
+			}
+			if !service.Installed() {
+				ui.Warn("This copy is still older; run `masir update --force` to update it.")
+				return nil
+			}
+			dst, err := self()
+			if err != nil {
+				return err
+			}
+			return syncSelfFromService(service.BinaryPath(), dst, rel.CurrentVersion)
+		}
 		sp.Stop(fmt.Sprintf("masir %s is the latest version.", rel.CurrentVersion))
 		if isDevVersion(rel.CurrentVersion) {
 			ui.Info(fmt.Sprintf("This is a development build; `masir update --force` installs %s.", rel.LatestVersion))
@@ -67,6 +87,58 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+func releaseNewer(candidate, current string) bool {
+	candidate = "v" + strings.TrimPrefix(candidate, "v")
+	current = "v" + strings.TrimPrefix(current, "v")
+	return semver.IsValid(candidate) && semver.IsValid(current) && semver.Compare(candidate, current) > 0
+}
+
+var selfUpdateDir = paths.ConfigDir
+
+// syncSelfFromService repairs a standalone CLI after another updater has already
+// updated the daemon. Probe and install one private snapshot, so a service update
+// or rollback cannot change the source while we wait for elevation.
+func syncSelfFromService(src, dst, daemonVersion string) error {
+	base, err := selfUpdateDir()
+	var stage string
+	if err == nil {
+		stage, err = os.MkdirTemp(base, ".cli-update-")
+	}
+	if err != nil {
+		ui.Warn("Couldn't prepare a service copy; run `masir update --force` to update this copy.")
+		return nil
+	}
+	keepSource := false
+	defer func() {
+		if !keepSource {
+			os.RemoveAll(stage)
+		}
+	}()
+	name := "masir"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	snapshot := filepath.Join(stage, name)
+	if err := copyFile(src, snapshot, 0o500); err != nil {
+		ui.Warn("Couldn't read the service binary; run `masir update --force` to update this copy.")
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(appCtx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, snapshot, "--version").Output()
+	if appCtx.Err() != nil {
+		return appCtx.Err()
+	}
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 3 || fields[0] != "masir" || fields[1] != "version" ||
+		strings.TrimPrefix(fields[2], "v") != strings.TrimPrefix(daemonVersion, "v") || !releaseNewer(fields[2], version) {
+		ui.Warn("Couldn't confirm a newer service binary; run `masir update --force` to update this copy.")
+		return nil
+	}
+	keepSource, err = installSelf(snapshot, dst, &pb.UpdateJob{Version: fields[2]})
+	return err
 }
 
 // writableDir reports whether this user may create a file in dir.
@@ -428,6 +500,13 @@ func updateSelf(job *pb.UpdateJob) error {
 	if err != nil {
 		return nil
 	}
+	_, err = installSelf(src, self, job)
+	return err
+}
+
+// installSelf is shared by downloaded updates and repairs from the service copy.
+// Its boolean reports whether a printed recovery command still needs the source.
+func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
@@ -437,12 +516,12 @@ func updateSelf(job *pb.UpdateJob) error {
 		// user-writable directory into a root-owned update channel.
 		trackSelfUpdate("app-bundle", false, job, nil)
 		ui.Warn("This masir is part of the Masir app; update the app, which carries it.")
-		return nil
+		return false, nil
 	}
 	if same, _ := sameContent(src, self); same {
 		trackSelfUpdate("daemon", true, job, nil)
 		ui.Success("masir " + job.Version + " is installed.")
-		return nil
+		return false, nil
 	}
 	if err := replaceSelf(src, self); err != nil {
 		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
@@ -450,11 +529,11 @@ func updateSelf(job *pb.UpdateJob) error {
 		}
 		trackSelfUpdate("failed", false, job, err)
 		ui.Warn(fmt.Sprintf("The daemon is updated to %s, but this copy of masir couldn't replace itself: %s", job.Version, friendlyFileError(err, self)))
-		return nil
+		return false, nil
 	}
 	trackSelfUpdate("cli", true, job, nil)
 	ui.Success("masir " + job.Version + " is installed.")
-	return nil
+	return false, nil
 }
 
 func trackSelfUpdate(method string, success bool, job *pb.UpdateJob, err error) {
@@ -470,23 +549,23 @@ func trackSelfUpdate(method string, success bool, job *pb.UpdateJob, err error) 
 // finishSelfWithElevation finishes the CLI update when the file needs root: the daemon
 // may already be privileged and have done it; otherwise masir asks once, and if that is
 // refused leaves a copyable command rather than a raw cp.
-func finishSelfWithElevation(job *pb.UpdateJob, src, self string) error {
+func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) {
 	if !ui.Interactive() {
 		selfUpdateHint(job, src, self)
-		return nil
+		return true, nil
 	}
 	ui.Note(fmt.Sprintf("The daemon is updated to %s, but your copy of masir at %s is owned by %s.\n"+
 		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk),
 		ui.Yellow("▲ One more step"))
-	if err := elevate("daemon", "sync-self", "--from", src, "--to", self); err == nil {
+	if err := elevate(syncSelfArgs(src, self, selfUpdateSnapshot(src))...); err == nil {
 		trackSelfUpdate("sudo", true, job, nil)
 		ui.Success("masir " + job.Version + " is installed.")
-		return nil
+		return false, nil
 	} else if cancelled(err) {
-		return err
+		return false, err
 	}
 	selfUpdateHint(job, src, self)
-	return nil
+	return true, nil
 }
 
 // selfUpdateHint leaves one copyable command when masir can't finish by itself.
@@ -503,10 +582,29 @@ func selfUpdateHint(job *pb.UpdateJob, src, dst string) {
 
 // syncSelfCommand is the manual fallback, safe to copy as one line.
 func syncSelfCommand(src, dst string) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("%s daemon sync-self --from %s --to %s", quoteArg(dst), quoteArg(src), quoteArg(dst))
+	cleanup := ""
+	if selfUpdateSnapshot(src) {
+		cleanup = " --cleanup-source"
 	}
-	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s", quoteArg(dst), quoteArg(src), quoteArg(dst))
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+	}
+	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+}
+
+func selfUpdateSnapshot(src string) bool {
+	name := filepath.Base(src)
+	stage := filepath.Base(filepath.Dir(src))
+	return filepath.IsAbs(src) && (name == "masir" || name == "masir.exe") &&
+		strings.HasPrefix(stage, ".cli-update-") && len(stage) > len(".cli-update-")
+}
+
+func syncSelfArgs(src, dst string, cleanup bool) []string {
+	argv := []string{"daemon", "sync-self", "--from", src, "--to", dst}
+	if cleanup {
+		argv = append(argv, "--cleanup-source")
+	}
+	return argv
 }
 
 // quoteArg quotes a path for the shell the fallback command is copied into.
@@ -670,11 +768,44 @@ func daemonSyncSelf(a args) error {
 	if insideAppBundle(dst) {
 		return fail("%s is part of the Masir app; update the app, which carries masir", dst)
 	}
+	cleanup := a.boolean("cleanup-source", false)
+	var snapshotRoot *os.Root
+	if cleanup {
+		// Cleanup is opt-in and limited to our snapshot files. Pin the directory
+		// and never recursively remove a path supplied to an elevated helper.
+		if !selfUpdateSnapshot(src) {
+			return fail("--cleanup-source only accepts a private CLI update snapshot")
+		}
+		stageInfo, err := os.Lstat(filepath.Dir(src))
+		if err != nil || !stageInfo.IsDir() || stageInfo.Mode()&os.ModeSymlink != 0 {
+			return fail("the CLI update snapshot directory is missing or is a link")
+		}
+		snapshotRoot, err = os.OpenRoot(filepath.Dir(src))
+		if err != nil {
+			return err
+		}
+		defer snapshotRoot.Close()
+		sourceInfo, err := snapshotRoot.Lstat(filepath.Base(src))
+		if err != nil || !sourceInfo.Mode().IsRegular() {
+			return fail("the CLI update snapshot must be a regular file")
+		}
+		if targetInfo, err := os.Stat(dst); err == nil && os.SameFile(sourceInfo, targetInfo) {
+			return fail("the CLI update snapshot must differ from the destination")
+		}
+	}
 	if !elevated() {
-		return elevate("daemon", "sync-self", "--from", src, "--to", dst)
+		return elevate(syncSelfArgs(src, dst, cleanup)...)
 	}
 	if err := replaceSelf(src, dst); err != nil {
 		return fail("replace %s: %s", dst, friendlyFileError(err, dst))
+	}
+	if snapshotRoot != nil {
+		if err := snapshotRoot.Remove(filepath.Base(src)); err != nil {
+			ui.Warn("masir is installed, but its source snapshot couldn't be removed: " + err.Error())
+			return nil
+		}
+		snapshotRoot.Close()
+		_ = os.Remove(filepath.Dir(src)) // remove only an empty directory
 	}
 	return nil
 }

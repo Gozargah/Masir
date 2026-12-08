@@ -387,7 +387,8 @@ func rootCmd() *cobra.Command {
 	syncSvc.Hidden = true // masir update runs it with root rights
 	syncSelf := leaf("sync-self", "Replace a masir binary with a staged one", daemonSyncSelf, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The new masir binary"},
-		flagSpec{names: []string{"to"}, help: "The binary to replace; default: this masir"})
+		flagSpec{names: []string{"to"}, help: "The binary to replace; default: this masir"},
+		flagSpec{names: []string{"cleanup-source"}, bool: true, help: "Remove a private CLI update snapshot after successful replacement"})
 	syncSelf.Hidden = true // masir update runs it with root rights
 	unitCmd := leaf("unit", "Print the service definition this build installs", daemonUnit, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"})
