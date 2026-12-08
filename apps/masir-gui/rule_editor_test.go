@@ -91,6 +91,93 @@ func TestSourceIPsAcceptCommaSeparatedBatch(t *testing.T) {
 	}
 }
 
+// A comma separates an address from the next one, so it is typed before that
+// address exists. Rebuilding the field from the parsed entries on every frame
+// dropped it between keystrokes, and the field could never hold two addresses.
+func TestManualAddressesKeepTypedCommas(t *testing.T) {
+	for _, key := range []string{"ip", "source"} {
+		t.Run(key, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			a.rulePage = decodeRule(nil)
+			if key == "ip" {
+				a.rulePage.values["ip"] = "geoip:private"
+			}
+			d := ruleCondition{key: key, title: "IP addresses and ranges", icon: iconLayers}
+			tt := ui.NewTester(func(c *ui.Context) {
+				ui.Column(c).Gap(8).Children(func() { a.ruleConditionEditor(c, paletteFor(c), d) })
+			}, 320, 520)
+			tt.Frame()
+			if key == "ip" {
+				if err := tt.Click("Manual"); err != nil {
+					t.Fatal(err)
+				}
+				tt.Frame()
+			}
+			input := "IP addresses or ranges"
+			if err := tt.Click(input); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range "1.1.1.1, 10.0.0.0/8" {
+				tt.Type(string(r))
+				tt.Frame()
+			}
+			want := `"` + key + `":["1.1.1.1","10.0.0.0/8"]`
+			if key == "ip" {
+				want = `"ip":["geoip:private","1.1.1.1","10.0.0.0/8"]`
+			}
+			raw, err := a.rulePage.matchJSON()
+			if err != nil || !strings.Contains(raw, want) {
+				t.Fatalf("%s serialization: %s, %v", key, raw, err)
+			}
+
+			// Reset to Any empties the field, and it stays empty: the text as typed
+			// is not brought back into the value behind the reset.
+			reset := "Reset to Any"
+			if key == "ip" {
+				reset = "Clear IP selection"
+			}
+			if err := tt.Click(reset); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if err := tt.Click(input); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("2.2.2.2")
+			tt.Frame()
+			if got := a.rulePage.values[key]; got != "2.2.2.2" {
+				t.Fatalf("%s kept text after Reset to Any: %q", key, got)
+			}
+		})
+	}
+}
+
+// The real rule page runs the field inside the accordion, with the destination
+// and footer around it: the typed comma must survive there too.
+func TestRuleEditorIPFieldKeepsTypedCommas(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.SetSize(panelWidth, 620)
+	tt.Frame()
+	tt.Frame()
+	for _, title := range []string{"IP ranges", "Manual", "IP addresses or ranges"} {
+		if err := tt.Click(title); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		tt.Frame()
+	}
+	for _, r := range "1.1.1.1, 10.0.0.0/8" {
+		tt.Type(string(r))
+		tt.Frame()
+	}
+	if got := a.rulePage.values["ip"]; got != "1.1.1.1, 10.0.0.0/8" {
+		t.Fatalf("rule editor lost a typed comma: %q", got)
+	}
+}
+
 func TestProtocolButtonsAllowMultipleSelections(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		t.Run(map[bool]string{false: "light", true: "dark"}[dark], func(t *testing.T) {

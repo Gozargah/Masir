@@ -84,8 +84,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 			}
 			count := len(st.entriesFor(d.key))
 			ruleSelectionStatusRow(c, p, "Website selection status", "any-"+d.key, "Clear website selection", "Any website", count, st.busy, true, func() {
-				st.values[d.key] = ""
-				st.err = ""
+				st.resetCondition(d.key)
 			})
 		})
 		return
@@ -105,8 +104,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 			}
 			count := len(st.entriesFor(d.key))
 			ruleSelectionStatusRow(c, p, "IP selection status", "any-"+d.key, "Clear IP selection", "Any IP range", count, st.busy, true, func() {
-				st.values[d.key] = ""
-				st.err = ""
+				st.resetCondition(d.key)
 			})
 		})
 		return
@@ -116,8 +114,7 @@ func (a *app) ruleConditionEditor(c *ui.Context, p palette, d ruleCondition) {
 
 	if count := len(st.entriesFor(d.key)); count > 0 {
 		ruleSelectionStatusRow(c, p, "", "any-"+d.key, "", "", count, st.busy, false, func() {
-			st.values[d.key] = ""
-			st.err = ""
+			st.resetCondition(d.key)
 		})
 	}
 }
@@ -152,21 +149,62 @@ func ruleSelectionStatusRow(c *ui.Context, p palette, rowLabel, resetKey, resetL
 
 // Editing manual IPs preserves independently selected GeoIP categories.
 func (a *app) ruleIPInput(c *ui.Context, p palette, d ruleCondition) {
-	var manual, categories []string
-	for _, v := range a.rulePage.entriesFor(d.key) {
-		if d.key == "ip" && strings.HasPrefix(v, "geoip:") {
-			categories = append(categories, v)
-		} else {
+	st := &a.rulePage
+	if st.addressText == nil {
+		st.addressText = map[string]string{}
+	}
+	entries := st.entriesFor(d.key)
+	// Keep the field exactly as it was typed. Rebuilding its text from the parsed
+	// entries every frame would drop a comma the moment it is typed, before the
+	// next address follows it. Read the entries only when something else changed
+	// them, as Reset to Any or the GeoIP picker does.
+	text, ok := st.addressText[d.key]
+	if !ok || !slices.Equal(ruleManualEntries(d.key, entries), ruleManualEntries(d.key, ruleEntries(d.key, text))) {
+		text = strings.Join(ruleManualEntries(d.key, entries), ", ")
+		st.addressText[d.key] = text
+	}
+	before := text
+	categories := ruleOtherEntries(d.key, entries, ruleEntries(d.key, before))
+	labeledInput(c, p, d.key+"-ranges", "IP addresses or ranges", &text, "1.1.1.1, 10.0.0.0/8", d.icon, p.muted, inputHeight, nil).AutoFocus()
+	if text != before {
+		st.addressText[d.key] = text
+		st.values[d.key] = strings.Join(append(categories, text), "\n")
+	}
+	label(c, "Separate addresses and CIDR ranges with commas.", sizeMicro, 15, 400, p.muted)
+}
+
+// ruleManualEntries is a condition's entries without the GeoIP categories selected
+// beside the manual field.
+func ruleManualEntries(key string, entries []string) []string {
+	if key != "ip" {
+		return entries
+	}
+	manual := make([]string, 0, len(entries))
+	for _, v := range entries {
+		if !strings.HasPrefix(v, "geoip:") {
 			manual = append(manual, v)
 		}
 	}
-	value := strings.Join(manual, ", ")
-	before := value
-	labeledInput(c, p, d.key+"-ranges", "IP addresses or ranges", &value, "1.1.1.1, 10.0.0.0/8", d.icon, p.muted, inputHeight, nil).AutoFocus()
-	if value != before {
-		a.rulePage.values[d.key] = strings.Join(append(categories, value), "\n")
+	return manual
+}
+
+// ruleOtherEntries is what a condition holds besides the text in the address
+// field, so a half-typed category is not kept as a selection of its own.
+func ruleOtherEntries(key string, entries, typed []string) []string {
+	if key != "ip" {
+		return nil
 	}
-	label(c, "Separate addresses and CIDR ranges with commas.", sizeMicro, 15, 400, p.muted)
+	in := make(map[string]bool, len(typed))
+	for _, v := range typed {
+		in[v] = true
+	}
+	other := make([]string, 0, len(entries))
+	for _, v := range entries {
+		if !in[v] {
+			other = append(other, v)
+		}
+	}
+	return other
 }
 
 func (a *app) ruleEntryEditor(c *ui.Context, p palette, d ruleCondition, title, placeholder string) {

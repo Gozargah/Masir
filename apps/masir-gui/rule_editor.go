@@ -39,6 +39,7 @@ type rulePageState struct {
 	raw                                map[string]json.RawMessage
 	original, name, target             string
 	values                             map[string]string
+	addressText                        map[string]string
 	extra                              map[string]json.RawMessage
 	expanded, entry, err               string
 	domainMode, ipMode                 int
@@ -73,11 +74,20 @@ func (st *rulePageState) entriesFor(key string) []string {
 	return e
 }
 
+// resetCondition clears a condition, including the manual address text as typed,
+// so Reset to Any does not leave it to be written back on the next keystroke.
+func (st *rulePageState) resetCondition(key string) {
+	st.values[key] = ""
+	delete(st.addressText, key)
+	st.err = ""
+}
+
 func (st rulePageState) clone() rulePageState {
 	c := st
 	c.loaded = maps.Clone(st.loaded)
 	c.raw = maps.Clone(st.raw)
 	c.values = maps.Clone(st.values)
+	c.addressText = maps.Clone(st.addressText)
 	c.extra = maps.Clone(st.extra)
 	c.entriesCache = nil
 	return c
