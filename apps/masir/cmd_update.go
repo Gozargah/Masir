@@ -44,7 +44,7 @@ func cmdUpdate(a args) error {
 		if releaseNewer(rel.CurrentVersion, version) {
 			sp.Stop(fmt.Sprintf("The masir %s daemon is up to date; this command line is %s.", rel.CurrentVersion, version))
 			if a.boolean("check", false) {
-				ui.Info("Run `masir update` to update this copy.")
+				ui.Info("For a standalone copy, run `masir update`; if the Masir app supplies this command, update the app.")
 				return nil
 			}
 			if !service.Installed() {
