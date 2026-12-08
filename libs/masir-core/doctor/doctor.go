@@ -40,7 +40,11 @@ func (s State) String() string {
 type Result struct {
 	State  State
 	Detail string // what was found
-	Fix    string // what to do about it, when something is wrong
+	// Summary is the short form of Detail for a row that needs no action, so a
+	// clean report stays skimmable. The human view falls back to Detail when it
+	// is empty.
+	Summary string
+	Fix     string // what to do about it, when something is wrong
 }
 
 // Check is a single health test.
@@ -105,8 +109,14 @@ var registry = Checks
 // cannot hang the command either: it is reported as skipped once the run's
 // grace period is over.
 func Run(ctx context.Context, env Env) []Report {
-	checks := registry()
-	// Workers may outlive Run after cancellation or the grace period. Capture
+	return RunChecks(ctx, registry(), env, nil)
+}
+
+// RunChecks is Run over an explicit check list. done, when not nil, receives
+// each result as it lands, with the check's index in checks, so a caller can fill
+// a live view while slower checks continue. Calls to done are serialized.
+func RunChecks(ctx context.Context, checks []Check, env Env, done func(index int, result Result)) []Report {
+	// Workers may outlive RunChecks after cancellation or the grace period. Capture
 	// the configuration before starting them so they never read a restored seam.
 	timeout := checkTimeout
 	reports := make([]Report, len(checks))
@@ -114,13 +124,13 @@ func Run(ctx context.Context, env Env) []Report {
 		index  int
 		result Result
 	}
-	done := make(chan outcome, len(checks))
+	results := make(chan outcome, len(checks))
 
 	for i, c := range checks {
 		go func(i int, c Check) {
 			cctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
-			done <- outcome{i, safeRun(cctx, c, env)}
+			results <- outcome{i, safeRun(cctx, c, env)}
 		}(i, c)
 	}
 
@@ -128,12 +138,15 @@ func Run(ctx context.Context, env Env) []Report {
 	record := func(o outcome) {
 		seen[o.index] = true
 		reports[o.index] = Report{ID: checks[o.index].ID, Title: checks[o.index].Title, Group: checks[o.index].Group, Result: o.result}
+		if done != nil {
+			done(o.index, o.result)
+		}
 	}
 	// drain takes results that arrived at the deadline but have not been read yet.
 	drain := func() {
 		for {
 			select {
-			case o := <-done:
+			case o := <-results:
 				record(o)
 			default:
 				return
@@ -145,11 +158,15 @@ func Run(ctx context.Context, env Env) []Report {
 			if seen[i] {
 				continue
 			}
-			reports[i] = Report{ID: c.ID, Title: c.Title, Group: c.Group, Result: Result{
+			result := Result{
 				State:  Skip,
 				Detail: detail,
 				Fix:    "Please report it with `masir version` output.",
-			}}
+			}
+			reports[i] = Report{ID: c.ID, Title: c.Title, Group: c.Group, Result: result}
+			if done != nil {
+				done(i, result)
+			}
 		}
 		return reports
 	}
@@ -158,7 +175,7 @@ func Run(ctx context.Context, env Env) []Report {
 	defer grace.Stop()
 	for range checks {
 		select {
-		case o := <-done:
+		case o := <-results:
 			record(o)
 		case <-ctx.Done():
 			drain()

@@ -27,6 +27,76 @@ func TestWidth(t *testing.T) {
 	}
 }
 
+func TestTreeAlignsMultilineValues(t *testing.T) {
+	got := plain(Tree([][2]string{
+		{"A", "one\ntwo"},
+		{"Long", "x"},
+	}))
+	want := "├─ A:    one\n" + strings.Repeat(" ", 9) + "two\n└─ Long: x"
+	if got != want {
+		t.Fatalf("Tree multiline =\n%q\nwant\n%q", got, want)
+	}
+	// An empty label puts the value straight after the branch, and its
+	// continuation lines stay there.
+	if got, want := plain(Tree([][2]string{{"", "a\nb"}})), "└─ a\n   b"; got != want {
+		t.Fatalf("Tree empty label = %q, want %q", got, want)
+	}
+}
+
+func TestLiveGroupsAndHide(t *testing.T) {
+	live := NewLive(
+		LiveRow{Label: "Connection", Header: true},
+		LiveRow{Label: "Daemon", Idle: "checking"},
+		LiveRow{Label: "Versions", Idle: "checking"},
+		LiveRow{Label: "Network", Header: true},
+		LiveRow{Label: "Tunnel", Idle: "checking"},
+	)
+	live.Set(1, Green("✔")+" ok")
+	live.Set(2, Dim("–")+" skipped")
+	live.Hide(2) // not verbose: the skipped row and its space disappear
+	live.Set(4, Red("✖")+" no gateway\n"+Dim("fix  reconnect"))
+	got := plain(strings.Join(live.render(), "\n"))
+	want := "Connection\n└─ Daemon: ✔ ok\n\nNetwork\n└─ Tunnel: ✖ no gateway\n" +
+		strings.Repeat(" ", 11) + "fix  reconnect"
+	if got != want {
+		t.Fatalf("render =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestLiveStatusLine(t *testing.T) {
+	live := NewLiveWithStatus(
+		func(int) string { return "Masir Doctor  dev build   checking 0/1" },
+		LiveRow{Label: "Connection", Header: true},
+		LiveRow{Label: "Daemon", Idle: "checking"},
+	)
+	live.Set(1, Green("✔")+" running")
+	lines := live.render()
+	got := plain(strings.Join(lines, "\n"))
+	if !strings.HasPrefix(got, "Masir Doctor  dev build   checking 0/1") {
+		t.Fatalf("status line missing: %q", got)
+	}
+	if plain(lines[2]) != "Connection" {
+		t.Fatalf("heading = %q, want a plain heading", plain(lines[2]))
+	}
+	if plain(lines[3]) != "└─ Daemon: ✔ running" {
+		t.Fatalf("row = %q", plain(lines[3]))
+	}
+}
+
+func TestLiveStackedRows(t *testing.T) {
+	live := NewLive(
+		LiveRow{Label: "Daemon", Stack: true},
+		LiveRow{Label: "Xray core", Stack: true},
+	)
+	live.Set(0, Green("✔")+" running")
+	live.Set(1, Green("✔")+" v26.11.9\n"+Dim("core"))
+	got := plain(strings.Join(live.render(), "\n"))
+	want := "├─ Daemon\n│  ✔ running\n└─ Xray core\n   ✔ v26.11.9\n   core"
+	if got != want {
+		t.Fatalf("stacked render =\n%q\nwant\n%q", got, want)
+	}
+}
+
 func newTestPicker(multi bool) *Picker {
 	return NewPicker(PickParams{
 		Message: "pick", Multi: multi, AddCustom: true,

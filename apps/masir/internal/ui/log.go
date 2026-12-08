@@ -186,6 +186,7 @@ func Note(msg, title string) {
 }
 
 // Tree renders "label: value" pairs as ├─ / └─ branches, padded so values line up.
+// A value may span lines; continuation lines line up under the first.
 func Tree(rows [][2]string) string {
 	widths := make([]int, len(rows))
 	w := 0
@@ -195,28 +196,34 @@ func Tree(rows [][2]string) string {
 	}
 	midBranch := Dim("├─")
 	endBranch := Dim("└─")
-	var b strings.Builder
+	var lines []string
 	for i, r := range rows {
 		branch := midBranch
 		if i == len(rows)-1 {
 			branch = endBranch
 		}
-		if i > 0 {
-			b.WriteByte('\n')
-		}
+		var b strings.Builder
 		b.WriteString(branch)
 		b.WriteByte(' ')
+		indent := 3
 		if r[0] != "" {
 			b.WriteString(r[0])
 			b.WriteByte(':')
 			if pad := w - widths[i]; pad > 0 {
 				b.WriteString(strings.Repeat(" ", pad))
+				indent += pad
 			}
 			b.WriteByte(' ')
+			indent += widths[i] + 1 + 1
 		}
-		b.WriteString(r[1])
+		value := strings.Split(r[1], "\n")
+		b.WriteString(value[0])
+		lines = append(lines, b.String())
+		for _, extra := range value[1:] {
+			lines = append(lines, strings.Repeat(" ", indent)+extra)
+		}
 	}
-	return b.String()
+	return strings.Join(lines, "\n")
 }
 
 // Styled reports whether output is a terminal, where masir draws clack's look.
