@@ -88,6 +88,10 @@ func TestSyncSelfFromService(t *testing.T) {
 import ("fmt"; "os")
 func main() {
  if len(os.Args) != 2 || os.Args[1] != "--version" { os.Exit(2) }
+ if service := os.Getenv("MASIR_TEST_REPLACE_SERVICE"); service != "" {
+  if os.Rename(service, service+".previous") != nil { os.Exit(3) }
+  if os.Rename(os.Getenv("MASIR_TEST_SERVICE_REPLACEMENT"), service) != nil { os.Exit(4) }
+ }
  fmt.Print(os.Getenv("MASIR_TEST_VERSION_OUTPUT"))
  if os.Getenv("MASIR_TEST_VERSION_FAIL") == "1" { os.Exit(1) }
 }
@@ -97,18 +101,20 @@ func main() {
 	if out, err := exec.Command("go", "build", "-o", src, fixture).CombinedOutput(); err != nil {
 		t.Fatalf("build version fixture: %v\n%s", err, out)
 	}
-	oldVersion := version
-	t.Cleanup(func() { version = oldVersion })
+	oldVersion, oldDir := version, selfUpdateDir
+	t.Cleanup(func() { version, selfUpdateDir = oldVersion, oldDir })
 	t.Setenv("MASIR_ANALYTICS", "off")
 	for _, tc := range []struct {
-		name, cli, output, target                 string
-		fail, missing, link, readOnly, wantUpdate bool
+		name, cli, output, target                       string
+		fail, missing, link, readOnly, swap, wantUpdate bool
 	}{
 		{name: "older CLI", cli: "0.1.10", output: "masir version 0.1.11\n", wantUpdate: true},
 		{name: "v prefix", cli: "v0.1.10", output: "masir version v0.1.11\n", wantUpdate: true},
 		{name: "prerelease CLI", cli: "0.1.11-rc.1", output: "masir version 0.1.11\n", wantUpdate: true},
 		{name: "CLI symlink", cli: "0.1.10", output: "masir version 0.1.11\n", link: true, wantUpdate: true},
 		{name: "permission fallback", cli: "0.1.10", output: "masir version 0.1.11\n", readOnly: true},
+		{name: "service replaced during probe", cli: "0.1.10", output: "masir version 0.1.11\n", swap: true, wantUpdate: true},
+		{name: "service replaced before manual repair", cli: "0.1.10", output: "masir version 0.1.11\n", swap: true, readOnly: true},
 		{name: "same CLI version", cli: "0.1.11", output: "masir version 0.1.11\n"},
 		{name: "newer CLI", cli: "0.1.12", output: "masir version 0.1.11\n"},
 		{name: "development CLI", cli: "dev", output: "masir version 0.1.11\n"},
@@ -128,7 +134,26 @@ func main() {
 				t.Skip("requires Unix directory permissions and an unprivileged user")
 			}
 			version = tc.cli
+			t.Setenv("MASIR_TEST_REPLACE_SERVICE", "")
+			if tc.swap {
+				replacement := filepath.Join(t.TempDir(), "rollback")
+				if err := os.WriteFile(replacement, []byte("older service binary"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("MASIR_TEST_REPLACE_SERVICE", src)
+				t.Setenv("MASIR_TEST_SERVICE_REPLACEMENT", replacement)
+				t.Cleanup(func() {
+					if _, err := os.Stat(src + ".previous"); err == nil {
+						os.Remove(src)
+						if err := os.Rename(src+".previous", src); err != nil {
+							t.Fatal(err)
+						}
+					}
+				})
+			}
 			t.Setenv("MASIR_TEST_VERSION_OUTPUT", tc.output)
+			stageParent := t.TempDir()
+			selfUpdateDir = func() (string, error) { return stageParent, nil }
 			t.Setenv("MASIR_TEST_VERSION_FAIL", "0")
 			if tc.fail {
 				t.Setenv("MASIR_TEST_VERSION_FAIL", "1")
@@ -162,10 +187,19 @@ func main() {
 			if tc.missing {
 				candidate += ".missing"
 			}
+			wantHash, err := hashFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
 			out := updateOutput(t, func() error { return syncSelfFromService(candidate, target, "0.1.11") })
+			if tc.swap {
+				if got, err := hashFile(src); err != nil || got == wantHash {
+					t.Fatalf("fixture did not replace the service: %v", err)
+				}
+			}
 			if tc.wantUpdate {
-				if same, err := sameContent(src, dst); err != nil || !same {
-					t.Fatalf("CLI was not repaired: same=%v, err=%v, output=%q", same, err, out)
+				if got, err := hashFile(dst); err != nil || got != wantHash {
+					t.Fatalf("CLI did not receive the verified bytes: err=%v, output=%q", err, out)
 				}
 			} else if got, err := os.ReadFile(dst); err != nil || string(got) != original {
 				t.Fatalf("CLI was overwritten: %q, %v", got, err)
@@ -177,6 +211,31 @@ func main() {
 			}
 			if tc.readOnly && !strings.Contains(out, "daemon sync-self") {
 				t.Fatalf("missing elevation fallback: %q", out)
+			}
+			stages, err := os.ReadDir(stageParent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.readOnly {
+				_, from, ok := strings.Cut(out, "--from '")
+				snapshot, _, closed := strings.Cut(from, "'")
+				if !ok || !closed || len(stages) != 1 || !strings.HasPrefix(snapshot, stageParent+string(filepath.Separator)) {
+					t.Fatalf("manual command must use the retained snapshot: %q", out)
+				}
+				if err := os.Chmod(filepath.Dir(dst), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				oldElevated := elevated
+				elevated = func() bool { return true }
+				t.Cleanup(func() { elevated = oldElevated })
+				if err := daemonSyncSelf(args{flags: map[string][]string{"from": {snapshot}, "to": {dst}}}); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := hashFile(dst); err != nil || got != wantHash {
+					t.Fatalf("manual repair did not receive verified bytes: %v", err)
+				}
+			} else if len(stages) != 0 {
+				t.Fatalf("snapshot was not cleaned up: %v", stages)
 			}
 			if !tc.wantUpdate && !tc.readOnly && tc.target == "" && !strings.Contains(out, "masir update --force") {
 				t.Fatalf("missing repair fallback: %q", out)

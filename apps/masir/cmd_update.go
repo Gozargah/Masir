@@ -17,6 +17,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -94,12 +95,39 @@ func releaseNewer(candidate, current string) bool {
 	return semver.IsValid(candidate) && semver.IsValid(current) && semver.Compare(candidate, current) > 0
 }
 
+var selfUpdateDir = paths.ConfigDir
+
 // syncSelfFromService repairs a standalone CLI after another updater has already
-// updated the daemon. Check the file on disk: a service may not have restarted yet.
+// updated the daemon. Probe and install one private snapshot, so a service update
+// or rollback cannot change the source while we wait for elevation.
 func syncSelfFromService(src, dst, daemonVersion string) error {
+	base, err := selfUpdateDir()
+	var stage string
+	if err == nil {
+		stage, err = os.MkdirTemp(base, ".cli-update-")
+	}
+	if err != nil {
+		ui.Warn("Couldn't prepare a service copy; run `masir update --force` to update this copy.")
+		return nil
+	}
+	keepSource := false
+	defer func() {
+		if !keepSource {
+			os.RemoveAll(stage)
+		}
+	}()
+	name := "masir"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	snapshot := filepath.Join(stage, name)
+	if err := copyFile(src, snapshot, 0o500); err != nil {
+		ui.Warn("Couldn't read the service binary; run `masir update --force` to update this copy.")
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(appCtx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, src, "--version").Output()
+	out, err := exec.CommandContext(ctx, snapshot, "--version").Output()
 	if appCtx.Err() != nil {
 		return appCtx.Err()
 	}
@@ -109,7 +137,13 @@ func syncSelfFromService(src, dst, daemonVersion string) error {
 		ui.Warn("Couldn't confirm a newer service binary; run `masir update --force` to update this copy.")
 		return nil
 	}
-	return installSelf(src, dst, &pb.UpdateJob{Version: fields[2]})
+	err = installSelf(snapshot, dst, &pb.UpdateJob{Version: fields[2]})
+	if err == nil && !insideAppBundle(dst) {
+		// A manual elevation command still needs the exact bytes we verified.
+		same, _ := sameContent(snapshot, dst)
+		keepSource = !same
+	}
+	return err
 }
 
 // writableDir reports whether this user may create a file in dir.
