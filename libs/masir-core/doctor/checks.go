@@ -109,7 +109,7 @@ func checkVersions(ctx context.Context, env Env) Result {
 	return Result{
 		State:  Warn,
 		Detail: fmt.Sprintf("The command line is %s, the daemon is %s: the install is half updated.", env.CLIVersion, env.DaemonVersion),
-		Fix:    "Restart the service so both run the same version (`masir daemon restart`); if they still differ, reinstall so both come from one release.",
+		Fix:    "Run `masir update` to update the command line and daemon; restart the service (`masir daemon restart`) if its binary was already updated.",
 	}
 }
 

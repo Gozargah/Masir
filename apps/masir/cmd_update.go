@@ -8,10 +8,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/semver"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
@@ -37,6 +40,22 @@ func cmdUpdate(a args) error {
 		sp.Stop(fmt.Sprintf("masir %s is available %s", ui.Green(rel.LatestVersion), ui.Dim("(you have "+rel.CurrentVersion+")")))
 		ui.Message(ui.Dim(rel.Url))
 	case !force:
+		if releaseNewer(rel.CurrentVersion, version) {
+			sp.Stop(fmt.Sprintf("The masir %s daemon is up to date; this command line is %s.", rel.CurrentVersion, version))
+			if a.boolean("check", false) {
+				ui.Info("Run `masir update` to update this copy.")
+				return nil
+			}
+			if !service.Installed() {
+				ui.Warn("This copy is still older; run `masir update --force` to update it.")
+				return nil
+			}
+			dst, err := self()
+			if err != nil {
+				return err
+			}
+			return syncSelfFromService(service.BinaryPath(), dst, rel.CurrentVersion)
+		}
 		sp.Stop(fmt.Sprintf("masir %s is the latest version.", rel.CurrentVersion))
 		if isDevVersion(rel.CurrentVersion) {
 			ui.Info(fmt.Sprintf("This is a development build; `masir update --force` installs %s.", rel.LatestVersion))
@@ -67,6 +86,30 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+func releaseNewer(candidate, current string) bool {
+	candidate = "v" + strings.TrimPrefix(candidate, "v")
+	current = "v" + strings.TrimPrefix(current, "v")
+	return semver.IsValid(candidate) && semver.IsValid(current) && semver.Compare(candidate, current) > 0
+}
+
+// syncSelfFromService repairs a standalone CLI after another updater has already
+// updated the daemon. Check the file on disk: a service may not have restarted yet.
+func syncSelfFromService(src, dst, daemonVersion string) error {
+	ctx, cancel := context.WithTimeout(appCtx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, src, "--version").Output()
+	if appCtx.Err() != nil {
+		return appCtx.Err()
+	}
+	fields := strings.Fields(string(out))
+	if err != nil || len(fields) != 3 || fields[0] != "masir" || fields[1] != "version" ||
+		strings.TrimPrefix(fields[2], "v") != strings.TrimPrefix(daemonVersion, "v") || !releaseNewer(fields[2], version) {
+		ui.Warn("Couldn't confirm a newer service binary; run `masir update --force` to update this copy.")
+		return nil
+	}
+	return installSelf(src, dst, &pb.UpdateJob{Version: fields[2]})
 }
 
 // writableDir reports whether this user may create a file in dir.
@@ -428,6 +471,11 @@ func updateSelf(job *pb.UpdateJob) error {
 	if err != nil {
 		return nil
 	}
+	return installSelf(src, self, job)
+}
+
+// installSelf is shared by downloaded updates and repairs from the service copy.
+func installSelf(src, self string, job *pb.UpdateJob) error {
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}

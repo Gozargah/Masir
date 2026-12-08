@@ -173,6 +173,11 @@ the Windows user PATH, so replacing the app at the same location updates that co
 Unrelated standalone or package-manager CLI installations are not overwritten. This
 repository has no ownership record that would safely identify those as app-managed.
 
+For a standalone CLI left behind by a desktop update, run `masir update`. When the
+daemon is current, it verifies the installed service binary with `--version` and repairs
+the CLI only from a matching, newer release. `--check` only reports the skew. If no
+service copy can be confirmed, `masir update --force` downloads the release again.
+
 The bundled geo pair replaces the active pair only when the installed provenance still
 matches. Custom or legacy data without provenance is preserved.
 It is the release's tested baseline, not a promise of newer upstream data; `masir update

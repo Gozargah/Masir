@@ -1,12 +1,189 @@
 package main
 
 import (
+	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc"
 )
+
+type updateCheckDaemon struct {
+	pb.DaemonServiceClient
+}
+
+func (*updateCheckDaemon) CheckUpdate(context.Context, *pb.CheckUpdateRequest, ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
+	return &pb.CheckUpdateResponse{Release: &pb.ReleaseInfo{CurrentVersion: "0.1.11", LatestVersion: "v0.1.11"}}, nil
+}
+
+func updateOutput(t *testing.T, fn func() error) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = w, w
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr; w.Close() }()
+	err = fn()
+	w.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	out, readErr := io.ReadAll(r)
+	if err != nil || readErr != nil {
+		t.Fatalf("command error=%v, read error=%v, output=%s", err, readErr, out)
+	}
+	return string(out)
+}
+
+func TestUpdateWithCurrentDaemon(t *testing.T) {
+	oldClient, oldVersion := cachedClient, version
+	cachedClient = &updateCheckDaemon{}
+	t.Cleanup(func() { cachedClient, version = oldClient, oldVersion })
+	// Any installation RPC would panic through the embedded nil client.
+	for _, tc := range []struct {
+		name, cli, want string
+		check, force    bool
+	}{
+		{"stale check", "0.1.10", "masir update", true, false},
+		{"matching CLI", "0.1.11", "is the latest version", false, false},
+		{"matching prefixed CLI", "v0.1.11", "is the latest version", false, false},
+		{"newer CLI", "0.1.12", "is the latest version", false, false},
+		{"development CLI", "dev", "is the latest version", false, false},
+		{"forced check", "0.1.10", "Reinstalling", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			version = tc.cli
+			a := args{flags: map[string][]string{}}
+			if tc.check {
+				a.flags["check"] = []string{"true"}
+			}
+			if tc.force {
+				a.flags["force"] = []string{"true"}
+			}
+			out := updateOutput(t, func() error { return cmdUpdate(a) })
+			if !strings.Contains(out, tc.want) || (tc.name == "stale check" && !strings.Contains(out, tc.cli)) {
+				t.Fatalf("output = %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyncSelfFromService(t *testing.T) {
+	// A real subprocess verifies the --version invocation and exercises file
+	// replacement without touching the test executable or an installed service.
+	dir := t.TempDir()
+	src := filepath.Join(dir, "service copy")
+	if runtime.GOOS == "windows" {
+		src += ".exe"
+	}
+	fixture := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(fixture, []byte(`package main
+import ("fmt"; "os")
+func main() {
+ if len(os.Args) != 2 || os.Args[1] != "--version" { os.Exit(2) }
+ fmt.Print(os.Getenv("MASIR_TEST_VERSION_OUTPUT"))
+ if os.Getenv("MASIR_TEST_VERSION_FAIL") == "1" { os.Exit(1) }
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-o", src, fixture).CombinedOutput(); err != nil {
+		t.Fatalf("build version fixture: %v\n%s", err, out)
+	}
+	oldVersion := version
+	t.Cleanup(func() { version = oldVersion })
+	t.Setenv("MASIR_ANALYTICS", "off")
+	for _, tc := range []struct {
+		name, cli, output, target                 string
+		fail, missing, link, readOnly, wantUpdate bool
+	}{
+		{name: "older CLI", cli: "0.1.10", output: "masir version 0.1.11\n", wantUpdate: true},
+		{name: "v prefix", cli: "v0.1.10", output: "masir version v0.1.11\n", wantUpdate: true},
+		{name: "prerelease CLI", cli: "0.1.11-rc.1", output: "masir version 0.1.11\n", wantUpdate: true},
+		{name: "CLI symlink", cli: "0.1.10", output: "masir version 0.1.11\n", link: true, wantUpdate: true},
+		{name: "permission fallback", cli: "0.1.10", output: "masir version 0.1.11\n", readOnly: true},
+		{name: "same CLI version", cli: "0.1.11", output: "masir version 0.1.11\n"},
+		{name: "newer CLI", cli: "0.1.12", output: "masir version 0.1.11\n"},
+		{name: "development CLI", cli: "dev", output: "masir version 0.1.11\n"},
+		{name: "older service", cli: "0.1.10", output: "masir version 0.1.9\n"},
+		{name: "service behind daemon", cli: "0.1.9", output: "masir version 0.1.10\n"},
+		{name: "service ahead of daemon", cli: "0.1.10", output: "masir version 0.1.12\n"},
+		{name: "development service", cli: "0.1.10", output: "masir version dev\n"},
+		{name: "malformed output", cli: "0.1.10", output: "another-program version 0.1.11\n"},
+		{name: "failed version command", cli: "0.1.10", output: "masir version 0.1.11\n", fail: true},
+		{name: "missing service binary", cli: "0.1.10", missing: true},
+		{name: "macOS app", cli: "0.1.10", output: "masir version 0.1.11\n", target: "Masir.app/Contents/Resources/bin/masir"},
+		{name: "portable app", cli: "0.1.10", output: "masir version 0.1.11\n", target: "resources/bin/masir"},
+		{name: "Linux package", cli: "0.1.10", output: "masir version 0.1.11\n", target: "opt/masir-desktop/bin/masir"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.readOnly && (runtime.GOOS == "windows" || os.Geteuid() == 0) {
+				t.Skip("requires Unix directory permissions and an unprivileged user")
+			}
+			version = tc.cli
+			t.Setenv("MASIR_TEST_VERSION_OUTPUT", tc.output)
+			t.Setenv("MASIR_TEST_VERSION_FAIL", "0")
+			if tc.fail {
+				t.Setenv("MASIR_TEST_VERSION_FAIL", "1")
+			}
+			dst := filepath.Join(t.TempDir(), "masir")
+			if tc.target != "" {
+				dst = filepath.Join(t.TempDir(), filepath.FromSlash(tc.target))
+			}
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			const original = "original CLI"
+			if err := os.WriteFile(dst, []byte(original), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := dst
+			if tc.link {
+				link := filepath.Join(filepath.Dir(dst), "cli-link")
+				if err := os.Symlink(dst, link); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+				target = link
+			}
+			if tc.readOnly {
+				if err := os.Chmod(filepath.Dir(dst), 0o555); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.Chmod(filepath.Dir(dst), 0o755) })
+			}
+			candidate := src
+			if tc.missing {
+				candidate += ".missing"
+			}
+			out := updateOutput(t, func() error { return syncSelfFromService(candidate, target, "0.1.11") })
+			if tc.wantUpdate {
+				if same, err := sameContent(src, dst); err != nil || !same {
+					t.Fatalf("CLI was not repaired: same=%v, err=%v, output=%q", same, err, out)
+				}
+			} else if got, err := os.ReadFile(dst); err != nil || string(got) != original {
+				t.Fatalf("CLI was overwritten: %q, %v", got, err)
+			}
+			if tc.link {
+				if got, err := os.Readlink(target); err != nil || got != dst {
+					t.Fatalf("CLI link was replaced: target=%q, err=%v", got, err)
+				}
+			}
+			if tc.readOnly && !strings.Contains(out, "daemon sync-self") {
+				t.Fatalf("missing elevation fallback: %q", out)
+			}
+			if !tc.wantUpdate && !tc.readOnly && tc.target == "" && !strings.Contains(out, "masir update --force") {
+				t.Fatalf("missing repair fallback: %q", out)
+			}
+		})
+	}
+}
 
 func TestFriendlyUpdateError(t *testing.T) {
 	for raw, want := range map[string]string{
