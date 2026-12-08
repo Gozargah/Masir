@@ -87,7 +87,7 @@ func checkDaemon(ctx context.Context, env Env) Result {
 			Fix:    "Restart it (`masir daemon restart`). If it keeps failing, `masir logs --level error` shows why — a half-updated install is a common cause.",
 		}
 	}
-	return Result{State: OK, Detail: "The daemon is running and answers."}
+	return Result{State: OK, Detail: "The daemon is running and answers.", Summary: "running"}
 }
 
 func checkVersions(ctx context.Context, env Env) Result {
@@ -104,7 +104,8 @@ func checkVersions(ctx context.Context, env Env) Result {
 		return Result{State: Skip, Detail: "This is a development build, so there is no release version to compare with."}
 	}
 	if env.CLIVersion == env.DaemonVersion {
-		return Result{State: OK, Detail: fmt.Sprintf("The command line and the daemon both run %s.", env.CLIVersion)}
+		return Result{State: OK, Detail: fmt.Sprintf("The command line and the daemon both run %s.", env.CLIVersion),
+			Summary: "both " + env.CLIVersion}
 	}
 	return Result{
 		State:  Warn,
@@ -134,7 +135,7 @@ func checkDaemonError(ctx context.Context, env Env) Result {
 	}
 	msg := strings.TrimSpace(env.LastError)
 	if msg == "" {
-		return Result{State: OK, Detail: "The daemon reports no error."}
+		return Result{State: OK, Detail: "The daemon reports no error.", Summary: "none"}
 	}
 	detail := fmt.Sprintf("The daemon reports: %s.", strings.TrimSuffix(msg, "."))
 	if !env.Power && !env.AlwaysOnProxy {
@@ -169,10 +170,12 @@ func checkXray(ctx context.Context, env Env) Result {
 		}
 	}
 	detail := "Xray is running."
+	summary := "running"
 	if env.XrayVersion != "" {
 		detail = fmt.Sprintf("Xray is running (core %s).", env.XrayVersion)
+		summary = "v" + env.XrayVersion
 	}
-	return Result{State: OK, Detail: detail}
+	return Result{State: OK, Detail: detail, Summary: summary}
 }
 
 func checkProxyPort(ctx context.Context, env Env) Result {
@@ -212,9 +215,10 @@ func checkProxyPort(ctx context.Context, env Env) Result {
 			Fix:    "Give it a moment; if it persists, restart the daemon (`masir daemon restart`).",
 		}
 	case env.XrayRunning:
-		return Result{State: OK, Detail: fmt.Sprintf("The proxy port %s is in use by masir's Xray.", addr)}
+		return Result{State: OK, Detail: fmt.Sprintf("The proxy port %s is in use by masir's Xray.", addr),
+			Summary: "in use by Xray"}
 	case free:
-		return Result{State: OK, Detail: fmt.Sprintf("The proxy port %s is free.", addr)}
+		return Result{State: OK, Detail: fmt.Sprintf("The proxy port %s is free.", addr), Summary: "free"}
 	default:
 		return Result{
 			State:  Fail,
@@ -260,7 +264,8 @@ func checkProxyReach(ctx context.Context, env Env) Result {
 			Fix:    "Check the active server and the routing rules for the probe address.",
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("A request through the proxy succeeded in %d ms.", took.Milliseconds())}
+	return Result{State: OK, Detail: fmt.Sprintf("A request through the proxy succeeded in %d ms.", took.Milliseconds()),
+		Summary: fmt.Sprintf("%d ms", took.Milliseconds())}
 }
 
 // probeHost turns the address the daemon reports into one a client can dial.
@@ -288,7 +293,8 @@ func checkDNS(ctx context.Context, env Env) Result {
 			Fix:    "If the tunnel is on, DNS goes through masir: disconnect once and resolve again. Otherwise check the system resolver settings (`masir settings` has the DNS options).",
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("%s resolved in %d ms.", dnsProbeHost, took.Milliseconds())}
+	return Result{State: OK, Detail: fmt.Sprintf("%s resolved in %d ms.", dnsProbeHost, took.Milliseconds()),
+		Summary: fmt.Sprintf("%d ms", took.Milliseconds())}
 }
 
 func checkRouting(ctx context.Context, env Env) Result {
@@ -322,10 +328,14 @@ func checkRouting(ctx context.Context, env Env) Result {
 			}
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("The saved routing rules load (%d rules).", len(routing.Rules))}
+	return Result{State: OK, Detail: fmt.Sprintf("The saved routing rules load (%d rules).", len(routing.Rules)),
+		Summary: fmt.Sprintf("%d rules", len(routing.Rules))}
 }
 
-// interfaceFor finds the network interface carrying ip.
+// interfaceFor finds the network interface carrying ip. It looks at the
+// interface's own addresses first, then at point-to-point peers: macOS gives the
+// TUN its local address plus the gateway as the peer (utunN inet 10.10.20.2 -->
+// 10.10.20.1), and the peer is not part of net.Interface.Addrs.
 func interfaceFor(ip string) (string, error) {
 	target := net.ParseIP(ip)
 	ifaces, err := net.Interfaces()
@@ -351,7 +361,7 @@ func interfaceFor(ip string) (string, error) {
 			}
 		}
 	}
-	return "", nil
+	return peerInterfaceFor(ip)
 }
 
 func checkTunnel(ctx context.Context, env Env) Result {
@@ -370,7 +380,8 @@ func checkTunnel(ctx context.Context, env Env) Result {
 		return Result{State: Skip, Detail: "Network interfaces could not be listed."}
 	}
 	if name != "" {
-		return Result{State: OK, Detail: fmt.Sprintf("The tunnel interface %s carries %s.", name, gw)}
+		return Result{State: OK, Detail: fmt.Sprintf("The tunnel interface %s is up and carries %s.", name, gw),
+			Summary: fmt.Sprintf("%s · %s", name, gw)}
 	}
 	return Result{
 		State:  Fail,

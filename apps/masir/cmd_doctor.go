@@ -18,14 +18,56 @@ import (
 // cmdDoctor gathers what the daemon reports, then runs the read-only checks.
 // Nothing here changes state: every problem comes back as a suggested command.
 func cmdDoctor(a args) error {
+	verbose := a.boolean("verbose", false)
+	var reports []doctor.Report
+
+	if a.boolean("json", false) {
+		env := gatherDoctorEnv()
+		reports = doctor.Run(appCtx, env)
+		type row struct {
+			ID     string `json:"id"`
+			Title  string `json:"title"`
+			Group  string `json:"group"`
+			State  string `json:"state"`
+			Detail string `json:"detail"`
+			Fix    string `json:"fix,omitempty"`
+		}
+		rows := make([]row, 0, len(reports))
+		for _, r := range reports {
+			rows = append(rows, row{r.ID, r.Title, r.Group, r.State.String(), r.Detail, r.Fix})
+		}
+		out := map[string]any{"version": version, "worst": doctor.Worst(reports).String(), "checks": rows}
+		b, _ := json.MarshalIndent(out, "", "  ")
+		fmt.Println(string(b))
+		return doctorExit(reports)
+	}
+
+	label := "v" + version
+	if version == "" || version == "dev" {
+		label = "dev build"
+	}
+	checks := doctor.Checks()
+	view := newDoctorView(label, checks)
+	env := gatherDoctorEnv()
+	reports = doctor.RunChecks(appCtx, checks, env, func(i int, r doctor.Result) {
+		view.record(i, r, verbose)
+	})
+	view.live.Stop()
+	printDoctorFixes(reports)
+	printDoctorSummary(reports, verbose)
+	return doctorExit(reports)
+}
+
+// gatherDoctorEnv reads what the daemon knows. A socket that answers but fails
+// its status call stays an unknown state instead of pretending the daemon is
+// healthy; a daemon that is down leaves only the saved proxy port to test.
+func gatherDoctorEnv() doctor.Env {
 	env := doctor.Env{CLIVersion: version}
 	if c, ok := runningDaemon(); ok {
 		env.DaemonRunning = true
 		ctx, cancel := rpc()
 		defer cancel()
 		if res, err := c.GetStatus(ctx, &pb.GetStatusRequest{}); err != nil {
-			// The socket answered but the status call did not: keep that as an
-			// unknown state instead of pretending the daemon is healthy.
 			env.StatusError = err.Error()
 		} else if st := res.GetStatus(); st != nil {
 			env.DaemonVersion = st.GetVersion()
@@ -51,38 +93,18 @@ func cmdDoctor(a args) error {
 			}
 		}
 	}
-
 	if env.ProxyAddress == "" {
 		// The daemon is down, but the port it would bind is still worth testing:
 		// that is exactly when another proxy can be holding it.
 		env.ProxyAddress = configuredProxyAddress()
 	}
-	reports := doctor.Run(appCtx, env)
-	worst := doctor.Worst(reports)
-	if a.boolean("json", false) {
-		type row struct {
-			ID     string `json:"id"`
-			Title  string `json:"title"`
-			Group  string `json:"group"`
-			State  string `json:"state"`
-			Detail string `json:"detail"`
-			Fix    string `json:"fix,omitempty"`
-		}
-		rows := make([]row, 0, len(reports))
-		for _, r := range reports {
-			rows = append(rows, row{r.ID, r.Title, r.Group, r.State.String(), r.Detail, r.Fix})
-		}
-		out := map[string]any{"version": version, "worst": worst.String(), "checks": rows}
-		b, _ := json.MarshalIndent(out, "", "  ")
-		fmt.Println(string(b))
-	} else {
-		label := "v" + version
-		if version == "" || version == "dev" {
-			label = "dev build"
-		}
-		printDoctor(reports, a.boolean("verbose", false), label)
-	}
-	switch worst {
+	return env
+}
+
+// doctorExit turns the worst result into the command's exit code: 2 for a
+// problem, 1 for a warning, 0 when everything that ran passed.
+func doctorExit(reports []doctor.Report) error {
+	switch doctor.Worst(reports) {
 	case doctor.Fail:
 		exitStatus = 2
 	case doctor.Warn:

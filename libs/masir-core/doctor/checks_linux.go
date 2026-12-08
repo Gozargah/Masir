@@ -64,7 +64,7 @@ func checkSELinux(ctx context.Context, env Env) Result {
 		return Result{State: Skip, Detail: fmt.Sprintf("There is no service binary at %s.", bin)}
 	}
 	if binaryLabelOK(bin) {
-		return Result{State: OK, Detail: fmt.Sprintf("The service binary %s carries the label it needs.", bin)}
+		return Result{State: OK, Detail: fmt.Sprintf("The service binary %s carries the label it needs.", bin), Summary: "bin_t"}
 	}
 	detail := fmt.Sprintf("The service binary %s does not carry the bin_t label", bin)
 	if label := service.BinaryLabel(bin); label != "" {
@@ -115,7 +115,7 @@ func checkAVC(ctx context.Context, env Env) Result {
 	if perr != nil || strings.TrimSpace(string(probe)) == "" {
 		return Result{State: Skip, Detail: "The journal carries no audit records here, so SELinux denials cannot be confirmed."}
 	}
-	return Result{State: OK, Detail: "No SELinux denials mention masir in the last 10 minutes."}
+	return Result{State: OK, Detail: "No SELinux denials mention masir in the last 10 minutes.", Summary: "none in 10 min"}
 }
 
 // checkDefaultRoute catches another VPN or a manual route out-ranking the
@@ -162,7 +162,8 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 			Fix:    "Another VPN or a manual route is winning. Disconnect the other one, or reconnect masir so its route has the lowest metric.",
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("The IPv4 default route goes through the tunnel (%s, metric %d).", tun, bestMetric)}
+	return Result{State: OK, Detail: fmt.Sprintf("The IPv4 default route goes through the tunnel (%s, metric %d).", tun, bestMetric),
+		Summary: fmt.Sprintf("%s · metric %d", tun, bestMetric)}
 }
 
 // checkIPv6 tests the path the tunnel takes for IPv6 traffic: a route that
@@ -185,7 +186,7 @@ func checkIPv6(ctx context.Context, env Env) Result {
 		}
 	}
 	conn.Close()
-	return Result{State: OK, Detail: "IPv6 traffic gets through the tunnel."}
+	return Result{State: OK, Detail: "IPv6 traffic gets through the tunnel.", Summary: "through the tunnel"}
 }
 
 // hasGlobalIPv6 reports whether the host has a routable IPv6 address at all;
@@ -232,12 +233,13 @@ func checkMTU(ctx context.Context, env Env) Result {
 	}
 	out, err := runCommand(ctx, "ping", "-q", "-M", "do", "-s", "1472", "-c", "1", "-W", "1", mtuProbeTarget)
 	if err == nil {
-		return Result{State: OK, Detail: "Full-size packets pass the tunnel path."}
+		return Result{State: OK, Detail: "Full-size packets pass the tunnel path.", Summary: "1500-byte packets pass"}
 	}
 	if pmtu := localMTURejection(string(out)); pmtu != "" {
 		return Result{
-			State:  OK,
-			Detail: fmt.Sprintf("This path's MTU is below 1500 (%s): oversized packets are rejected locally, not dropped, so large transfers still work.", pmtu),
+			State:   OK,
+			Detail:  fmt.Sprintf("This path's MTU is below 1500 (%s): oversized packets are rejected locally, not dropped, so large transfers still work.", pmtu),
+			Summary: "path " + pmtu,
 		}
 	}
 	return Result{
@@ -304,5 +306,6 @@ func checkChurn(ctx context.Context, env Env) Result {
 			Fix:    "Something keeps restarting Xray: a config that fails at start, an app or script toggling masir, or a supervisor retrying. `masir logs --level error` names the reason.",
 		}
 	}
-	return Result{State: OK, Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes)}
+	return Result{State: OK, Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes),
+		Summary: fmt.Sprintf("%d starts in %d min", starts, minutes)}
 }

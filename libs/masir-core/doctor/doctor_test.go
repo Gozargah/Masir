@@ -259,6 +259,54 @@ func TestRunCancelledDoesNotReadMutableTimeout(t *testing.T) {
 	workers.Wait()
 }
 
+func TestRunChecksReportsAsTheyLand(t *testing.T) {
+	seams(t)
+	checkTimeout = time.Second
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseSlow := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseSlow)
+	checks := []Check{
+		{ID: "slow", Title: "Slow", Group: "Connection", Run: func(context.Context, Env) Result {
+			<-release
+			return Result{State: OK, Detail: "slow"}
+		}},
+		{ID: "fast", Title: "Fast", Group: "Connection", Run: func(context.Context, Env) Result {
+			return Result{State: OK, Detail: "fast"}
+		}},
+	}
+	first := make(chan int, 1)
+	done := make(chan []Report, 1)
+	var calls []int
+	go func() {
+		done <- RunChecks(context.Background(), checks, Env{}, func(i int, r Result) {
+			calls = append(calls, i)
+			select {
+			case first <- i:
+			default:
+			}
+		})
+	}()
+	// The fast check must reach the caller while the slow one is still running,
+	// which is what lets the live view fill in independently.
+	select {
+	case i := <-first:
+		if i != 1 {
+			t.Fatalf("first callback = check %d, want the fast check", i)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("no result arrived before the slow check finished")
+	}
+	releaseSlow()
+	reports := <-done
+	if len(reports) != 2 || reports[0].ID != "slow" || reports[1].ID != "fast" {
+		t.Fatalf("reports = %+v, want registration order", reports)
+	}
+	if len(calls) != 2 || calls[0] != 1 || calls[1] != 0 {
+		t.Fatalf("callbacks = %v, want completion order [1 0]", calls)
+	}
+}
+
 func TestRunOrderPanicAndWorst(t *testing.T) {
 	seams(t)
 	checkTimeout = 150 * time.Millisecond
@@ -305,6 +353,9 @@ func TestEveryCheckSpeaks(t *testing.T) {
 		r := c.Run(context.Background(), Env{})
 		if r.Detail == "" {
 			t.Errorf("%s: empty detail in state %v", c.ID, r.State)
+		}
+		if r.State == OK && r.Summary == "" {
+			t.Errorf("%s: a passing result needs a short summary for the compact row", c.ID)
 		}
 		if (r.State == Fail || r.State == Warn) && r.Fix == "" {
 			t.Errorf("%s: %v without a fix", c.ID, r.State)
