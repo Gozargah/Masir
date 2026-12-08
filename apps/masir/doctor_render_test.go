@@ -1,12 +1,53 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/doctor"
 )
+
+func TestDoctorLayoutGroupsChecksByName(t *testing.T) {
+	// Linux appends System checks and then Network checks after the base list,
+	// so groups arrive in non-contiguous runs. The layout must still emit one
+	// heading per name and keep each group's checks together.
+	checks := []doctor.Check{
+		{Title: "Daemon", Group: "Connection"},
+		{Title: "Tunnel", Group: "Network"},
+		{Title: "Rules", Group: "System"},
+		{Title: "SELinux", Group: "System"},
+		{Title: "Route", Group: "Network"},
+		{Title: "IPv6", Group: "Network"},
+	}
+	lay := newDoctorLayout(checks)
+
+	var headings []string
+	var rows []string
+	for _, row := range lay.rows {
+		if row.Header {
+			headings = append(headings, row.Label)
+			continue
+		}
+		rows = append(rows, row.Label)
+	}
+	if want := []string{"Connection", "Network", "System"}; !slices.Equal(headings, want) {
+		t.Fatalf("headings = %v, want %v", headings, want)
+	}
+	if want := []string{"Daemon", "Tunnel", "Route", "IPv6", "Rules", "SELinux"}; !slices.Equal(rows, want) {
+		t.Fatalf("rows = %v, want %v", rows, want)
+	}
+	for i, c := range checks {
+		if got := lay.rows[lay.rowOf[i]].Label; got != c.Title {
+			t.Errorf("rowOf[%d] points at %q, want %q", i, got, c.Title)
+		}
+	}
+	// A group's widest title is one width, not one width per contiguous run.
+	if lay.titleWidth[1] != ui.Width("Tunnel") || lay.titleWidth[4] != ui.Width("Tunnel") {
+		t.Errorf("Network title widths = %d/%d, want the group's widest title", lay.titleWidth[1], lay.titleWidth[4])
+	}
+}
 
 func TestFixLinesKeepsCommandsWhole(t *testing.T) {
 	fix := "Disconnect and reconnect: `masir disconnect` then `masir connect`. " +

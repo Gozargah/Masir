@@ -26,25 +26,33 @@ func newDoctorLayout(checks []doctor.Check) doctorLayout {
 		titleWidth: make([]int, len(checks)),
 		stack:      ui.TermWidth() < 70,
 	}
-	groups := make([]string, len(checks))
-	width := make(map[string]int)
-	group := ""
+	// Checks are not guaranteed to be contiguous by group (Linux platform
+	// checks append to System and then Network again), so collect them by name
+	// first. That keeps one heading per group and its checks in registration
+	// order, as the old name-keyed report did.
+	var order []string
+	byGroup := make(map[string][]int)
 	for i, c := range checks {
 		g := c.Group
 		if g == "" {
 			g = "General"
 		}
-		groups[i] = g
-		if g != group {
-			group = g
-			lay.rows = append(lay.rows, ui.LiveRow{Label: g, Header: true})
+		if _, seen := byGroup[g]; !seen {
+			order = append(order, g)
 		}
-		lay.rowOf[i] = len(lay.rows)
-		lay.rows = append(lay.rows, ui.LiveRow{Label: c.Title, Idle: "checking", Stack: lay.stack})
-		width[g] = max(width[g], ui.Width(c.Title))
+		byGroup[g] = append(byGroup[g], i)
 	}
-	for i := range checks {
-		lay.titleWidth[i] = width[groups[i]]
+	for _, g := range order {
+		lay.rows = append(lay.rows, ui.LiveRow{Label: g, Header: true})
+		width := 0
+		for _, i := range byGroup[g] {
+			width = max(width, ui.Width(checks[i].Title))
+		}
+		for _, i := range byGroup[g] {
+			lay.rowOf[i] = len(lay.rows)
+			lay.titleWidth[i] = width
+			lay.rows = append(lay.rows, ui.LiveRow{Label: checks[i].Title, Idle: "checking", Stack: lay.stack})
+		}
 	}
 	return lay
 }
