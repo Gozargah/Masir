@@ -137,12 +137,7 @@ func syncSelfFromService(src, dst, daemonVersion string) error {
 		ui.Warn("Couldn't confirm a newer service binary; run `masir update --force` to update this copy.")
 		return nil
 	}
-	err = installSelf(snapshot, dst, &pb.UpdateJob{Version: fields[2]})
-	if err == nil && !insideAppBundle(dst) {
-		// A manual elevation command still needs the exact bytes we verified.
-		same, _ := sameContent(snapshot, dst)
-		keepSource = !same
-	}
+	keepSource, err = installSelf(snapshot, dst, &pb.UpdateJob{Version: fields[2]})
 	return err
 }
 
@@ -505,11 +500,13 @@ func updateSelf(job *pb.UpdateJob) error {
 	if err != nil {
 		return nil
 	}
-	return installSelf(src, self, job)
+	_, err = installSelf(src, self, job)
+	return err
 }
 
 // installSelf is shared by downloaded updates and repairs from the service copy.
-func installSelf(src, self string, job *pb.UpdateJob) error {
+// Its boolean reports whether a printed recovery command still needs the source.
+func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 	if resolved, err := filepath.EvalSymlinks(self); err == nil {
 		self = resolved
 	}
@@ -519,12 +516,12 @@ func installSelf(src, self string, job *pb.UpdateJob) error {
 		// user-writable directory into a root-owned update channel.
 		trackSelfUpdate("app-bundle", false, job, nil)
 		ui.Warn("This masir is part of the Masir app; update the app, which carries it.")
-		return nil
+		return false, nil
 	}
 	if same, _ := sameContent(src, self); same {
 		trackSelfUpdate("daemon", true, job, nil)
 		ui.Success("masir " + job.Version + " is installed.")
-		return nil
+		return false, nil
 	}
 	if err := replaceSelf(src, self); err != nil {
 		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
@@ -532,11 +529,11 @@ func installSelf(src, self string, job *pb.UpdateJob) error {
 		}
 		trackSelfUpdate("failed", false, job, err)
 		ui.Warn(fmt.Sprintf("The daemon is updated to %s, but this copy of masir couldn't replace itself: %s", job.Version, friendlyFileError(err, self)))
-		return nil
+		return false, nil
 	}
 	trackSelfUpdate("cli", true, job, nil)
 	ui.Success("masir " + job.Version + " is installed.")
-	return nil
+	return false, nil
 }
 
 func trackSelfUpdate(method string, success bool, job *pb.UpdateJob, err error) {
@@ -552,23 +549,23 @@ func trackSelfUpdate(method string, success bool, job *pb.UpdateJob, err error) 
 // finishSelfWithElevation finishes the CLI update when the file needs root: the daemon
 // may already be privileged and have done it; otherwise masir asks once, and if that is
 // refused leaves a copyable command rather than a raw cp.
-func finishSelfWithElevation(job *pb.UpdateJob, src, self string) error {
+func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) {
 	if !ui.Interactive() {
 		selfUpdateHint(job, src, self)
-		return nil
+		return true, nil
 	}
 	ui.Note(fmt.Sprintf("The daemon is updated to %s, but your copy of masir at %s is owned by %s.\n"+
 		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk),
 		ui.Yellow("▲ One more step"))
-	if err := elevate("daemon", "sync-self", "--from", src, "--to", self); err == nil {
+	if err := elevate(syncSelfArgs(src, self, selfUpdateSnapshot(src))...); err == nil {
 		trackSelfUpdate("sudo", true, job, nil)
 		ui.Success("masir " + job.Version + " is installed.")
-		return nil
+		return false, nil
 	} else if cancelled(err) {
-		return err
+		return false, err
 	}
 	selfUpdateHint(job, src, self)
-	return nil
+	return true, nil
 }
 
 // selfUpdateHint leaves one copyable command when masir can't finish by itself.
@@ -585,10 +582,29 @@ func selfUpdateHint(job *pb.UpdateJob, src, dst string) {
 
 // syncSelfCommand is the manual fallback, safe to copy as one line.
 func syncSelfCommand(src, dst string) string {
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("%s daemon sync-self --from %s --to %s", quoteArg(dst), quoteArg(src), quoteArg(dst))
+	cleanup := ""
+	if selfUpdateSnapshot(src) {
+		cleanup = " --cleanup-source"
 	}
-	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s", quoteArg(dst), quoteArg(src), quoteArg(dst))
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+	}
+	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+}
+
+func selfUpdateSnapshot(src string) bool {
+	name := filepath.Base(src)
+	stage := filepath.Base(filepath.Dir(src))
+	return filepath.IsAbs(src) && (name == "masir" || name == "masir.exe") &&
+		strings.HasPrefix(stage, ".cli-update-") && len(stage) > len(".cli-update-")
+}
+
+func syncSelfArgs(src, dst string, cleanup bool) []string {
+	argv := []string{"daemon", "sync-self", "--from", src, "--to", dst}
+	if cleanup {
+		argv = append(argv, "--cleanup-source")
+	}
+	return argv
 }
 
 // quoteArg quotes a path for the shell the fallback command is copied into.
@@ -752,11 +768,44 @@ func daemonSyncSelf(a args) error {
 	if insideAppBundle(dst) {
 		return fail("%s is part of the Masir app; update the app, which carries masir", dst)
 	}
+	cleanup := a.boolean("cleanup-source", false)
+	var snapshotRoot *os.Root
+	if cleanup {
+		// Cleanup is opt-in and limited to our snapshot files. Pin the directory
+		// and never recursively remove a path supplied to an elevated helper.
+		if !selfUpdateSnapshot(src) {
+			return fail("--cleanup-source only accepts a private CLI update snapshot")
+		}
+		stageInfo, err := os.Lstat(filepath.Dir(src))
+		if err != nil || !stageInfo.IsDir() || stageInfo.Mode()&os.ModeSymlink != 0 {
+			return fail("the CLI update snapshot directory is missing or is a link")
+		}
+		snapshotRoot, err = os.OpenRoot(filepath.Dir(src))
+		if err != nil {
+			return err
+		}
+		defer snapshotRoot.Close()
+		sourceInfo, err := snapshotRoot.Lstat(filepath.Base(src))
+		if err != nil || !sourceInfo.Mode().IsRegular() {
+			return fail("the CLI update snapshot must be a regular file")
+		}
+		if targetInfo, err := os.Stat(dst); err == nil && os.SameFile(sourceInfo, targetInfo) {
+			return fail("the CLI update snapshot must differ from the destination")
+		}
+	}
 	if !elevated() {
-		return elevate("daemon", "sync-self", "--from", src, "--to", dst)
+		return elevate(syncSelfArgs(src, dst, cleanup)...)
 	}
 	if err := replaceSelf(src, dst); err != nil {
 		return fail("replace %s: %s", dst, friendlyFileError(err, dst))
+	}
+	if snapshotRoot != nil {
+		if err := snapshotRoot.Remove(filepath.Base(src)); err != nil {
+			ui.Warn("masir is installed, but its source snapshot couldn't be removed: " + err.Error())
+			return nil
+		}
+		snapshotRoot.Close()
+		_ = os.Remove(filepath.Dir(src)) // remove only an empty directory
 	}
 	return nil
 }

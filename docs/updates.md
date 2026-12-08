@@ -176,6 +176,7 @@ repository has no ownership record that would safely identify those as app-manag
 For a standalone CLI left behind by a desktop update, run `masir update`. When the
 daemon is current, it verifies a private snapshot of the service binary with `--version`
 and repairs the CLI from that same snapshot only for a matching, newer release.
+Manual recovery keeps the snapshot until replacement succeeds, then removes it.
 `--check` only reports the skew. If no service copy can be confirmed,
 `masir update --force` downloads the release again.
 

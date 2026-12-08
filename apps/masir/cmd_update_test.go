@@ -105,14 +105,16 @@ func main() {
 	t.Cleanup(func() { version, selfUpdateDir = oldVersion, oldDir })
 	t.Setenv("MASIR_ANALYTICS", "off")
 	for _, tc := range []struct {
-		name, cli, output, target                       string
-		fail, missing, link, readOnly, swap, wantUpdate bool
+		name, cli, output, target                                               string
+		fail, missing, link, readOnly, swap, missingParent, sibling, wantUpdate bool
 	}{
 		{name: "older CLI", cli: "0.1.10", output: "masir version 0.1.11\n", wantUpdate: true},
 		{name: "v prefix", cli: "v0.1.10", output: "masir version v0.1.11\n", wantUpdate: true},
 		{name: "prerelease CLI", cli: "0.1.11-rc.1", output: "masir version 0.1.11\n", wantUpdate: true},
 		{name: "CLI symlink", cli: "0.1.10", output: "masir version 0.1.11\n", link: true, wantUpdate: true},
 		{name: "permission fallback", cli: "0.1.10", output: "masir version 0.1.11\n", readOnly: true},
+		{name: "manual cleanup preserves other files", cli: "0.1.10", output: "masir version 0.1.11\n", readOnly: true, sibling: true},
+		{name: "failed replacement cleanup", cli: "0.1.10", output: "masir version 0.1.11\n", missingParent: true},
 		{name: "service replaced during probe", cli: "0.1.10", output: "masir version 0.1.11\n", swap: true, wantUpdate: true},
 		{name: "service replaced before manual repair", cli: "0.1.10", output: "masir version 0.1.11\n", swap: true, readOnly: true},
 		{name: "same CLI version", cli: "0.1.11", output: "masir version 0.1.11\n"},
@@ -126,6 +128,7 @@ func main() {
 		{name: "failed version command", cli: "0.1.10", output: "masir version 0.1.11\n", fail: true},
 		{name: "missing service binary", cli: "0.1.10", missing: true},
 		{name: "macOS app", cli: "0.1.10", output: "masir version 0.1.11\n", target: "Masir.app/Contents/Resources/bin/masir"},
+		{name: "symlink into app", cli: "0.1.10", output: "masir version 0.1.11\n", target: "Masir.app/Contents/Resources/bin/masir", link: true},
 		{name: "portable app", cli: "0.1.10", output: "masir version 0.1.11\n", target: "resources/bin/masir"},
 		{name: "Linux package", cli: "0.1.10", output: "masir version 0.1.11\n", target: "opt/masir-desktop/bin/masir"},
 	} {
@@ -170,6 +173,9 @@ func main() {
 				t.Fatal(err)
 			}
 			target := dst
+			if tc.missingParent {
+				target = filepath.Join(t.TempDir(), "missing", "masir")
+			}
 			if tc.link {
 				link := filepath.Join(filepath.Dir(dst), "cli-link")
 				if err := os.Symlink(dst, link); err != nil {
@@ -209,7 +215,7 @@ func main() {
 					t.Fatalf("CLI link was replaced: target=%q, err=%v", got, err)
 				}
 			}
-			if tc.readOnly && !strings.Contains(out, "daemon sync-self") {
+			if tc.readOnly && (!strings.Contains(out, "daemon sync-self") || !strings.Contains(out, "--cleanup-source")) {
 				t.Fatalf("missing elevation fallback: %q", out)
 			}
 			stages, err := os.ReadDir(stageParent)
@@ -228,17 +234,110 @@ func main() {
 				oldElevated := elevated
 				elevated = func() bool { return true }
 				t.Cleanup(func() { elevated = oldElevated })
-				if err := daemonSyncSelf(args{flags: map[string][]string{"from": {snapshot}, "to": {dst}}}); err != nil {
+				if tc.sibling {
+					if err := os.WriteFile(filepath.Join(filepath.Dir(snapshot), "keep"), []byte("keep"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := daemonSyncSelf(args{flags: map[string][]string{"from": {snapshot}, "to": {dst}, "cleanup-source": {"true"}}}); err != nil {
 					t.Fatal(err)
 				}
 				if got, err := hashFile(dst); err != nil || got != wantHash {
 					t.Fatalf("manual repair did not receive verified bytes: %v", err)
 				}
+				if _, err := os.Stat(snapshot); !os.IsNotExist(err) {
+					t.Fatalf("manual repair left its source snapshot: %v", err)
+				}
+				if tc.sibling {
+					if got, err := os.ReadFile(filepath.Join(filepath.Dir(snapshot), "keep")); err != nil || string(got) != "keep" {
+						t.Fatalf("manual cleanup removed another file: %q, %v", got, err)
+					}
+				} else if _, err := os.Stat(filepath.Dir(snapshot)); !os.IsNotExist(err) {
+					t.Fatalf("manual repair left an empty snapshot directory: %v", err)
+				}
 			} else if len(stages) != 0 {
 				t.Fatalf("snapshot was not cleaned up: %v", stages)
 			}
-			if !tc.wantUpdate && !tc.readOnly && tc.target == "" && !strings.Contains(out, "masir update --force") {
+			if !tc.wantUpdate && !tc.readOnly && !tc.missingParent && tc.target == "" && !strings.Contains(out, "masir update --force") {
 				t.Fatalf("missing repair fallback: %q", out)
+			}
+		})
+	}
+}
+
+func TestSyncSelfCleanupGuards(t *testing.T) {
+	oldElevated := elevated
+	elevated = func() bool { return true }
+	t.Cleanup(func() { elevated = oldElevated })
+	for _, tc := range []struct {
+		name, source       string
+		cleanup, wantError bool
+	}{
+		{"snapshot", "snapshot", true, false},
+		{"ordinary source", "ordinary", true, true},
+		{"legacy command preserves source", "ordinary", false, false},
+		{"source is destination", "same", true, true},
+		{"linked source", "file-link", true, true},
+		{"linked staging directory", "dir-link", true, true},
+		{"failed replacement preserves source", "missing-target", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			stage := filepath.Join(dir, ".cli-update-test")
+			if err := os.Mkdir(stage, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			src, dst := filepath.Join(stage, "masir"), filepath.Join(dir, "target")
+			if tc.source == "ordinary" {
+				src = filepath.Join(dir, "masir")
+			}
+			if err := os.WriteFile(src, []byte("new CLI"), 0o500); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(dst, []byte("old CLI"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.source {
+			case "same":
+				dst = src
+			case "file-link", "dir-link":
+				oldPath, newPath := src, filepath.Join(dir, "original")
+				if tc.source == "dir-link" {
+					oldPath = stage
+				}
+				if err := os.Rename(oldPath, newPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(newPath, oldPath); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			case "missing-target":
+				dst = filepath.Join(dir, "missing", "masir")
+			}
+			before, _ := os.ReadFile(dst)
+			argv := syncSelfArgs(src, dst, tc.cleanup)
+			cmd, _, err := rootCmd().Find(argv[:2])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cmd.ParseFlags(argv[2:]); err != nil {
+				t.Fatal(err)
+			}
+			err = daemonSyncSelf(argsFrom(cmd, nil))
+			if (err != nil) != tc.wantError {
+				t.Fatalf("sync-self error = %v, want error=%v", err, tc.wantError)
+			}
+			if tc.wantError {
+				if got, _ := os.ReadFile(dst); string(got) != string(before) {
+					t.Fatalf("refused command changed the destination: %q", got)
+				}
+			}
+			if !tc.cleanup || tc.wantError {
+				if got, err := os.ReadFile(src); err != nil || string(got) != "new CLI" {
+					t.Fatalf("source was removed or changed: %q, %v", got, err)
+				}
+			} else if _, err := os.Stat(stage); !os.IsNotExist(err) {
+				t.Fatalf("successful cleanup left the snapshot directory: %v", err)
 			}
 		})
 	}
