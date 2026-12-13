@@ -82,8 +82,9 @@ func TestLatestConfirmsAnUnchangedRelease(t *testing.T) {
 // mid-download; ranges counts Range requests, which is how a resume shows.
 type fakeGitHub struct {
 	srv      *httptest.Server
-	releases map[string]Release // repo -> latest
-	files    map[string][]byte  // name -> content
+	releases map[string]Release   // repo -> latest stable
+	all      map[string][]Release // repo -> all releases (for /releases)
+	files    map[string][]byte    // name -> content
 	slow     map[string]bool
 	mu       sync.Mutex
 	hits     map[string]int // file name -> requests
@@ -108,10 +109,25 @@ func (f *fakeGitHub) asked(name string) int {
 }
 
 func newFakeGitHub(t *testing.T) *fakeGitHub {
-	f := &fakeGitHub{releases: map[string]Release{}, files: map[string][]byte{}, slow: map[string]bool{}}
+	f := &fakeGitHub{releases: map[string]Release{}, all: map[string][]Release{}, files: map[string][]byte{}, slow: map[string]bool{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if repo, ok := strings.CutPrefix(r.URL.Path, "/repos/"); ok {
-			rel, found := f.releases[strings.TrimSuffix(repo, "/releases/latest")]
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"); ok {
+			if repo, ok := strings.CutSuffix(rest, "/releases"); ok {
+				list, found := f.all[repo]
+				if !found || len(list) == 0 {
+					http.NotFound(w, r)
+					return
+				}
+				etag := fmt.Sprintf(`"list-%d-%s"`, len(list), list[0].Tag)
+				if r.Header.Get("If-None-Match") == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				w.Header().Set("ETag", etag)
+				json.NewEncoder(w).Encode(list)
+				return
+			}
+			rel, found := f.releases[strings.TrimSuffix(rest, "/releases/latest")]
 			if !found {
 				http.NotFound(w, r)
 				return
@@ -152,12 +168,19 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 
 // publish adds a release to repo with these files, each with a URL on the fake server.
 func (f *fakeGitHub) publish(repo, tag string, files map[string][]byte) {
-	rel := Release{Tag: tag, URL: f.srv.URL + "/release/" + tag, Published: time.Now()}
+	f.publishRelease(repo, tag, false, false, time.Now(), files)
+}
+
+func (f *fakeGitHub) publishRelease(repo, tag string, draft, prerelease bool, published time.Time, files map[string][]byte) {
+	rel := Release{Tag: tag, URL: f.srv.URL + "/release/" + tag, Draft: draft, Prerelease: prerelease, Published: published}
 	for name, body := range files {
 		f.files[name] = body
 		rel.Assets = append(rel.Assets, Asset{Name: name, URL: f.srv.URL + "/dl/" + name, Size: int64(len(body))})
 	}
-	f.releases[repo] = rel
+	if !draft && !prerelease {
+		f.releases[repo] = rel
+	}
+	f.all[repo] = append([]Release{rel}, f.all[repo]...)
 }
 
 type slowReader struct{ *bytes.Reader }
@@ -734,5 +757,72 @@ func TestUpdatesNeedHTTPS(t *testing.T) {
 		if err := secureURL(u); err == nil {
 			t.Errorf("secureURL(%q) was accepted", u)
 		}
+	}
+}
+
+func TestBetaChannelChoosesHighestSemverAndDropsDrafts(t *testing.T) {
+	gh := newFakeGitHub(t)
+	now := time.Now()
+	// Publish v0.9.0-beta.2 with an OLDER publish date than v0.9.0-beta.1, plus a
+	// higher draft that must be ignored and a non-semver tag.
+	gh.publishRelease(ReleaseRepo, "v0.8.0", false, false, now.Add(-3*time.Hour), nil)
+	gh.publishRelease(ReleaseRepo, "v0.9.0-beta.2", false, true, now.Add(-2*time.Hour), nil)
+	gh.publishRelease(ReleaseRepo, "v0.9.0-beta.1", false, true, now.Add(-time.Hour), nil)
+	gh.publishRelease(ReleaseRepo, "v0.9.9", true, true, now, nil)
+	gh.publishRelease(ReleaseRepo, "nightly-20261213", false, true, now, nil)
+
+	stable, err := LatestChannel(context.Background(), clients(), ReleaseRepo, false)
+	if err != nil || stable.Tag != "v0.8.0" {
+		t.Fatalf("stable = %v, %v; want v0.8.0", stable, err)
+	}
+	beta, etag, notModified, err := LatestChannelConditional(context.Background(), clients(), ReleaseRepo, "", true)
+	if err != nil || notModified || beta == nil || beta.Tag != "v0.9.0-beta.2" {
+		t.Fatalf("beta = %v etag=%q notModified=%v err=%v; want v0.9.0-beta.2", beta, etag, notModified, err)
+	}
+	if _, _, notMod, err := LatestChannelConditional(context.Background(), clients(), ReleaseRepo, etag, true); err != nil || !notMod {
+		t.Fatalf("beta 304: notMod=%v err=%v", notMod, err)
+	}
+	// A final release supersedes its betas even on the beta channel.
+	gh.publishRelease(ReleaseRepo, "v0.9.0", false, false, now.Add(time.Minute), nil)
+	beta, _, notModified, err = LatestChannelConditional(context.Background(), clients(), ReleaseRepo, etag, true)
+	if err != nil || notModified || beta == nil || beta.Tag != "v0.9.0" {
+		t.Fatalf("beta final = %v notModified=%v err=%v; want v0.9.0", beta, notModified, err)
+	}
+}
+
+func TestMasirUpdateRespectsIncludePrereleases(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.publishRelease(ReleaseRepo, "v0.1.0", false, false, time.Now().Add(-time.Hour), nil)
+	name := ArchiveName("v0.2.0-beta.1", runtime.GOOS, runtime.GOARCH)
+	arc := archive(t, name, map[string]string{exe("masir"): "beta masir", "geosite.dat": "x"})
+	gh.publishRelease(ReleaseRepo, "v0.2.0-beta.1", false, true, time.Now(), map[string][]byte{
+		name:            arc,
+		"checksums.txt": []byte(fmt.Sprintf("%s  %s\n", sum(arc), name)),
+	})
+
+	bin := filepath.Join(t.TempDir(), exe("masir"))
+	os.WriteFile(bin, []byte("old masir"), 0o755)
+	r := NewRunner(pb.UpdateTarget_UPDATE_TARGET_MASIR, t.TempDir())
+
+	// Stable stays up to date at 0.1.0.
+	stableTask := Masir{Clients: clients(), Current: "0.1.0", Binary: bin, WorkDir: r.workDir}
+	if _, err := r.Start(stableTask.Run); err != nil {
+		t.Fatal(err)
+	}
+	if job := wait(t, r); job.State != pb.UpdateState_UPDATE_STATE_UP_TO_DATE {
+		t.Fatalf("stable job = %v (%s)", job.State, job.Error)
+	}
+
+	// Beta downloads and installs v0.2.0-beta.1.
+	var restarted atomic.Bool
+	betaTask := Masir{Clients: clients(), Current: "0.1.0", IncludePrereleases: true, Binary: bin, WorkDir: r.workDir, Restart: func() { restarted.Store(true) }}
+	if _, err := r.Start(betaTask.Run); err != nil {
+		t.Fatal(err)
+	}
+	if job := wait(t, r); job.State != pb.UpdateState_UPDATE_STATE_RESTARTING || job.Version != "v0.2.0-beta.1" {
+		t.Fatalf("beta job = %v version=%q (%s)", job.State, job.Version, job.Error)
+	}
+	if got, _ := os.ReadFile(bin); string(got) != "beta masir" || !restarted.Load() {
+		t.Fatalf("installed = %q restarted=%v", got, restarted.Load())
 	}
 }

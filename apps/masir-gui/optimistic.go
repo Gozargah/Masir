@@ -47,6 +47,11 @@ func (o *opt[T]) get() (T, bool) {
 	return o.v, true
 }
 
+// inFlight reports whether an optimistic change is still waiting for the daemon's RPC answer.
+func (o *opt[T]) inFlight() bool {
+	return o.on && o.until.IsZero()
+}
+
 // caughtUp drops the value once the daemon has accepted it and said something since.
 func (o *opt[T]) caughtUp() {
 	if o.on && !o.until.IsZero() {
@@ -56,18 +61,19 @@ func (o *opt[T]) caughtUp() {
 
 // pending is everything shown ahead of the daemon.
 type pending struct {
-	fallback     opt[pb.Fallback]
-	rulesEnabled opt[bool]
-	active       opt[serverKey]
-	alwaysOn     opt[bool]
-	allowLAN     opt[bool]
-	doh          opt[string]
-	logLevel     opt[string]
-	gateway      opt[string]
-	subInterval  opt[uint32]
-	analytics    opt[bool]
-	ruleEnabled  map[string]*opt[bool]
-	ruleRemoved  map[string]*opt[bool]
+	fallback      opt[pb.Fallback]
+	rulesEnabled  opt[bool]
+	active        opt[serverKey]
+	alwaysOn      opt[bool]
+	allowLAN      opt[bool]
+	doh           opt[string]
+	logLevel      opt[string]
+	gateway       opt[string]
+	subInterval   opt[uint32]
+	analytics     opt[bool]
+	updateChannel opt[pb.UpdateChannel]
+	ruleEnabled   map[string]*opt[bool]
+	ruleRemoved   map[string]*opt[bool]
 }
 
 func newPending() pending {
@@ -106,6 +112,19 @@ func (p *pending) caughtUp() {
 		if !o.on {
 			delete(p.ruleRemoved, k)
 		}
+	}
+}
+
+// caughtUpUpdateChannel drops the settled update channel once a status reflects it (or
+// comes from an older daemon before update channels existed); a stale queued status
+// carrying the previous channel lets holdAfter expire instead of reverting early.
+func (p *pending) caughtUpUpdateChannel(st *pb.Status) {
+	if !p.updateChannel.on || p.updateChannel.until.IsZero() {
+		return
+	}
+	stCh := st.GetSettings().GetUpdateChannel()
+	if stCh == p.updateChannel.v || stCh == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		p.updateChannel.on = false
 	}
 }
 
@@ -204,6 +223,51 @@ func (a *app) analyticsOn() bool {
 		return s.GetAnalytics()
 	}
 	return true
+}
+
+func normalizeUpdateChannel(ch pb.UpdateChannel) pb.UpdateChannel {
+	if ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+		return pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	}
+	return pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+}
+
+func updateChannelString(ch pb.UpdateChannel) string {
+	if normalizeUpdateChannel(ch) == pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+		return "beta"
+	}
+	return "stable"
+}
+
+func parseUpdateChannelString(v string) pb.UpdateChannel {
+	if strings.EqualFold(strings.TrimSpace(v), "beta") {
+		return pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	}
+	return pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+}
+
+func (a *app) effectiveUpdateChannel() pb.UpdateChannel {
+	if v, ok := a.pend.updateChannel.get(); ok {
+		return normalizeUpdateChannel(v)
+	}
+	return normalizeUpdateChannel(a.status.GetSettings().GetUpdateChannel())
+}
+
+// updateChannel is the update channel as shown; stable is the default.
+func (a *app) updateChannel() string {
+	return updateChannelString(a.effectiveUpdateChannel())
+}
+
+func (a *app) betaUpdatesOn() bool {
+	return a.effectiveUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_BETA
+}
+
+func (a *app) setBetaUpdates(on bool) {
+	if on {
+		a.setUpdateChannel("beta")
+		return
+	}
+	a.setUpdateChannel("stable")
 }
 
 // activeKey is the selected server, as shown.
@@ -393,6 +457,24 @@ func (a *app) setAnalytics(on bool) {
 	a.pend.analytics.set(on)
 	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.analytics.done, a.pend.analytics.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{Analytics: &on})
+		return err
+	})
+}
+
+func (a *app) setUpdateChannel(v string) {
+	if a.busyUpdate() || a.updates.state.restarting {
+		return
+	}
+	ch := parseUpdateChannelString(v)
+	if ch == a.effectiveUpdateChannel() {
+		return
+	}
+	a.pend.updateChannel.set(ch)
+	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+		a.pend.updateChannel.done()
+		a.onUpdateChannelChanged(ch, true)
+	}, a.pend.updateChannel.revert, func(ctx context.Context) error {
+		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{UpdateChannel: &ch})
 		return err
 	})
 }

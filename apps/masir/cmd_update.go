@@ -22,13 +22,30 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+func parseUpdateChannel(s string) (pb.UpdateChannel, error) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "":
+		return pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED, nil
+	case "stable":
+		return pb.UpdateChannel_UPDATE_CHANNEL_STABLE, nil
+	case "beta":
+		return pb.UpdateChannel_UPDATE_CHANNEL_BETA, nil
+	default:
+		return pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED, fail("update channel must be stable or beta, not %q", s)
+	}
+}
+
 // cmdUpdate updates masir: the daemon installs the new release over its own binary,
 // then this CLI updates itself too if it's a different copy (the root service keeps
 // its own).
 func cmdUpdate(a args) error {
+	ch, err := parseUpdateChannel(a.str("channel"))
+	if err != nil {
+		return err
+	}
 	sp := ui.Spin("Checking for updates")
 	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.CheckUpdateResponse, error) {
-		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
+		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
 	if err != nil {
 		failWith(sp, "Couldn't check for updates: ", err)
@@ -36,6 +53,11 @@ func cmdUpdate(a args) error {
 	}
 	rel := res.Release
 	force := a.boolean("force", false)
+	warnOldDaemonChannel := func() {
+		if ch != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED && rel.GetChannel() != ch {
+			ui.Warn("The running daemon predates update channels and checked its default channel.")
+		}
+	}
 	switch {
 	case rel.Available:
 		sp.Stop(fmt.Sprintf("masir %s is available %s", ui.Green(rel.LatestVersion), ui.Dim("(you have "+rel.CurrentVersion+")")))
@@ -43,6 +65,7 @@ func cmdUpdate(a args) error {
 	case !force:
 		if releaseNewer(rel.CurrentVersion, version) {
 			sp.Stop(fmt.Sprintf("The masir %s daemon is up to date; this command line is %s.", rel.CurrentVersion, version))
+			warnOldDaemonChannel()
 			if a.boolean("check", false) {
 				ui.Info("For a standalone copy, run `masir update`; if the Masir app supplies this command, update the app.")
 				return nil
@@ -58,6 +81,7 @@ func cmdUpdate(a args) error {
 			return syncSelfFromService(service.BinaryPath(), dst, rel.CurrentVersion)
 		}
 		sp.Stop(fmt.Sprintf("masir %s is the latest version.", rel.CurrentVersion))
+		warnOldDaemonChannel()
 		if isDevVersion(rel.CurrentVersion) {
 			ui.Info(fmt.Sprintf("This is a development build; `masir update --force` installs %s.", rel.LatestVersion))
 		}
@@ -65,6 +89,7 @@ func cmdUpdate(a args) error {
 	default:
 		sp.Stop(fmt.Sprintf("Reinstalling masir %s.", rel.LatestVersion))
 	}
+	warnOldDaemonChannel()
 	if a.boolean("check", false) {
 		return nil
 	}
@@ -83,7 +108,7 @@ func cmdUpdate(a args) error {
 				privilegeOwner, self), ui.Yellow("▲ Your copy needs permission"))
 		}
 	}
-	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, force, false); err != nil {
+	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, force, false, ch); err != nil {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
@@ -154,16 +179,23 @@ func writableDir(dir string) bool {
 }
 
 func cmdUpdateGeo(a args) error {
-	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, a.boolean("force", false), a.boolean("disable-broken-rules", false)); err != nil {
+	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, a.boolean("force", false), a.boolean("disable-broken-rules", false), pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED); err != nil {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO)
 }
 
-func startUpdate(target pb.UpdateTarget, force, disableBroken bool) error {
+func startUpdate(target pb.UpdateTarget, force, disableBroken bool, channel pb.UpdateChannel) error {
 	client, _ := self()
 	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.StartUpdateResponse, error) {
-		return c.StartUpdate(ctx, &pb.StartUpdateRequest{Target: target, Force: force, ClientBinary: client, Trigger: "user", DisableBrokenRules: disableBroken})
+		return c.StartUpdate(ctx, &pb.StartUpdateRequest{
+			Target:             target,
+			Force:              force,
+			ClientBinary:       client,
+			Trigger:            "user",
+			DisableBrokenRules: disableBroken,
+			Channel:            channel,
+		})
 	})
 	return err
 }
@@ -188,7 +220,7 @@ func blockedGeoUpdate(job *pb.UpdateJob) error {
 		ui.Info("Kept the current geo data. Fix or remove those rules (`masir rules edit`), then run `masir update geo` again.")
 		return nil
 	}
-	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, false, true); err != nil {
+	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, false, true, pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED); err != nil {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO)

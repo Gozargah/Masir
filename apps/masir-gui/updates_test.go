@@ -1172,3 +1172,145 @@ func TestCancelledExternalJobDoesNotRevivePendingDesktopRequest(t *testing.T) {
 		t.Fatal("external job retained a request that could restart after cancellation")
 	}
 }
+
+func TestSwitchingToStableClearsBetaOffer(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	f.release = betaRel
+	a := newTestApp(f)
+	a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	var prereleases []bool
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	stableRel := releaseInfo("0.1.0", "0.1.0")
+	stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+	f.release = stableRel
+
+	a.setUpdateChannel("stable")
+	if len(prereleases) == 0 || prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want false", prereleases)
+	}
+	if a.updates.state.app != nil {
+		t.Fatalf("stale beta app update lingered: %+v", a.updates.state.app)
+	}
+	if a.updates.state.phase != updateIdle {
+		t.Fatalf("phase = %v, want updateIdle", a.updates.state.phase)
+	}
+	if !f.called("update channel stable") || !f.called("check update force") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+}
+
+func TestExternalChannelSwitchSyncsPrereleasesAndClearsStaleApp(t *testing.T) {
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.updates.state.app = &mygo.Update{Version: "0.1.1"}
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	var prereleases []bool
+	checkedApp := false
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		checkedApp = true
+		return nil, nil
+	}
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	f.release = betaRel
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{
+			Fallback:      f.status.Settings.Fallback,
+			RulesEnabled:  f.status.Settings.RulesEnabled,
+			ProxyPort:     f.status.Settings.ProxyPort,
+			UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA,
+		},
+		LatestRelease: betaRel,
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+	if !checkedApp {
+		t.Fatal("external channel switch did not recheck app feed")
+	}
+	if a.updates.state.app != nil {
+		t.Fatalf("stale app update remained: %+v", a.updates.state.app)
+	}
+}
+
+func TestInFlightAppCheckDiscardedOnChannelChange(t *testing.T) {
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+
+	var prereleases []bool
+	var checkRes *mygo.Update
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return checkRes, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+	a.refreshUI()
+
+	a.checkAppRelease()
+	if len(asyncs) != 1 {
+		t.Fatalf("queued asyncs = %d, want 1", len(asyncs))
+	}
+
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+
+	checkRes = &mygo.Update{Version: "0.1.1"}
+	asyncs[0]()
+	if a.updates.state.app != nil {
+		t.Fatalf("in-flight old-channel app check polluted state: %+v", a.updates.state.app)
+	}
+}
+
+func TestUpdateChannelChangeIgnoredWhileBusy(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.updates.state.phase = updateDownloading
+	a.refreshUI()
+
+	a.setUpdateChannel("beta")
+	if f.called("update channel beta") {
+		t.Fatalf("channel changed while update was busy: %v", f.calls)
+	}
+	if a.updateChannel() != "stable" {
+		t.Fatalf("channel = %q, want stable", a.updateChannel())
+	}
+}

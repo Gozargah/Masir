@@ -24,10 +24,11 @@ import (
 
 // Masir is the job that installs a new masir release.
 type Masir struct {
-	Clients Clients
-	Current string // the running version
-	Force   bool   // install even when not newer
-	Binary  string // the running masir executable, replaced by the new one
+	Clients            Clients
+	Current            string // the running version
+	Force              bool   // install even when not newer
+	IncludePrereleases bool   // check beta pre-releases as well as stable releases
+	Binary             string // the running masir executable, replaced by the new one
 	// ServiceBinary is the system service's own copy of masir, when it's a different
 	// file that this (root) daemon may write; it's updated too, so the service doesn't
 	// start an old version at the next boot.
@@ -66,7 +67,7 @@ func (m Masir) Run(ctx context.Context, r *Reporter) error {
 	if insideAppBundle(m.Binary) {
 		return errors.New("the running masir is part of the Masir app; update the app, which carries masir")
 	}
-	rel, err := Latest(ctx, m.Clients, ReleaseRepo)
+	rel, err := LatestChannel(ctx, m.Clients, ReleaseRepo, m.IncludePrereleases)
 	if err != nil {
 		return err
 	}

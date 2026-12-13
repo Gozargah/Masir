@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -19,7 +20,7 @@ import (
 func stubRelease(t *testing.T, calls *int, tag *string) {
 	t.Helper()
 	old := latestRelease
-	latestRelease = func(_ context.Context, _ update.Clients, _ string, etag string) (*update.Release, string, bool, error) {
+	latestRelease = func(_ context.Context, _ update.Clients, _ string, etag string, _ bool) (*update.Release, string, bool, error) {
 		(*calls)++
 		if etag != "" && etag == *tag {
 			return nil, etag, true, nil
@@ -70,7 +71,7 @@ func TestUpdateCheckHonoursTheCallersMaxAge(t *testing.T) {
 	if _, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{MaxAgeMs: (10 * time.Minute).Milliseconds()}); err != nil {
 		t.Fatal(err)
 	}
-	checkedAt := s.upd.release.CheckedAtMs
+	checkedAt := s.upd.slot(store.UpdateChannelStable).release.CheckedAtMs
 	if calls != 1 {
 		t.Fatalf("the first check asked GitHub %d times", calls)
 	}
@@ -83,8 +84,8 @@ func TestUpdateCheckHonoursTheCallersMaxAge(t *testing.T) {
 	}
 	// A caller that wants an answer fresher than the cache: asked, and unchanged, so the
 	// release stays and only when it was confirmed moves.
-	s.upd.release.CheckedAtMs = time.Now().Add(-time.Minute).UnixMilli()
-	stale := s.upd.release.CheckedAtMs
+	s.upd.slot(store.UpdateChannelStable).release.CheckedAtMs = time.Now().Add(-time.Minute).UnixMilli()
+	stale := s.upd.slot(store.UpdateChannelStable).release.CheckedAtMs
 	again, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{MaxAgeMs: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +101,7 @@ func TestUpdateCheckHonoursTheCallersMaxAge(t *testing.T) {
 	}
 
 	// Even a caller asking to accept a week-old answer gets a day, as documented.
-	s.upd.release.CheckedAtMs = time.Now().Add(-25 * time.Hour).UnixMilli()
+	s.upd.slot(store.UpdateChannelStable).release.CheckedAtMs = time.Now().Add(-25 * time.Hour).UnixMilli()
 	if _, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{MaxAgeMs: (7 * 24 * time.Hour).Milliseconds()}); err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +183,7 @@ func TestCheckUpdateReleaseFailureIsNotDaemonUnavailable(t *testing.T) {
 	s := newTestServer(t)
 	s.upd = &updates{}
 	old := latestRelease
-	latestRelease = func(context.Context, update.Clients, string, string) (*update.Release, string, bool, error) {
+	latestRelease = func(context.Context, update.Clients, string, string, bool) (*update.Release, string, bool, error) {
 		return nil, "", false, errors.New("release lookup failed")
 	}
 	t.Cleanup(func() { latestRelease = old })
@@ -227,4 +228,102 @@ func TestCLIAndGeoUpdateTasksCannotRunTogether(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("second update did not reject concurrent installation")
+}
+
+func TestUpdateChannelsAreCachedIndependentlyAndFollowSavedSetting(t *testing.T) {
+	was := Version
+	Version = "0.1.0"
+	t.Cleanup(func() { Version = was })
+
+	s := newTestServer(t)
+	s.upd = &updates{}
+	old := latestRelease
+	t.Cleanup(func() { latestRelease = old })
+
+	var stableCalls, betaCalls int
+	var seenETags []string
+	latestRelease = func(_ context.Context, _ update.Clients, _ string, etag string, pre bool) (*update.Release, string, bool, error) {
+		seenETags = append(seenETags, etag)
+		if pre {
+			betaCalls++
+			if etag == "etag-beta" {
+				return nil, etag, true, nil
+			}
+			return &update.Release{Tag: "v0.2.0-beta.1", Prerelease: true, Published: time.Now()}, "etag-beta", false, nil
+		}
+		stableCalls++
+		if etag == "etag-stable" {
+			return nil, etag, true, nil
+		}
+		return &update.Release{Tag: "v0.1.14", Published: time.Now()}, "etag-stable", false, nil
+	}
+
+	// Default saved channel is stable.
+	st := statusOf(t, s)
+	if st.GetSettings().GetUpdateChannel() != pb.UpdateChannel_UPDATE_CHANNEL_STABLE {
+		t.Fatalf("default update channel = %v, want STABLE", st.GetSettings().GetUpdateChannel())
+	}
+
+	stableRes, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stableRes.GetRelease().GetLatestVersion() != "v0.1.14" || stableRes.GetRelease().GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_STABLE {
+		t.Fatalf("stable check = %+v", stableRes.GetRelease())
+	}
+
+	// One-shot beta check must use its own cache/ETag and must NOT leak into Status.LatestRelease.
+	betaRes, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{Channel: pb.UpdateChannel_UPDATE_CHANNEL_BETA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if betaRes.GetRelease().GetLatestVersion() != "v0.2.0-beta.1" || betaRes.GetRelease().GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+		t.Fatalf("beta check = %+v", betaRes.GetRelease())
+	}
+	if got := statusOf(t, s).GetLatestRelease().GetLatestVersion(); got != "v0.1.14" {
+		t.Fatalf("status LatestRelease after one-shot beta check = %q, want v0.1.14", got)
+	}
+	if stableCalls != 1 || betaCalls != 1 || seenETags[1] != "" {
+		t.Fatalf("stableCalls=%d betaCalls=%d etags=%v", stableCalls, betaCalls, seenETags)
+	}
+
+	// Switching saved channel to BETA flips Status.LatestRelease to beta's cached slot.
+	chBeta := pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{UpdateChannel: &chBeta}); err != nil {
+		t.Fatal(err)
+	}
+	st = statusOf(t, s)
+	if st.GetSettings().GetUpdateChannel() != pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+		t.Fatalf("saved channel = %v, want BETA", st.GetSettings().GetUpdateChannel())
+	}
+	if got := st.GetLatestRelease().GetLatestVersion(); got != "v0.2.0-beta.1" {
+		t.Fatalf("status LatestRelease on beta = %q, want v0.2.0-beta.1", got)
+	}
+
+	// Forced beta check uses beta's ETag (304) without touching stable's cache.
+	if _, err := s.CheckUpdate(context.Background(), &pb.CheckUpdateRequest{Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	if seenETags[len(seenETags)-1] != "etag-beta" {
+		t.Fatalf("forced beta check sent etag %q, want etag-beta", seenETags[len(seenETags)-1])
+	}
+
+	// Switching back to STABLE restores stable's cached release.
+	chStable := pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{UpdateChannel: &chStable}); err != nil {
+		t.Fatal(err)
+	}
+	if got := statusOf(t, s).GetLatestRelease().GetLatestVersion(); got != "v0.1.14" {
+		t.Fatalf("status LatestRelease back on stable = %q, want v0.1.14", got)
+	}
+
+	// Invalid or unspecified channel in UpdateSettings is rejected.
+	bad := pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{UpdateChannel: &bad}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unspecified UpdateSettings = %v, want InvalidArgument", err)
+	}
+	unknown := pb.UpdateChannel(99)
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{UpdateChannel: &unknown}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("unknown UpdateSettings = %v, want InvalidArgument", err)
+	}
 }

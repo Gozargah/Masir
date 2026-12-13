@@ -376,6 +376,7 @@ func (a *app) applyStatus(st *pb.Status) {
 		a.binary = daemonBinary()
 	}
 	a.pend.caughtUp()
+	a.pend.caughtUpUpdateChannel(st)
 	if a.connected() && !wasOn {
 		a.since = time.Now()
 	} else if !a.connected() {

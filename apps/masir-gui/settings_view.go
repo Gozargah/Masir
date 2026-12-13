@@ -133,10 +133,13 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 		ui.Column().Style(style.Gap(tw(0.5)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				label(title, sizeSubhead, 18, 500, p.text)
-				nativeSwitch(key, title, on, switchSubdued, false, false, p, func(next bool) {
+				sw := nativeSwitch(key, title, on, switchSubdued, false, false, p, func(next bool) {
 					defer a.refreshUI()
 					set(next)
 				}, binding(a, func() bool { return a.settingOn(key, on) }))
+				if key == "beta" {
+					sw.Disabled(binding(a, func() bool { return a.busyUpdate() || a.updates.state.restarting }))
+				}
 			})
 			if len(liveHint) > 0 {
 				ui.Dynamic(func() {
@@ -568,14 +571,14 @@ func (a *app) systemSectionBody(p palette) {
 				}
 			})
 			cardDivider(p)
-			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
-				label("Resets the proxy port, DNS, gateway, refresh interval and logging. Your servers, rules, power and privacy choice stay as they are.",
-					sizeCaption, 14.85, 400, p.muted)
-				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
-					thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
-						defer a.refreshUI()
-						a.restoreDefaults()
-					})
+			a.settingToggle(p, "beta", "Beta Updates",
+				"Get pre-releases to try upcoming changes early. Turn off to stay on stable releases.",
+				a.betaUpdatesOn(), a.setBetaUpdates)
+			cardDivider(p)
+			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.NoShrink(true)).Children(func() {
+				thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
+					defer a.refreshUI()
+					a.restoreDefaults()
 				})
 			})
 		})
@@ -594,6 +597,8 @@ func (a *app) settingOn(key string, fallback bool) bool {
 		return a.disconnectOnQuitEnabled()
 	case "analytics":
 		return a.analyticsOn()
+	case "beta":
+		return a.betaUpdatesOn()
 	}
 	return fallback
 }

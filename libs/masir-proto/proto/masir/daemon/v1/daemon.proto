@@ -224,6 +224,7 @@ message Settings {
   string xray_log_level = 12;       // debug, info, warning, error, or none; default warning
   bool analytics = 13;              // send anonymous usage/error events to PostHog
   bool rules_enabled = 14;          // false runs without the user's rules; each rule keeps its own disabled flag
+  UpdateChannel update_channel = 15; // release channel for masir updates (default stable)
 }
 
 message GetSettingsRequest {}
@@ -248,6 +249,7 @@ message UpdateSettingsRequest {
   optional string xray_log_level = 9;       // debug, info, warning, error, or none
   optional bool analytics = 10;             // anonymous usage/error events
   optional bool rules_enabled = 11;         // false runs without the user's rules, keeping them saved
+  optional UpdateChannel update_channel = 12; // stable or beta release channel
 }
 message UpdateSettingsResponse { Settings settings = 1; }
 
@@ -536,6 +538,13 @@ enum UpdateTarget {
   UPDATE_TARGET_GEO = 2;   // geosite.dat and geoip.dat, from Loyalsoldier/v2ray-rules-dat
 }
 
+// Which releases masir update checks and installs look at.
+enum UpdateChannel {
+  UPDATE_CHANNEL_UNSPECIFIED = 0;
+  UPDATE_CHANNEL_STABLE = 1;
+  UPDATE_CHANNEL_BETA = 2;
+}
+
 enum UpdateState {
   UPDATE_STATE_UNSPECIFIED = 0; // no job has run since the daemon started
   UPDATE_STATE_CHECKING = 1;    // finding the latest release
@@ -565,7 +574,7 @@ message ReleaseInfo {
   // restarts. Available stays true, so the CLI and other clients still see the update.
   string ignored_version = 7;
   bool desktop_import_supported = 8; // old daemons leave this false
-
+  UpdateChannel channel = 9;         // channel this release check answered for
 }
 
 message UpdateJob {
@@ -596,6 +605,8 @@ message CheckUpdateRequest {
   // client can't make the daemon trust a stale release. A daemon that predates this
   // field ignores it and answers from its own cache.
   int64 max_age_ms = 2;
+  // Optional one-shot channel override for this check; unset uses the saved setting.
+  UpdateChannel channel = 3;
 }
 message CheckUpdateResponse { ReleaseInfo release = 1; }
 
@@ -615,6 +626,8 @@ message StartUpdateRequest {
   // DeferRestart installs the new masir binary but leaves the running daemon as it is,
   // so the GUI can update itself and restart into the new binary on its next launch.
   bool defer_restart = 6;
+  // Optional one-shot channel override for this update; unset uses the saved setting.
+  UpdateChannel channel = 7;
 }
 message StartUpdateResponse { UpdateJob job = 1; }
 

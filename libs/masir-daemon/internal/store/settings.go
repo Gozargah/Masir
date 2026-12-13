@@ -15,6 +15,13 @@ const (
 	FallbackProxy  Fallback = "proxy"
 )
 
+type UpdateChannel string
+
+const (
+	UpdateChannelStable UpdateChannel = "stable"
+	UpdateChannelBeta   UpdateChannel = "beta"
+)
+
 type Settings struct {
 	Power         bool     `json:"power"`
 	Tun           bool     `json:"tun"`
@@ -36,6 +43,8 @@ type Settings struct {
 	// RulesEnabled false runs without the user's rules, which stay saved with their own
 	// disabled flags.
 	RulesEnabled bool `json:"rulesEnabled"`
+	// UpdateChannel selects stable releases or beta pre-releases for masir updates.
+	UpdateChannel UpdateChannel `json:"updateChannel"`
 }
 
 // Bounds for subscription refresh intervals, in minutes: the daemon looks for due
@@ -70,7 +79,22 @@ func DefaultSettings() Settings {
 		XrayLogLevel:       "warning",
 		Analytics:          true,
 		RulesEnabled:       true,
+		UpdateChannel:      UpdateChannelStable,
 	}
+}
+
+// NormalizeUpdateChannel trims whitespace and lowercases a channel string.
+func NormalizeUpdateChannel(channel string) UpdateChannel {
+	return UpdateChannel(strings.ToLower(strings.TrimSpace(channel)))
+}
+
+// ValidUpdateChannel checks that channel is stable or beta.
+func ValidUpdateChannel(channel UpdateChannel) error {
+	switch channel {
+	case UpdateChannelStable, UpdateChannelBeta:
+		return nil
+	}
+	return fmt.Errorf("update channel must be stable or beta, not %q: %w", channel, ErrInvalid)
 }
 
 // NormalizeXrayLogLevel lowercases a level and turns Xray's "warn" shorthand into
@@ -121,5 +145,8 @@ func (s Settings) Validate() error {
 	if err := ValidSubInterval(s.SubIntervalMinutes); err != nil {
 		return err
 	}
-	return ValidXrayLogLevel(s.XrayLogLevel)
+	if err := ValidXrayLogLevel(s.XrayLogLevel); err != nil {
+		return err
+	}
+	return ValidUpdateChannel(s.UpdateChannel)
 }

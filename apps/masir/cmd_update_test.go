@@ -12,6 +12,7 @@ import (
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 type updateCheckDaemon struct {
@@ -391,5 +392,161 @@ func TestWritableDir(t *testing.T) {
 	defer os.Chmod(dir, 0o755)
 	if writableDir(filepath.Clean(dir)) {
 		t.Fatal("a read-only dir should not be writable")
+	}
+}
+
+type channelUpdateDaemon struct {
+	pb.DaemonServiceClient
+	release        *pb.ReleaseInfo
+	checkReqs      []*pb.CheckUpdateRequest
+	startReqs      []*pb.StartUpdateRequest
+	updateSettings int
+}
+
+func (d *channelUpdateDaemon) CheckUpdate(_ context.Context, req *pb.CheckUpdateRequest, _ ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
+	d.checkReqs = append(d.checkReqs, req)
+	return &pb.CheckUpdateResponse{Release: d.release}, nil
+}
+
+func (d *channelUpdateDaemon) StartUpdate(_ context.Context, req *pb.StartUpdateRequest, _ ...grpc.CallOption) (*pb.StartUpdateResponse, error) {
+	d.startReqs = append(d.startReqs, req)
+	return &pb.StartUpdateResponse{Job: &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_UP_TO_DATE, Version: d.release.GetLatestVersion()}}, nil
+}
+
+func (d *channelUpdateDaemon) WatchUpdate(context.Context, *pb.WatchUpdateRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.WatchUpdateResponse], error) {
+	return &upToDateWatchStream{version: d.release.GetLatestVersion()}, nil
+}
+
+func (d *channelUpdateDaemon) UpdateSettings(context.Context, *pb.UpdateSettingsRequest, ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
+	d.updateSettings++
+	return &pb.UpdateSettingsResponse{}, nil
+}
+
+type upToDateWatchStream struct {
+	version string
+	sent    bool
+}
+
+func (s *upToDateWatchStream) Recv() (*pb.WatchUpdateResponse, error) {
+	if s.sent {
+		return nil, io.EOF
+	}
+	s.sent = true
+	return &pb.WatchUpdateResponse{Job: &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_UP_TO_DATE, Version: s.version}}, nil
+}
+func (s *upToDateWatchStream) Header() (metadata.MD, error) { return nil, nil }
+func (s *upToDateWatchStream) Trailer() metadata.MD         { return nil }
+func (s *upToDateWatchStream) CloseSend() error             { return nil }
+func (s *upToDateWatchStream) Context() context.Context     { return context.Background() }
+func (s *upToDateWatchStream) SendMsg(any) error            { return nil }
+func (s *upToDateWatchStream) RecvMsg(any) error            { return nil }
+
+func TestUpdateChannelFlagIsOneShotAndPropagated(t *testing.T) {
+	oldClient, oldVersion := cachedClient, version
+	t.Cleanup(func() { cachedClient, version = oldClient, oldVersion })
+	version = "0.1.14"
+
+	t.Run("check beta does not persist settings", func(t *testing.T) {
+		d := &channelUpdateDaemon{
+			release: &pb.ReleaseInfo{
+				CurrentVersion: "0.1.14",
+				LatestVersion:  "v0.1.15-beta.1",
+				Available:      true,
+				Channel:        pb.UpdateChannel_UPDATE_CHANNEL_BETA,
+			},
+		}
+		cachedClient = d
+		out := updateOutput(t, func() error {
+			return cmdUpdate(args{flags: map[string][]string{"check": {"true"}, "channel": {"beta"}}})
+		})
+		if !strings.Contains(out, "v0.1.15-beta.1") {
+			t.Fatalf("output = %q, want beta version", out)
+		}
+		if len(d.checkReqs) != 1 || d.checkReqs[0].GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_BETA || !d.checkReqs[0].GetForce() {
+			t.Fatalf("checkReqs = %+v", d.checkReqs)
+		}
+		if len(d.startReqs) != 0 || d.updateSettings != 0 {
+			t.Fatalf("startReqs=%d updateSettings=%d", len(d.startReqs), d.updateSettings)
+		}
+	})
+
+	t.Run("install beta sends channel to StartUpdate without persisting settings", func(t *testing.T) {
+		d := &channelUpdateDaemon{
+			release: &pb.ReleaseInfo{
+				CurrentVersion: "0.1.14",
+				LatestVersion:  "v0.1.15-beta.1",
+				Available:      true,
+				Channel:        pb.UpdateChannel_UPDATE_CHANNEL_BETA,
+			},
+		}
+		cachedClient = d
+		_ = updateOutput(t, func() error {
+			return cmdUpdate(args{flags: map[string][]string{"yes": {"true"}, "channel": {"beta"}}})
+		})
+		if len(d.checkReqs) != 1 || d.checkReqs[0].GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+			t.Fatalf("checkReqs = %+v", d.checkReqs)
+		}
+		if len(d.startReqs) != 1 || d.startReqs[0].GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+			t.Fatalf("startReqs = %+v", d.startReqs)
+		}
+		if d.updateSettings != 0 {
+			t.Fatalf("updateSettings = %d, want 0 (one-shot)", d.updateSettings)
+		}
+	})
+
+	t.Run("warns when older daemon ignores channel", func(t *testing.T) {
+		d := &channelUpdateDaemon{
+			release: &pb.ReleaseInfo{
+				CurrentVersion: "0.1.14",
+				LatestVersion:  "v0.1.14",
+				Available:      false,
+			},
+		}
+		cachedClient = d
+		out := updateOutput(t, func() error {
+			return cmdUpdate(args{flags: map[string][]string{"check": {"true"}, "channel": {"beta"}}})
+		})
+		if !strings.Contains(out, "predates update channels") {
+			t.Fatalf("output = %q, want old-daemon warning", out)
+		}
+	})
+
+	t.Run("rejects invalid channel", func(t *testing.T) {
+		d := &channelUpdateDaemon{}
+		cachedClient = d
+		err := cmdUpdate(args{flags: map[string][]string{"channel": {"nightly"}}})
+		if err == nil || len(d.checkReqs) != 0 {
+			t.Fatalf("err=%v checkReqs=%d", err, len(d.checkReqs))
+		}
+	})
+}
+
+func TestUpdateChannelSettingHelpers(t *testing.T) {
+	s, err := findSetting("channel")
+	if err != nil || s.key != "updateChannel" {
+		t.Fatalf("findSetting(channel) = %+v, %v", s, err)
+	}
+	for _, alias := range []string{"updateChannel", "update-channel", "updates", "prerelease", "beta"} {
+		if got, err := findSetting(alias); err != nil || got.key != "updateChannel" {
+			t.Fatalf("findSetting(%q) = %+v, %v", alias, got, err)
+		}
+	}
+	v, err := normValue(s, " BETA ")
+	if err != nil || v != "beta" {
+		t.Fatalf("normValue = %q, %v", v, err)
+	}
+	if _, err := normValue(s, "nightly"); err == nil {
+		t.Fatal("accepted invalid channel nightly")
+	}
+	req := &pb.UpdateSettingsRequest{}
+	s.apply(req, "beta")
+	if req.UpdateChannel == nil || *req.UpdateChannel != pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+		t.Fatalf("apply(beta) = %+v", req.UpdateChannel)
+	}
+	if got := s.get(&pb.Settings{}); got != "stable" {
+		t.Fatalf("default get = %q, want stable", got)
+	}
+	if got := s.get(&pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA}); got != "beta" {
+		t.Fatalf("beta get = %q, want beta", got)
 	}
 }

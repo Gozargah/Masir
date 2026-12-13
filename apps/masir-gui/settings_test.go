@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // openSettings clicks into the settings page and waits for it to slide in.
@@ -52,7 +54,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"PRIVACY", "Anonymous Analytics",
-		"SYSTEM", "Restore Defaults",
+		"SYSTEM", "Beta Updates", "Restore Defaults",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
@@ -79,6 +81,45 @@ func TestLogLevelSelectPicks(t *testing.T) {
 	}
 	if a.logLevel() != "debug" {
 		t.Fatalf("shown level = %q, want debug", a.logLevel())
+	}
+}
+
+// Toggling Beta Updates saves the channel, updates MyGo prereleases, and checks for
+// releases right away.
+func TestBetaUpdatesToggleSaves(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	var prereleases []bool
+	oldPrereleases := setAppPrereleases
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	t.Cleanup(func() { setAppPrereleases = oldPrereleases })
+
+	tt := openSettings(t, a)
+	tt.Resize(panelWidth, settingsHeight)
+	tt.Frame()
+	clickSwitch(t, tt, "Beta Updates")
+	if !f.called("update channel beta") {
+		t.Fatalf("the beta channel wasn't saved: %v", f.calls)
+	}
+	if !f.called("check update force") {
+		t.Fatalf("switching channel did not trigger a forced update check: %v", f.calls)
+	}
+	if !a.betaUpdatesOn() || a.updateChannel() != "beta" {
+		t.Fatalf("shown beta=%v channel=%q, want true/beta", a.betaUpdatesOn(), a.updateChannel())
+	}
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases calls = %v, want true", prereleases)
+	}
+
+	clickSwitch(t, tt, "Beta Updates")
+	if !f.called("update channel stable") {
+		t.Fatalf("the stable channel wasn't saved: %v", f.calls)
+	}
+	if a.betaUpdatesOn() || a.updateChannel() != "stable" {
+		t.Fatalf("shown beta=%v channel=%q, want false/stable", a.betaUpdatesOn(), a.updateChannel())
+	}
+	if len(prereleases) == 0 || prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases calls = %v, want false", prereleases)
 	}
 }
 
@@ -263,6 +304,7 @@ func TestSettingsFieldsSaveAndRecover(t *testing.T) {
 func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	f := ukServers()
 	f.status.Settings.Analytics = false
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
 	f.status.Settings.ProxyPort = 9999
 	a := newTestApp(f)
 
@@ -278,6 +320,9 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	}
 	if f.called("analytics on") || f.called("analytics off") {
 		t.Errorf("restore changed the privacy choice: %v", f.calls)
+	}
+	if f.called("update channel stable") || f.called("update channel beta") {
+		t.Errorf("restore changed the update channel: %v", f.calls)
 	}
 	if f.called("power off") || f.called("tun") {
 		t.Errorf("restore touched the connection: %v", f.calls)

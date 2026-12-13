@@ -142,6 +142,20 @@ expected() {
 	}
 }
 
+# deb_version matches MyGo's Debian package version mapping (cmd/mygo/deb.go):
+# prereleases sort before their final release with "~" instead of "-".
+deb_version() {
+	v=${1#v}
+	case "$v" in
+	*-*)
+		base=${v%%-*}
+		pre=$(printf '%s' "${v#*-}" | tr '-' '.')
+		v="${base}~${pre}"
+		;;
+	esac
+	printf '%s' "$v" | tr '+' '~'
+}
+
 name_app() {
 	app_os=$1
 	app_arch=$2
@@ -163,8 +177,9 @@ name_app() {
 		portable=""
 		;;
 	linux)
-		expected "$app_dir/masir-desktop_${version}_${app_arch}.deb"
-		mv -f "$app_dir/masir-desktop_${version}_${app_arch}.deb" \
+		deb_ver=$(deb_version "$version")
+		expected "$app_dir/masir-desktop_${deb_ver}_${app_arch}.deb"
+		mv -f "$app_dir/masir-desktop_${deb_ver}_${app_arch}.deb" \
 			"$app_dir/masir-desktop-linux-$version-$app_arch.deb"
 		# install.sh, which sits beside the archives, looks for the portable one under
 		# MyGo's name; teach it the name it is next to now, and the one the usage text

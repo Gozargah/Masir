@@ -14,13 +14,14 @@
 %global __strip /bin/true
 
 Name:           masir-desktop
-# The version comes from the archive's name; scripts/build-rpm.sh passes it.
-Version:        %{?masir_version}%{!?masir_version:0.0.0}
+# The version comes from the archive's name; scripts/build-rpm.sh passes both the
+# release version (for Source0) and the RPM-safe version (using "~" for prereleases).
+Version:        %{?rpm_version}%{!?rpm_version:%{?masir_version}%{!?masir_version:0.0.0}}
 Release:        1%{?dist}
 Summary:        A fast client for Xray: subscriptions, routing rules and a system-wide tunnel
 License:        AGPL-3.0-only
 URL:            https://github.com/Gozargah/Masir
-Source0:        masir-desktop-portable-linux-%{version}-%{?mygo_arch}%{!?mygo_arch:amd64}.tar.gz
+Source0:        masir-desktop-portable-linux-%{?masir_version}%{!?masir_version:%{version}}-%{?mygo_arch}%{!?mygo_arch:amd64}.tar.gz
 
 # gtk3 is linked; the tray icon library is dlopened at runtime, so without it the
 # tray silently degrades instead of failing the dependency check. polkit supplies

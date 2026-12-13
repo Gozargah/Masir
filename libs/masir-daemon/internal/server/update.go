@@ -44,16 +44,49 @@ const (
 
 // latestRelease asks GitHub for the newest release, conditionally on the tag this daemon
 // already has. Tests replace it.
-var latestRelease = update.LatestConditional
+var latestRelease = update.LatestChannelConditional
 
-// updates holds the daemon's update jobs and what the last release check found.
+type releaseCache struct {
+	release *pb.ReleaseInfo
+	etag    string
+}
+
+// updates holds the daemon's update jobs and what the last release check found per channel.
 type updates struct {
 	masir, geo  *update.Runner
-	release     *pb.ReleaseInfo         // guarded by Server.mu
-	etag        string                  // the release GitHub last served, for a conditional check
-	installMu   sync.Mutex              // serialize CLI and geo jobs, including background refreshes
-	telemetryOp coreanalytics.Operation // guarded by Server.mu
-	checkMu     sync.Mutex              // one GitHub check at a time
+	cache       map[store.UpdateChannel]*releaseCache // guarded by Server.mu
+	installMu   sync.Mutex                            // serialize CLI and geo jobs, including background refreshes
+	telemetryOp coreanalytics.Operation               // guarded by Server.mu
+	checkMu     sync.Mutex                            // one GitHub check at a time
+}
+
+func normalizeChannel(ch store.UpdateChannel) store.UpdateChannel {
+	if ch == store.UpdateChannelBeta {
+		return store.UpdateChannelBeta
+	}
+	return store.UpdateChannelStable
+}
+
+// peek returns the cache slot for ch without allocating; expects Server.mu held.
+func (u *updates) peek(ch store.UpdateChannel) *releaseCache {
+	if u == nil || u.cache == nil {
+		return nil
+	}
+	return u.cache[normalizeChannel(ch)]
+}
+
+// slot returns the cache slot for ch, creating it if absent; expects Server.mu held.
+func (u *updates) slot(ch store.UpdateChannel) *releaseCache {
+	ch = normalizeChannel(ch)
+	if u.cache == nil {
+		u.cache = map[store.UpdateChannel]*releaseCache{}
+	}
+	rc := u.cache[ch]
+	if rc == nil {
+		rc = &releaseCache{}
+		u.cache[ch] = rc
+	}
+	return rc
 }
 
 func (s *Server) initUpdates(dir string) {
@@ -139,7 +172,7 @@ func (s *Server) runner(t pb.UpdateTarget) (*update.Runner, error) {
 	return nil, status.Error(codes.InvalidArgument, "target must be masir or geo")
 }
 
-func (s *Server) masirTask(force bool, clientBinary, trigger string, deferRestart bool) update.Task {
+func (s *Server) masirTask(force bool, clientBinary, trigger string, deferRestart, includePrereleases bool) update.Task {
 	restart := s.restartForUpdate
 	if deferRestart {
 		restart = nil
@@ -148,17 +181,18 @@ func (s *Server) masirTask(force bool, clientBinary, trigger string, deferRestar
 	return s.wrapUpdate("masir", force, trigger, func(ctx context.Context, r *update.Reporter) error {
 		defer closeClients()
 		return update.Masir{
-			Clients:       clients,
-			Current:       Version,
-			Force:         force,
-			Binary:        executable(),
-			ServiceBinary: s.serviceBinary(),
-			ClientBinary:  s.clientBinary(clientBinary),
-			Privileged:    s.id.Privileged,
-			WorkDir:       s.updateDir(s.dir, "masir"),
-			AssetDir:      s.xray.AssetDir(),
-			PreflightGeo:  s.checkWithNewVersionAndGeo,
-			Restart:       restart,
+			Clients:            clients,
+			Current:            Version,
+			Force:              force,
+			IncludePrereleases: includePrereleases,
+			Binary:             executable(),
+			ServiceBinary:      s.serviceBinary(),
+			ClientBinary:       s.clientBinary(clientBinary),
+			Privileged:         s.id.Privileged,
+			WorkDir:            s.updateDir(s.dir, "masir"),
+			AssetDir:           s.xray.AssetDir(),
+			PreflightGeo:       s.checkWithNewVersionAndGeo,
+			Restart:            restart,
 		}.Run(ctx, r)
 	})
 }
@@ -358,8 +392,29 @@ func (s *Server) restartForUpdate() {
 // RestartRequested reports whether the daemon stopped to start a new version.
 func (s *Server) RestartRequested() bool { return s.restart.Load() }
 
+func (s *Server) savedUpdateChannelLocked() store.UpdateChannel {
+	return normalizeChannel(s.state.Settings.UpdateChannel)
+}
+
+func (s *Server) savedUpdateChannel() store.UpdateChannel {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.savedUpdateChannelLocked()
+}
+
+func (s *Server) resolveUpdateChannel(reqCh pb.UpdateChannel) (store.UpdateChannel, error) {
+	if reqCh == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		return s.savedUpdateChannel(), nil
+	}
+	return pbToStoreChannel(reqCh)
+}
+
 func (s *Server) CheckUpdate(ctx context.Context, req *pb.CheckUpdateRequest) (*pb.CheckUpdateResponse, error) {
-	info, asked, err := s.checkRelease(ctx, req.GetForce(), time.Duration(req.GetMaxAgeMs())*time.Millisecond)
+	ch, err := s.resolveUpdateChannel(req.GetChannel())
+	if err != nil {
+		return nil, err
+	}
+	info, asked, err := s.checkRelease(ctx, ch, req.GetForce(), time.Duration(req.GetMaxAgeMs())*time.Millisecond)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, status.FromContextError(ctx.Err()).Err()
@@ -373,6 +428,7 @@ func (s *Server) CheckUpdate(ctx context.Context, req *pb.CheckUpdateRequest) (*
 	if asked {
 		s.track("update_checked", map[string]any{
 			"trigger":         "user",
+			"channel":         string(ch),
 			"available":       info.Available,
 			"current_version": info.CurrentVersion,
 			"latest_version":  info.LatestVersion,
@@ -385,38 +441,43 @@ func (s *Server) CheckUpdate(ctx context.Context, req *pb.CheckUpdateRequest) (*
 // restart. The update stays available for the CLI and for CheckUpdate.
 func (s *Server) IgnoreUpdate(_ context.Context, req *pb.IgnoreUpdateRequest) (*pb.IgnoreUpdateResponse, error) {
 	s.mu.Lock()
-	if s.upd == nil || s.upd.release == nil {
+	rc := s.upd.peek(s.savedUpdateChannelLocked())
+	if rc == nil || rc.release == nil {
 		s.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "no update has been checked yet")
 	}
 	version := strings.TrimSpace(req.GetVersion())
 	if version == "" {
-		version = s.upd.release.LatestVersion
+		version = rc.release.LatestVersion
 	}
-	s.upd.release.IgnoredVersion = version
-	info := proto.Clone(s.upd.release).(*pb.ReleaseInfo)
+	rc.release.IgnoredVersion = version
+	info := proto.Clone(rc.release).(*pb.ReleaseInfo)
 	s.mu.Unlock()
 	s.changes.notify()
 	s.track("update_ignored", map[string]any{"version": version})
 	return &pb.IgnoreUpdateResponse{Release: info}, nil
 }
 
-// checkRelease returns the release GitHub last named, or a fresh one when force is set
-// or the cached one is older than maxAge. maxAge zero means the daily policy, and a
-// longer ask is capped at it: a UI may want a fresher answer, never a staler one. A
-// check that finds the same release costs a conditional request, and keeps a prompt the
-// person hid hidden.
-func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Duration) (info *pb.ReleaseInfo, asked bool, err error) {
-	if cached := s.cachedRelease(force, maxAge); cached != nil {
+// checkRelease returns the release GitHub last named for ch, or a fresh one when force is
+// set or the cached one is older than maxAge. maxAge zero means the daily policy, and a
+// longer ask is capped at it: a UI may want a fresher answer, never a staler one. A check
+// that finds the same release costs a conditional request, and keeps a prompt the person
+// hid hidden.
+func (s *Server) checkRelease(ctx context.Context, ch store.UpdateChannel, force bool, maxAge time.Duration) (info *pb.ReleaseInfo, asked bool, err error) {
+	ch = normalizeChannel(ch)
+	if cached := s.cachedRelease(ch, force, maxAge); cached != nil {
 		return cached, false, nil
 	}
 	s.upd.checkMu.Lock()
 	defer s.upd.checkMu.Unlock()
-	if cached := s.cachedRelease(force, maxAge); cached != nil {
+	if cached := s.cachedRelease(ch, force, maxAge); cached != nil {
 		return cached, false, nil
 	}
 	s.mu.Lock()
-	etag := s.upd.etag
+	var etag string
+	if rc := s.upd.peek(ch); rc != nil {
+		etag = rc.etag
+	}
 	s.mu.Unlock()
 	op := coreanalytics.NewOperation("release_check", "background")
 	parentID := ""
@@ -437,6 +498,7 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 		props := op.Props(outcome)
 		props["parent_operation_id"] = parentID
 		props["conditional"] = etag != ""
+		props["channel"] = string(ch)
 		if err != nil && outcome != "cancelled" {
 			s.trackError("release_check_finished", err, props, false)
 		} else {
@@ -450,7 +512,7 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 	}()
 	clients, closeClients := s.clients()
 	defer closeClients()
-	rel, freshETag, notModified, err := latestRelease(ctx, clients, update.ReleaseRepo, etag)
+	rel, freshETag, notModified, err := latestRelease(ctx, clients, update.ReleaseRepo, etag, ch == store.UpdateChannelBeta)
 	if err != nil {
 		return nil, false, err
 	}
@@ -458,13 +520,15 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 	s.mu.Lock()
 	// Read again: an ignore set while the check was in flight is on the release as it
 	// is now, and the answer must keep it.
-	prev := s.upd.release
+	rc := s.upd.slot(ch)
+	prev := rc.release
 	var next *pb.ReleaseInfo
 	switch {
 	case notModified && prev != nil:
 		// GitHub says the release hasn't changed: only when it was checked moves.
 		next = proto.Clone(prev).(*pb.ReleaseInfo)
 		next.CheckedAtMs = now
+		next.Channel = storeToPBChannel(ch)
 	case notModified:
 		// Nothing was sent to compare with, so nothing can be confirmed. Ask again next
 		// time instead of claiming a release we don't have.
@@ -479,6 +543,7 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 			Url:                    rel.URL,
 			PublishedAtMs:          rel.Published.UnixMilli(),
 			CheckedAtMs:            now,
+			Channel:                storeToPBChannel(ch),
 		}
 		// A hidden prompt is for one version. A newer release is news again; the same
 		// one stays hidden, so a UI checking often never re-offers an ignored update.
@@ -486,11 +551,14 @@ func (s *Server) checkRelease(ctx context.Context, force bool, maxAge time.Durat
 			next.IgnoredVersion = prev.IgnoredVersion
 		}
 	}
-	s.upd.etag = freshETag
-	s.upd.release = next
+	rc.etag = freshETag
+	rc.release = next
+	notify := s.savedUpdateChannelLocked() == ch
 	out := proto.Clone(next).(*pb.ReleaseInfo)
 	s.mu.Unlock()
-	s.changes.notify()
+	if notify {
+		s.changes.notify()
+	}
 	return out, !notModified, nil
 }
 
@@ -500,8 +568,8 @@ func sameRelease(a, b string) bool {
 	return strings.TrimPrefix(strings.TrimSpace(a), "v") == strings.TrimPrefix(strings.TrimSpace(b), "v")
 }
 
-// cachedRelease is the last check when it is younger than maxAge, and force is not set.
-func (s *Server) cachedRelease(force bool, maxAge time.Duration) *pb.ReleaseInfo {
+// cachedRelease is the last check for ch when it is younger than maxAge, and force is not set.
+func (s *Server) cachedRelease(ch store.UpdateChannel, force bool, maxAge time.Duration) *pb.ReleaseInfo {
 	if force {
 		return nil
 	}
@@ -510,13 +578,14 @@ func (s *Server) cachedRelease(force bool, maxAge time.Duration) *pb.ReleaseInfo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.upd == nil || s.upd.release == nil {
+	rc := s.upd.peek(ch)
+	if rc == nil || rc.release == nil {
 		return nil
 	}
-	if time.Since(time.UnixMilli(s.upd.release.CheckedAtMs)) >= maxAge {
+	if time.Since(time.UnixMilli(rc.release.CheckedAtMs)) >= maxAge {
 		return nil
 	}
-	return proto.Clone(s.upd.release).(*pb.ReleaseInfo)
+	return proto.Clone(rc.release).(*pb.ReleaseInfo)
 }
 
 func (s *Server) StartUpdate(_ context.Context, req *pb.StartUpdateRequest) (*pb.StartUpdateResponse, error) {
@@ -528,9 +597,15 @@ func (s *Server) StartUpdate(_ context.Context, req *pb.StartUpdateRequest) (*pb
 	if trigger == "" {
 		trigger = "api"
 	}
-	task := s.geoTask(req.Force, trigger, req.DisableBrokenRules && trigger != "background")
+	var task update.Task
 	if req.Target == pb.UpdateTarget_UPDATE_TARGET_MASIR {
-		task = s.masirTask(req.Force, req.ClientBinary, trigger, req.GetDeferRestart())
+		ch, err := s.resolveUpdateChannel(req.GetChannel())
+		if err != nil {
+			return nil, err
+		}
+		task = s.masirTask(req.Force, req.ClientBinary, trigger, req.GetDeferRestart(), ch == store.UpdateChannelBeta)
+	} else {
+		task = s.geoTask(req.Force, trigger, req.DisableBrokenRules && trigger != "background")
 	}
 	job, err := r.Start(task)
 	if err != nil {
@@ -621,22 +696,24 @@ func (s *Server) maintainUpdates(ctx context.Context) {
 	}
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
-	var lastAttempt time.Time
+	lastAttempt := map[store.UpdateChannel]time.Time{}
 	for {
+		ch := s.savedUpdateChannel()
 		stale := true
 		s.mu.Lock()
-		if s.upd != nil && s.upd.release != nil {
-			stale = time.Since(time.UnixMilli(s.upd.release.CheckedAtMs)) >= checkEvery
+		if rc := s.upd.peek(ch); rc != nil && rc.release != nil {
+			stale = time.Since(time.UnixMilli(rc.release.CheckedAtMs)) >= checkEvery
 		}
 		s.mu.Unlock()
-		if stale && (lastAttempt.IsZero() || time.Since(lastAttempt) >= checkEvery) {
-			lastAttempt = time.Now()
+		if last := lastAttempt[ch]; stale && (last.IsZero() || time.Since(last) >= checkEvery) {
+			lastAttempt[ch] = time.Now()
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			if info, _, err := s.checkRelease(cctx, true, 0); err != nil {
+			if info, _, err := s.checkRelease(cctx, ch, true, 0); err != nil {
 				s.Log("warn", "update check: "+err.Error())
 			} else if info.Available {
 				s.track("update_checked", map[string]any{
 					"trigger":         "background",
+					"channel":         string(ch),
 					"available":       true,
 					"current_version": info.CurrentVersion,
 					"latest_version":  info.LatestVersion,

@@ -349,6 +349,9 @@ func Load(dir string) (State, error) {
 	if st.Settings.XrayLogLevel == "" {
 		st.Settings.XrayLogLevel = "warning"
 	}
+	if st.Settings.UpdateChannel == "" {
+		st.Settings.UpdateChannel = UpdateChannelStable
+	}
 	if err := st.Settings.Validate(); err != nil {
 		return State{}, fmt.Errorf("%s: %w", settingsFile, err)
 	}
@@ -420,7 +423,8 @@ func settingsEqual(a, b Settings) bool {
 		a.SubIntervalMinutes == b.SubIntervalMinutes &&
 		a.XrayLogLevel == b.XrayLogLevel &&
 		a.Analytics == b.Analytics &&
-		a.RulesEnabled == b.RulesEnabled
+		a.RulesEnabled == b.RulesEnabled &&
+		a.UpdateChannel == b.UpdateChannel
 }
 
 func RulesEqual(a, b []Rule) bool {

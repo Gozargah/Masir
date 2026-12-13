@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -222,7 +223,7 @@ func installDesktopPackage(pkg, sums, sig, user string, out io.Writer) (err erro
 	if err != nil {
 		return coded(exitMismatch, err)
 	}
-	if name != "masir-desktop" || strings.TrimPrefix(inside, "v") != version {
+	if name != "masir-desktop" || strings.TrimPrefix(inside, "v") != expectedPackageVersion(format, version) {
 		return coded(exitMismatch, fmt.Errorf("the package is %s %s, not masir-desktop %s", name, inside, version))
 	}
 	installed, complete, err := installedPackageVersion(format)
@@ -352,11 +353,44 @@ func rootOwnedDir(dir string) error {
 	return nil
 }
 
-// newerVersion compares plain release versions. MyGo writes a pre-release .deb version
-// with "~", which isn't semver; releases are plain numbers, and apt refuses a downgrade.
+// newerVersion compares release and package versions. MyGo maps pre-release "-" to
+// "~" in .deb and .rpm metadata (e.g. 0.1.15-beta.1 -> 0.1.15~beta.1), so normalize
+// package versions back to semantic versions before comparing.
 func newerVersion(a, b string) bool {
-	canon := func(v string) string { return "v" + strings.TrimPrefix(v, "v") }
-	return semver.IsValid(canon(a)) && semver.Compare(canon(a), canon(b)) > 0
+	canon := func(v string) string { return "v" + normalizePackageVersion(v) }
+	return semver.IsValid(canon(a)) && semver.IsValid(canon(b)) && semver.Compare(canon(a), canon(b)) > 0
+}
+
+var rpmPackageVersionUnsafeRe = regexp.MustCompile(`[^A-Za-z0-9._+~^]+`)
+
+func expectedPackageVersion(format, version string) string {
+	v := strings.TrimPrefix(version, "v")
+	if format == "rpm" {
+		v, build, _ := strings.Cut(v, "+")
+		if base, pre, ok := strings.Cut(v, "-"); ok {
+			v = base + "~" + pre
+		}
+		if build != "" {
+			v += "+" + build
+		}
+		return rpmPackageVersionUnsafeRe.ReplaceAllString(v, "_")
+	}
+	if base, pre, ok := strings.Cut(v, "-"); ok {
+		v = base + "~" + strings.ReplaceAll(pre, "-", ".")
+	}
+	return strings.ReplaceAll(v, "+", "~")
+}
+
+func normalizePackageVersion(v string) string {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	if base, rest, ok := strings.Cut(v, "~"); ok {
+		rest = strings.ReplaceAll(rest, "_", "-")
+		if pre, build, hasBuild := strings.Cut(rest, "~"); hasBuild {
+			return base + "-" + pre + "+" + build
+		}
+		return base + "-" + rest
+	}
+	return v
 }
 
 // queryInstalledPackage returns the installed version, and whether it is fully

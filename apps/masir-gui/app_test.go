@@ -180,6 +180,14 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	if r.Analytics != nil {
 		f.log("analytics " + map[bool]string{true: "on", false: "off"}[*r.Analytics])
 	}
+	if r.UpdateChannel != nil {
+		f.log("update channel " + updateChannelString(*r.UpdateChannel))
+		f.mu.Lock()
+		if f.status != nil && f.status.Settings != nil {
+			f.status.Settings.UpdateChannel = *r.UpdateChannel
+		}
+		f.mu.Unlock()
+	}
 	return &pb.UpdateSettingsResponse{}, nil
 }
 
@@ -335,6 +343,7 @@ func newTestApp(f *fakeDaemon) *app {
 	startRootDaemon = func(string) error { return nil } // no password dialog in a test
 	startServiceNow = func(string) error { return nil }
 	markNoticeShown = func() {} // the test must not write the user's real config directory
+	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
 	a.motion.instant = true
 	a.refreshUI() // no waiting for animations

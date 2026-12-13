@@ -126,6 +126,12 @@ type updateState struct {
 	// relaunching says the quit now starting is an update's relaunch, not the person
 	// leaving: the app comes back, so masir stays on (see disconnectOnQuit).
 	relaunching bool
+	// channelSynced/channel keep MyGo's prereleases feed and cached check state aligned
+	// with the saved update channel; generations discard stale in-flight check answers.
+	channelSynced  bool
+	channel        pb.UpdateChannel
+	daemonCheckGen uint64
+	appCheckGen    uint64
 }
 
 // daemonWaitTimeout bounds how long a restarted daemon may take to answer with the new
@@ -140,6 +146,7 @@ var (
 	installPreparedAppUpdate = installPreparedUpdate
 	importSharedComponents   = importDesktopComponents
 	appUpdatesEnabled        = func() bool { return mygo.Updater.Enabled() }
+	setAppPrereleases        = func(on bool) { mygo.Updater.SetPrereleases(on) }
 	checkAppUpdate           = func(ctx context.Context) (*mygo.Update, error) { return mygo.Updater.Check(ctx) }
 	installAppUpdate         = func(ctx context.Context, u *mygo.Update, progress func(int64, int64)) error {
 		return u.Install(ctx, progress)
@@ -156,6 +163,13 @@ var (
 // observeUpdates takes the daemon's latest release and starts a check when the cached
 // one is missing or older than the check interval.
 func (a *app) observeUpdates(st *pb.Status) {
+	if !a.pend.updateChannel.inFlight() {
+		if pendingCh, ok := a.pend.updateChannel.get(); ok {
+			a.onUpdateChannelChanged(pendingCh, false)
+		} else {
+			a.onUpdateChannelChanged(st.GetSettings().GetUpdateChannel(), false)
+		}
+	}
 	start := st.GetStartedAtMs()
 	if start != 0 && a.updates.state.lastStart != 0 && start != a.updates.state.lastStart && !a.busyUpdate() {
 		// A new daemon: its ignored version is gone, and its release cache with it.
@@ -191,8 +205,54 @@ func (a *app) observeUpdates(st *pb.Status) {
 	}
 }
 
+// onUpdateChannelChanged keeps the app updater's prereleases flag synced with ch and
+// drops cached update state from the previous channel. Must be called on the UI thread.
+func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
+	ch = normalizeUpdateChannel(ch)
+	st := &a.updates.state
+	if !st.channelSynced {
+		st.channelSynced = true
+		st.channel = ch
+		setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
+		if !forceCheck {
+			return
+		}
+	}
+	if st.channel == ch && !forceCheck {
+		return
+	}
+	st.channel = ch
+	setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
+	st.daemonCheckGen++
+	st.appCheckGen++
+	st.checking = false
+	st.appChecking = false
+	if a.busyUpdate() || st.restarting {
+		return
+	}
+	st.rel = nil
+	st.app = nil
+	st.appCheckedVersion = ""
+	st.appCheckedAt = time.Time{}
+	st.appAttempt = time.Time{}
+	st.lastAttempt = time.Time{}
+	st.gapSeen = ""
+	if !st.bundleSync && !st.bundleOffer && (st.phase == updateAvailable || st.phase == updateFailed) {
+		st.phase = updateIdle
+		st.err = ""
+	}
+	if forceCheck {
+		a.checkDaemonReleaseForce()
+	}
+}
+
 // applyRelease takes a release check and updates what the control offers.
 func (a *app) applyRelease(rel *pb.ReleaseInfo) {
+	if rel != nil && rel.GetChannel() != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED &&
+		a.updates.state.channelSynced &&
+		normalizeUpdateChannel(rel.GetChannel()) != a.updates.state.channel {
+		return
+	}
 	a.updates.state.rel = rel
 	if a.updates.state.phase == updateAvailable && !a.hasUpdate() {
 		a.updates.state.phase = updateIdle
@@ -224,11 +284,15 @@ func (a *app) noteVersionGap(st *pb.Status) {
 	}
 	a.updates.state.gapSeen = gap
 	a.updates.state.checking = true
+	gen := a.updates.state.daemonCheckGen
 	a.async(func() {
 		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
 			return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
 		})
 		a.postUI(func() {
+			if a.updates.state.daemonCheckGen != gen {
+				return
+			}
 			a.updates.state.checking = false
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
@@ -315,12 +379,29 @@ func (a *app) checkAppFeed() {
 // checkDaemonRelease asks the daemon for the latest release, saying how old an answer it
 // may give. A daemon that predates the hint ignores it and answers from its own cache.
 func (a *app) checkDaemonRelease(maxAge time.Duration) {
+	a.requestDaemonRelease(maxAge, false)
+}
+
+func (a *app) checkDaemonReleaseForce() {
+	a.requestDaemonRelease(0, true)
+}
+
+func (a *app) requestDaemonRelease(maxAge time.Duration, force bool) {
 	a.updates.state.checking = true
+	a.updates.state.lastAttempt = time.Now()
+	gen := a.updates.state.daemonCheckGen
+	req := &pb.CheckUpdateRequest{Force: force}
+	if !force {
+		req.MaxAgeMs = maxAge.Milliseconds()
+	}
 	a.async(func() {
 		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
-			return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{MaxAgeMs: maxAge.Milliseconds()})
+			return a.d.CheckUpdate(ctx, req)
 		})
 		a.postUI(func() {
+			if a.updates.state.daemonCheckGen != gen {
+				return
+			}
 			a.updates.state.checking = false
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
@@ -355,11 +436,15 @@ func (a *app) checkAppRelease() {
 		return
 	}
 	a.updates.state.appChecking = true
+	gen := a.updates.state.appCheckGen
 	a.async(func() {
 		ctx, cancel := rpc()
 		u, err := checkAppUpdate(ctx)
 		cancel()
 		a.postUI(func() {
+			if a.updates.state.appCheckGen != gen {
+				return
+			}
 			a.updates.state.appChecking = false
 			if err == nil {
 				a.updates.state.app = u

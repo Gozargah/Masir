@@ -28,10 +28,12 @@ const (
 var apiBase = "https://api.github.com"
 
 type Release struct {
-	Tag       string    `json:"tag_name"`
-	URL       string    `json:"html_url"`
-	Published time.Time `json:"published_at"`
-	Assets    []Asset   `json:"assets"`
+	Tag        string    `json:"tag_name"`
+	URL        string    `json:"html_url"`
+	Draft      bool      `json:"draft"`
+	Prerelease bool      `json:"prerelease"`
+	Published  time.Time `json:"published_at"`
+	Assets     []Asset   `json:"assets"`
 }
 
 type Asset struct {
@@ -49,9 +51,14 @@ func (r *Release) Asset(name string) (Asset, bool) {
 	return Asset{}, false
 }
 
-// Latest is repo's newest published release.
+// Latest is repo's newest published stable release.
 func Latest(ctx context.Context, c Clients, repo string) (*Release, error) {
-	rel, _, _, err := LatestConditional(ctx, c, repo, "")
+	return LatestChannel(ctx, c, repo, false)
+}
+
+// LatestChannel returns repo's newest published release, optionally including pre-releases.
+func LatestChannel(ctx context.Context, c Clients, repo string, includePrereleases bool) (*Release, error) {
+	rel, _, _, err := LatestChannelConditional(ctx, c, repo, "", includePrereleases)
 	return rel, err
 }
 
@@ -60,10 +67,23 @@ func Latest(ctx context.Context, c Clients, repo string) (*Release, error) {
 // unauthenticated rate limit, so callers keep a cadence rather than polling.
 // notModified reports that the caller's copy is still current, and rel is nil then.
 func LatestConditional(ctx context.Context, c Clients, repo, etag string) (rel *Release, newETag string, notModified bool, err error) {
+	return LatestChannelConditional(ctx, c, repo, etag, false)
+}
+
+// LatestChannelConditional asks GitHub for the newest release on either the stable
+// channel (/releases/latest) or the beta channel (/releases?per_page=100, choosing the
+// highest non-draft semantic version).
+func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string, includePrereleases bool) (rel *Release, newETag string, notModified bool, err error) {
+	endpoint := apiBase + "/repos/" + repo + "/releases/latest"
+	var maxBody int64 = 4 << 20
+	if includePrereleases {
+		endpoint = apiBase + "/repos/" + repo + "/releases?per_page=100"
+		maxBody = 16 << 20
+	}
 	var body []byte
 	err = c.do(ctx, func(hc *http.Client) error {
 		notModified, newETag, body = false, "", nil
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+"/repos/"+repo+"/releases/latest", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return err
 		}
@@ -94,7 +114,7 @@ func LatestConditional(ctx context.Context, c Clients, repo, etag string) (rel *
 			return &diagnosticError{fmt.Errorf("GitHub answered %s", resp.Status), reason, resp.StatusCode}
 		}
 		newETag = resp.Header.Get("ETag")
-		body, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 		return err
 	})
 	if err != nil {
@@ -103,14 +123,38 @@ func LatestConditional(ctx context.Context, c Clients, repo, etag string) (rel *
 	if notModified {
 		return nil, newETag, true, nil
 	}
-	var r Release
-	if err := json.Unmarshal(body, &r); err != nil {
+	if !includePrereleases {
+		var r Release
+		if err := json.Unmarshal(body, &r); err != nil {
+			return nil, "", false, &diagnosticError{err, "release_invalid_response", 0}
+		}
+		if r.Tag == "" {
+			return nil, "", false, &diagnosticError{errors.New("GitHub returned a release without a tag"), "release_invalid_response", 0}
+		}
+		return &r, newETag, false, nil
+	}
+	var releases []Release
+	if err := json.Unmarshal(body, &releases); err != nil {
 		return nil, "", false, &diagnosticError{err, "release_invalid_response", 0}
 	}
-	if r.Tag == "" {
-		return nil, "", false, &diagnosticError{errors.New("GitHub returned a release without a tag"), "release_invalid_response", 0}
+	var best *Release
+	for i := range releases {
+		r := &releases[i]
+		if r.Draft || r.Tag == "" {
+			continue
+		}
+		cand := canonical(r.Tag)
+		if !semver.IsValid(cand) {
+			continue
+		}
+		if best == nil || semver.Compare(cand, canonical(best.Tag)) > 0 {
+			best = r
+		}
 	}
-	return &r, newETag, false, nil
+	if best == nil {
+		return nil, "", false, &diagnosticError{fmt.Errorf("%s has no releases yet", repo), "release_not_found", 404}
+	}
+	return best, newETag, false, nil
 }
 
 // Newer reports whether release tag latest is newer than version current. Development
