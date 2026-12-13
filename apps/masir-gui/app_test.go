@@ -45,6 +45,7 @@ type fakeDaemon struct {
 	xrayConfig                           string
 	restartVersion                       string
 	checkAge                             time.Duration // the last check's max age
+	legacyUpdateChannel                  bool
 }
 
 func (f *fakeDaemon) log(s string) {
@@ -183,12 +184,23 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	if r.UpdateChannel != nil {
 		f.log("update channel " + updateChannelString(*r.UpdateChannel))
 		f.mu.Lock()
-		if f.status != nil && f.status.Settings != nil {
+		if !f.legacyUpdateChannel && f.status != nil && f.status.Settings != nil {
 			f.status.Settings.UpdateChannel = *r.UpdateChannel
 		}
 		f.mu.Unlock()
 	}
-	return &pb.UpdateSettingsResponse{}, nil
+	f.mu.Lock()
+	var respSettings *pb.Settings
+	if f.status != nil && f.status.Settings != nil {
+		respSettings = proto.Clone(f.status.Settings).(*pb.Settings)
+		if f.legacyUpdateChannel {
+			respSettings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED
+		} else if respSettings.UpdateChannel == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+			respSettings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		}
+	}
+	f.mu.Unlock()
+	return &pb.UpdateSettingsResponse{Settings: respSettings}, nil
 }
 
 func (f *fakeDaemon) GetXrayConfig(context.Context, *pb.GetXrayConfigRequest, ...grpc.CallOption) (*pb.GetXrayConfigResponse, error) {

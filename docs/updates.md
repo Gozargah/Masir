@@ -31,7 +31,8 @@ Masir supports `stable` (default) and `beta` update channels for application, da
 and CLI releases (`geo` data updates remain unaffected):
 
 - **Release selection**: on `stable`, the daemon queries GitHub's `/releases/latest`
-  endpoint. On `beta`, it lists `/repos/<repo>/releases?per_page=100`, skips drafts and
+  endpoint. On `beta`, it reads all pages of `/repos/<repo>/releases?per_page=100`,
+  skips drafts and
   non-SemVer tags, and selects the highest valid SemVer tag (so a final `v0.1.15` still
   ranks higher than `v0.1.15-beta.2`, and `v0.2.0-beta.1` beats `v0.1.15`). The desktop
   updater mirrors this setting via `mygo.Updater.SetPrereleases(bool)`.
@@ -51,7 +52,8 @@ and CLI releases (`geo` data updates remain unaffected):
   never downgrades; Masir stays on that build until a higher `stable` release is
   published.
 - **Beta release tags & Linux packages**: tag releases with a SemVer pre-release suffix
-  such as `v0.1.15-beta.1` (any `vX.Y.Z-<prerelease>` containing `-`). GoReleaser sets
+  such as `v0.1.15-beta.1` without build metadata (`+build.1` and similar suffixes
+  are unsupported by RPM and Arch packaging). GoReleaser sets
   `prerelease: auto`, and `.github/workflows/release.yml` publishes hyphenated tags with
   `--prerelease --latest=false` so GitHub's Latest badge stays on Stable. `.deb` and
   `.rpm` package metadata map `-` to `~` (and Arch `pkgver` removes the `-`), while

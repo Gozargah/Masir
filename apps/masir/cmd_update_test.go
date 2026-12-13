@@ -397,10 +397,11 @@ func TestWritableDir(t *testing.T) {
 
 type channelUpdateDaemon struct {
 	pb.DaemonServiceClient
-	release        *pb.ReleaseInfo
-	checkReqs      []*pb.CheckUpdateRequest
-	startReqs      []*pb.StartUpdateRequest
-	updateSettings int
+	release          *pb.ReleaseInfo
+	settingsResponse *pb.Settings
+	checkReqs        []*pb.CheckUpdateRequest
+	startReqs        []*pb.StartUpdateRequest
+	updateSettings   int
 }
 
 func (d *channelUpdateDaemon) CheckUpdate(_ context.Context, req *pb.CheckUpdateRequest, _ ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
@@ -417,9 +418,13 @@ func (d *channelUpdateDaemon) WatchUpdate(context.Context, *pb.WatchUpdateReques
 	return &upToDateWatchStream{version: d.release.GetLatestVersion()}, nil
 }
 
+func (d *channelUpdateDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	return &pb.GetStatusResponse{Status: &pb.Status{Settings: d.settingsResponse}}, nil
+}
+
 func (d *channelUpdateDaemon) UpdateSettings(context.Context, *pb.UpdateSettingsRequest, ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
 	d.updateSettings++
-	return &pb.UpdateSettingsResponse{}, nil
+	return &pb.UpdateSettingsResponse{Settings: d.settingsResponse}, nil
 }
 
 type upToDateWatchStream struct {
@@ -517,6 +522,69 @@ func TestUpdateChannelFlagIsOneShotAndPropagated(t *testing.T) {
 		err := cmdUpdate(args{flags: map[string][]string{"channel": {"nightly"}}})
 		if err == nil || len(d.checkReqs) != 0 {
 			t.Fatalf("err=%v checkReqs=%d", err, len(d.checkReqs))
+		}
+	})
+
+	t.Run("install without --channel retains checked channel", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			checked pb.UpdateChannel
+			want    pb.UpdateChannel
+		}{
+			{"retains stable", pb.UpdateChannel_UPDATE_CHANNEL_STABLE, pb.UpdateChannel_UPDATE_CHANNEL_STABLE},
+			{"retains beta", pb.UpdateChannel_UPDATE_CHANNEL_BETA, pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+			{"falls back to unspecified on older daemon", pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED, pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d := &channelUpdateDaemon{
+					release: &pb.ReleaseInfo{
+						CurrentVersion: "0.1.14",
+						LatestVersion:  "v0.1.15",
+						Available:      true,
+						Channel:        tc.checked,
+					},
+				}
+				cachedClient = d
+				_ = updateOutput(t, func() error {
+					return cmdUpdate(args{flags: map[string][]string{"yes": {"true"}}})
+				})
+				if len(d.startReqs) != 1 || d.startReqs[0].GetChannel() != tc.want {
+					t.Fatalf("startReqs = %+v, want channel %v", d.startReqs, tc.want)
+				}
+			})
+		}
+	})
+}
+
+func TestUpdateChannelApplySettingVerifiesDaemonResponse(t *testing.T) {
+	oldClient := cachedClient
+	t.Cleanup(func() { cachedClient = oldClient })
+	s, err := findSetting("updateChannel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("accepts daemon that persists channel", func(t *testing.T) {
+		d := &channelUpdateDaemon{
+			settingsResponse: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+		}
+		cachedClient = d
+		out := updateOutput(t, func() error {
+			return applySetting(s, "beta")
+		})
+		if d.updateSettings != 1 || !strings.Contains(out, "beta") {
+			t.Fatalf("updateSettings=%d out=%q", d.updateSettings, out)
+		}
+	})
+
+	t.Run("fails when older daemon leaves channel unspecified", func(t *testing.T) {
+		d := &channelUpdateDaemon{
+			settingsResponse: &pb.Settings{},
+		}
+		cachedClient = d
+		err := applySetting(s, "beta")
+		if err == nil || !strings.Contains(err.Error(), "predates update channels") {
+			t.Fatalf("err = %v, want legacy-daemon error", err)
 		}
 	})
 }

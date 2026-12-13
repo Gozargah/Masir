@@ -108,7 +108,14 @@ func cmdUpdate(a args) error {
 				privilegeOwner, self), ui.Yellow("▲ Your copy needs permission"))
 		}
 	}
-	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, force, false, ch); err != nil {
+	installCh := ch
+	if installCh == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		switch rel.GetChannel() {
+		case pb.UpdateChannel_UPDATE_CHANNEL_STABLE, pb.UpdateChannel_UPDATE_CHANNEL_BETA:
+			installCh = rel.GetChannel()
+		}
+	}
+	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, force, false, installCh); err != nil {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)

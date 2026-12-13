@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -250,6 +251,9 @@ func (a *app) effectiveUpdateChannel() pb.UpdateChannel {
 	if v, ok := a.pend.updateChannel.get(); ok {
 		return normalizeUpdateChannel(v)
 	}
+	if a.status.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		return normalizeUpdateChannel(a.rememberedChannel)
+	}
 	return normalizeUpdateChannel(a.status.GetSettings().GetUpdateChannel())
 }
 
@@ -462,7 +466,7 @@ func (a *app) setAnalytics(on bool) {
 }
 
 func (a *app) setUpdateChannel(v string) {
-	if a.busyUpdate() || a.updates.state.restarting {
+	if a.busyUpdate() || a.updates.state.restarting || a.pend.updateChannel.inFlight() {
 		return
 	}
 	ch := parseUpdateChannelString(v)
@@ -472,9 +476,19 @@ func (a *app) setUpdateChannel(v string) {
 	a.pend.updateChannel.set(ch)
 	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
 		a.pend.updateChannel.done()
+		a.rememberUpdateChannel(ch)
 		a.onUpdateChannelChanged(ch, true)
 	}, a.pend.updateChannel.revert, func(ctx context.Context) error {
-		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{UpdateChannel: &ch})
-		return err
+		res, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{UpdateChannel: &ch})
+		if err != nil {
+			return err
+		}
+		if res.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+			return errors.New("the running daemon predates update channels; update or restart it first")
+		}
+		if res.GetSettings().GetUpdateChannel() != ch {
+			return errors.New("the daemon did not save the requested update channel")
+		}
+		return nil
 	})
 }

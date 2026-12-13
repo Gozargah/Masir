@@ -251,10 +251,17 @@ func applySetting(s setting, v string) error {
 	} else {
 		req := &pb.UpdateSettingsRequest{}
 		s.apply(req, v)
-		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.UpdateSettingsResponse, error) {
+		res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.UpdateSettingsResponse, error) {
 			return c.UpdateSettings(ctx, req)
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if s.kind == "channel" && res.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+			return fail("the running daemon predates update channels; update or restart it first")
+		}
+		if s.kind == "channel" && res.GetSettings().GetUpdateChannel() != req.GetUpdateChannel() {
+			return fail("the daemon did not save the requested update channel")
 		}
 	}
 	st, err := currentStatus()

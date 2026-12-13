@@ -12,7 +12,7 @@ esac
 if [ "$base" != "$version" ]; then
     pre=${version#*-}
     case "$pre" in
-        ''|*[!0-9A-Za-z.-]*|.*|*.|-*|*-|*..*)
+        ''|*[!0-9A-Za-z.-]*|.*|*.|*..*)
             echo 'build-arch: invalid prerelease version' >&2; exit 1 ;;
     esac
 fi

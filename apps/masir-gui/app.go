@@ -157,6 +157,7 @@ type app struct {
 	guiSettingsTimer  *time.Timer
 	guiSettingsSnap   guiSettings
 	disconnectQuit    bool
+	rememberedChannel pb.UpdateChannel
 
 	// Scroll positions for server picker and rules list.
 	serverScrollKey      string

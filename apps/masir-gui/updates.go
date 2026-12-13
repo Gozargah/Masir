@@ -130,6 +130,7 @@ type updateState struct {
 	// with the saved update channel; generations discard stale in-flight check answers.
 	channelSynced  bool
 	channel        pb.UpdateChannel
+	channelDirty   bool
 	daemonCheckGen uint64
 	appCheckGen    uint64
 }
@@ -167,7 +168,9 @@ func (a *app) observeUpdates(st *pb.Status) {
 		if pendingCh, ok := a.pend.updateChannel.get(); ok {
 			a.onUpdateChannelChanged(pendingCh, false)
 		} else {
-			a.onUpdateChannelChanged(st.GetSettings().GetUpdateChannel(), false)
+			rawCh := st.GetSettings().GetUpdateChannel()
+			a.rememberUpdateChannel(rawCh)
+			a.onUpdateChannelChanged(a.rememberedChannel, false)
 		}
 	}
 	start := st.GetStartedAtMs()
@@ -210,15 +213,16 @@ func (a *app) observeUpdates(st *pb.Status) {
 func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	ch = normalizeUpdateChannel(ch)
 	st := &a.updates.state
+	prev := normalizeUpdateChannel(st.channel)
 	if !st.channelSynced {
 		st.channelSynced = true
 		st.channel = ch
 		setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
-		if !forceCheck {
+		if prev == ch && !forceCheck {
 			return
 		}
-	}
-	if st.channel == ch && !forceCheck {
+	} else if st.channel == ch && !forceCheck {
+		a.flushDeferredChannelInvalidation(false)
 		return
 	}
 	st.channel = ch
@@ -227,9 +231,22 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	st.appCheckGen++
 	st.checking = false
 	st.appChecking = false
+	if st.phase == updateStarting && (st.wantUpdate || st.wantApp) && !st.restarting {
+		st.wantUpdate = false
+		st.wantApp = false
+		st.phase = updateIdle
+		st.err = ""
+	}
 	if a.busyUpdate() || st.restarting {
+		st.channelDirty = true
 		return
 	}
+	a.resetChannelCache(forceCheck)
+}
+
+func (a *app) resetChannelCache(forceCheck bool) {
+	st := &a.updates.state
+	st.channelDirty = false
 	st.rel = nil
 	st.app = nil
 	st.appCheckedVersion = ""
@@ -244,6 +261,15 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	if forceCheck {
 		a.checkDaemonReleaseForce()
 	}
+}
+
+func (a *app) flushDeferredChannelInvalidation(forceCheck bool) bool {
+	st := &a.updates.state
+	if !st.channelDirty || a.busyUpdate() || st.restarting {
+		return false
+	}
+	a.resetChannelCache(forceCheck)
+	return true
 }
 
 // applyRelease takes a release check and updates what the control offers.
@@ -329,6 +355,7 @@ func (a *app) refreshUpdateCheck(maxAge time.Duration) {
 	if a.busyUpdate() || a.updates.state.checking || a.updates.state.restarting {
 		return
 	}
+	a.flushDeferredChannelInvalidation(false)
 	rel := a.updates.state.rel
 	if rel == nil || time.Since(time.UnixMilli(rel.GetCheckedAtMs())) >= maxAge {
 		if a.updates.state.lastAttempt.IsZero() || time.Since(a.updates.state.lastAttempt) >= updateRetryWait {
@@ -616,6 +643,9 @@ func (a *app) startUpdate() {
 		a.startBundledDaemonUpdate()
 		return
 	}
+	if a.flushDeferredChannelInvalidation(true) {
+		return
+	}
 	// The package carries the service's components too, so it goes before the daemon.
 	if b := a.updates.state.block; (b == blockPackageDeb || b == blockPackageRpm) && a.packageUpdateAvailable() {
 		a.startPackageUpdate()
@@ -809,6 +839,7 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 	case pb.UpdateState_UPDATE_STATE_STOPPED:
 		a.updates.state.phase = updateAvailable
 		a.updates.state.job = nil
+		a.flushDeferredChannelInvalidation(true)
 	case pb.UpdateState_UPDATE_STATE_FAILED, pb.UpdateState_UPDATE_STATE_BLOCKED:
 		a.updates.state.phase = updateFailed
 		a.updates.state.err = job.GetError()
@@ -944,6 +975,11 @@ func (a *app) daemonFinished() {
 		return // the app update already started from the daemon's final job
 	}
 	a.updates.state.job = nil
+	if a.updates.state.channelDirty {
+		a.updates.state.phase = updateIdle
+		a.flushDeferredChannelInvalidation(true)
+		return
+	}
 	if a.updates.state.rel != nil {
 		// Keep the release for the app-only ignore; it is no longer daemon-available.
 		rel := proto.Clone(a.updates.state.rel).(*pb.ReleaseInfo)
@@ -1197,6 +1233,7 @@ func (a *app) cancelUpdate() {
 				})
 			}
 		}
+		a.flushDeferredChannelInvalidation(true)
 	}
 }
 
@@ -1236,6 +1273,9 @@ func (a *app) ignoreUpdate() {
 		return
 	}
 	if a.updates.state.ignoreBusy {
+		return
+	}
+	if a.flushDeferredChannelInvalidation(true) {
 		return
 	}
 	version := ""
@@ -1460,6 +1500,9 @@ func (a *app) followDaemonRestart(version string, request bool) {
 			a.updates.state.pkgSync = false
 			a.updates.state.relaunchAfterRestart = false
 			a.updates.state.phase = updateIdle
+			if a.updates.state.channelDirty {
+				a.flushDeferredChannelInvalidation(!relaunch)
+			}
 			if relaunch {
 				a.updates.state.relaunching = true
 				relaunchApp()

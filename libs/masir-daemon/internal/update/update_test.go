@@ -222,7 +222,7 @@ func wait(t *testing.T, r *Runner) *pb.UpdateJob {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		j := r.Snapshot()
-		if Finished(j.State) || j.State == pb.UpdateState_UPDATE_STATE_PAUSED {
+		if j.FinishedAtMs != 0 || j.State == pb.UpdateState_UPDATE_STATE_PAUSED {
 			return j
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -824,5 +824,37 @@ func TestMasirUpdateRespectsIncludePrereleases(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(bin); string(got) != "beta masir" || !restarted.Load() {
 		t.Fatalf("installed = %q restarted=%v", got, restarted.Load())
+	}
+}
+
+func TestBetaChecksEveryPage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"page"`)
+		switch r.URL.Query().Get("page") {
+		case "":
+			w.Header().Set("Link", `</releases?per_page=100&page=2>; rel="next"`)
+			if r.Header.Get("If-None-Match") != "" {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			io.WriteString(w, `[{"tag_name":"v1.0.0"}]`)
+		case "2":
+			if r.Header.Get("If-None-Match") != "" {
+				t.Error("sent first page validator on page two")
+			}
+			io.WriteString(w, `[{"tag_name":"v2.0.0-beta.1"},{"tag_name":"v3.0.0","draft":true}]`)
+		default:
+			http.Error(w, "unexpected page", 400)
+		}
+	}))
+	defer srv.Close()
+	old := apiBase
+	apiBase = srv.URL
+	defer func() { apiBase = old }()
+	for _, etag := range []string{"", `"page"`} {
+		rel, tag, unchanged, err := LatestChannelConditional(t.Context(), clients(), ReleaseRepo, etag, true)
+		if err != nil || unchanged || tag != "" || rel == nil || rel.Tag != "v2.0.0-beta.1" {
+			t.Fatalf("release=%v tag=%q unchanged=%v err=%v", rel, tag, unchanged, err)
+		}
 	}
 }

@@ -303,6 +303,7 @@ func guiSettingsFile() string {
 type guiSettings struct {
 	UnitPending            bool     `json:"unit_pending,omitempty"`
 	DisconnectOnQuit       *bool    `json:"disconnect_on_quit,omitempty"`
+	UpdateChannel          string   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string `json:"collapsed_subscriptions,omitempty"`
 	CollapsedRuleSections  []string `json:"collapsed_rule_sections,omitempty"`
 	ServerScrollKey        string   `json:"server_scroll_key,omitempty"`
@@ -327,9 +328,14 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(collapsedRules)
+	channel := ""
+	if a.rememberedChannel != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		channel = updateChannelString(a.rememberedChannel)
+	}
 	return guiSettings{
 		UnitPending:            a.updates.state.unitPending,
 		DisconnectOnQuit:       &val,
+		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
 		CollapsedRuleSections:  collapsedRules,
 		ServerScrollKey:        a.serverScrollKey,
@@ -356,6 +362,12 @@ func (a *app) loadGUISettings() {
 	a.updates.state.unitPending = s.UnitPending
 	if s.DisconnectOnQuit != nil {
 		a.disconnectQuit = *s.DisconnectOnQuit
+	}
+	if s.UpdateChannel != "" {
+		ch := parseUpdateChannelString(s.UpdateChannel)
+		a.rememberedChannel = ch
+		a.updates.state.channel = ch
+		setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
 	}
 	if len(s.CollapsedSubscriptions) > 0 {
 		if a.collapsedSubs == nil {
@@ -491,6 +503,18 @@ func (a *app) setDisconnectOnQuit(on bool) {
 		return
 	}
 	a.disconnectQuit = on
+	a.saveGUISettings()
+}
+
+func (a *app) rememberUpdateChannel(ch pb.UpdateChannel) {
+	if ch == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		return
+	}
+	ch = normalizeUpdateChannel(ch)
+	if a.rememberedChannel == ch {
+		return
+	}
+	a.rememberedChannel = ch
 	a.saveGUISettings()
 }
 

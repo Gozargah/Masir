@@ -1314,3 +1314,172 @@ func TestUpdateChannelChangeIgnoredWhileBusy(t *testing.T) {
 		t.Fatalf("channel = %q, want stable", a.updateChannel())
 	}
 }
+
+func TestPreSyncAppCheckInvalidatedOnFirstBetaStatus(t *testing.T) {
+	f := ukServers()
+	var prereleases []bool
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return &mygo.Update{Version: "0.2.0"}, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	a := newApp(f, "")
+	a.motion.instant = true
+	a.version = "0.1.0"
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+
+	// Start an app-feed check before the first status syncs the channel.
+	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.checkAppRelease()
+	if len(asyncs) != 1 {
+		t.Fatalf("queued asyncs = %d, want 1", len(asyncs))
+	}
+
+	// First status reveals the daemon is on Beta.
+	betaRel := releaseInfo("0.1.0", "0.2.0")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	a.applyStatus(&pb.Status{
+		Version:       f.status.Version,
+		Revision:      f.status.Revision,
+		Settings:      &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+		LatestRelease: betaRel,
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+
+	// Completing the pre-sync Stable feed check must be ignored and must not mark
+	// the Beta feed answered.
+	asyncs[0]()
+	if a.updates.state.app != nil || a.appFeedAnswered() {
+		t.Fatalf("pre-sync check survived first beta sync: app=%+v answered=%v", a.updates.state.app, a.appFeedAnswered())
+	}
+}
+
+func TestStartUpdateWaitingOnAppFeedSettlesOnChannelChange(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(bool) {}
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("stale error") }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+	a.startUpdate()
+	if a.updates.state.phase != updateStarting || !a.updates.state.wantUpdate || len(asyncs) != 1 {
+		t.Fatalf("phase=%v wantUpdate=%v asyncs=%d", a.updates.state.phase, a.updates.state.wantUpdate, len(asyncs))
+	}
+
+	// External switch to Beta settles the invalidated discovery waiter instead of
+	// stranding the UI in updateStarting.
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+	})
+	if a.updates.state.phase == updateStarting || a.updates.state.wantUpdate || a.updates.state.wantApp {
+		t.Fatalf("waiter stayed stuck: phase=%v wantUpdate=%v wantApp=%v", a.updates.state.phase, a.updates.state.wantUpdate, a.updates.state.wantApp)
+	}
+
+	// Completing the invalidated feed call must not fail or re-enter updateStarting.
+	asyncs[0]()
+	if a.updates.state.phase == updateFailed || a.updates.state.phase == updateStarting {
+		t.Fatalf("stale callback changed phase to %v (%s)", a.updates.state.phase, a.updates.state.err)
+	}
+}
+
+func TestDeferredInvalidationAppliesAfterCancelAndDaemonFinish(t *testing.T) {
+	t.Run("cancel app download flushes deferred channel invalidation", func(t *testing.T) {
+		f := ukServers()
+		f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+		betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		f.release = betaRel
+		a := newTestApp(f)
+		a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+		a.updates.state.appCheckedVersion = "v0.2.0-beta.1"
+		a.updates.state.appCheckedAt = time.Now()
+		a.updates.state.phase = updateAppDownloading
+		a.updates.state.appSync = true
+		a.refreshUI()
+
+		oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+		appUpdatesEnabled = func() bool { return true }
+		appChecks := 0
+		checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+			appChecks++
+			return nil, nil
+		}
+		t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+
+		// External switch to Stable during active download preserves the download
+		// and marks channelDirty.
+		a.applyStatus(&pb.Status{
+			Version:  f.status.Version,
+			Revision: f.status.Revision,
+			Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_STABLE},
+		})
+		if a.updates.state.phase != updateAppDownloading || !a.updates.state.channelDirty || a.updates.state.app == nil {
+			t.Fatalf("phase=%v dirty=%v app=%v", a.updates.state.phase, a.updates.state.channelDirty, a.updates.state.app)
+		}
+
+		stableRel := releaseInfo("0.1.0", "0.1.0")
+		stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		f.release = stableRel
+
+		a.cancelUpdate()
+		if a.updates.state.channelDirty || a.updates.state.app != nil || a.updates.state.appCheckedVersion != "0.1.0" || appChecks != 1 {
+			t.Fatalf("stale state survived cancel: dirty=%v app=%v checkedVersion=%q appChecks=%d", a.updates.state.channelDirty, a.updates.state.app, a.updates.state.appCheckedVersion, appChecks)
+		}
+		if a.updates.state.phase != updateIdle || !f.called("check update force") {
+			t.Fatalf("phase=%v calls=%v", a.updates.state.phase, f.calls)
+		}
+	})
+
+	t.Run("daemon finished with deferred channel invalidation skips stale app update", func(t *testing.T) {
+		f := ukServers()
+		f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		a := newTestApp(f)
+		a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+		a.updates.state.phase = updateInstalling
+		a.refreshUI()
+
+		a.applyStatus(&pb.Status{
+			Version:  f.status.Version,
+			Revision: f.status.Revision,
+			Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_STABLE},
+		})
+		if !a.updates.state.channelDirty {
+			t.Fatal("expected channelDirty after channel change during install")
+		}
+
+		oldInstall := installAppUpdate
+		installed := false
+		installAppUpdate = func(context.Context, *mygo.Update, func(int64, int64)) error {
+			installed = true
+			return nil
+		}
+		t.Cleanup(func() { installAppUpdate = oldInstall })
+
+		stableRel := releaseInfo("0.1.0", "0.1.0")
+		stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		f.release = stableRel
+
+		a.daemonFinished()
+		if installed || a.updates.state.app != nil || a.updates.state.channelDirty || a.updates.state.phase != updateIdle {
+			t.Fatalf("installed=%v app=%v dirty=%v phase=%v", installed, a.updates.state.app, a.updates.state.channelDirty, a.updates.state.phase)
+		}
+	})
+}

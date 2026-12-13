@@ -474,3 +474,80 @@ func TestLoginApprovalAppearsWithoutReopeningSettings(t *testing.T) {
 		t.Fatalf("login-items remedy did not appear: %v", tt.Texts())
 	}
 }
+
+func TestBetaUpdatesSwitchRejectsConcurrentSavesAndDisablesWhilePending(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	tt := openSettings(t, a)
+	tt.Resize(panelWidth, settingsHeight)
+	tt.Frame()
+
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+
+	clickSwitch(t, tt, "Beta Updates")
+	if len(asyncs) != 1 {
+		t.Fatalf("queued asyncs = %d, want 1", len(asyncs))
+	}
+	if !a.pend.updateChannel.inFlight() || !a.betaUpdatesOn() {
+		t.Fatalf("inFlight=%v beta=%v, want true/true", a.pend.updateChannel.inFlight(), a.betaUpdatesOn())
+	}
+
+	// Programmatic toggles and switch clicks while the save is pending are ignored.
+	a.setUpdateChannel("stable")
+	clickSwitch(t, tt, "Beta Updates")
+	if len(asyncs) != 1 || !a.betaUpdatesOn() {
+		t.Fatalf("concurrent toggle ran: asyncs=%d beta=%v", len(asyncs), a.betaUpdatesOn())
+	}
+
+	// Drain only the first pending UpdateSettings RPC (before any forced check async runs).
+	a.async = func(fn func()) { fn() }
+	asyncs[0]()
+	if f.count("update channel beta") != 1 || f.count("update channel stable") != 0 {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if !a.betaUpdatesOn() || a.updateChannel() != "beta" {
+		t.Fatalf("shown beta=%v channel=%q, want true/beta", a.betaUpdatesOn(), a.updateChannel())
+	}
+}
+
+func TestBetaUpdatesRevertsOnLegacyDaemon(t *testing.T) {
+	f := ukServers()
+	f.legacyUpdateChannel = true
+	a := newTestApp(f)
+
+	a.setUpdateChannel("beta")
+	if a.betaUpdatesOn() || a.updateChannel() != "stable" {
+		t.Fatalf("legacy daemon saved beta=%v channel=%q", a.betaUpdatesOn(), a.updateChannel())
+	}
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "predates update channels") {
+		t.Fatalf("notices = %v, want legacy-daemon error", a.notices)
+	}
+}
+
+func TestRememberedUpdateChannelPersistsWhenOffline(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.setUpdateChannel("beta")
+
+	var prereleases []bool
+	oldPrereleases := setAppPrereleases
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	t.Cleanup(func() { setAppPrereleases = oldPrereleases })
+
+	a2 := newApp(f, "")
+	a2.async = a.async
+	a2.guiSettingsFile = a.guiSettingsFile
+	a2.loadGUISettings()
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true on startup load", prereleases)
+	}
+	if !a2.betaUpdatesOn() || a2.updateChannel() != "beta" {
+		t.Fatalf("offline loaded beta=%v channel=%q, want true/beta", a2.betaUpdatesOn(), a2.updateChannel())
+	}
+	a2.applyStatus(&pb.Status{Settings: &pb.Settings{}})
+	if !a2.betaUpdatesOn() || !prereleases[len(prereleases)-1] {
+		t.Fatal("legacy daemon reset the remembered desktop feed")
+	}
+}

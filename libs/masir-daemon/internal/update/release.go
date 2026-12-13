@@ -80,76 +80,94 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 		endpoint = apiBase + "/repos/" + repo + "/releases?per_page=100"
 		maxBody = 16 << 20
 	}
-	var body []byte
-	err = c.do(ctx, func(hc *http.Client) error {
-		notModified, newETag, body = false, "", nil
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("User-Agent", c.userAgent())
-		if etag != "" {
-			req.Header.Set("If-None-Match", etag)
-		}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return err
-		}
-		defer resp.Body.Close()
-		switch {
-		case resp.StatusCode == http.StatusNotModified && etag != "":
-			notModified, newETag = true, etag
-			return nil
-		case resp.StatusCode == http.StatusNotModified:
-			// Nothing was sent to compare with: comparing again would answer the same.
-			return &diagnosticError{errors.New("GitHub answered 304 to a check that sent no tag"), "release_invalid_response", 304}
-		case resp.StatusCode == http.StatusNotFound:
-			return &diagnosticError{fmt.Errorf("%s has no releases yet", repo), "release_not_found", 404}
-		case resp.StatusCode != http.StatusOK:
-			reason := "release_http_status"
-			if resp.StatusCode == 429 || resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0" {
-				reason = "release_rate_limited"
+	var best *Release
+	base := endpoint
+	for page := 1; ; page++ {
+		var more bool
+		var body []byte
+		err = c.do(ctx, func(hc *http.Client) error {
+			notModified, newETag, body, more = false, "", nil, false
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return err
 			}
-			return &diagnosticError{fmt.Errorf("GitHub answered %s", resp.Status), reason, resp.StatusCode}
+			req.Header.Set("Accept", "application/vnd.github+json")
+			req.Header.Set("User-Agent", c.userAgent())
+			if etag != "" {
+				req.Header.Set("If-None-Match", etag)
+			}
+			resp, err := hc.Do(req)
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			more = includePrereleases && strings.Contains(strings.Join(resp.Header.Values("Link"), ","), `rel="next"`)
+			switch {
+			case resp.StatusCode == http.StatusNotModified && etag != "":
+				notModified, newETag = true, etag
+				return nil
+			case resp.StatusCode == http.StatusNotModified:
+				// Nothing was sent to compare with: comparing again would answer the same.
+				return &diagnosticError{errors.New("GitHub answered 304 to a check that sent no tag"), "release_invalid_response", 304}
+			case resp.StatusCode == http.StatusNotFound:
+				return &diagnosticError{fmt.Errorf("%s has no releases yet", repo), "release_not_found", 404}
+			case resp.StatusCode != http.StatusOK:
+				reason := "release_http_status"
+				if resp.StatusCode == 429 || resp.StatusCode == 403 && resp.Header.Get("X-RateLimit-Remaining") == "0" {
+					reason = "release_rate_limited"
+				}
+				return &diagnosticError{fmt.Errorf("GitHub answered %s", resp.Status), reason, resp.StatusCode}
+			}
+			newETag = resp.Header.Get("ETag")
+			body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+			return err
+		})
+		if err != nil {
+			return nil, "", false, err
 		}
-		newETag = resp.Header.Get("ETag")
-		body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
-		return err
-	})
-	if err != nil {
-		return nil, "", false, err
-	}
-	if notModified {
-		return nil, newETag, true, nil
-	}
-	if !includePrereleases {
-		var r Release
-		if err := json.Unmarshal(body, &r); err != nil {
+		if notModified && !more {
+			return nil, newETag, true, nil
+		}
+		if notModified {
+			// A first-page validator cannot cover subsequent pages.
+			return LatestChannelConditional(ctx, c, repo, "", true)
+		}
+		if !includePrereleases {
+			var r Release
+			if err := json.Unmarshal(body, &r); err != nil {
+				return nil, "", false, &diagnosticError{err, "release_invalid_response", 0}
+			}
+			if r.Tag == "" {
+				return nil, "", false, &diagnosticError{errors.New("GitHub returned a release without a tag"), "release_invalid_response", 0}
+			}
+			return &r, newETag, false, nil
+		}
+		var releases []Release
+		if err := json.Unmarshal(body, &releases); err != nil {
 			return nil, "", false, &diagnosticError{err, "release_invalid_response", 0}
 		}
-		if r.Tag == "" {
-			return nil, "", false, &diagnosticError{errors.New("GitHub returned a release without a tag"), "release_invalid_response", 0}
+		for i := range releases {
+			r := &releases[i]
+			if r.Draft || r.Tag == "" {
+				continue
+			}
+			cand := canonical(r.Tag)
+			if !semver.IsValid(cand) {
+				continue
+			}
+			if best == nil || semver.Compare(cand, canonical(best.Tag)) > 0 {
+				best = r
+			}
 		}
-		return &r, newETag, false, nil
-	}
-	var releases []Release
-	if err := json.Unmarshal(body, &releases); err != nil {
-		return nil, "", false, &diagnosticError{err, "release_invalid_response", 0}
-	}
-	var best *Release
-	for i := range releases {
-		r := &releases[i]
-		if r.Draft || r.Tag == "" {
-			continue
+		if !more {
+			if page > 1 {
+				newETag = ""
+			}
+			break
 		}
-		cand := canonical(r.Tag)
-		if !semver.IsValid(cand) {
-			continue
-		}
-		if best == nil || semver.Compare(cand, canonical(best.Tag)) > 0 {
-			best = r
-		}
+		// Keep the configured API origin and advance GitHub's numbered pages.
+		etag = ""
+		endpoint = fmt.Sprintf("%s&page=%d", base, page+1)
 	}
 	if best == nil {
 		return nil, "", false, &diagnosticError{fmt.Errorf("%s has no releases yet", repo), "release_not_found", 404}

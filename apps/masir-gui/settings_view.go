@@ -138,7 +138,9 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 					set(next)
 				}, binding(a, func() bool { return a.settingOn(key, on) }))
 				if key == "beta" {
-					sw.Disabled(binding(a, func() bool { return a.busyUpdate() || a.updates.state.restarting }))
+					sw.Disabled(binding(a, func() bool {
+						return a.busyUpdate() || a.updates.state.restarting || a.pend.updateChannel.inFlight()
+					}))
 				}
 			})
 			if len(liveHint) > 0 {
@@ -575,11 +577,12 @@ func (a *app) systemSectionBody(p palette) {
 				"Get pre-releases to try upcoming changes early. Turn off to stay on stable releases.",
 				a.betaUpdatesOn(), a.setBetaUpdates)
 			cardDivider(p)
-			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.NoShrink(true)).Children(func() {
+			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
 				thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
 					defer a.refreshUI()
 					a.restoreDefaults()
 				})
+				label("Keeps your servers, power state, privacy choice and update channel.", sizeCaption, 14, 400, p.muted)
 			})
 		})
 	})
