@@ -1483,3 +1483,23 @@ func TestDeferredInvalidationAppliesAfterCancelAndDaemonFinish(t *testing.T) {
 		}
 	})
 }
+
+func TestIgnoreCapturesOfferChannel(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	a := newTestApp(f)
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a.updates.state.rel = f.release
+	a.updates.state.phase = updateAvailable
+	var work func()
+	a.async = func(fn func()) { work = fn }
+	a.ignoreUpdate()
+	if work == nil {
+		t.Fatal("ignore not queued")
+	}
+	a.updates.state.channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+	work()
+	if !f.called("ignore channel beta") || a.updates.state.phase != updateAvailable {
+		t.Fatalf("calls=%v phase=%v", f.calls, a.updates.state.phase)
+	}
+}

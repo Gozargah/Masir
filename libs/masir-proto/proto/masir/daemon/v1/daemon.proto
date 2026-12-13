@@ -610,7 +610,10 @@ message CheckUpdateRequest {
 }
 message CheckUpdateResponse { ReleaseInfo release = 1; }
 
-message IgnoreUpdateRequest { string version = 1; } // empty ignores the latest release
+message IgnoreUpdateRequest {
+  string version = 1; // Empty ignores the latest release.
+  UpdateChannel channel = 2; // Unspecified uses the saved channel.
+}
 message IgnoreUpdateResponse { ReleaseInfo release = 1; }
 
 message StartUpdateRequest {

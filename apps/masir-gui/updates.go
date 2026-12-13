@@ -636,6 +636,9 @@ func (a *app) showUpdateControl() bool {
 
 // startUpdate resolves the desktop release before choosing a coordinated update.
 func (a *app) startUpdate() {
+	if a.pend.updateChannel.inFlight() {
+		return
+	}
 	if a.updates.state.phase != updateAvailable && a.updates.state.phase != updateFailed {
 		return
 	}
@@ -1239,6 +1242,9 @@ func (a *app) cancelUpdate() {
 
 // retryUpdate starts the failed side again.
 func (a *app) retryUpdate() {
+	if a.pend.updateChannel.inFlight() {
+		return
+	}
 	if a.updates.state.phase != updateFailed {
 		return
 	}
@@ -1256,6 +1262,9 @@ func (a *app) retryUpdate() {
 // ignoreUpdate hides this version in the daemon's memory until the next fresh check or
 // the next daemon start.
 func (a *app) ignoreUpdate() {
+	if a.pend.updateChannel.inFlight() {
+		return
+	}
 	if a.updates.state.bundleOffer {
 		a.updates.state.bundleOffer = false
 		a.updates.state.gapSeen = a.updates.state.bundleGap
@@ -1291,13 +1300,17 @@ func (a *app) ignoreUpdate() {
 	if version == "" {
 		return
 	}
+	channel := normalizeUpdateChannel(a.updates.state.channel)
 	a.updates.state.ignoreBusy = true
 	a.async(func() {
 		ctx, cancel := rpc()
-		res, err := a.d.IgnoreUpdate(ctx, &pb.IgnoreUpdateRequest{Version: version})
+		res, err := a.d.IgnoreUpdate(ctx, &pb.IgnoreUpdateRequest{Version: version, Channel: channel})
 		cancel()
 		a.postUI(func() {
 			a.updates.state.ignoreBusy = false
+			if normalizeUpdateChannel(a.updates.state.channel) != channel {
+				return
+			}
 			if err != nil {
 				a.fail("Couldn't ignore the update: ", err)
 				return

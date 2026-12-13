@@ -238,7 +238,10 @@ func installDesktopPackage(pkg, sums, sig, user string, out io.Writer) (err erro
 		return coded(exitNotNewer, fmt.Errorf("masir-desktop %s is installed; %s isn't newer", installed, version))
 	}
 
-	if output, err := runPackageManager(format, named); err != nil {
+	// Debian sorts rc.2 below rc.10, while SemVer sorts rc-2 above rc-10.
+	// Only override apt when the installed binary confirms that reversed ordering.
+	allowDowngrade := format == "deb" && cmp > 0 && expectedPackageVersion(format, origInstalled) == installed && newerVersion(version, origInstalled) && compareDebLikeVersion(inside, installed) < 0
+	if output, err := runPackageManager(format, named, allowDowngrade); err != nil {
 		if packageManagerBusy(format, output) {
 			return coded(exitInstallerBusy, errors.New("another installer is running"))
 		}
@@ -402,11 +405,15 @@ func readPackageMetadata(format, path string) (name, version string, err error) 
 	return strings.TrimSpace(name), strings.TrimSpace(version), nil
 }
 
-func execPackageManager(format, path string) (string, error) {
+func execPackageManager(format, path string, allowDowngrade bool) (string, error) {
 	var cmd *exec.Cmd
 	if format == "deb" {
 		// Lock timeout 0: a busy dpkg fails now and the app says so, instead of hanging.
-		cmd = rootCommand("/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=0", path)
+		args := []string{"install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=0"}
+		if allowDowngrade {
+			args = append(args, "--allow-downgrades")
+		}
+		cmd = rootCommand("/usr/bin/apt-get", append(args, path)...)
 		cmd.Env = append(cmd.Env, "DEBIAN_FRONTEND=noninteractive")
 	} else {
 		// ponytail: untested on Fedora; dnf may wait on its lock or want --nogpgcheck for

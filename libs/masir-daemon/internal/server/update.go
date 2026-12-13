@@ -440,8 +440,12 @@ func (s *Server) CheckUpdate(ctx context.Context, req *pb.CheckUpdateRequest) (*
 // IgnoreUpdate hides the prompt for version until the next fresh check or a daemon
 // restart. The update stays available for the CLI and for CheckUpdate.
 func (s *Server) IgnoreUpdate(_ context.Context, req *pb.IgnoreUpdateRequest) (*pb.IgnoreUpdateResponse, error) {
+	ch, err := s.resolveUpdateChannel(req.GetChannel())
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
-	rc := s.upd.peek(s.savedUpdateChannelLocked())
+	rc := s.upd.peek(ch)
 	if rc == nil || rc.release == nil {
 		s.mu.Unlock()
 		return nil, status.Error(codes.FailedPrecondition, "no update has been checked yet")

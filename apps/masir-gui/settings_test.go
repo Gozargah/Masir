@@ -493,6 +493,15 @@ func TestBetaUpdatesSwitchRejectsConcurrentSavesAndDisablesWhilePending(t *testi
 		t.Fatalf("inFlight=%v beta=%v, want true/true", a.pend.updateChannel.inFlight(), a.betaUpdatesOn())
 	}
 
+	a.updates.state.phase = updateAvailable
+	a.startUpdate()
+	a.updates.state.phase = updateFailed
+	a.retryUpdate()
+	if a.updates.state.phase != updateFailed || len(asyncs) != 1 {
+		t.Fatal("update started during channel save")
+	}
+	a.updates.state.phase = updateIdle
+
 	// Programmatic toggles and switch clicks while the save is pending are ignored.
 	a.setUpdateChannel("stable")
 	clickSwitch(t, tt, "Beta Updates")
@@ -545,6 +554,10 @@ func TestRememberedUpdateChannelPersistsWhenOffline(t *testing.T) {
 	}
 	if !a2.betaUpdatesOn() || a2.updateChannel() != "beta" {
 		t.Fatalf("offline loaded beta=%v channel=%q, want true/beta", a2.betaUpdatesOn(), a2.updateChannel())
+	}
+	a2.status = &pb.Status{Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_STABLE}}
+	if !a2.betaUpdatesOn() {
+		t.Fatal("stale disconnected status overrode confirmed beta")
 	}
 	a2.applyStatus(&pb.Status{Settings: &pb.Settings{}})
 	if !a2.betaUpdatesOn() || !prereleases[len(prereleases)-1] {

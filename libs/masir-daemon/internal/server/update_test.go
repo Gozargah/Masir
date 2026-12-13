@@ -287,6 +287,10 @@ func TestUpdateChannelsAreCachedIndependentlyAndFollowSavedSetting(t *testing.T)
 		t.Fatalf("stableCalls=%d betaCalls=%d etags=%v", stableCalls, betaCalls, seenETags)
 	}
 
+	ignored, err := s.IgnoreUpdate(t.Context(), &pb.IgnoreUpdateRequest{Channel: pb.UpdateChannel_UPDATE_CHANNEL_BETA})
+	if err != nil || ignored.GetRelease().GetIgnoredVersion() != "v0.2.0-beta.1" || statusOf(t, s).GetLatestRelease().GetIgnoredVersion() != "" {
+		t.Fatalf("one-shot ignore leaked: %v %v", ignored, err)
+	}
 	// Switching saved channel to BETA flips Status.LatestRelease to beta's cached slot.
 	chBeta := pb.UpdateChannel_UPDATE_CHANNEL_BETA
 	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{UpdateChannel: &chBeta}); err != nil {

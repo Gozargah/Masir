@@ -245,6 +245,7 @@ func (f *fakeDaemon) CheckUpdate(_ context.Context, r *pb.CheckUpdateRequest, _ 
 
 func (f *fakeDaemon) IgnoreUpdate(_ context.Context, r *pb.IgnoreUpdateRequest, _ ...grpc.CallOption) (*pb.IgnoreUpdateResponse, error) {
 	f.log("ignore " + r.Version)
+	f.log("ignore channel " + updateChannelString(r.Channel))
 	if f.release == nil {
 		return nil, nil
 	}

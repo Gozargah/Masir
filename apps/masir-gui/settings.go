@@ -456,7 +456,7 @@ func (a *app) writePendingGUISettings(gen uint64) {
 	path := a.guiSettingsFile
 	s := a.guiSettingsSnap
 	a.guiSettingsDirty = false
-	a.guiSettingsMu.Unlock()
+	defer a.guiSettingsMu.Unlock()
 
 	if err := writeGUISettingsFile(path, s); err != nil {
 		log.Printf("gui settings: %v", err)
@@ -477,7 +477,7 @@ func (a *app) flushGUISettings() {
 	a.guiSettingsDirty = false
 	a.guiSettingsSnap = s
 	path := a.guiSettingsFile
-	a.guiSettingsMu.Unlock()
+	defer a.guiSettingsMu.Unlock()
 
 	_ = writeGUISettingsFile(path, s)
 }

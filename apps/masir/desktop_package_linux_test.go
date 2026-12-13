@@ -118,7 +118,7 @@ func newInstallFake(t *testing.T) *installFake {
 		installedPackageVersion = saved[3].(func(string) (string, bool, error))
 		installedDesktopVersion = saved[4].(func() (string, error))
 		packageMetadata = saved[5].(func(string, string) (string, string, error))
-		runPackageManager = saved[6].(func(string, string) (string, error))
+		runPackageManager = saved[6].(func(string, string, bool) (string, error))
 		serviceInstalled = saved[7].(func() bool)
 		serviceVersion = saved[8].(func() (string, error))
 		runBundled = saved[9].(func(...string) error)
@@ -136,7 +136,7 @@ func newInstallFake(t *testing.T) *installFake {
 	installedPackageVersion = func(string) (string, bool, error) { return "0.1.6", true, nil }
 	installedDesktopVersion = func() (string, error) { return "", errors.New("not installed") }
 	packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.7", nil }
-	runPackageManager = func(_, path string) (string, error) {
+	runPackageManager = func(_, path string, _ bool) (string, error) {
 		f.pm = append(f.pm, path)
 		return f.pmOutput, f.pmErr
 	}
@@ -298,7 +298,7 @@ func TestDebInstalledVersion(t *testing.T) {
 
 func TestInstallPackageStagingIsPrivate(t *testing.T) {
 	f := newInstallFake(t)
-	runPackageManager = func(_, path string) (string, error) {
+	runPackageManager = func(_, path string, _ bool) (string, error) {
 		f.pm = append(f.pm, path)
 		if filepath.Dir(filepath.Dir(path)) != f.staging || strings.HasPrefix(path, f.in) {
 			t.Errorf("installing %s, not a copy staged under %s", path, f.staging)
@@ -609,6 +609,27 @@ func TestInstallPackageSupportsPrereleaseVersions(t *testing.T) {
 		}
 	})
 
+	t.Run("apt accepts a newer release with lower Debian ordering", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-rc-2", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~rc.10", true, nil }
+		installedDesktopVersion = func() (string, error) { return "0.1.15-rc-10", nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~rc.2", nil }
+		serviceVersion = func() (string, error) { return "0.1.15-rc-2", nil }
+		pm := runPackageManager
+		runPackageManager = func(format, path string, allow bool) (string, error) {
+			if !allow {
+				t.Fatal("apt would refuse the verified upgrade")
+			}
+			return pm(format, path, allow)
+		}
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("install: %v, calls: %d", err, len(f.pm))
+		}
+	})
 	t.Run("rpm double hyphen preserves underscores", func(t *testing.T) {
 		f := newInstallFake(t)
 		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {

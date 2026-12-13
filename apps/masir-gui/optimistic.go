@@ -251,7 +251,7 @@ func (a *app) effectiveUpdateChannel() pb.UpdateChannel {
 	if v, ok := a.pend.updateChannel.get(); ok {
 		return normalizeUpdateChannel(v)
 	}
-	if a.status.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+	if !a.reachable || a.status.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
 		return normalizeUpdateChannel(a.rememberedChannel)
 	}
 	return normalizeUpdateChannel(a.status.GetSettings().GetUpdateChannel())

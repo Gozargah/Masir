@@ -828,6 +828,7 @@ func TestMasirUpdateRespectsIncludePrereleases(t *testing.T) {
 }
 
 func TestBetaChecksEveryPage(t *testing.T) {
+	var changed atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", `"page"`)
 		switch r.URL.Query().Get("page") {
@@ -839,8 +840,15 @@ func TestBetaChecksEveryPage(t *testing.T) {
 			}
 			io.WriteString(w, `[{"tag_name":"v1.0.0"}]`)
 		case "2":
-			if r.Header.Get("If-None-Match") != "" {
-				t.Error("sent first page validator on page two")
+			w.Header().Set("ETag", `"second"`)
+			if changed.Load() {
+				w.Header().Set("ETag", `"third"`)
+				io.WriteString(w, `[{"tag_name":"v4.0.0"}]`)
+				return
+			}
+			if r.Header.Get("If-None-Match") == `"second"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
 			}
 			io.WriteString(w, `[{"tag_name":"v2.0.0-beta.1"},{"tag_name":"v3.0.0","draft":true}]`)
 		default:
@@ -853,8 +861,17 @@ func TestBetaChecksEveryPage(t *testing.T) {
 	defer func() { apiBase = old }()
 	for _, etag := range []string{"", `"page"`} {
 		rel, tag, unchanged, err := LatestChannelConditional(t.Context(), clients(), ReleaseRepo, etag, true)
-		if err != nil || unchanged || tag != "" || rel == nil || rel.Tag != "v2.0.0-beta.1" {
+		if err != nil || unchanged || tag == "" || rel == nil || rel.Tag != "v2.0.0-beta.1" {
 			t.Fatalf("release=%v tag=%q unchanged=%v err=%v", rel, tag, unchanged, err)
 		}
+	}
+
+	_, tag, _, _ := LatestChannelConditional(t.Context(), clients(), ReleaseRepo, "", true)
+	if _, next, same, err := LatestChannelConditional(t.Context(), clients(), ReleaseRepo, tag, true); err != nil || !same || next != tag {
+		t.Fatalf("conditional check: %q %v %v", next, same, err)
+	}
+	changed.Store(true)
+	if rel, _, same, err := LatestChannelConditional(t.Context(), clients(), ReleaseRepo, tag, true); err != nil || same || rel == nil || rel.Tag != "v4.0.0" {
+		t.Fatalf("changed page: %v %v %v", rel, same, err)
 	}
 }

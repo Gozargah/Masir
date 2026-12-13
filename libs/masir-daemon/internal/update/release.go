@@ -80,9 +80,21 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 		endpoint = apiBase + "/repos/" + repo + "/releases?per_page=100"
 		maxBody = 16 << 20
 	}
+	// A multi-page validator is local to the daemon. Only send each page's
+	// own ETag to GitHub. If any page changes, rebuild the whole maximum.
+	var previous, tags []string
+	if includePrereleases && strings.HasPrefix(etag, "[") {
+		if err := json.Unmarshal([]byte(etag), &previous); err != nil {
+			previous = nil
+		}
+		etag = ""
+	}
 	var best *Release
 	base := endpoint
 	for page := 1; ; page++ {
+		if page <= len(previous) {
+			etag = previous[page-1]
+		}
 		var more bool
 		var body []byte
 		err = c.do(ctx, func(hc *http.Client) error {
@@ -125,6 +137,17 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 		if err != nil {
 			return nil, "", false, err
 		}
+		if len(previous) > 0 {
+			if !notModified || more != (page < len(previous)) {
+				return LatestChannelConditional(ctx, c, repo, "", true)
+			}
+			if !more {
+				data, _ := json.Marshal(previous)
+				return nil, string(data), true, nil
+			}
+			endpoint = fmt.Sprintf("%s&page=%d", base, page+1)
+			continue
+		}
 		if notModified && !more {
 			return nil, newETag, true, nil
 		}
@@ -159,9 +182,17 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 				best = r
 			}
 		}
+		tags = append(tags, newETag)
 		if !more {
 			if page > 1 {
-				newETag = ""
+				data, _ := json.Marshal(tags)
+				newETag = string(data)
+				for _, tag := range tags {
+					if tag == "" {
+						newETag = ""
+						break
+					}
+				}
 			}
 			break
 		}

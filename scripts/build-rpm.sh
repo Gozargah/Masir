@@ -56,8 +56,8 @@ rpm_version() {
 }
 
 base=$(basename "$tarball")
-version=$(printf '%s' "$base" | sed -nE 's/^masir-desktop-portable-linux-([0-9][0-9.]*(-[0-9A-Za-z][0-9A-Za-z.-]*)?)-(amd64|arm64)\.tar\.gz$/\1/p')
-arch=$(printf '%s' "$base" | sed -nE 's/^masir-desktop-portable-linux-[0-9][0-9.]*(-[0-9A-Za-z][0-9A-Za-z.-]*)?-(amd64|arm64)\.tar\.gz$/\2/p')
+version=$(printf '%s' "$base" | sed -nE 's/^masir-desktop-portable-linux-([0-9][0-9.]*(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?)-(amd64|arm64)\.tar\.gz$/\1/p')
+arch=$(printf '%s' "$base" | sed -nE 's/^masir-desktop-portable-linux-[0-9][0-9.]*(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?-(amd64|arm64)\.tar\.gz$/\3/p')
 if [ -z "$version" ] || [ -z "$arch" ]; then
 	echo "build-rpm: $base is not masir-desktop-portable-linux-<version>-<arch>.tar.gz" >&2
 	exit 1
