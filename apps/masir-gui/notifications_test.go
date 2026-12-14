@@ -22,13 +22,13 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 			a.fail("Couldn't connect: ", errors.New("permission denied"))
 			tt.Frame()
 			_, isError := tt.Find("Notification: Error")
-			if !tt.HasText("Couldn't connect: permission denied") || !isError {
+			if !(tt.HasText("Couldn't connect") && tt.HasText("Administrator permission is required.")) || !isError {
 				t.Fatal("failure did not render as an error")
 			}
 			if err := tt.Click("Dismiss notification"); err != nil {
 				t.Fatal(err)
 			}
-			if tt.HasText("Couldn't connect: permission denied") {
+			if tt.HasText("Couldn't connect") && tt.HasText("Administrator permission is required.") {
 				t.Fatal("dismiss left the error visible")
 			}
 			a.notifyWarning("Check your settings")

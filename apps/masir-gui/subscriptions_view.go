@@ -20,6 +20,8 @@ type subscriptionPageState struct {
 	removing, busy          bool
 	editHeight              float32
 	err                     string
+	refreshFailed           bool
+	refreshCheckedAt        int64
 }
 
 func (a *app) openSubscription(id string) {
@@ -214,7 +216,11 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			}
 			a.subscriptionPage.busy = false
 			if err != nil {
-				a.subscriptionPage.err = describe(err)
+				if action == "remove" {
+					a.subscriptionPage.err = reportError("Remove subscription", err, "couldn't remove the subscription. Try again")
+				} else {
+					a.subscriptionPage.err = reportError("Save subscription", err, "check the subscription details and try again")
+				}
 				return
 			}
 			if action == "edit" && a.path == editSubscriptionPath {

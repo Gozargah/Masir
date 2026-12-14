@@ -27,6 +27,19 @@ var (
 // SanitizeMessage removes things that could identify a person or a private setup from
 // an error message before it is sent. It keeps enough text to debug the category.
 func SanitizeMessage(s string) string {
+	s = RedactMessage(s)
+	if len(s) > 200 {
+		cut := 200
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		s = s[:cut] + "…"
+	}
+	return s
+}
+
+// RedactMessage removes identifying values without the telemetry length limit.
+func RedactMessage(s string) string {
 	if strings.ContainsAny(s, "\"`") {
 		s = quotedRe.ReplaceAllString(s, "<str>")
 	}
@@ -61,13 +74,6 @@ func SanitizeMessage(s string) string {
 		s = spaceRe.ReplaceAllString(s, " ")
 	}
 	s = strings.TrimSpace(s)
-	if len(s) > 200 {
-		cut := 200
-		for cut > 0 && !utf8.RuneStart(s[cut]) {
-			cut--
-		}
-		s = s[:cut] + "…"
-	}
 	return s
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -67,7 +68,7 @@ func cmdSubAdd(a args) error {
 		return c.AddSubscription(ctx, &pb.AddSubscriptionRequest{Url: rawURL, Name: name, CustomUpdateIntervalMinutes: interval})
 	})
 	if err != nil {
-		failWith(sp, "", err)
+		failWith(sp, "Couldn't add the subscription. ", err)
 		return errReported
 	}
 	sub := res.Subscription
@@ -169,7 +170,7 @@ func cmdSubList(a args) error {
 		}
 		rows = append(rows, [2]string{"Updated", updated + ui.Dim(fmt.Sprintf(" · every %s", minutes(s.sub.UpdateIntervalMinutes)))})
 		if s.sub.LastError != "" {
-			rows = append(rows, [2]string{"Last fetch", ui.Red(ui.Visual(s.sub.LastError))})
+			rows = append(rows, [2]string{"Last fetch", ui.Red(subscriptionFailure(errors.New(s.sub.LastError)))})
 		}
 		if u := s.sub.Usage; u != nil {
 			traffic := formatBytes(u.UploadBytes+u.DownloadBytes) + " used"
@@ -262,7 +263,17 @@ func cmdSubUpdate(a args) error {
 		sp := ui.Spin(fmt.Sprintf("Updating %q", ui.Visual(s.sub.Name)))
 		sub, err := update(s)
 		if err != nil {
-			sp.Fail(fmt.Sprintf("%s: %s (kept the %d configs it had)", s.sub.Name, message(err), s.sub.ConfigCount))
+			if cancelled(err) {
+				sp.Fail("Cancelled.")
+				return err
+			}
+			cliDiagnostic("Refresh subscription", err)
+			sp.Fail(fmt.Sprintf("Couldn't refresh %q.", ui.Visual(s.sub.Name)))
+			note := ""
+			if s.sub.ConfigCount > 0 {
+				note = "Your saved servers are still available."
+			}
+			printFailureBody(subscriptionFailure(err), advice{"Try again:", []string{"masir sub update --name " + quoteArg(s.sub.Name)}}, note)
 			return errReported
 		}
 		sp.Stop(fmt.Sprintf("%q updated (%d config%s).", ui.Visual(sub.Name), sub.ConfigCount, plural(int(sub.ConfigCount))))
@@ -289,7 +300,8 @@ func cmdSubUpdate(a args) error {
 			sub, err := update(s)
 			if err != nil {
 				failed.Add(1)
-				live.Set(i, ui.Red("✖ "+ui.Visual(shortErr(err)))+ui.Dim(fmt.Sprintf(" (kept its %d configs)", s.sub.ConfigCount)))
+				cliDiagnostic("Refresh subscription", err)
+				live.Set(i, ui.Red("✖ "+subscriptionFailure(err)))
 				return
 			}
 			if !usableSubscription(sub) {
@@ -427,7 +439,8 @@ func cmdSubTest(a args) error {
 		if err != nil {
 			failed++
 			if !asJSON {
-				ui.Error(fmt.Sprintf("%s: %v", s.sub.Name, err))
+				cliDiagnostic("Test subscription", err)
+				ui.Error(fmt.Sprintf("%s: %s", ui.Visual(s.sub.Name), actionMessage(err, "couldn't finish the latency test")))
 			}
 		}
 	}

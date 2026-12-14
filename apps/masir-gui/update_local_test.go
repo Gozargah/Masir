@@ -95,7 +95,7 @@ func TestLocalDaemonOfferEligibility(t *testing.T) {
 	}
 }
 func TestLocalDaemonFailureOnlyRetriesOnClick(t *testing.T) {
-	for _, reason := range []string{"permission declined", "bad signature", "preflight failed"} {
+	for reason, want := range map[string]string{"permission declined": "Administrator permission", "bad signature": "couldn't verify", "preflight failed": "compatibility check"} {
 		t.Run(reason, func(t *testing.T) {
 			a, f := localUpdateApp(t)
 			calls := 0
@@ -103,7 +103,7 @@ func TestLocalDaemonFailureOnlyRetriesOnClick(t *testing.T) {
 			a.observeUpdates(f.status)
 			a.startUpdate()
 			a.observeUpdates(f.status)
-			if calls != 1 || a.updateLabel() != "Retry" || !strings.Contains(a.updateTooltip(), reason) {
+			if calls != 1 || a.updateLabel() != "Retry" || !strings.Contains(a.updateTooltip(), want) {
 				t.Fatalf("failure hidden or retried: %d %+v", calls, a.updates.state)
 			}
 			a.retryUpdate()
@@ -317,7 +317,7 @@ func TestCancellingFinishUpdateReturnsToTheOffer(t *testing.T) {
 func TestAFailedUpdateShowsItsReasonAsATooltip(t *testing.T) {
 	a, _ := localUpdateApp(t)
 	a.applyJob(&pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_FAILED, Version: "1.3.0", Error: "x"})
-	if a.updateTooltip() != "x" {
+	if a.updateTooltip() != "Try installing the update again." {
 		t.Fatalf("tooltip %q, state %+v", a.updateTooltip(), a.updates.state)
 	}
 }

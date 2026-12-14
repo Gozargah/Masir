@@ -787,7 +787,7 @@ func TestSharedDesktopImportFailureStopsAppCommit(t *testing.T) {
 	}
 	relaunchApp = func() { t.Error("relaunched after refused import") }
 	a.startUpdate()
-	if committed || a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "signature refused") {
+	if committed || a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "couldn't verify") {
 		t.Fatalf("committed=%v phase=%v err=%s", committed, a.updates.state.phase, a.updates.state.err)
 	}
 	if f.called("start update") {
@@ -1087,7 +1087,7 @@ func TestLegacyUpdateAlwaysVerifiesDaemonBeforeRelaunch(t *testing.T) {
 			}
 			relaunchApp = func() { t.Error("relaunched without confirming the new daemon") }
 			a.startAppUpdate()
-			if a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "did not report") || f.called("restart") {
+			if a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "still running") || f.called("restart") {
 				t.Fatalf("phase=%v err=%s calls=%v", a.updates.state.phase, a.updates.state.err, f.calls)
 			}
 		})

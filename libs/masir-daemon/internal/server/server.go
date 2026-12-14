@@ -22,6 +22,7 @@ import (
 const retryEvery = 15 * time.Second
 
 type Server struct {
+	diagnosticPath string
 	pb.UnimplementedDaemonServiceServer
 	xray      *xray.Core
 	id        identity.Identity
@@ -152,6 +153,8 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	s.initUpdates(dir)
 	s.mu.Lock()
 	s.dir, s.state = dir, st
+	s.initDiagnostics()
+	m.Diagnostic = s.diagnostic
 	s.heldPorts.Store(true)
 	s.analytics = analytics.New(analytics.Options{
 		Dir:     dir,

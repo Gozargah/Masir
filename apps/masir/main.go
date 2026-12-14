@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,11 +12,11 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/charmbracelet/fang"
-	"github.com/spf13/cobra"
-
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/analytics"
+	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
+	"github.com/charmbracelet/fang"
+	"github.com/spf13/cobra"
 )
 
 var version = "dev" // overridden via -ldflags "-X main.version=0.1.0"
@@ -58,6 +59,7 @@ func main() {
 	ui.OnInterrupt = stop // a spinner catching Ctrl-C also ends the app's work
 	// fang parses arguments and renders help; errors that reach it are cobra's usage
 	// errors (unknown command, bad flag), which handleError prints in masir's style.
+	cliLogEnabled = !internalRun() && os.Geteuid() != 0
 	err := executeCLI(ctx, os.Args[1:])
 	stop()
 	if elevatedResult != "" {
@@ -187,16 +189,30 @@ func report(err error) int {
 // reportJSON keeps every diagnostic on stderr, including advice and cancellation.
 // It deliberately avoids the terminal UI, whose styled output uses stdout.
 func reportJSON(err error) int {
-	if cancelled(err) {
-		lastErr = "cancelled"
-		fmt.Fprintln(os.Stderr, lastErr)
-		return 130
-	}
-	if !errors.Is(err, errReported) {
+	code, reason := 1, "command_failed"
+	switch {
+	case cancelled(err):
+		code, reason, lastErr = 130, "cancelled", "cancelled"
+	case errors.Is(err, errReported):
+		lastErr = "The operation failed."
+	default:
 		lastErr = message(err)
-		fmt.Fprintln(os.Stderr, lastErr)
+		if r := errorReason(err); r != "" {
+			reason = r
+		}
 	}
-	return 1
+	result := struct {
+		Code   string `json:"code"`
+		Error  string `json:"error"`
+		Detail string `json:"detail,omitempty"`
+	}{Code: reason, Error: lastErr}
+	if verboseErrors && code != 130 && !errors.Is(err, errReported) {
+		result.Detail = diagnostics.Redact(err.Error())
+	}
+	enc := json.NewEncoder(os.Stderr)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(result)
+	return code
 }
 
 func capitalize(s string) string {
@@ -218,6 +234,7 @@ func rootCmd() *cobra.Command {
 		},
 	}
 	// picocolors reads these from os.Args itself; declaring them keeps cobra from rejecting them.
+	root.PersistentFlags().BoolVar(&verboseErrors, "verbose", false, "show redacted technical errors on stderr")
 	root.PersistentFlags().Bool("color", false, "force colored output")
 	root.PersistentFlags().Bool("no-color", false, "disable colored output")
 	root.PersistentFlags().StringVar(&elevatedResult, "elevated-result", "", "file for an elevated run's outcome")
@@ -456,7 +473,7 @@ func rootCmd() *cobra.Command {
 
 	// Help lists commands in this order, most used first; cobra appends completion and help.
 	cobra.EnableCommandSorting = false
-	logs := leaf("logs", "Show recent daemon activity, then follow it", cmdLogs, cobra.NoArgs,
+	logs := leaf("logs", "Show recent Masir activity, then follow it", cmdLogs, cobra.NoArgs,
 		flagSpec{names: []string{"follow"}, bool: true, def: true, help: "keep printing new entries"},
 		flagSpec{names: []string{"no-follow"}, bool: true, help: "print the recent log and exit"},
 		flagSpec{names: []string{"level"}, help: "only this level and above: debug, info, warn, error"},
@@ -515,6 +532,9 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 			maybeAnalyticsNotice()
 		}
 		if err := fn(a); err != nil {
+			if _, ok := asUserError(err); !ok && !jsonOutput(cmd) {
+				cliDiagnostic(cmd.CommandPath(), err)
+			}
 			exitStatus = reportError(err)
 		}
 		return nil

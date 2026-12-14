@@ -164,6 +164,7 @@ type Manager struct {
 	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
 	// set before Run; OnChange is called without the manager's lock held.
 	Log               func(level, msg string)
+	Diagnostic        func(context.Context, string, string, error)
 	OnChange          func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
 
@@ -421,6 +422,9 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	s, err := m.load(id) // re-read: it may have changed or gone while we fetched
 	if err != nil {
 		m.mu.Unlock()
+		if ferr != nil && m.Diagnostic != nil {
+			m.Diagnostic(ctx, "error", "Fetch before subscription reload failed", ferr)
+		}
 		return nil, err
 	}
 	s.CheckedAt = m.now()
@@ -432,6 +436,9 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	err = m.save(s)
 	m.mu.Unlock()
 	if ferr != nil {
+		if err != nil && m.Diagnostic != nil {
+			m.Diagnostic(ctx, "error", "Save failed refresh", err)
+		}
 		return nil, ferr
 	}
 	if err != nil {
@@ -618,7 +625,11 @@ func (m *Manager) refreshDue(ctx context.Context) {
 			defer wg.Done()
 			u, err := m.update(ctx, s.ID, false)
 			if err != nil {
-				m.log("warn", fmt.Sprintf("subscription %s: %v", s.Name, err))
+				if m.Diagnostic != nil {
+					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh", err)
+				} else {
+					m.log("warn", fmt.Sprintf("subscription %s: %v", s.Name, err))
+				}
 			} else {
 				refreshed.Add(1)
 				m.log("info", fmt.Sprintf("subscription %s refreshed (%d configs)", u.Name, len(u.Configs)))
@@ -749,6 +760,9 @@ func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, er
 	}
 	f, configs, perr := fetchAndParse(ctx, m.viaProxy, u)
 	if perr == nil {
+		if m.Diagnostic != nil {
+			m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy", err)
+		}
 		return f, configs, nil
 	}
 	if errors.Is(perr, xray.ErrNotRunning) {

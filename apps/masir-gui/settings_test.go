@@ -171,6 +171,9 @@ func TestLogCommandCopiesAndOpensTerminal(t *testing.T) {
 	t.Cleanup(func() { openTerminalIn = openTerminalCommand })
 
 	tt := openSettings(t, a)
+	if tt.HasText("View Logs") || tt.HasText("Open Log") {
+		t.Fatal("Settings should direct people to the terminal")
+	}
 	clickInSettings(t, tt, "Copy the log command")
 	if got := tt.Clipboard(); got != logFollowCommand {
 		t.Fatalf("clipboard = %q, want %q", got, logFollowCommand)
@@ -540,7 +543,7 @@ func TestBetaUpdatesRevertsOnLegacyDaemon(t *testing.T) {
 	if a.betaUpdatesOn() || a.updateChannel() != "stable" {
 		t.Fatalf("legacy daemon saved beta=%v channel=%q", a.betaUpdatesOn(), a.updateChannel())
 	}
-	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "predates update channels") {
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Update Masir before switching release channels") {
 		t.Fatalf("notices = %v, want legacy-daemon error", a.notices)
 	}
 }

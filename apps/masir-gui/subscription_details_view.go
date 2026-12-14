@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -125,7 +127,10 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 			cardDivider(p)
 			subscriptionInfoRow(p, iconCalendar, "Expiry", subscriptionExpiry(s, c.Now()))
 		})
-		message := s.LastError
+		message := ""
+		if s.LastError != "" {
+			message = failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
+		}
 		if a.subscriptionPage.err != "" {
 			message = a.subscriptionPage.err
 		}
@@ -134,7 +139,11 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 				ui.Column().Style(style.Gap(4), style.Padding(8), style.Radius(cardRadius), style.Background(p.errorSurface), style.NoShrink(true)).Children(func() {
 					ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
 						ui.Icon(iconBan).Style(style.FontSize(12), style.TextColor(p.errorC), style.NoShrink(true))
-						label("Subscription needs attention", sizeCaption, 15, 600, p.errorC)
+						title := "Subscription needs attention"
+						if a.subscriptionPage.refreshFailed || a.subscriptionPage.err == "" {
+							title = "Couldn't refresh the subscription"
+						}
+						label(title, sizeCaption, 15, 600, p.errorC)
 					})
 					label(message, sizeCaption, 15, 400, p.text).Style(style.MaxLines(3)).Selectable()
 				})

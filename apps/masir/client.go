@@ -140,6 +140,9 @@ func describe(err error) (string, advice) {
 	}
 	st, ok := status.FromError(err)
 	if !ok {
+		if strings.Contains(err.Error(), "://") || strings.Contains(err.Error(), "dial tcp") || strings.Contains(err.Error(), "rpc error:") {
+			return actionMessage(err, "Masir couldn't complete the request"), actionAdvice(err)
+		}
 		return err.Error(), advice{}
 	}
 	// The daemon itself answers Unavailable when a subscription provider can't be
@@ -150,8 +153,10 @@ func describe(err error) (string, advice) {
 	if st.Code() == codes.Unimplemented {
 		return "The running masir daemon is older than this masir", staleDaemonAdvice()
 	}
-	msg := st.Message()
-	return msg, explain(msg)
+	if errorReason(err) == "RULES_BROKEN" {
+		return "Some rules can't be built.", advice{"Review your rules:", []string{"masir rules check"}}
+	}
+	return actionMessage(err, "Masir couldn't complete the request"), actionAdvice(err)
 }
 
 // startAdvice points at the daemon's own output. The failure already names the sockets;

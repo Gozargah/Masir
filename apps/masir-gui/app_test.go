@@ -499,7 +499,7 @@ func TestFailedConnectIsToldToThePerson(t *testing.T) {
 	tt := tester(a)
 	_ = tt.Click("Connect")
 	tt.Frame()
-	if !tt.HasText("Couldn't connect: boom") { // the retained toast is visible
+	if !(tt.HasText("Couldn't connect") && tt.HasText("Try again in a moment.")) { // the retained toast is visible
 		t.Fatalf("notices left: %v", a.notices)
 	}
 	if a.busy != "" {
@@ -868,7 +868,7 @@ func TestRefusedModeChangeGoesBackAndSaysWhy(t *testing.T) {
 	if !tt.HasText("Traffic uses the tunnel unless a rule matches.") || tt.HasText("Traffic goes direct unless a rule matches.") {
 		t.Fatalf("it didn't go back: %q", tt.Texts())
 	}
-	if !tt.HasText("Couldn't change the mode: boom") { // the retained toast is visible
+	if !(tt.HasText("Couldn't change the mode") && tt.HasText("Try again in a moment.")) { // the retained toast is visible
 		t.Fatalf("the toast wasn't shown: %v", a.notices)
 	}
 }
@@ -991,17 +991,17 @@ func TestOpenAtLoginShowsTheApprovalHint(t *testing.T) {
 func TestDescribe(t *testing.T) {
 	// codes.Unavailable
 	err := status.Error(codes.Unavailable, "connection error")
-	if got := describe(err); got != "can't reach the masir daemon" {
-		t.Fatalf("describe() = %q", got)
+	if got := inlineHint(err, "retry"); got != "Masir lost contact with the background service. Try again in a moment." {
+		t.Fatalf("inlineHint() = %q", got)
 	}
 	err = status.Error(codes.Unavailable, "fetch failed: connection refused")
-	if got := describe(err); got != "fetch failed: connection refused" {
-		t.Fatalf("describe() = %q", got)
+	if got := inlineHint(err, "retry"); got != "Check your internet connection and try again." {
+		t.Fatalf("inlineHint() = %q", got)
 	}
 	// codes.Unimplemented
 	err = status.Error(codes.Unimplemented, "method not supported")
-	if got := describe(err); got != "the running masir daemon is older than this app; update masir" {
-		t.Fatalf("describe() = %q", got)
+	if got := inlineHint(err, "retry"); got != "Update Masir to use this feature." {
+		t.Fatalf("inlineHint() = %q", got)
 	}
 	// ROOT_REQUIRED
 	st := status.New(codes.FailedPrecondition, "tun mode needs the daemon to run as root")
@@ -1015,8 +1015,8 @@ func TestDescribe(t *testing.T) {
 	if got := client.ErrorReason(withDetails.Err()); got != "ROOT_REQUIRED" {
 		t.Fatalf("ErrorReason() = %q", got)
 	}
-	if got := describe(withDetails.Err()); got != "TUN needs the daemon to run as root" {
-		t.Fatalf("describe() = %q", got)
+	if got := inlineHint(withDetails.Err(), "retry"); got != "Install the background service to use tunnel mode." {
+		t.Fatalf("inlineHint() = %q", got)
 	}
 }
 
@@ -1050,7 +1050,7 @@ func TestDroppedDaemonShowsOneToastAndRollsBack(t *testing.T) {
 	if len(a.notices) != 1 {
 		t.Fatalf("expected 1 toast on dropped daemon, got %d: %v", len(a.notices), a.notices)
 	}
-	if a.notices[0] != "can't reach the masir daemon" {
+	if a.notices[0] != "Masir lost contact with the background service. Try again in a moment." {
 		t.Fatalf("expected canonical notice 'can't reach the masir daemon', got %q", a.notices[0])
 	}
 }
@@ -1061,7 +1061,7 @@ func TestFailPreservesPrefixForNonConnectionErrors(t *testing.T) {
 	if len(a.notices) != 1 {
 		t.Fatalf("expected 1 notice, got %d", len(a.notices))
 	}
-	want := "Couldn't refresh that subscription: fetch failed: bad status 500"
+	want := "Couldn't refresh that subscription. The server is having trouble. Try again later."
 	if a.notices[0] != want {
 		t.Fatalf("notice = %q, want %q", a.notices[0], want)
 	}

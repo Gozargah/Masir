@@ -28,7 +28,7 @@ func daemonStart(args) error {
 	if service.Installed() { // the service is the supervisor; start it, not a second daemon
 		s := ui.Spin("Starting the masir service (" + elevationHint + ")")
 		if err := restartService(); err != nil {
-			s.Fail(err.Error())
+			failWith(s, "Couldn't start the service. ", err)
 			return errReported
 		}
 		s.Stop("The masir service is running.")
@@ -66,7 +66,7 @@ func daemonRestart(a args) error {
 	if service.Installed() {
 		s := ui.Spin("Restarting the masir service (" + elevationHint + ")")
 		if err := restartService(); err != nil {
-			s.Fail(err.Error())
+			failWith(s, "Couldn't restart the service. ", err)
 			return errReported
 		}
 		s.Stop("Service restarted.")
@@ -230,11 +230,14 @@ func daemonDisable(a args) error {
 	}
 	if waitPorts {
 		if err := waitPortsFree(user, removePortTimeout); err != nil {
-			// The detail is the bind error itself, which names the port and host: that is
-			// what the person needs to find whatever still holds it.
+			cliDiagnostic("Release service ports", err)
+			detail := "A required port is still in use."
+			if match := portRe.FindStringSubmatch(err.Error()); match != nil {
+				detail = "Port " + match[1] + " is still in use."
+			}
 			return &userError{
 				headline: "The masir service is removed, but the ports it used are still taken, so the next daemon would start without the proxy.",
-				details:  err.Error(),
+				details:  detail,
 				advice:   advice{text: "Quit whatever still holds the port, then start masir again:", cmds: []string{"masir connect"}},
 			}
 		}
@@ -420,7 +423,7 @@ func stopBeforeInstall(user string, confirmed bool) (bool, error) {
 	}
 	s := ui.Spin("Stopping the masir daemon")
 	if err := stopTheDaemon(sock); err != nil {
-		s.Fail(err.Error())
+		failWith(s, "Couldn't stop the daemon. ", err)
 		return false, errReported
 	}
 	s.Stop("Daemon stopped.")

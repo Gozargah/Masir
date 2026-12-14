@@ -34,7 +34,9 @@ func (s *Server) change(ctx context.Context, msg string, fn func(*store.State) e
 		return err
 	}
 	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
-		_ = s.applyLocked(context.WithoutCancel(ctx), s.state, false) // keep what runs and what's saved in agreement
+		if restoreErr := s.applyLocked(context.WithoutCancel(ctx), s.state, false); restoreErr != nil {
+			s.diagnostic(ctx, "error", "Restore previous configuration", restoreErr)
+		}
 		return status.Error(codes.Internal, "save state: "+err.Error())
 	}
 	s.state = next
@@ -185,7 +187,7 @@ func (s *Server) reconcileLocked(ctx context.Context) error {
 	if err != nil {
 		s.lastErr = status.Convert(err).Message()
 		if s.lastErr != prev {
-			s.Log("error", "apply config: "+s.lastErr)
+			s.diagnostic(ctx, "error", "Apply configuration", err)
 		}
 	} else if prev != "" {
 		s.Log("info", "config applied after earlier failure")

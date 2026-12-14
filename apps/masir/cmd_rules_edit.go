@@ -208,7 +208,8 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 		case "json":
 			m, err := editJSON(d.match)
 			if err != nil {
-				ui.Error(ui.Red(err.Error()))
+				cliDiagnostic("Edit rule JSON", err)
+				ui.Error("Couldn't edit the rule. Check your editor and the JSON syntax.")
 				continue
 			}
 			d.match = m

@@ -586,7 +586,7 @@ func cmdRulesTest(a args) error {
 		return c.TestRouting(ctx, req)
 	})
 	if err != nil {
-		if strings.Contains(message(err), "not running") {
+		if strings.Contains(err.Error(), "not running") {
 			return advised("masir is off, and routes can only be tested while it runs.", "Turn it on:", "masir connect")
 		}
 		return err

@@ -1,0 +1,98 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestUpdateCheckCombinesFailuresWithoutShowingDiagnostics(t *testing.T) {
+	a := newTestApp(ukServers())
+	err := errors.Join(status.Error(codes.Unknown, `Get "https://api.github.com/releases": dial tcp: lookup api.github.com: no such host`), errors.New("mygo: checking for updates: io: read/write on closed pipe"))
+	a.fail("Couldn't check for updates: ", err)
+	want := "Couldn't check for updates. Check your internet connection and try again."
+	if len(a.notices) != 1 || a.notices[0] != want {
+		t.Fatalf("notices = %q", a.notices)
+	}
+}
+
+func TestUnknownDiagnosticsStayOutOfUI(t *testing.T) {
+	const raw = "internal failure\n/private/secret?token=private"
+	for _, err := range []error{errors.New(raw), status.Error(codes.Unknown, raw)} {
+		if got := inlineHint(err, "try again"); got != "Try again." {
+			t.Fatal(got)
+		}
+	}
+	if got := restartFailure(&versionMismatch{"1.2.3", raw}); strings.Contains(got, "private") {
+		t.Fatal(got)
+	}
+}
+
+func TestDesktopLogRedactsAndRotates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), desktopLogName)
+	entry := diagnostics.Entry{Action: "Refresh subscription", Detail: "Get https://example.com/sub?token=secret\nlookup example.com: no such host vless://secret@host token=secret Bearer secret"}
+	for i := 0; i < 3; i++ {
+		if err := diagnostics.Append(path, entry); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		line := string(data)
+		if strings.Contains(line, "secret") || strings.Contains(line, "example.com") || strings.Count(line, "\n") != 1 || !strings.Contains(line, "Refresh subscription") || !strings.Contains(line, "no such host") {
+			t.Fatal(line)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+			t.Fatal(info.Mode())
+		}
+		if i > 0 {
+			if _, err := os.Stat(path + ".1"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Truncate(path, 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDesktopLogDrainsFullCauses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), desktopLogName)
+	stop := runFailureLog(path)
+	recordFailure("Refresh subscription", strings.Repeat("retry failed ", 60)+"\nvia proxy: https://provider.example/token?secret=private: final cause")
+	stop()
+	entries, err := diagnostics.Recent(path, 10)
+	if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Detail, "final cause") || strings.Contains(entries[0].Detail, "private") {
+		t.Fatalf("%v %v", entries, err)
+	}
+}
+
+func TestRetryToastRunsOnceAndHidesRawError(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := tester(a)
+	calls := 0
+	a.retryFailure("Couldn't check for updates", errors.New("GET https://private.example: no such host"), func() { calls++ })
+	tt.Frame()
+	if !tt.HasText("Couldn't check for updates") || strings.Contains(strings.Join(tt.Texts(), " "), "private.example") {
+		t.Fatal(tt.Texts())
+	}
+	if err := tt.Click("Retry"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if calls != 1 || len(a.notices) != 0 {
+		t.Fatalf("calls=%d, notices=%v", calls, a.notices)
+	}
+}

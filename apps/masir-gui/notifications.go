@@ -7,6 +7,37 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+type noticeDetail struct {
+	title, hint, action string
+	retry               func()
+}
+
+// Keep the full accessible message as the identity used to coalesce notices.
+func (a *app) actionError(title, hint string, retry func()) {
+	a.actionErrorFor(title+". "+hint, title, hint, retry)
+}
+
+func (a *app) actionErrorFor(msg, title, hint string, retry func()) {
+	if a.noticeDetails == nil {
+		a.noticeDetails = make(map[string]noticeDetail)
+	}
+	detail := noticeDetail{title: title, hint: hint, retry: retry}
+	if retry != nil {
+		detail.action = "Retry"
+	}
+	a.noticeDetails[msg] = detail
+	a.notifyError(msg)
+}
+
+func (a *app) retryFailure(title string, err error, retry func()) {
+	if isConnectionDrop(err) {
+		a.fail(title, err)
+		return
+	}
+	recordFailure(title, err.Error())
+	a.actionError(title, inlineHint(err, "try again in a moment"), retry)
+}
+
 func (a *app) notify(message string)        { a.queueNotice(message, "info") }
 func (a *app) notifyError(message string)   { a.queueNotice(message, "error") }
 func (a *app) notifyWarning(message string) { a.queueNotice(message, "warning") }
@@ -92,9 +123,13 @@ func (a *app) toastViewport(p palette) {
 					}
 					ui.ScrollView().Label("Notification message").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, messageLimit))).ScrollbarInsets(s.Pad(0, 0, 0)).Children(func() {
 						ui.Column().Style(s.Gap(2), s.NoShrink(true)).Children(func() {
-							label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
 							if notice.Description != "" {
-								label(notice.Description, sizeCaption, 12, 400, p.muted).Selectable()
+								label(notice.Title, sizeSubhead, 16, 600, p.text).Selectable()
+							} else {
+								label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
+							}
+							if notice.Description != "" {
+								label(notice.Description, sizeCaption, 15, 400, p.text).Selectable()
 							}
 						})
 					})
@@ -106,7 +141,7 @@ func (a *app) toastViewport(p palette) {
 				})
 			})
 			if notice.Action != "" {
-				toast.ActionButton().Label(notice.Action).Style(s.Padding(5, 8)).Style(s.Radius(5)).Style(s.Background(color.Alpha(0.12))).Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
+				toast.ActionButton().Label(notice.Action).Style(s.AlignSelf(s.Start), s.Margin(0, 0, 0, 16), s.Padding(4, 9)).Style(s.Radius(5)).Style(s.Background(color.Alpha(0.12))).Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
 			}
 		})
 	})

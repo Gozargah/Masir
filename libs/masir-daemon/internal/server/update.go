@@ -362,6 +362,7 @@ func (s *Server) wrapUpdate(target string, force bool, trigger string, task upda
 		if err != nil {
 			props["success"] = false
 			props["outcome"] = "failure"
+			s.diagnostic(ctx, "error", "Install "+target+" update", err)
 			s.trackError("update_finished", err, props, false)
 		} else if job.State == pb.UpdateState_UPDATE_STATE_RESTARTING {
 			props["outcome"] = "pending_restart"
@@ -713,7 +714,7 @@ func (s *Server) maintainUpdates(ctx context.Context) {
 			lastAttempt[ch] = time.Now()
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			if info, _, err := s.checkRelease(cctx, ch, true, 0); err != nil {
-				s.Log("warn", "update check: "+err.Error())
+				s.diagnostic(cctx, "warn", "Automatic update check", err)
 			} else if info.Available {
 				s.track("update_checked", map[string]any{
 					"trigger":         "background",

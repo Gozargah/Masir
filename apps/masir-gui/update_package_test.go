@@ -331,8 +331,8 @@ func TestPackageUpdateFailures(t *testing.T) {
 		{"mismatch at download", elevationExit(pkgExitMismatch), nil, "The download didn't match the signed release; nothing was installed.", false},
 		{"unreachable", elevationExit(pkgExitUnreachable), nil, "GitHub isn't reachable. Connect Masir and try again.", true},
 		{"not newer", nil, elevationExit(pkgExitNotNewer), "This version is already installed. Restart Masir.", true},
-		{"package manager", nil, elevationExit(12), "helper said no", true},
-		{"root command's own error", nil, &elevationError{kind: elevationFailed, code: 1, msg: "root permission wasn't granted: error: install-package runs as root"}, "install-package runs as root", true},
+		{"package manager", nil, elevationExit(12), "The installer failed. Try again or use your package manager.", true},
+		{"root command's own error", nil, &elevationError{kind: elevationFailed, code: 1, msg: "root permission wasn't granted: error: install-package runs as root"}, "The installer failed. Try again or use your package manager.", true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			a, _, p := packageApp(t, blockPackageDeb)
@@ -385,7 +385,7 @@ func TestPackageUpdateUntrustedHelperFailsBeforeThePrompt(t *testing.T) {
 	p.helperErr = errors.New("/opt/masir-desktop/bin is writable by group")
 	a.startUpdate()
 	a.confirmInstall()
-	if p.installs != 0 || a.updates.state.phase != updateFailed || !strings.Contains(a.updateTooltip(), "writable") {
+	if p.installs != 0 || a.updates.state.phase != updateFailed || !strings.Contains(a.updateTooltip(), "package manager") {
 		t.Fatalf("installs %d, tooltip %q", p.installs, a.updateTooltip())
 	}
 }

@@ -398,9 +398,9 @@ func (a *app) loggingSection(p palette) {
 				ui.Dynamic(func() {
 					a.uiRevision.Get()
 					a.uiStatus.Get()
-					hint := "Xray's own warnings and errors appear in the daemon's log."
+					hint := "Run this command in Terminal to see recent errors and follow new activity."
 					if a.logLevel() == "none" {
-						hint = "Nothing is logged while the level is Off."
+						hint = "Xray logging is off. You can still follow Masir’s own errors."
 					}
 					label(hint, sizeCaption, 14.85, 400, p.muted)
 				})

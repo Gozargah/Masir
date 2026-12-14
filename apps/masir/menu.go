@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
@@ -139,7 +140,7 @@ func statusLine(st *pb.Status) string {
 		state = ui.Gray("○ off") + ui.Dim(" · always-on proxy "+st.ProxyAddress)
 	}
 	if st.LastError != "" {
-		state += "  " + ui.Red(ui.Visual(st.LastError))
+		state += "  " + ui.Red(actionMessage(errors.New(st.LastError), "couldn't apply connection settings. Run masir logs for details"))
 	}
 	if st.ActiveConfigName != "" {
 		state += fmt.Sprintf("  %s %s", ui.Dim("via"), ui.Cyan(ui.Visual(st.ActiveConfigName)))

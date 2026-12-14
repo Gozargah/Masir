@@ -38,9 +38,14 @@ func (a *app) view() {
 				continue
 			}
 			delivered[msg] = true
-			c.AddToast(ui.Toast{ID: msg, Title: msg, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg]), OnClose: func() {
+			d := a.noticeDetails[msg]
+			if d.title == "" {
+				d.title = msg
+			}
+			c.AddToast(ui.Toast{ID: msg, Title: d.title, Description: d.hint, Action: d.action, OnAction: d.retry, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg]), OnClose: func() {
 				delete(delivered, msg)
 				delete(a.noticeTypes, msg)
+				delete(a.noticeDetails, msg)
 				for i, v := range a.notices {
 					if v == msg {
 						a.notices = append(a.notices[:i], a.notices[i+1:]...)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -132,7 +133,7 @@ func TestErrorSnapshots(t *testing.T) {
 			a.openPage(subscriptionsPath)
 		}},
 		{ID: "19", View: "Subscription details", Title: "Provider refresh failed", Source: "subscription_details_view.go:118", setup: func(a *app) {
-			a.subscriptions.subscriptions[0].LastError = "The provider could not be reached. Existing servers have been kept."
+			a.subscriptions.subscriptions[0].LastError = "dial tcp: lookup provider.example: no such host"
 			a.refreshUI()
 			details(a)
 		}},
@@ -231,6 +232,10 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "44", View: "Updates", Title: "Update failed, retry control", Note: "The error detail lives in the hover tooltip; the resting control only says Update failed.", Source: "update_ui.go:118", setup: failedUpdate},
 		{ID: "45", View: "Updates", Title: "Update failed toast", Source: "updates.go:526", setup: failedUpdate, toast: "The update failed: Release signature verification failed"},
 		{ID: "46", View: "Settings", Title: "Update failure in settings", Source: "settings_view.go:48", setup: func(a *app) { settings(a); failedUpdate(a) }, scroll: 1600},
+		{ID: "47", View: "Updates", Title: "Update check while offline", Source: "updates.go", setup: func(a *app) {
+			a.retryFailure("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"), a.checkForUpdatesManual)
+		}},
+		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}
 	type entry struct{ ID, View, Title, Note, Source, Dark, Light string }
 	var index []entry

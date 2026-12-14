@@ -350,7 +350,7 @@ func TestFriendlyUpdateError(t *testing.T) {
 		"install /x: read-only file system":                                              "read-only",
 		"install /x: no space left on device":                                            "disk is full",
 		"install /x: text file busy":                                                     "in use",
-		"something else":                                                                 "something else",
+		"something else":                                                                 "couldn't install the update",
 	} {
 		headline, adv := friendlyUpdateError(raw)
 		if got := headline + " " + adv.plain(); !strings.Contains(strings.ToLower(got), want) {

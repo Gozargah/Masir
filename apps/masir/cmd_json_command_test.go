@@ -90,6 +90,9 @@ func TestJSONCommandErrorsKeepStdoutEmpty(t *testing.T) {
 			if code != 1 || !strings.Contains(diagnostic, tt.want) {
 				t.Errorf("exit=%d stderr=%q, want exit 1 containing %q", code, diagnostic, tt.want)
 			}
+			if !json.Valid([]byte(diagnostic)) {
+				t.Errorf("invalid error JSON: %q", diagnostic)
+			}
 			if strings.Contains(diagnostic, "\x1b") {
 				t.Errorf("ANSI in stderr: %q", diagnostic)
 			}

@@ -357,6 +357,8 @@ func main() {
 		return
 	}
 
+	stopFailureLog := startFailureLog()
+	defer stopFailureLog()
 	conn, d, err := client.DialWithSource("gui")
 	if err != nil {
 		log.Fatal(err)

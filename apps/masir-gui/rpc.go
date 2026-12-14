@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Gozargah/Masir/libs/masir-core/client"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -13,24 +12,6 @@ import (
 func isConnectionDrop(err error) bool {
 	st, ok := status.FromError(err)
 	return ok && st.Code() == codes.Unavailable && strings.Contains(st.Message(), "connection error")
-}
-
-func humanizeRPCError(err error) string {
-	st, ok := status.FromError(err)
-	if !ok {
-		return err.Error()
-	}
-
-	switch {
-	case isConnectionDrop(err):
-		return "can't reach the masir daemon"
-	case st.Code() == codes.Unimplemented:
-		return "the running masir daemon is older than this app; update masir"
-	case client.ErrorReason(err) == "ROOT_REQUIRED":
-		return "TUN needs the daemon to run as root"
-	default:
-		return st.Message()
-	}
 }
 
 const (
