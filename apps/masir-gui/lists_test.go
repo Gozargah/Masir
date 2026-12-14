@@ -327,7 +327,7 @@ func TestRulesListSearchDoesNotOverwriteScroll(t *testing.T) {
 	}
 
 	// User types a query
-	a.ruleQuery = "cat10"
+	a.ruleQuery = "cat"
 	a.refreshUI()
 	tt.Frame()
 	tt.Advance(time.Second)
@@ -371,5 +371,43 @@ func TestRulesListMatchesServerListMaxHeight(t *testing.T) {
 	}
 	if abs32(rulesPanelH-serversPanelH) > 0.5 {
 		t.Fatalf("rules main height = %v, servers main height = %v, want equal heights", rulesPanelH, serversPanelH)
+	}
+}
+
+func TestAccordionScrollDoesNotDrift(t *testing.T) {
+	for _, section := range []section{sectionServers, sectionRules} {
+		f := ukServers()
+		f.configs["s1"] = append(f.configs["s1"], manyConfigs(100)...)
+		f.rules = manyRules(100)
+		a := newTestApp(f)
+		a.open = section
+		a.refreshUI()
+		tt := tester(a)
+		tt.Advance(time.Second)
+		list := &a.serversList
+		if section == sectionRules {
+			list = &a.rulesList
+		}
+		list.ScrollTo(40, style.Start)
+		tt.Frame()
+		list.list.ScrollBy(17)
+		tt.Advance(time.Second)
+		first, _ := list.Visible()
+		y := list.scroll.Y()
+		a.motion.instant = false
+		for i := 0; i < 6; i++ {
+			a.toggle(section)
+			tt.Frame()
+			// Alternate interrupted closes with full unmounts.
+			tt.Advance(time.Duration(70+280*(i%2)) * time.Millisecond)
+			a.toggle(section)
+			tt.Frame()
+			tt.Advance(90 * time.Millisecond)
+		}
+		tt.Advance(time.Second)
+		after, _ := list.Visible()
+		if first < 30 || first != after || abs32(list.scroll.Y()-y) > 1 {
+			t.Errorf("section %v: row %d -> %d, y %v -> %v", section, first, after, y, list.scroll.Y())
+		}
 	}
 }

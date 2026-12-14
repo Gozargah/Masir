@@ -105,9 +105,7 @@ func (a *app) serverPickerRows(p palette) {
 		}
 	} else if a.open == sectionServers && (!a.serverScrollRestored || queryCleared) && len(items) > 0 {
 		target := findServerScrollRow(items, a.serverScrollKey, a.serverScrollRow)
-		if target > 0 {
-			a.serversList.ScrollTo(target, style.Start)
-		}
+		a.serversList.restorePosition(target)
 		a.serverScrollRestored = true
 		a.lastServerTop = target
 	}

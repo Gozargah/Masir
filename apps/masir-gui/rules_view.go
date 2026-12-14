@@ -105,6 +105,8 @@ func (a *app) rulesPanelRows(p palette) {
 		a.ruleQuery = ""
 		a.rememberListScroll(sectionRules)
 		a.ruleQuery = saved
+		// Filtered rows must not move the saved unfiltered scroll state.
+		a.rulesList.ScrollTo(0, style.Start)
 	}
 	count := len(a.ruleList())
 
@@ -156,9 +158,7 @@ func (a *app) rulesPanelRows(p palette) {
 	a.lastRuleQuery = a.ruleQuery
 	if a.open == sectionRules && (!a.ruleScrollRestored || ruleQueryCleared) && len(items) > 0 {
 		target := a.findRuleScrollRow(items, a.ruleScrollKey, a.ruleScrollRow)
-		if target > 0 {
-			a.rulesList.ScrollTo(target, style.Start)
-		}
+		a.rulesList.restorePosition(target)
 		a.ruleScrollRestored = true
 		a.lastRuleTop = target
 		a.lastRuleEnd = target
