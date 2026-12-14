@@ -134,13 +134,14 @@ func TestLoadSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Settings.AllowLAN || st.Settings.AlwaysOnProxy || st.Settings.ProxyPort != 7890 || st.Settings.Fallback != FallbackProxy || st.Settings.XrayLogLevel != "warning" || !st.Settings.Analytics {
+	if st.Settings.AllowLAN || st.Settings.AlwaysOnProxy || st.Settings.ProxyPort != 7890 || st.Settings.Fallback != FallbackProxy || st.Settings.XrayLogLevel != "warning" || !st.Settings.Analytics || st.Settings.UpdateChannel != UpdateChannelStable {
 		t.Fatalf("defaults = %+v", st.Settings)
 	}
 
 	st.Settings.Power = true
 	st.Settings.XrayLogLevel = "info"
 	st.Settings.Analytics = false
+	st.Settings.UpdateChannel = UpdateChannelBeta
 	_ = st.AddRule("r", []byte(`{"domain":["full:a.com"]}`), Target{Kind: TargetConfig, SubscriptionID: "s", ConfigID: "c", Name: "n"}, false)
 	_ = st.AddOutbound("wg", []byte(`{"protocol":"freedom"}`))
 	if err := Save(dir, st); err != nil {
@@ -155,18 +156,38 @@ func TestLoadSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !back.Settings.Power || back.Settings.XrayLogLevel != "info" || back.Settings.Analytics || len(back.Rules) != 1 || back.Rules[0].Target.Name != "n" || len(back.Outbounds) != 1 {
+	if !back.Settings.Power || back.Settings.XrayLogLevel != "info" || back.Settings.Analytics || back.Settings.UpdateChannel != UpdateChannelBeta || len(back.Rules) != 1 || back.Rules[0].Target.Name != "n" || len(back.Outbounds) != 1 {
 		t.Fatalf("round trip = %+v", back)
 	}
 
 	// A settings file from an older version keeps defaults for what it doesn't mention,
 	// and keeps what it does: an install that saved allowLan on stays shared.
-	if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(`{"power":true,"allowLan":true}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(`{"power":true,"allowLan":true,"updateChannel":""}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	old, err := Load(dir)
-	if err != nil || !old.Settings.AllowLAN || old.Settings.AlwaysOnProxy || old.Settings.ProxyPort != 7890 {
+	if err != nil || !old.Settings.AllowLAN || old.Settings.AlwaysOnProxy || old.Settings.ProxyPort != 7890 || old.Settings.UpdateChannel != UpdateChannelStable {
 		t.Fatalf("partial settings = %+v, %v", old.Settings, err)
+	}
+}
+
+func TestSaveDiffPersistsUpdateChannel(t *testing.T) {
+	dir := t.TempDir()
+	prev := State{Settings: DefaultSettings()}
+	if err := Save(dir, prev); err != nil {
+		t.Fatal(err)
+	}
+	next := prev.Clone()
+	next.Settings.UpdateChannel = UpdateChannelBeta
+	if err := SaveDiff(dir, prev, next); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Settings.UpdateChannel != UpdateChannelBeta {
+		t.Fatalf("UpdateChannel after SaveDiff = %q, want beta", loaded.Settings.UpdateChannel)
 	}
 }
 
@@ -179,6 +200,7 @@ func TestSettingsValidate(t *testing.T) {
 		"no dns":   func(s *Settings) { s.DNSServers = nil },
 		"gateway":  func(s *Settings) { s.TunGateway = "fd00::1/64" },
 		"log":      func(s *Settings) { s.XrayLogLevel = "verbose" },
+		"channel":  func(s *Settings) { s.UpdateChannel = "nightly" },
 	} {
 		s := DefaultSettings()
 		mutate(&s)

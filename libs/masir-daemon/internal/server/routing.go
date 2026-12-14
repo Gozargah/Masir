@@ -127,6 +127,10 @@ func (s *Server) parseTarget(raw string) (store.Target, error) {
 }
 
 func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*pb.TestRoutingResponse, error) {
+	s.mu.Lock()
+	generation := s.routingGeneration
+	s.mu.Unlock()
+	// PickRoute can wait for DNS. Keep status and traffic readers responsive.
 	res, err := s.xray.TestRoute(ctx, xray.RouteQuery{
 		Domain:     req.Domain,
 		IP:         req.Ip,
@@ -137,5 +141,20 @@ func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	return &pb.TestRoutingResponse{OutboundTag: res.OutboundTag, Matched: res.Matched}, nil
+	out := &pb.TestRoutingResponse{OutboundTag: res.OutboundTag, Matched: res.Matched}
+	if res.RuleTag != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		// A tag can be reused across applies. Only credit a verified user match.
+		if generation != s.routingGeneration {
+			return out, nil
+		}
+		for _, r := range s.resolved {
+			if r.Rule.Tag == res.RuleTag {
+				out.MatchedUserRule = true
+				break
+			}
+		}
+	}
+	return out, nil
 }

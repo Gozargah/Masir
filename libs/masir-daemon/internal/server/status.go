@@ -79,8 +79,8 @@ func (s *Server) status() *pb.Status {
 	if !s.id.Privileged {
 		st.TunUnavailableReason = "ROOT_REQUIRED"
 	}
-	if s.upd != nil && s.upd.release != nil {
-		st.LatestRelease = proto.Clone(s.upd.release).(*pb.ReleaseInfo)
+	if rc := s.upd.peek(s.savedUpdateChannelLocked()); rc != nil && rc.release != nil {
+		st.LatestRelease = proto.Clone(rc.release).(*pb.ReleaseInfo)
 	}
 	st.GeoDir = s.xray.AssetDir()
 	if fi, err := os.Stat(filepath.Join(s.xray.AssetDir(), "geosite.dat")); err == nil {

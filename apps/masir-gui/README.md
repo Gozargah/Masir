@@ -24,6 +24,32 @@ the app's `bin` folder on the user's PATH on Windows. Removing it in Settings re
 opt-out, so a later launch does not put it back. `MASIR_CLI_INSTALL=1` forces the install
 from a development build, and `MASIR_NO_CLI_INSTALL=1` turns it off.
 
+## First run and GitHub support
+
+New installations open a two-step walkthrough. Quitting saves the current step.
+Upgrades skip the walkthrough. If the daemon is offline, the app saves an analytics
+choice locally until the daemon accepts it.
+
+The **Enjoying Masir?** row can appear the next time you open the panel after
+5 minutes of healthy connected use for existing installations or 30 minutes for
+new installations. The app saves progress locally across sessions. Failed checks
+and degraded latency pause the counter.
+
+The desktop app and CLI share a limit of two invitations at least 7 days apart.
+The CLI asks after three successful interactive actions, including a verified
+connection from `masir connect` or `masir status`. Piped and JSON output never
+count. The desktop app asks at most once per session. Opening GitHub through
+the desktop star action retires both invitations. Terminal links open directly
+in the browser, so the CLI cannot tell whether you followed one.
+
+To preview the CLI invitation with a simulated daemon and temporary history,
+run this from the repository root
+
+```sh
+go test -v -count=1 -run '^TestStarAfterInteractiveWins$' ./apps/masir
+```
+
+
 ## Build
 
 ```sh
@@ -138,6 +164,27 @@ builds `masir` into `dist/` and runs the app against it, rebuilding as you edit.
 launch, or `MASIR_DEMO=cycle` to go between the main page and settings on repeat (useful
 for watching the transition and its window resizing), and `MYGO_FRAME_STATS=1` to log
 frames that take longer than 8 ms.
+
+To see the GitHub invitation immediately in the full app, run
+
+```sh
+MASIR_APP_NAME=MasirSmoke MASIR_DEMO=star make gui-dev
+```
+
+Reopen the tray panel to show the invitation again. This uses a separate GUI profile
+and leaves the invitation history unchanged. The app uses your real daemon, and
+**Star on GitHub** opens the repository in your browser.
+
+To see the first-run walkthrough the way a new install does, run:
+
+```sh
+make preview-onboarding
+```
+
+The preview opens as `MasirSmoke` with no service or subscriptions. Install, analytics
+changes and subscription imports run in memory. Opening the terminal is simulated.
+You can keep Masir running while you test. Choose **Restart preview** after finishing
+or skipping the walkthrough to start fresh, or close the window to quit.
 
 ## Tests
 

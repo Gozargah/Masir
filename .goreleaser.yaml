@@ -63,6 +63,7 @@ release:
   # Published only once every system's app is uploaded (the `publish` job in the release
   # workflow), so a release never appears with half its downloads missing.
   draft: true
+  prerelease: auto
   github:
     owner: Gozargah
     name: Masir

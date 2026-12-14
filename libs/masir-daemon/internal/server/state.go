@@ -128,6 +128,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 		s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": "off"}), true)
 		return status.Error(codes.Internal, err.Error())
 	}
+	s.routingGeneration++
 	s.resolved = out.Rules
 	s.running = running{proxy: runs, tun: tun, tunName: in.TunName}
 	if !wasRunning && runs {

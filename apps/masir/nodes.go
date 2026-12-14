@@ -141,15 +141,15 @@ func subHint(s *pb.Subscription) string {
 // pickNode shows every subscription's configs grouped. Configs on screen are latency
 // tested fresh, each on its own, and a test is cancelled when its row scrolls away.
 // l retests the item under the cursor, a retests everything. It returns the chosen
-// "<sub>/<cfg>" key.
-func pickNode(all []subNodes, msg, activeKey string) (string, error) {
+// "<sub>/<cfg>" key and whether its fresh probe succeeded.
+func pickNode(all []subNodes, msg, activeKey string) (string, bool, error) {
 	c, err := daemon()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	ctx, cancel := context.WithCancel(appCtx)
 	pr := &prober{c: c, ctx: ctx, inflight: map[string]inflight{}, results: map[string]string{},
-		done: map[string]bool{}, visible: map[string]bool{}, sem: make(chan struct{}, probeWorkers)}
+		responded: map[string]bool{}, visible: map[string]bool{}, sem: make(chan struct{}, probeWorkers)}
 	defer func() { cancel(); pr.wg.Wait() }()
 
 	groups := make([]ui.PickGroup, 0, len(all))
@@ -189,9 +189,12 @@ func pickNode(all []subNodes, msg, activeKey string) (string, error) {
 	})
 	vals, err := pr.picker.Run()
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	return vals[0], nil
+	pr.mu.Lock()
+	responded := pr.responded[vals[0]]
+	pr.mu.Unlock()
+	return vals[0], responded, nil
 }
 
 // probeWorkers bounds how many configs are tested at once; each test runs a
@@ -212,12 +215,12 @@ type prober struct {
 	sem    chan struct{}
 	wg     sync.WaitGroup
 
-	mu       sync.Mutex
-	inflight map[string]inflight
-	results  map[string]string // last result shown per row
-	done     map[string]bool   // tested this run
-	visible  map[string]bool
-	nextGen  uint64
+	mu        sync.Mutex
+	inflight  map[string]inflight
+	results   map[string]string // last result shown per row
+	responded map[string]bool   // present once tested this run, true on success
+	visible   map[string]bool
+	nextGen   uint64
 }
 
 func (p *prober) onVisible(values []string) {
@@ -237,7 +240,7 @@ func (p *prober) onVisible(values []string) {
 		}
 	}
 	for _, v := range values {
-		if !p.done[v] {
+		if _, tested := p.responded[v]; !tested {
 			p.startLocked(v)
 		}
 	}
@@ -250,7 +253,7 @@ func (p *prober) retest(v string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.stopLocked(v)
-	p.done[v] = false
+	delete(p.responded, v)
 	p.startLocked(v)
 }
 
@@ -260,7 +263,7 @@ func (p *prober) retestAll() {
 	for v := range p.inflight {
 		p.stopLocked(v)
 	}
-	clear(p.done) // rows off screen get tested when they scroll in
+	clear(p.responded) // rows off screen get tested when they scroll in
 	for v := range p.visible {
 		p.startLocked(v)
 	}
@@ -288,7 +291,11 @@ func (p *prober) startLocked(v string) {
 		}
 		sub, cfg := splitKey(v)
 		var text string
-		err := probe(ctx, p.c, sub, []string{cfg}, func(_ string, l *pb.LatencyResult) { text = latencyText(l) })
+		var responded bool
+		err := probe(ctx, p.c, sub, []string{cfg}, func(_ string, l *pb.LatencyResult) {
+			text = latencyText(l)
+			responded = l != nil && l.Error == ""
+		})
 		if ctx.Err() != nil {
 			return // scrolled away, retested, or the app is quitting
 		}
@@ -301,7 +308,7 @@ func (p *prober) startLocked(v string) {
 			return
 		}
 		delete(p.inflight, v)
-		p.done[v] = true
+		p.responded[v] = responded && err == nil
 		p.results[v] = text
 		p.picker.SetSuffix(v, text, false)
 	}()

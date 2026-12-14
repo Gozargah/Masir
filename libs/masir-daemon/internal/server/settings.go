@@ -57,6 +57,13 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		if req.RulesEnabled != nil {
 			set.RulesEnabled = *req.RulesEnabled
 		}
+		if req.UpdateChannel != nil {
+			ch, err := pbToStoreChannel(*req.UpdateChannel)
+			if err != nil {
+				return err
+			}
+			set.UpdateChannel = ch
+		}
 		out = *set
 		return set.Validate()
 	})
@@ -188,5 +195,23 @@ func toPBSettings(s store.Settings) *pb.Settings {
 		XrayLogLevel:       s.XrayLogLevel,
 		Analytics:          s.Analytics,
 		RulesEnabled:       s.RulesEnabled,
+		UpdateChannel:      storeToPBChannel(s.UpdateChannel),
 	}
+}
+
+func storeToPBChannel(ch store.UpdateChannel) pb.UpdateChannel {
+	if ch == store.UpdateChannelBeta {
+		return pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	}
+	return pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+}
+
+func pbToStoreChannel(ch pb.UpdateChannel) (store.UpdateChannel, error) {
+	switch ch {
+	case pb.UpdateChannel_UPDATE_CHANNEL_STABLE:
+		return store.UpdateChannelStable, nil
+	case pb.UpdateChannel_UPDATE_CHANNEL_BETA:
+		return store.UpdateChannelBeta, nil
+	}
+	return "", status.Error(codes.InvalidArgument, "update channel must be stable or beta")
 }

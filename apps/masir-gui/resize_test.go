@@ -128,7 +128,33 @@ func TestListGivesItsHeightBackAtOnce(t *testing.T) {
 // page's height a frame at a time, so the window grows and shrinks with the pages instead
 // of jumping to the end and stretching the old frame.
 func TestWindowHeightFollowsThePage(t *testing.T) {
-	a := newTestApp(ukServers())
+	checkSettingsTransition(t, newTestApp(ukServers()))
+}
+
+func TestSettingsTransitionWithStarPrompt(t *testing.T) {
+	for _, demo := range []bool{false, true} {
+		name := "normal"
+		if demo {
+			name = "demo"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := ukServers()
+			f.status.Settings.Power, f.status.XrayRunning = true, true
+			a := newTestApp(f)
+			a.latency[serverKey{"s1", "c1"}] = 95
+			a.starConnected = a.starPromptDelay()
+			a.starPromptDemo = demo
+			a.resetForOpen()
+			if !a.showStarPrompt() {
+				t.Fatal("expected a visible invitation")
+			}
+			checkSettingsTransition(t, a)
+		})
+	}
+}
+
+func checkSettingsTransition(t *testing.T, a *app) {
+	t.Helper()
 	a.frameSize = true
 	a.refreshUI()
 	a.motion.instant = false
@@ -139,6 +165,10 @@ func TestWindowHeightFollowsThePage(t *testing.T) {
 	tt := newTestUI(a.view, panelWidth, 900)
 	tt.Frame()
 	mainHeight := a.restHeight()
+	returnHeight := mainHeight
+	if a.measuredStar && !a.starPromptDemo {
+		returnHeight = a.baseHeight // the real invitation only appears once per session
+	}
 	heights = nil
 
 	if err := tt.Click("Settings"); err != nil {
@@ -149,6 +179,10 @@ func TestWindowHeightFollowsThePage(t *testing.T) {
 	}
 	for i := 0; i < 40; i++ {
 		tt.Advance(8 * time.Millisecond)
+		want := mainHeight + (a.subHeight()-mainHeight)*a.motion.page.x
+		if got := a.windowHeight(); abs32(got-want) > 0.5 {
+			t.Fatalf("frame %d going to Settings: height %v, want %v from the drawn %v", i, got, want, mainHeight)
+		}
 	}
 	tt.Advance(time.Second)
 	if len(heights) < 5 {
@@ -177,6 +211,10 @@ func TestWindowHeightFollowsThePage(t *testing.T) {
 	}
 	for i := 0; i < 40; i++ {
 		tt.Advance(8 * time.Millisecond)
+		want := returnHeight + (a.subHeight()-returnHeight)*a.motion.page.x
+		if got := a.windowHeight(); abs32(got-want) > 0.5 {
+			t.Fatalf("frame %d returning from Settings: height %v, want %v", i, got, want)
+		}
 	}
 	tt.Advance(time.Second)
 	if len(heights) < 5 {
@@ -192,8 +230,8 @@ func TestWindowHeightFollowsThePage(t *testing.T) {
 		}
 		prev = h
 	}
-	if last := heights[len(heights)-1]; abs32(last-mainHeight) > 2 {
-		t.Fatalf("the window ended at %v, want %v", last, mainHeight)
+	if last := heights[len(heights)-1]; abs32(last-returnHeight) > 2 {
+		t.Fatalf("the window ended at %v, want %v", last, returnHeight)
 	}
 }
 

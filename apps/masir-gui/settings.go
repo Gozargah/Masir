@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/invitation"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
 	"google.golang.org/grpc"
@@ -32,7 +33,6 @@ func (a *app) enterSettings() {
 	a.refreshLoginState()   // the login item
 	a.refreshServiceState() // and the service, which may be stopped
 	a.syncTextSettings(a.status.GetSettings())
-	a.markAnalyticsNotice()
 }
 
 // syncTextSettings puts the daemon's values in the settings fields. It is called when the
@@ -303,16 +303,26 @@ func guiSettingsFile() string {
 type guiSettings struct {
 	UnitPending            bool     `json:"unit_pending,omitempty"`
 	DisconnectOnQuit       *bool    `json:"disconnect_on_quit,omitempty"`
+	UpdateChannel          string   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string `json:"collapsed_subscriptions,omitempty"`
 	CollapsedRuleSections  []string `json:"collapsed_rule_sections,omitempty"`
 	ServerScrollKey        string   `json:"server_scroll_key,omitempty"`
 	ServerScrollRow        int      `json:"server_scroll_row,omitempty"`
 	RuleScrollKey          string   `json:"rule_scroll_key,omitempty"`
 	RuleScrollRow          int      `json:"rule_scroll_row,omitempty"`
+	OnboardingDone         *bool    `json:"onboarding_done,omitempty"`
+	OnboardingStep         int      `json:"onboarding_step,omitempty"`
+	PendingAnalytics       *bool    `json:"pending_analytics,omitempty"`
+	StarConnectedSeconds   int64    `json:"star_connected_seconds,omitempty"`
+	StarPromptUpgrade      bool     `json:"star_prompt_upgrade,omitempty"`
+	invitation.History
 }
 
 func (a *app) currentGUISettings() guiSettings {
-	val := a.disconnectQuit
+	val, done, step := a.disconnectQuit, a.onboardingDone, a.onboardingStep
+	if a.onboardingDemo {
+		done, step = a.onboardingSavedDone, a.onboardingSavedStep
+	}
 	var collapsed []string
 	for id, c := range a.collapsedSubs {
 		if c {
@@ -327,15 +337,26 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(collapsedRules)
+	channel := ""
+	if a.rememberedChannel != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		channel = updateChannelString(a.rememberedChannel)
+	}
 	return guiSettings{
 		UnitPending:            a.updates.state.unitPending,
 		DisconnectOnQuit:       &val,
+		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
 		CollapsedRuleSections:  collapsedRules,
 		ServerScrollKey:        a.serverScrollKey,
 		ServerScrollRow:        a.serverScrollRow,
 		RuleScrollKey:          a.ruleScrollKey,
 		RuleScrollRow:          a.ruleScrollRow,
+		OnboardingDone:         &done,
+		OnboardingStep:         step,
+		PendingAnalytics:       a.pendingAnalytics,
+		StarConnectedSeconds:   int64(a.starConnectedTime(nowTime()) / time.Second),
+		StarPromptUpgrade:      a.starPromptUpgrade,
+		History:                a.starHistory,
 	}
 }
 
@@ -357,6 +378,24 @@ func (a *app) loadGUISettings() {
 	if s.DisconnectOnQuit != nil {
 		a.disconnectQuit = *s.DisconnectOnQuit
 	}
+	if s.UpdateChannel != "" {
+		ch := parseUpdateChannelString(s.UpdateChannel)
+		a.rememberedChannel = ch
+		a.updates.state.channel = ch
+		setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
+	}
+	if s.OnboardingDone != nil {
+		a.onboardingDone = *s.OnboardingDone
+		// Completing or skipping onboarding doesn't turn a fresh install
+		// into an upgrade when the app next starts.
+		a.starPromptUpgrade = s.StarPromptUpgrade
+		if !a.onboardingDone && s.OnboardingStep >= 0 && s.OnboardingStep < onboardingStepCount {
+			a.onboardingStep = s.OnboardingStep
+		}
+	}
+	a.pendingAnalytics = s.PendingAnalytics
+	a.starConnected = time.Duration(min(max(0, s.StarConnectedSeconds), int64(a.starPromptDelay()/time.Second))) * time.Second
+	a.starHistory = s.History
 	if len(s.CollapsedSubscriptions) > 0 {
 		if a.collapsedSubs == nil {
 			a.collapsedSubs = make(map[string]bool)
@@ -444,7 +483,7 @@ func (a *app) writePendingGUISettings(gen uint64) {
 	path := a.guiSettingsFile
 	s := a.guiSettingsSnap
 	a.guiSettingsDirty = false
-	a.guiSettingsMu.Unlock()
+	defer a.guiSettingsMu.Unlock()
 
 	if err := writeGUISettingsFile(path, s); err != nil {
 		log.Printf("gui settings: %v", err)
@@ -465,7 +504,7 @@ func (a *app) flushGUISettings() {
 	a.guiSettingsDirty = false
 	a.guiSettingsSnap = s
 	path := a.guiSettingsFile
-	a.guiSettingsMu.Unlock()
+	defer a.guiSettingsMu.Unlock()
 
 	_ = writeGUISettingsFile(path, s)
 }
@@ -491,6 +530,18 @@ func (a *app) setDisconnectOnQuit(on bool) {
 		return
 	}
 	a.disconnectQuit = on
+	a.saveGUISettings()
+}
+
+func (a *app) rememberUpdateChannel(ch pb.UpdateChannel) {
+	if ch == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+		return
+	}
+	ch = normalizeUpdateChannel(ch)
+	if a.rememberedChannel == ch {
+		return
+	}
+	a.rememberedChannel = ch
 	a.saveGUISettings()
 }
 

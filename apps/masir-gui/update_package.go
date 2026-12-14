@@ -132,6 +132,7 @@ func (a *app) startPackageUpdate() {
 	if a.status.GetProxyRunning() {
 		proxy = fmt.Sprintf("http://127.0.0.1:%d", a.status.GetSettings().GetProxyPort())
 	}
+	st.installGen++
 	st.pkgSync = true
 	st.pkgVersion = version
 	st.parts = 1

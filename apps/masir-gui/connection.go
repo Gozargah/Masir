@@ -102,6 +102,7 @@ func (a *app) testConnection() {
 	generation := a.connection.generation
 	proxyConfig := localProxyProbe(a.status)
 	a.connection.testing = true
+	a.trackStarConnection()
 	a.async(func() {
 		probe := func(config string) bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -116,6 +117,7 @@ func (a *app) testConnection() {
 		}
 		a.postUI(func() {
 			a.connection.testing = false
+			defer a.trackStarConnection()
 			if generation != a.connection.generation || identity != a.connectionIdentity() || !a.reachable {
 				return
 			}

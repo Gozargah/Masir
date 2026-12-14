@@ -434,11 +434,20 @@ func rootCmd() *cobra.Command {
 		{names: []string{"check"}, bool: true, help: "only report whether a newer version exists"},
 		{names: []string{"yes", "y"}, bool: true, help: "install without asking"},
 		{names: []string{"force"}, bool: true, help: "install even if not newer, or over a development build"},
+		{names: []string{"channel"}, help: "check or install from stable or beta for this run only"},
+	})
+	_ = updateCmd.RegisterFlagCompletionFunc("channel", func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+		return []string{
+			"stable\tonly tested releases",
+			"beta\tinclude pre-releases",
+		}, cobra.ShellCompDirectiveNoFileComp
 	})
 	updateCmd.Example = "# Install the latest release and bundled geo data\n" +
 		"masir update\n" +
 		"# Is there something newer?\n" +
 		"masir update --check\n" +
+		"# Check or install from the beta channel for this run\n" +
+		"masir update --check --channel beta\n" +
 		"# Refresh geosite.dat and geoip.dat\n" +
 		"masir update geo\n" +
 		"# Control a download that's in progress\n" +

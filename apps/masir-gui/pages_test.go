@@ -53,7 +53,7 @@ func TestPageRegistryIsSound(t *testing.T) {
 
 	// Every path the app names in code has to have a row; a new constant means a new
 	// line here, which is the point: the compiler cannot check the table for itself.
-	for _, p := range []pagePath{mainPath, settingsPath, addSubscriptionPath, subscriptionsPath, subscriptionDetailsPath, editSubscriptionPath} {
+	for _, p := range []pagePath{mainPath, settingsPath, addSubscriptionPath, subscriptionsPath, subscriptionDetailsPath, editSubscriptionPath, onboardingPath} {
 		if _, ok := pageAt(p); !ok {
 			t.Fatalf("the page %q has no row", p)
 		}

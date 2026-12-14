@@ -110,21 +110,22 @@ func newInstallFake(t *testing.T) *installFake {
 			t.Fatal(err)
 		}
 	}
-	saved := []any{packageStagingParent, packageStagingOwned, verifyPackage, installedPackageVersion, packageMetadata, runPackageManager, serviceInstalled, serviceVersion, runBundled, elevated, runningServiceVersion, restartServiceNow, syncPackageServiceUnit}
+	saved := []any{packageStagingParent, packageStagingOwned, verifyPackage, installedPackageVersion, installedDesktopVersion, packageMetadata, runPackageManager, serviceInstalled, serviceVersion, runBundled, elevated, runningServiceVersion, restartServiceNow, syncPackageServiceUnit}
 	t.Cleanup(func() {
 		packageStagingParent = saved[0].(string)
 		packageStagingOwned = saved[1].(func(string) error)
 		verifyPackage = saved[2].(func([]byte, []byte, string, string) (string, string, error))
 		installedPackageVersion = saved[3].(func(string) (string, bool, error))
-		packageMetadata = saved[4].(func(string, string) (string, string, error))
-		runPackageManager = saved[5].(func(string, string) (string, error))
-		serviceInstalled = saved[6].(func() bool)
-		serviceVersion = saved[7].(func() (string, error))
-		runBundled = saved[8].(func(...string) error)
-		elevated = saved[9].(func() bool)
-		runningServiceVersion = saved[10].(func(string) (string, error))
-		restartServiceNow = saved[11].(func() error)
-		syncPackageServiceUnit = saved[12].(func(string) (bool, error))
+		installedDesktopVersion = saved[4].(func() (string, error))
+		packageMetadata = saved[5].(func(string, string) (string, string, error))
+		runPackageManager = saved[6].(func(string, string, bool) (string, error))
+		serviceInstalled = saved[7].(func() bool)
+		serviceVersion = saved[8].(func() (string, error))
+		runBundled = saved[9].(func(...string) error)
+		elevated = saved[10].(func() bool)
+		runningServiceVersion = saved[11].(func(string) (string, error))
+		restartServiceNow = saved[12].(func() error)
+		syncPackageServiceUnit = saved[13].(func(string) (bool, error))
 	})
 	packageStagingParent = f.staging
 	packageStagingOwned = func(string) error { return nil }
@@ -133,8 +134,9 @@ func newInstallFake(t *testing.T) *installFake {
 		return "0.1.7", "deb", nil
 	}
 	installedPackageVersion = func(string) (string, bool, error) { return "0.1.6", true, nil }
+	installedDesktopVersion = func() (string, error) { return "", errors.New("not installed") }
 	packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.7", nil }
-	runPackageManager = func(_, path string) (string, error) {
+	runPackageManager = func(_, path string, _ bool) (string, error) {
 		f.pm = append(f.pm, path)
 		return f.pmOutput, f.pmErr
 	}
@@ -296,7 +298,7 @@ func TestDebInstalledVersion(t *testing.T) {
 
 func TestInstallPackageStagingIsPrivate(t *testing.T) {
 	f := newInstallFake(t)
-	runPackageManager = func(_, path string) (string, error) {
+	runPackageManager = func(_, path string, _ bool) (string, error) {
 		f.pm = append(f.pm, path)
 		if filepath.Dir(filepath.Dir(path)) != f.staging || strings.HasPrefix(path, f.in) {
 			t.Errorf("installing %s, not a copy staged under %s", path, f.staging)
@@ -503,4 +505,182 @@ func TestInstallPackageNeedsRoot(t *testing.T) {
 			t.Fatalf("--user %s accepted", user)
 		}
 	}
+}
+
+func TestInstallPackageSupportsPrereleaseVersions(t *testing.T) {
+	t.Run("stable to beta", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-beta.1", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.14", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~beta.1", nil }
+		serviceVersion = func() (string, error) { return "0.1.15-beta.1", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("stable -> beta: err=%v pm=%d", err, len(f.pm))
+		}
+	})
+
+	t.Run("beta to beta", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-beta.2", "rpm", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~beta.1", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~beta.2", nil }
+		serviceVersion = func() (string, error) { return "0.1.15-beta.2", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("beta.1 -> beta.2: err=%v pm=%d", err, len(f.pm))
+		}
+	})
+
+	t.Run("beta to stable", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~beta.2", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15", nil }
+		serviceVersion = func() (string, error) { return "0.1.15", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("beta.2 -> stable: err=%v pm=%d", err, len(f.pm))
+		}
+	})
+
+	t.Run("rejects beta downgrade", func(t *testing.T) {
+		for _, tc := range []struct {
+			installed, next, nextMeta string
+		}{
+			{"0.1.15", "0.1.15-beta.2", "0.1.15~beta.2"},
+			{"0.1.15~beta.2", "0.1.15-beta.1", "0.1.15~beta.1"},
+		} {
+			f := newInstallFake(t)
+			verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+				f.verified = true
+				return tc.next, "deb", nil
+			}
+			installedPackageVersion = func(string) (string, bool, error) { return tc.installed, true, nil }
+			packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", tc.nextMeta, nil }
+			if code := exitOf(f.install(io.Discard)); code != exitNotNewer || len(f.pm) != 0 {
+				t.Fatalf("%s -> %s: exit=%d pm=%d", tc.installed, tc.next, code, len(f.pm))
+			}
+		}
+	})
+
+	t.Run("rejects prerelease metadata mismatch", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-beta.1", "deb", nil
+		}
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~beta.2", nil }
+		if code := exitOf(f.install(io.Discard)); code != exitMismatch || len(f.pm) != 0 {
+			t.Fatalf("metadata mismatch: exit=%d pm=%d", code, len(f.pm))
+		}
+	})
+
+	t.Run("hyphenated prerelease compares against installed original semver", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-rc-10", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~rc.2", true, nil }
+		installedDesktopVersion = func() (string, error) { return "0.1.15-rc-2", nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~rc.10", nil }
+		if code := exitOf(f.install(io.Discard)); code != exitNotNewer || len(f.pm) != 0 {
+			t.Fatalf("rc-2 -> rc-10: exit=%d pm=%d, want exitNotNewer", code, len(f.pm))
+		}
+
+		f2 := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f2.verified = true
+			return "0.1.15-rc-3", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~rc.2", true, nil }
+		installedDesktopVersion = func() (string, error) { return "0.1.15-rc-2", nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~rc.3", nil }
+		serviceVersion = func() (string, error) { return "0.1.15-rc-3", nil }
+		if err := f2.install(io.Discard); err != nil || len(f2.pm) != 1 {
+			t.Fatalf("rc-2 -> rc-3: err=%v pm=%d", err, len(f2.pm))
+		}
+	})
+
+	t.Run("apt accepts a newer release with lower Debian ordering", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.15-rc-2", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "0.1.15~rc.10", true, nil }
+		installedDesktopVersion = func() (string, error) { return "0.1.15-rc-10", nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.15~rc.2", nil }
+		serviceVersion = func() (string, error) { return "0.1.15-rc-2", nil }
+		pm := runPackageManager
+		runPackageManager = func(format, path string, allow bool) (string, error) {
+			if !allow {
+				t.Fatal("apt would refuse the verified upgrade")
+			}
+			return pm(format, path, allow)
+		}
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("install: %v, calls: %d", err, len(f.pm))
+		}
+	})
+	t.Run("rpm double hyphen preserves underscores", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "1.2.3-beta--1", "rpm", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "1.2.2", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "1.2.3~beta__1", nil }
+		serviceVersion = func() (string, error) { return "1.2.3-beta--1", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("1.2.2 -> 1.2.3-beta--1 rpm: err=%v pm=%d", err, len(f.pm))
+		}
+	})
+
+	t.Run("lossy deb double-dot version still upgrades and repairs", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "1.2.3", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "1.2.3~beta..1", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "1.2.3", nil }
+		serviceVersion = func() (string, error) { return "1.2.3", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("1.2.3~beta..1 -> 1.2.3: err=%v pm=%d", err, len(f.pm))
+		}
+
+		fRepair := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			fRepair.verified = true
+			return "1.2.3-beta--1", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "1.2.3~beta..1", false, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "1.2.3~beta..1", nil }
+		serviceVersion = func() (string, error) { return "1.2.3-beta--1", nil }
+		if err := fRepair.install(io.Discard); err != nil || len(fRepair.pm) != 1 {
+			t.Fatalf("incomplete 1.2.3~beta..1 repair: err=%v pm=%d", err, len(fRepair.pm))
+		}
+	})
+
+	t.Run("epoch installed package allows valid semver update", func(t *testing.T) {
+		f := newInstallFake(t)
+		verifyPackage = func(_, _ []byte, _, _ string) (string, string, error) {
+			f.verified = true
+			return "0.1.16", "deb", nil
+		}
+		installedPackageVersion = func(string) (string, bool, error) { return "1:0.1.15", true, nil }
+		packageMetadata = func(string, string) (string, string, error) { return "masir-desktop", "0.1.16", nil }
+		serviceVersion = func() (string, error) { return "0.1.16", nil }
+		if err := f.install(io.Discard); err != nil || len(f.pm) != 1 {
+			t.Fatalf("1:0.1.15 -> 0.1.16: err=%v pm=%d", err, len(f.pm))
+		}
+	})
 }

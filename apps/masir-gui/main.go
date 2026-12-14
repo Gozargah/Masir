@@ -66,6 +66,13 @@ func (a *app) resetForOpen() {
 	a.lastSize = time.Time{}
 	a.closeMenu()
 	a.clearHover()
+	a.prepareStarPromptForOpen()
+	if a.starSyncPending {
+		a.retryStarSync(3)
+	}
+	if !a.onboardingDone && !a.starPromptDemo {
+		a.openInitialOnboarding()
+	}
 }
 
 // start resets the panel to the main page, returns the height that page opens at, and
@@ -138,6 +145,39 @@ func (s *shell) post(fn func()) {
 	})
 }
 
+func (s *shell) checkForUpdates() {
+	// Opening the panel normally starts a cached check. This click will
+	// already check both sources, so let it own the foreground request.
+	s.a.updates.state.lastForeground = time.Now()
+	s.show()
+	s.a.checkForUpdatesManual()
+}
+
+func (s *shell) trayMenuItems() []*mygo.MenuItem {
+	github := &mygo.MenuItem{
+		Label: "Star Masir on GitHub",
+		Click: func(*mygo.MenuItem, *mygo.Window) { s.a.starOnGitHub() },
+	}
+	if s.a.starHistory.Starred {
+		github = &mygo.MenuItem{
+			Label: "Masir on GitHub",
+			Click: func(*mygo.MenuItem, *mygo.Window) { s.a.openGitHub() },
+		}
+	}
+	return []*mygo.MenuItem{
+		{Label: "Open Masir", Click: func(*mygo.MenuItem, *mygo.Window) { s.show() }},
+		{Label: "Check for Updates", Click: func(*mygo.MenuItem, *mygo.Window) { s.checkForUpdates() }},
+		mygo.Separator(),
+		github,
+		mygo.Separator(),
+		{Role: mygo.RoleQuit},
+	}
+}
+
+func (s *shell) buildTrayMenu() *mygo.Menu {
+	return mygo.NewMenu(s.trayMenuItems())
+}
+
 // ready puts the tray in place and hooks the app's life. A missing tray is not fatal:
 // without one (some Linux desktops), the window is still the way in.
 func (s *shell) ready() {
@@ -152,21 +192,21 @@ func (s *shell) ready() {
 		log.Print("tray: ", err)
 	} else {
 		s.tray = t
-		menu := mygo.NewMenu([]*mygo.MenuItem{
-			{Label: "Open Masir", Click: func(*mygo.MenuItem, *mygo.Window) { s.show() }},
-			mygo.Separator(),
-			{Role: mygo.RoleQuit},
-		})
 		if runtime.GOOS == "linux" {
 			// AppIndicator shows the menu on a click; panels that report activation
 			// (KDE's, GNOME's with an extension) call OnClick, which opens the window.
-			s.tray.SetMenu(menu)
+			s.tray.SetMenu(s.buildTrayMenu())
+			s.a.onTrayMenuChanged = func() {
+				if s.tray != nil {
+					s.tray.SetMenu(s.buildTrayMenu())
+				}
+			}
 			s.tray.OnClick(s.toggle)
 		} else {
 			s.tray.OnClick(s.toggle)
 			s.tray.OnRightClick(func() {
 				s.beforeTrayMenu()
-				s.tray.SetMenu(menu) // for this popup only, so clicks keep toggling the panel
+				s.tray.SetMenu(s.buildTrayMenu()) // for this popup only, so clicks keep toggling the panel
 				defer s.tray.SetMenu(nil)
 				s.tray.PopUpMenu()
 			})
@@ -324,6 +364,8 @@ func main() {
 	defer conn.Close()
 
 	a := newApp(d, "")
+	demo := os.Getenv("MASIR_DEMO")
+	a.starPromptDemo = demo == "star"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	s := &shell{a: a}
@@ -342,9 +384,16 @@ func main() {
 		}
 		a.cliFile = cliInstallFile()
 		a.heightFile = panelHeightFile()
-		a.loadPanelHeight()
 		a.guiSettingsFile = guiSettingsFile()
-		a.loadGUISettings()
+		a.loadPanelHeight()
+		a.initFirstRunState()
+		if name == "Masir" && !a.starPromptDemo {
+			a.starPromptDir, _ = paths.ConfigDir()
+			if !a.starHistory.Sync(a.starPromptDir) {
+				a.starSyncPending = true
+				a.retryStarSync(5)
+			}
+		}
 		s.ready()
 		a.refreshLoginState()
 		a.autoInstallCLI()
@@ -367,7 +416,7 @@ func main() {
 		// after launch, for watching the transitions when no one is there to click.
 		// MASIR_DEMO=cycle goes between the main page and settings, on repeat, to watch
 		// the transition and its window resizing hold up.
-		if demo := os.Getenv("MASIR_DEMO"); demo != "" {
+		if demo != "" && !a.starPromptDemo {
 			time.AfterFunc(2500*time.Millisecond, func() {
 				mygo.RunOnMain(func() {
 					if !s.open {
@@ -386,6 +435,8 @@ func main() {
 						a.openPage(settingsPath)
 					case "add":
 						a.openPage(addSubscriptionPath)
+					case "onboarding":
+						a.startOnboardingDemo()
 					}
 					s.sync()
 				})

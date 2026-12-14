@@ -28,7 +28,7 @@ func (a *app) settingsView(p palette) {
 					ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Start), style.Width(style.Fill), style.Gap(tw(0.5)), style.Grow(1)).Children(func() {
 						ui.Column().Style(style.Gap(tw(0.2))).Children(func() {
 							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
-							ui.Link("Github ↗", "https://github.com/Gozargah/Masir").Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(300), style.TextColor(style.Hex("#73b0ff")))
+							ui.Link("GitHub ↗", repoURL).Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(400), style.TextColor(p.accent))
 						})
 						ui.Dynamic(func() {
 							a.uiRevision.Get()
@@ -133,10 +133,15 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 		ui.Column().Style(style.Gap(tw(0.5)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				label(title, sizeSubhead, 18, 500, p.text)
-				nativeSwitch(key, title, on, switchSubdued, false, false, p, func(next bool) {
+				sw := nativeSwitch(key, title, on, switchSubdued, false, false, p, func(next bool) {
 					defer a.refreshUI()
 					set(next)
 				}, binding(a, func() bool { return a.settingOn(key, on) }))
+				if key == "beta" {
+					sw.Disabled(binding(a, func() bool {
+						return a.busyUpdate() || a.updates.state.restarting || a.pend.updateChannel.inFlight()
+					}))
+				}
 			})
 			if len(liveHint) > 0 {
 				ui.Dynamic(func() {
@@ -445,6 +450,7 @@ func (a *app) privacySection(p palette) {
 			a.settingToggle(p, "analytics", "Anonymous Analytics",
 				"Sends anonymous usage and crash data to help improve Masir. It never includes addresses, names, or the sites you visit.",
 				a.analyticsOn(), a.setAnalytics)
+			a.analyticsPendingWarning(p, true)
 		})
 	})
 }
@@ -568,15 +574,16 @@ func (a *app) systemSectionBody(p palette) {
 				}
 			})
 			cardDivider(p)
+			a.settingToggle(p, "beta", "Beta Updates",
+				"Get pre-releases to try upcoming changes early. Turn off to stay on stable releases.",
+				a.betaUpdatesOn(), a.setBetaUpdates)
+			cardDivider(p)
 			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
-				label("Resets the proxy port, DNS, gateway, refresh interval and logging. Your servers, rules, power and privacy choice stay as they are.",
-					sizeCaption, 14.85, 400, p.muted)
-				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
-					thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
-						defer a.refreshUI()
-						a.restoreDefaults()
-					})
+				thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
+					defer a.refreshUI()
+					a.restoreDefaults()
 				})
+				label("Keeps your servers, power state, privacy choice and update channel.", sizeCaption, 14, 400, p.muted)
 			})
 		})
 	})
@@ -594,6 +601,8 @@ func (a *app) settingOn(key string, fallback bool) bool {
 		return a.disconnectOnQuitEnabled()
 	case "analytics":
 		return a.analyticsOn()
+	case "beta":
+		return a.betaUpdatesOn()
 	}
 	return fallback
 }

@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/mod/semver"
 
 	"github.com/Gozargah/Masir/libs/masir-core/client"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
@@ -133,6 +132,7 @@ var (
 	packageStagingOwned     = rootOwnedDir
 	verifyPackage           = masird.VerifyDesktopPackage
 	installedPackageVersion = queryInstalledPackage
+	installedDesktopVersion = queryInstalledDesktopVersion
 	packageMetadata         = readPackageMetadata
 	runPackageManager       = execPackageManager
 	serviceInstalled        = service.Installed
@@ -222,21 +222,26 @@ func installDesktopPackage(pkg, sums, sig, user string, out io.Writer) (err erro
 	if err != nil {
 		return coded(exitMismatch, err)
 	}
-	if name != "masir-desktop" || strings.TrimPrefix(inside, "v") != version {
+	if name != "masir-desktop" || strings.TrimPrefix(inside, "v") != expectedPackageVersion(format, version) {
 		return coded(exitMismatch, fmt.Errorf("the package is %s %s, not masir-desktop %s", name, inside, version))
 	}
 	installed, complete, err := installedPackageVersion(format)
 	if err != nil {
 		return coded(exitInstallFailed, err)
 	}
+	origInstalled, _ := installedDesktopVersion()
+	cmp, ok := compareInstalledPackageVersion(format, version, installed, origInstalled)
 	// A package dpkg holds unpacked or half-configured may be finished at its own
 	// version, rather than leaving the person stuck on "already installed"; it is never
 	// replaced by an older one.
-	if complete && !newerVersion(version, installed) || !complete && newerVersion(installed, version) {
+	if !ok || (complete && cmp <= 0) || (!complete && cmp < 0) {
 		return coded(exitNotNewer, fmt.Errorf("masir-desktop %s is installed; %s isn't newer", installed, version))
 	}
 
-	if output, err := runPackageManager(format, named); err != nil {
+	// Debian sorts rc.2 below rc.10, while SemVer sorts rc-2 above rc-10.
+	// Only override apt when the installed binary confirms that reversed ordering.
+	allowDowngrade := format == "deb" && cmp > 0 && expectedPackageVersion(format, origInstalled) == installed && newerVersion(version, origInstalled) && compareDebLikeVersion(inside, installed) < 0
+	if output, err := runPackageManager(format, named, allowDowngrade); err != nil {
 		if packageManagerBusy(format, output) {
 			return coded(exitInstallerBusy, errors.New("another installer is running"))
 		}
@@ -352,13 +357,6 @@ func rootOwnedDir(dir string) error {
 	return nil
 }
 
-// newerVersion compares plain release versions. MyGo writes a pre-release .deb version
-// with "~", which isn't semver; releases are plain numbers, and apt refuses a downgrade.
-func newerVersion(a, b string) bool {
-	canon := func(v string) string { return "v" + strings.TrimPrefix(v, "v") }
-	return semver.IsValid(canon(a)) && semver.Compare(canon(a), canon(b)) > 0
-}
-
 // queryInstalledPackage returns the installed version, and whether it is fully
 // installed: a failed configure leaves a .deb half-configured.
 func queryInstalledPackage(format string) (version string, complete bool, err error) {
@@ -407,11 +405,15 @@ func readPackageMetadata(format, path string) (name, version string, err error) 
 	return strings.TrimSpace(name), strings.TrimSpace(version), nil
 }
 
-func execPackageManager(format, path string) (string, error) {
+func execPackageManager(format, path string, allowDowngrade bool) (string, error) {
 	var cmd *exec.Cmd
 	if format == "deb" {
 		// Lock timeout 0: a busy dpkg fails now and the app says so, instead of hanging.
-		cmd = rootCommand("/usr/bin/apt-get", "install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=0", path)
+		args := []string{"install", "-y", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=0"}
+		if allowDowngrade {
+			args = append(args, "--allow-downgrades")
+		}
+		cmd = rootCommand("/usr/bin/apt-get", append(args, path)...)
 		cmd.Env = append(cmd.Env, "DEBIAN_FRONTEND=noninteractive")
 	} else {
 		// ponytail: untested on Fedora; dnf may wait on its lock or want --nogpgcheck for
@@ -462,13 +464,21 @@ func restartInstalledService() error {
 }
 
 func installedServiceVersion() (string, error) {
-	b, err := rootCommand(service.BinaryPath(), "--version").Output()
+	return binaryVersion(service.BinaryPath(), "the service binary has no version")
+}
+
+func queryInstalledDesktopVersion() (string, error) {
+	return binaryVersion(packagedBinary, "the desktop binary has no version")
+}
+
+func binaryVersion(path, emptyMsg string) (string, error) {
+	b, err := rootCommand(path, "--version").Output()
 	if err != nil {
 		return "", err
 	}
 	fields := strings.Fields(string(b))
 	if len(fields) != 3 || fields[0] != "masir" || fields[1] != "version" {
-		return "", errors.New("the service binary has no version")
+		return "", errors.New(emptyMsg)
 	}
 	return fields[2], nil
 }

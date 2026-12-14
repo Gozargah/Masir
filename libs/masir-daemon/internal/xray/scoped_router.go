@@ -85,6 +85,11 @@ func (r *scopedRouter) PickRoute(ctx routing.Context) (routing.Route, error) {
 		return nil, err
 	}
 	if scope := table.profiles[route.GetOutboundTag()]; scope != nil {
+		// A test query needs the Masir rule that selected the provider.
+		// The provider's own router returns a different rule tag.
+		if query, ok := ctx.(*routeContext); ok {
+			query.outerRuleTag = route.GetRuleTag()
+		}
 		return scope.pick(ctx), nil
 	}
 	return route, nil

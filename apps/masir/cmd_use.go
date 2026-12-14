@@ -20,6 +20,7 @@ func cmdUse(a args) error {
 	}
 
 	var key, reason string
+	countWin := true
 	asJSON := a.boolean("json", false)
 	switch {
 	case a.boolean("fastest", false):
@@ -32,6 +33,7 @@ func cmdUse(a args) error {
 		}
 		key = nodeKey(s.sub.Id, cfg.Id)
 		reason = "id"
+		countWin = cfg.GetLatency().GetError() == ""
 	case asJSON:
 		// JSON mode never opens the picker: it draws on stdout and would
 		// corrupt the document. fail() reports on stderr, keeping stdout
@@ -40,7 +42,7 @@ func cmdUse(a args) error {
 	case !ui.Interactive():
 		return advised("Without a terminal, pass a proxy id, or --fastest.", "The ids are listed by:", "masir sub list --nodes")
 	default:
-		key, err = pickNode(all, "Choose active outbound configuration", activeKey())
+		key, countWin, err = pickNode(all, "Choose active outbound configuration", activeKey())
 		reason = "interactive"
 	}
 	if err != nil {
@@ -58,7 +60,7 @@ func cmdUse(a args) error {
 		fmt.Println(string(b))
 		return nil
 	}
-	return selectNode(all, key, "Active outbound switched to", reason)
+	return selectNode(all, key, "Active outbound switched to", reason, countWin)
 }
 
 // marshalUse renders `use --json`: the selection just made, in the same
@@ -92,7 +94,7 @@ func switchConfig(all []subNodes, key, reason string, asJSON bool) (string, erro
 	return cfg.Name, nil
 }
 
-func selectNode(all []subNodes, key, verb, reason string) error {
+func selectNode(all []subNodes, key, verb, reason string, countWin bool) error {
 	name, err := switchConfig(all, key, reason, false)
 	if err != nil {
 		return err
@@ -109,6 +111,9 @@ func selectNode(all []subNodes, key, verb, reason string) error {
 		ui.Info("masir is off; turn it on with `masir connect`.")
 	case st.Settings.GetFallback() == pb.Fallback_FALLBACK_DIRECT:
 		ui.Info("Unmatched traffic goes direct; send it through this proxy with `masir mode proxy`.")
+	}
+	if countWin && healthyForStar(st) && key == nodeKey(st.ActiveSubscriptionId, st.ActiveConfigId) {
+		starWin(false)
 	}
 	return nil
 }

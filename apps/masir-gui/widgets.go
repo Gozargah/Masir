@@ -258,9 +258,9 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 		switch {
 		case ms < 0:
 			fg, bg = p.errorC, p.errorSurface
-		case ms > 0 && ms < 500:
+		case ms > 0 && ms < degradedLatencyMS:
 			fg, bg, dot = p.healthy, p.healthySurface, p.healthy
-		case ms >= 500 && ms < 1000:
+		case ms >= degradedLatencyMS && ms < 1000:
 			fg, bg, dot = p.degraded, p.degradedSurface, p.degraded
 		case ms >= 1000:
 			fg, bg, dot = p.errorC, p.errorSurface, p.errorC

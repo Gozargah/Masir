@@ -1,6 +1,7 @@
 # Maintainer: Gozargah <https://github.com/Gozargah>
 pkgname=masir-bin
-pkgver=@VERSION@
+pkgver=@PKGVER@
+_version=@VERSION@
 pkgrel=1
 pkgdesc="A fast client for Xray: subscriptions, routing rules and a system-wide tunnel"
 arch=('x86_64' 'aarch64')
@@ -20,8 +21,8 @@ provides=('masir' 'masir-desktop')
 conflicts=('masir' 'masir-desktop')
 options=('!strip' '!debug')
 
-source_x86_64=("${pkgname}-${pkgver}-amd64.deb::https://github.com/Gozargah/Masir/releases/download/v${pkgver}/masir-desktop-linux-${pkgver}-amd64.deb")
-source_aarch64=("${pkgname}-${pkgver}-arm64.deb::https://github.com/Gozargah/Masir/releases/download/v${pkgver}/masir-desktop-linux-${pkgver}-arm64.deb")
+source_x86_64=("${pkgname}-${_version}-amd64.deb::https://github.com/Gozargah/Masir/releases/download/v${_version}/masir-desktop-linux-${_version}-amd64.deb")
+source_aarch64=("${pkgname}-${_version}-arm64.deb::https://github.com/Gozargah/Masir/releases/download/v${_version}/masir-desktop-linux-${_version}-arm64.deb")
 sha256sums_x86_64=('@AMD64_SHA256@')
 sha256sums_aarch64=('@ARM64_SHA256@')
 

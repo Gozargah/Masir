@@ -109,6 +109,26 @@ var settingsTable = []setting{
 			return nil
 		},
 		apply: func(r *pb.UpdateSettingsRequest, v string) { r.TunGateway = &v }},
+	{key: "updateChannel", label: "Update channel", desc: "stable releases only, or beta pre-releases too", aliases: []string{"channel", "updates", "prerelease", "beta"}, kind: "channel",
+		get: func(s *pb.Settings) string {
+			if s.GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_BETA {
+				return "beta"
+			}
+			return "stable"
+		},
+		validate: func(v string) error {
+			if v != "stable" && v != "beta" {
+				return fail("update channel is stable or beta")
+			}
+			return nil
+		},
+		apply: func(r *pb.UpdateSettingsRequest, v string) {
+			ch := pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+			if v == "beta" {
+				ch = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+			}
+			r.UpdateChannel = &ch
+		}},
 }
 
 // Subscription refresh intervals, in minutes: the daemon looks for due subscriptions
@@ -195,7 +215,7 @@ func normValue(s setting, v string) (string, error) {
 		return "", fail("%s is on or off", s.key)
 	case "list":
 		v = strings.Join(splitList(strings.ReplaceAll(v, " ", ",")), ",")
-	case "mode":
+	case "mode", "channel":
 		v = strings.ToLower(v)
 	case "level":
 		v = strings.ToLower(strings.TrimSpace(v))
@@ -231,10 +251,17 @@ func applySetting(s setting, v string) error {
 	} else {
 		req := &pb.UpdateSettingsRequest{}
 		s.apply(req, v)
-		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.UpdateSettingsResponse, error) {
+		res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.UpdateSettingsResponse, error) {
 			return c.UpdateSettings(ctx, req)
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if s.kind == "channel" && res.GetSettings().GetUpdateChannel() == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+			return fail("the running daemon predates update channels; update or restart it first")
+		}
+		if s.kind == "channel" && res.GetSettings().GetUpdateChannel() != req.GetUpdateChannel() {
+			return fail("the daemon did not save the requested update channel")
 		}
 	}
 	st, err := currentStatus()
@@ -245,6 +272,9 @@ func applySetting(s setting, v string) error {
 	note := appliedNote(st)
 	if s.kind == "minutes" { // the daemon's own schedule, not Xray's: in effect at once
 		note = "the daemon uses it from now on"
+	}
+	if s.kind == "channel" {
+		note = "the daemon uses it for update checks"
 	}
 	if s.key == "logLevel" && st.XrayRunning {
 		note = "Xray restarts for a moment to use it"
@@ -268,7 +298,7 @@ func displayValue(s setting, v string) string {
 		if n, err := strconv.Atoi(v); err == nil {
 			return ui.Cyan(v+" min") + ui.Dim(" ("+humanMinutes(n)+")")
 		}
-	case s.kind == "level":
+	case s.kind == "level", s.kind == "channel":
 		return ui.Cyan(v)
 	}
 	return ui.Cyan(strings.ReplaceAll(v, ",", ", "))
@@ -346,6 +376,11 @@ func editSetting(s setting, res *pb.GetSettingsResponse) error {
 			{Label: "Warning", Hint: "warnings and errors only (default)", Value: "warning"},
 			{Label: "Error", Hint: "errors only", Value: "error"},
 			{Label: "None", Hint: "turn Xray's own logging off", Value: "none"},
+		}, cur)
+	case "channel":
+		v, err = ui.Select(s.label, []ui.Option[string]{
+			{Label: "Stable", Hint: "tested releases only (default)", Value: "stable"},
+			{Label: "Beta", Hint: "also include pre-releases to try changes early", Value: "beta"},
 		}, cur)
 	default:
 		v, err = ui.Text(fmt.Sprintf("%s (%s)", s.label, s.desc), cur, func(in string) error {

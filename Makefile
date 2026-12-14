@@ -1,4 +1,4 @@
-.PHONY: proto proto-lint build snapshot test test-race lima-test gui gui-local gui-dev screenshots
+.PHONY: proto proto-lint build snapshot test test-race lima-test gui gui-local gui-dev screenshots preview-onboarding
 
 ANALYTICS_PKG := github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics
 -include .env
@@ -38,6 +38,10 @@ test-race:
 #   make lima-test LIMA_FLAGS="--geo --only arch,fedora"
 lima-test:
 	@bash scripts/lima-test.sh $(LIMA_FLAGS)
+
+# A native first-run preview with an in-memory daemon and simulated service.
+preview-onboarding:
+	cd $(GUI_DIR) && go test -count=1 -timeout=0 -v -args -preview-onboarding
 
 # Pictures of the desktop app's pages, for looking at them without launching it. This is
 # one headless test on this machine, not the all-platform release build `make snapshot`.

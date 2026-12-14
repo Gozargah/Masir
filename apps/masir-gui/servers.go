@@ -90,8 +90,13 @@ func latencyOf(r *pb.LatencyResult) int64 {
 func (a *app) recordLatency(key serverKey, result *pb.LatencyResult) {
 	a.latency[key] = latencyOf(result)
 	a.latencyAt[key] = result.GetTestedAtMs()
+	if active, ok := a.activeLatencyTarget(); ok && active == key {
+		a.trackStarConnection()
+	}
 	bump(a.uiLatency)
 }
+
+const degradedLatencyMS = 500
 
 const activeLatencyInterval = 30 * time.Second
 

@@ -245,7 +245,7 @@ func (a *app) installDaemonService() {
 	a.serviceBusy = true
 	bin := a.binary
 	a.async(func() {
-		err := installService(bin)
+		err := installServiceFn(bin)
 		a.postUI(func() {
 			a.serviceBusy = false
 			if err != nil {
@@ -255,7 +255,11 @@ func (a *app) installDaemonService() {
 			a.binary = daemonBinary() // the service's copy is the one to start from now
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
-			a.notifySuccess("The background service is installed")
+			// Setup already confirms installation in the service card. A
+			// second confirmation here would cover Add Subscription.
+			if a.path != onboardingPath {
+				a.notifySuccess("The background service is installed")
+			}
 		})
 	})
 }
@@ -323,11 +327,11 @@ func (a *app) removeDaemonService() {
 // handoverPortTimeout bounds the app's own wait for the removed service's ports.
 const handoverPortTimeout = 15 * time.Second
 
-// The machine calls removing the service makes. Both are variables so a test never asks
-// for a permission prompt or binds a real port.
+// Tests replace the service operations to avoid permission prompts and real ports.
 var (
-	removeServiceFn = uninstallService
-	daemonPortWait  = func() error { return masird.WaitPortsFree("", handoverPortTimeout) }
+	installServiceFn = installService
+	removeServiceFn  = uninstallService
+	daemonPortWait   = func() error { return masird.WaitPortsFree("", handoverPortTimeout) }
 )
 
 // noteHandover says what the person's connection becomes now that the service is gone.

@@ -36,15 +36,16 @@ type fakeDaemon struct {
 	calls                                []string
 	failPow                              error
 	failFallback, failRemove, failEnable error
-	failAdd                              error
+	failAdd, failSettings                error
 	release                              *pb.ReleaseInfo
-	releaseErr                           error
+	releaseErr, startUpdateErr           error
 	updateJob                            *pb.UpdateJob
 	updateStream                         *fakeUpdateStream
 	sourceConfigJSON                     string
 	xrayConfig                           string
 	restartVersion                       string
 	checkAge                             time.Duration // the last check's max age
+	legacyUpdateChannel                  bool
 }
 
 func (f *fakeDaemon) log(s string) {
@@ -147,6 +148,12 @@ func (f *fakeDaemon) SelectConfig(_ context.Context, r *pb.SelectConfigRequest, 
 	return &pb.SelectConfigResponse{}, nil
 }
 func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsRequest, _ ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
+	f.mu.Lock()
+	failErr := f.failSettings
+	f.mu.Unlock()
+	if failErr != nil {
+		return nil, failErr
+	}
 	if r.RulesEnabled != nil {
 		f.log("rules enabled " + map[bool]string{true: "on", false: "off"}[*r.RulesEnabled])
 	}
@@ -179,8 +186,32 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	}
 	if r.Analytics != nil {
 		f.log("analytics " + map[bool]string{true: "on", false: "off"}[*r.Analytics])
+		f.mu.Lock()
+		if f.status != nil && f.status.Settings != nil {
+			f.status.Settings.Analytics = *r.Analytics
+		}
+		f.mu.Unlock()
 	}
-	return &pb.UpdateSettingsResponse{}, nil
+	if r.UpdateChannel != nil {
+		f.log("update channel " + updateChannelString(*r.UpdateChannel))
+		f.mu.Lock()
+		if !f.legacyUpdateChannel && f.status != nil && f.status.Settings != nil {
+			f.status.Settings.UpdateChannel = *r.UpdateChannel
+		}
+		f.mu.Unlock()
+	}
+	f.mu.Lock()
+	var respSettings *pb.Settings
+	if f.status != nil && f.status.Settings != nil {
+		respSettings = proto.Clone(f.status.Settings).(*pb.Settings)
+		if f.legacyUpdateChannel {
+			respSettings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED
+		} else if respSettings.UpdateChannel == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
+			respSettings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		}
+	}
+	f.mu.Unlock()
+	return &pb.UpdateSettingsResponse{Settings: respSettings}, nil
 }
 
 func (f *fakeDaemon) GetXrayConfig(context.Context, *pb.GetXrayConfigRequest, ...grpc.CallOption) (*pb.GetXrayConfigResponse, error) {
@@ -225,6 +256,7 @@ func (f *fakeDaemon) CheckUpdate(_ context.Context, r *pb.CheckUpdateRequest, _ 
 
 func (f *fakeDaemon) IgnoreUpdate(_ context.Context, r *pb.IgnoreUpdateRequest, _ ...grpc.CallOption) (*pb.IgnoreUpdateResponse, error) {
 	f.log("ignore " + r.Version)
+	f.log("ignore channel " + updateChannelString(r.Channel))
 	if f.release == nil {
 		return nil, nil
 	}
@@ -253,6 +285,9 @@ func (f *fakeDaemon) Shutdown(context.Context, *pb.ShutdownRequest, ...grpc.Call
 
 func (f *fakeDaemon) StartUpdate(context.Context, *pb.StartUpdateRequest, ...grpc.CallOption) (*pb.StartUpdateResponse, error) {
 	f.log("start update")
+	if f.startUpdateErr != nil {
+		return &pb.StartUpdateResponse{Job: f.updateJob}, f.startUpdateErr
+	}
 	return &pb.StartUpdateResponse{Job: f.updateJob}, f.releaseErr
 }
 
@@ -335,7 +370,12 @@ func newTestApp(f *fakeDaemon) *app {
 	startRootDaemon = func(string) error { return nil } // no password dialog in a test
 	startServiceNow = func(string) error { return nil }
 	markNoticeShown = func() {} // the test must not write the user's real config directory
+	noticeShown = func() bool { return false }
+	openURL = func(string) error { return nil }
+	nowTime = time.Now
+	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
+	a.onboardingDone = true
 	a.motion.instant = true
 	a.refreshUI() // no waiting for animations
 	a.refreshUI()

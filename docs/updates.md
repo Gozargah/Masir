@@ -25,6 +25,42 @@ A hidden prompt (`IgnoreUpdate`) is for one version. It stays hidden across chec
 that asks every ten minutes must not bring it back — and clears when a newer release is
 published, or when the daemon restarts.
 
+## Update channels (Stable / Beta)
+
+Masir supports `stable` (default) and `beta` update channels for application, daemon,
+and CLI releases (`geo` data updates remain unaffected):
+
+- **Release selection**: on `stable`, the daemon queries GitHub's `/releases/latest`
+  endpoint. On `beta`, it reads all pages of `/repos/<repo>/releases?per_page=100`,
+  skips drafts and
+  non-SemVer tags, and selects the highest valid SemVer tag (so a final `v0.1.15` still
+  ranks higher than `v0.1.15-beta.2`, and `v0.2.0-beta.1` beats `v0.1.15`). The desktop
+  updater mirrors this setting via `mygo.Updater.SetPrereleases(bool)`.
+- **Per-channel cache**: the daemon stores cached release metadata, `ETag`, and
+  `IgnoredVersion` separately per channel. `Status.LatestRelease` always reflects the
+  currently saved channel, so a one-shot beta lookup neither leaks into `Status` while on
+  `stable` nor overwrites `stable`'s `ETag`. Switching channels swaps `Status.LatestRelease`
+  and causes the GUI to clear stale offers, discard in-flight old-channel checks, sync
+  `SetPrereleases`, and trigger a fresh check.
+- **Persistent vs one-shot**: save the channel with `masir settings set updateChannel
+  <stable|beta>` or in GUI **Settings → System → Beta Updates** (which stays disabled
+  during an active update, and is left untouched by **Restore Defaults**). For a single
+  CLI check or install without changing saved settings, pass `masir update --channel
+  <stable|beta>`. Older daemons ignore unknown channel fields and answer from their
+  default channel; the CLI warns when the response channel differs from the flag.
+- **Returning to Stable**: switching from a running pre-release build back to `stable`
+  never downgrades; Masir stays on that build until a higher `stable` release is
+  published.
+- **Beta release tags & Linux packages**: tag releases with a SemVer pre-release suffix
+  such as `v0.1.15-beta.1` without build metadata (`+build.1` and similar suffixes
+  are unsupported by RPM and Arch packaging). GoReleaser sets
+  `prerelease: auto`, and `.github/workflows/release.yml` publishes hyphenated tags with
+  `--prerelease --latest=false` so GitHub's Latest badge stays on Stable. `.deb` and
+  `.rpm` package metadata map `-` to `~` (and Arch `pkgver` removes the `-`), while
+  release asset names retain the SemVer tag (`masir-desktop-linux-<v>-<arch>.*`); the
+  packaged Linux updater normalizes `~` back before comparing versions. Missing or
+  inapplicable desktop `.delta` patches fall back to full archives.
+
 ## What an update downloads
 
 Every download is `<app>-<role>-<os>-<version>-<arch>`.

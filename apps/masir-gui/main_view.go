@@ -12,10 +12,12 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+func mainPageGap() float32 { return tw(2.5) }
+
 func (a *app) mainView(p palette) {
 	layer := ui.Box().Key("main-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(panelWidth))
 	layer.Children(func() {
-		col := ui.Column().Key("main-col").Style(style.Padding(12, 12, 10)).Style(style.Gap(tw(2.5)), style.NoShrink(true))
+		col := ui.Column().Key("main-col").Style(style.Padding(12, 12, 10)).Style(style.Gap(mainPageGap()), style.NoShrink(true))
 
 		col.Children(func() {
 			a.header(p)
@@ -25,14 +27,19 @@ func (a *app) mainView(p palette) {
 				a.uiSubs.Get()
 				return a.reachable && len(a.subscriptions.servers) == 0
 			}, func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
+			a.starPromptBanner(p)
 			a.footer(p)
 		})
 		ui.Watch(col.Size().Get, func(size, prev ui.Size) {
 			if size.Height > 0 {
 				a.mainHeight, a.measuredOpen = size.Height, a.open
+				a.measuredStar = a.starPromptInLayout()
 				if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
 					a.baseHeight = size.Height
-					a.rememberPanelHeight(size.Height)
+					if a.measuredStar {
+						a.baseHeight -= starPromptHeight + mainPageGap()
+					}
+					a.rememberPanelHeight(a.baseHeight)
 				}
 				if pageOf(a.path).main {
 					a.settleHeight()

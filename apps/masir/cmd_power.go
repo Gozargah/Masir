@@ -57,12 +57,16 @@ func cmdConnect(a args) error {
 	case st.Settings.GetFallback() == pb.Fallback_FALLBACK_DIRECT:
 		ui.Info("Unmatched traffic goes direct. Send it through the proxy with `masir mode proxy`.")
 	}
+	var conn *connectivity
 	if c, err := daemon(); err == nil {
-		showConnectivity(c, st)
+		conn = showConnectivity(c, st)
 		fmt.Println()
 	}
 	if tunErr != nil {
 		return errReported
+	}
+	if verifiedForStar(st, conn) {
+		starWin(true)
 	}
 	return appCtx.Err()
 }

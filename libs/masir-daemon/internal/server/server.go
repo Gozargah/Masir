@@ -28,14 +28,15 @@ type Server struct {
 	startedAt time.Time
 
 	// mu serializes every change to state, the selection and the running config.
-	mu       sync.Mutex
-	xrayMu   sync.Mutex // serializes the shutdown check/start with the final Close
-	dir      string
-	state    store.State
-	resolved []compose.ResolvedRule // user rules as last applied
-	running  running                // what the last successful apply brought up
-	lastErr  string                 // why what runs doesn't match the state, from a background apply
-	config   []byte                 // the composed Xray config, as written to xray.json
+	mu                sync.Mutex
+	xrayMu            sync.Mutex // serializes the shutdown check/start with the final Close
+	dir               string
+	state             store.State
+	routingGeneration uint64
+	resolved          []compose.ResolvedRule // user rules as last applied
+	running           running                // what the last successful apply brought up
+	lastErr           string                 // why what runs doesn't match the state, from a background apply
+	config            []byte                 // the composed Xray config, as written to xray.json
 	// ruleProblems are the enabled rules the geo data can't build, as of the last check
 	// (see gate); suspended is the subset the running config leaves out.
 	ruleProblems []rulecheck.Problem

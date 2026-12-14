@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -1170,5 +1171,529 @@ func TestCancelledExternalJobDoesNotRevivePendingDesktopRequest(t *testing.T) {
 	a.applyJob(&pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_STOPPED})
 	if a.updates.state.wantUpdate {
 		t.Fatal("external job retained a request that could restart after cancellation")
+	}
+}
+
+func TestSwitchingToStableClearsBetaOffer(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	f.release = betaRel
+	a := newTestApp(f)
+	a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	var prereleases []bool
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	stableRel := releaseInfo("0.1.0", "0.1.0")
+	stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+	f.release = stableRel
+
+	a.setUpdateChannel("stable")
+	if len(prereleases) == 0 || prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want false", prereleases)
+	}
+	if a.updates.state.app != nil {
+		t.Fatalf("stale beta app update lingered: %+v", a.updates.state.app)
+	}
+	if a.updates.state.phase != updateIdle {
+		t.Fatalf("phase = %v, want updateIdle", a.updates.state.phase)
+	}
+	if !f.called("update channel stable") || !f.called("check update force") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+}
+
+func TestExternalChannelSwitchSyncsPrereleasesAndClearsStaleApp(t *testing.T) {
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.updates.state.app = &mygo.Update{Version: "0.1.1"}
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	var prereleases []bool
+	checkedApp := false
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		checkedApp = true
+		return nil, nil
+	}
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	f.release = betaRel
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{
+			Fallback:      f.status.Settings.Fallback,
+			RulesEnabled:  f.status.Settings.RulesEnabled,
+			ProxyPort:     f.status.Settings.ProxyPort,
+			UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA,
+		},
+		LatestRelease: betaRel,
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+	if !checkedApp {
+		t.Fatal("external channel switch did not recheck app feed")
+	}
+	if a.updates.state.app != nil {
+		t.Fatalf("stale app update remained: %+v", a.updates.state.app)
+	}
+}
+
+func TestInFlightAppCheckDiscardedOnChannelChange(t *testing.T) {
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+
+	var prereleases []bool
+	var checkRes *mygo.Update
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return checkRes, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+	a.refreshUI()
+
+	a.checkAppRelease()
+	if len(asyncs) != 1 {
+		t.Fatalf("queued asyncs = %d, want 1", len(asyncs))
+	}
+
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+
+	checkRes = &mygo.Update{Version: "0.1.1"}
+	asyncs[0]()
+	if a.updates.state.app != nil {
+		t.Fatalf("in-flight old-channel app check polluted state: %+v", a.updates.state.app)
+	}
+}
+
+func TestUpdateChannelChangeIgnoredWhileBusy(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.updates.state.phase = updateDownloading
+	a.refreshUI()
+
+	a.setUpdateChannel("beta")
+	if f.called("update channel beta") {
+		t.Fatalf("channel changed while update was busy: %v", f.calls)
+	}
+	if a.updateChannel() != "stable" {
+		t.Fatalf("channel = %q, want stable", a.updateChannel())
+	}
+}
+
+func TestPreSyncAppCheckInvalidatedOnFirstBetaStatus(t *testing.T) {
+	f := ukServers()
+	var prereleases []bool
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(on bool) { prereleases = append(prereleases, on) }
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return &mygo.Update{Version: "0.2.0"}, nil }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	a := newApp(f, "")
+	a.motion.instant = true
+	a.version = "0.1.0"
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+
+	// Start an app-feed check before the first status syncs the channel.
+	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.checkAppRelease()
+	if len(asyncs) != 1 {
+		t.Fatalf("queued asyncs = %d, want 1", len(asyncs))
+	}
+
+	// First status reveals the daemon is on Beta.
+	betaRel := releaseInfo("0.1.0", "0.2.0")
+	betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	a.applyStatus(&pb.Status{
+		Version:       f.status.Version,
+		Revision:      f.status.Revision,
+		Settings:      &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+		LatestRelease: betaRel,
+	})
+	if len(prereleases) == 0 || !prereleases[len(prereleases)-1] {
+		t.Fatalf("setAppPrereleases = %v, want true", prereleases)
+	}
+
+	// Completing the pre-sync Stable feed check must be ignored and must not mark
+	// the Beta feed answered.
+	asyncs[0]()
+	if a.updates.state.app != nil || a.appFeedAnswered() {
+		t.Fatalf("pre-sync check survived first beta sync: app=%+v answered=%v", a.updates.state.app, a.appFeedAnswered())
+	}
+}
+
+func TestStartUpdateWaitingOnAppFeedSettlesOnChannelChange(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+
+	oldPrereleases, oldEnabled, oldCheck := setAppPrereleases, appUpdatesEnabled, checkAppUpdate
+	setAppPrereleases = func(bool) {}
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("stale error") }
+	t.Cleanup(func() {
+		setAppPrereleases, appUpdatesEnabled, checkAppUpdate = oldPrereleases, oldEnabled, oldCheck
+	})
+
+	var asyncs []func()
+	a.async = func(fn func()) { asyncs = append(asyncs, fn) }
+	a.startUpdate()
+	if a.updates.state.phase != updateStarting || !a.updates.state.wantUpdate || len(asyncs) != 1 {
+		t.Fatalf("phase=%v wantUpdate=%v asyncs=%d", a.updates.state.phase, a.updates.state.wantUpdate, len(asyncs))
+	}
+
+	// External switch to Beta settles the invalidated discovery waiter instead of
+	// stranding the UI in updateStarting.
+	a.applyStatus(&pb.Status{
+		Version:  f.status.Version,
+		Revision: f.status.Revision,
+		Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA},
+	})
+	if a.updates.state.phase == updateStarting || a.updates.state.wantUpdate || a.updates.state.wantApp {
+		t.Fatalf("waiter stayed stuck: phase=%v wantUpdate=%v wantApp=%v", a.updates.state.phase, a.updates.state.wantUpdate, a.updates.state.wantApp)
+	}
+
+	// Completing the invalidated feed call must not fail or re-enter updateStarting.
+	asyncs[0]()
+	if a.updates.state.phase == updateFailed || a.updates.state.phase == updateStarting {
+		t.Fatalf("stale callback changed phase to %v (%s)", a.updates.state.phase, a.updates.state.err)
+	}
+}
+
+func TestDeferredInvalidationAppliesAfterCancelAndDaemonFinish(t *testing.T) {
+	t.Run("cancel app download flushes deferred channel invalidation", func(t *testing.T) {
+		f := ukServers()
+		f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		betaRel := releaseInfo("0.1.0", "v0.2.0-beta.1")
+		betaRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		f.release = betaRel
+		a := newTestApp(f)
+		a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+		a.updates.state.appCheckedVersion = "v0.2.0-beta.1"
+		a.updates.state.appCheckedAt = time.Now()
+		a.updates.state.phase = updateAppDownloading
+		a.updates.state.appSync = true
+		a.refreshUI()
+
+		oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+		appUpdatesEnabled = func() bool { return true }
+		appChecks := 0
+		checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+			appChecks++
+			return nil, nil
+		}
+		t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+
+		// External switch to Stable during active download preserves the download
+		// and marks channelDirty.
+		a.applyStatus(&pb.Status{
+			Version:  f.status.Version,
+			Revision: f.status.Revision,
+			Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_STABLE},
+		})
+		if a.updates.state.phase != updateAppDownloading || !a.updates.state.channelDirty || a.updates.state.app == nil {
+			t.Fatalf("phase=%v dirty=%v app=%v", a.updates.state.phase, a.updates.state.channelDirty, a.updates.state.app)
+		}
+
+		stableRel := releaseInfo("0.1.0", "0.1.0")
+		stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		f.release = stableRel
+
+		a.cancelUpdate()
+		if a.updates.state.channelDirty || a.updates.state.app != nil || a.updates.state.appCheckedVersion != "0.1.0" || appChecks != 1 {
+			t.Fatalf("stale state survived cancel: dirty=%v app=%v checkedVersion=%q appChecks=%d", a.updates.state.channelDirty, a.updates.state.app, a.updates.state.appCheckedVersion, appChecks)
+		}
+		if a.updates.state.phase != updateIdle || !f.called("check update force") {
+			t.Fatalf("phase=%v calls=%v", a.updates.state.phase, f.calls)
+		}
+	})
+
+	t.Run("daemon finished with deferred channel invalidation skips stale app update", func(t *testing.T) {
+		f := ukServers()
+		f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+		a := newTestApp(f)
+		a.updates.state.app = &mygo.Update{Version: "0.2.0-beta.1"}
+		a.updates.state.phase = updateInstalling
+		a.refreshUI()
+
+		a.applyStatus(&pb.Status{
+			Version:  f.status.Version,
+			Revision: f.status.Revision,
+			Settings: &pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_STABLE},
+		})
+		if !a.updates.state.channelDirty {
+			t.Fatal("expected channelDirty after channel change during install")
+		}
+
+		oldInstall := installAppUpdate
+		installed := false
+		installAppUpdate = func(context.Context, *mygo.Update, func(int64, int64)) error {
+			installed = true
+			return nil
+		}
+		t.Cleanup(func() { installAppUpdate = oldInstall })
+
+		stableRel := releaseInfo("0.1.0", "0.1.0")
+		stableRel.Channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+		f.release = stableRel
+
+		a.daemonFinished()
+		if installed || a.updates.state.app != nil || a.updates.state.channelDirty || a.updates.state.phase != updateIdle {
+			t.Fatalf("installed=%v app=%v dirty=%v phase=%v", installed, a.updates.state.app, a.updates.state.channelDirty, a.updates.state.phase)
+		}
+	})
+}
+
+func TestIgnoreCapturesOfferChannel(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	a := newTestApp(f)
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a.updates.state.rel = f.release
+	a.updates.state.phase = updateAvailable
+	var work func()
+	a.async = func(fn func()) { work = fn }
+	a.ignoreUpdate()
+	if work == nil {
+		t.Fatal("ignore not queued")
+	}
+	a.updates.state.channel = pb.UpdateChannel_UPDATE_CHANNEL_STABLE
+	work()
+	if !f.called("ignore channel beta") || a.updates.state.phase != updateAvailable {
+		t.Fatalf("calls=%v phase=%v", f.calls, a.updates.state.phase)
+	}
+}
+
+func TestManualCheckDuringForegroundCheck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdateOnForeground()
+	a.checkForUpdatesManual()
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("concurrent checks: %d", len(work))
+	}
+	work[0]()
+	if len(work) != 2 {
+		t.Fatalf("missing forced check after foreground result: %d", len(work))
+	}
+	work[1]()
+	if f.count("check update force") != 1 || len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Masir is up to date" {
+		t.Fatalf("calls=%v notices=%v", f.calls, a.notices)
+	}
+}
+
+func TestManualCheckCompletesWaitingInstall(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	f := ukServers()
+	a := newTestApp(f)
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	a.applyRelease(f.release)
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("feed unavailable") }
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	a.startUpdate()
+	if len(work) != 1 || !a.updates.state.wantUpdate {
+		t.Fatal("install did not join the pending manual check")
+	}
+	work[0]()
+	if a.updates.state.phase != updateFailed || a.updates.state.wantUpdate || a.busyUpdate() || f.called("start update") {
+		t.Fatal("failed feed must leave a retryable update")
+	}
+}
+
+func TestManualCheckReportsPartialFailure(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	for _, failed := range []string{"desktop", "daemon"} {
+		t.Run(failed, func(t *testing.T) {
+			appUpdatesEnabled = func() bool { return false }
+			f := ukServers()
+			f.release = releaseInfo("0.1.0", "0.1.0")
+			a := newTestApp(f)
+			appUpdatesEnabled = func() bool { return true }
+			if failed == "daemon" {
+				f.releaseErr = errors.New("daemon unavailable")
+			}
+			checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+				if failed == "desktop" {
+					return nil, errors.New("feed unavailable")
+				}
+				return nil, nil
+			}
+			a.checkForUpdatesManual()
+			if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Couldn't check for updates") {
+				t.Fatalf("partial failure reported as success: %v", a.notices)
+			}
+		})
+	}
+}
+
+func TestManualCheckPreservesLaterInstallFailure(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	f.startUpdateErr = errors.New("permission denied")
+	a := newTestApp(f)
+	a.applyRelease(f.release)
+
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("expected 1 check task, got %d", len(work))
+	}
+	// Click Update while the manual check is still in flight; install fails.
+	a.startUpdate()
+	if len(work) != 2 {
+		t.Fatalf("expected install task queued, got %d", len(work))
+	}
+	work[1]()
+	if a.updates.state.phase != updateFailed || a.updates.state.err == "" {
+		t.Fatalf("expected updateFailed before check completes, got phase=%v err=%q", a.updates.state.phase, a.updates.state.err)
+	}
+	savedErr := a.updates.state.err
+	// Now the older manual check finishes. It must not clear the failure.
+	work[0]()
+	if a.updates.state.phase != updateFailed || a.updates.state.err != savedErr {
+		t.Fatalf("older check overwrote install failure: phase=%v err=%q (want %q)", a.updates.state.phase, a.updates.state.err, savedErr)
+	}
+}
+
+func TestManualCheckDoesNotReportUpToDateAfterDaemonRestart(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, nil }
+
+	f := ukServers()
+	f.status.StartedAtMs = 1000
+	a := newTestApp(f)
+	a.applyRelease(releaseInfo("0.1.0", "0.1.0"))
+	f.release = releaseInfo("0.1.0", "0.2.0")
+
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("expected 1 check task, got %d", len(work))
+	}
+	// Standalone daemon restarts before the desktop feed finishes, clearing st.rel.
+	restarted := proto.Clone(f.status).(*pb.Status)
+	restarted.StartedAtMs = 2000
+	restarted.LatestRelease = nil
+	a.applyStatus(restarted)
+
+	// Completing the first check detects the stale release cache and retries once
+	// against the new daemon instead of falsely reporting "Masir is up to date".
+	beforeRetry := len(work)
+	work[0]()
+	for _, n := range a.notices {
+		if n == "Masir is up to date" {
+			t.Fatalf("falsely reported up to date after daemon restart: notices=%v", a.notices)
+		}
+	}
+	if len(work) <= beforeRetry {
+		t.Fatalf("expected retry check after invalidated release, tasks=%d notices=%v", len(work), a.notices)
+	}
+	for _, fn := range work[beforeRetry:] {
+		fn()
+	}
+	if a.updates.state.phase != updateAvailable || a.updates.state.rel.GetLatestVersion() != "0.2.0" {
+		t.Fatalf("retry did not apply available release: phase=%v rel=%v notices=%v", a.updates.state.phase, a.updates.state.rel, a.notices)
+	}
+}
+
+func TestManualCheckCannotRestoreInstalledRelease(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	a := newTestApp(f)
+	a.applyRelease(f.release)
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	a.startUpdate()
+	a.daemonFinished()
+	work[0]()
+	if a.updates.state.rel.GetAvailable() || a.updates.state.phase != updateIdle {
+		t.Fatal("manual check restored an installed release")
+	}
+}
+
+func TestBundledInstallOwnsPendingManualCheck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	a := newTestApp(ukServers())
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	st := &a.updates.state
+	st.bundleOffer, st.phase = true, updateAvailable
+	a.startUpdate()
+	if !st.bundleSync || len(work) != 2 {
+		t.Fatal("bundled install did not start")
+	}
+	st.phase, st.err = updateFailed, "installation failed"
+	work[0]()
+	if st.phase != updateFailed || st.err != "installation failed" || st.manualActive || st.checking {
+		t.Fatal("manual check displaced bundled failure")
 	}
 }

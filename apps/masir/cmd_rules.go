@@ -325,7 +325,7 @@ func pickTarget(all []subNodes, current string) (string, error) {
 	if len(all) == 0 {
 		return "", advised("There are no subscriptions to pin to.", "Add one:", "masir sub add <url>")
 	}
-	key, err := pickNode(all, "Pin the rule to which proxy?", strings.TrimPrefix(current, "config:"))
+	key, _, err := pickNode(all, "Pin the rule to which proxy?", strings.TrimPrefix(current, "config:"))
 	if err != nil {
 		return "", err
 	}
@@ -446,10 +446,17 @@ func cmdRulesAdd(a args) error {
 	st, _ := currentStatus()
 	note := "saved; applies when masir connects"
 	if st != nil && st.XrayRunning {
-		note = "applied to running xray"
+		if st.Settings.GetRulesEnabled() {
+			note = "applied to running xray"
+		} else {
+			note = "saved while rules are disabled"
+		}
 	}
 	sp.Stop(ui.Visual(fmt.Sprintf("Rule %q %s %s added (%s)", name, ui.Dim("→"), targetText(target, "", false, all), note)))
 	ui.Message(ui.Visual(ui.Tree(match.describe())))
+	if healthyForStar(st) && st.Settings.GetRulesEnabled() {
+		starWin(false)
+	}
 	return nil
 }
 
@@ -593,6 +600,9 @@ func cmdRulesTest(a args) error {
 		fmt.Sprintf("%s  %s:%d (%s)", ui.Dim("Destination"), dest, port, network),
 		fmt.Sprintf("%s  %s", ui.Dim("Goes to    "), outboundText(res.OutboundTag, st, nodes)),
 	}, "\n")), "Route for "+kind)
+	if res.MatchedUserRule && healthyForStar(st) {
+		starWin(false)
+	}
 	return nil
 }
 
