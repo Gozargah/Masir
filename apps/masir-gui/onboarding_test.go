@@ -105,21 +105,25 @@ func TestOnboardingAlignment(t *testing.T) {
 	}
 }
 
-func TestOnboardingCommunityLinks(t *testing.T) {
+func TestOnboardingWelcomeLinks(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.onboardingDone = false
 	a.resetForOpen()
 	tt := newTestUI(a.view, panelWidth, onboardingHeight)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("full support for Xray routing rules") || !tt.HasExactText("Open source") {
+	if !tt.HasText("Closing this panel keeps you connected") || !tt.HasText("Quit Masir disconnects you") || !tt.HasText("full support for Xray routing rules") || !tt.HasExactText("Open source") {
 		t.Fatal(tt.Texts())
 	}
 	old := openURL
 	t.Cleanup(func() { openURL = old })
 	var opened string
 	openURL = func(url string) error { opened = url; return nil }
-	for _, link := range []struct{ title, url string }{{"GitHub ↗", repoURL}, {"Issues ↗", repoURL + "/issues"}} {
+	for _, link := range []struct{ title, url string }{
+		{"Create your first rule ↗", repoURL + "#routing-rules"},
+		{"GitHub ↗", repoURL},
+		{"Issues ↗", repoURL + "/issues"},
+	} {
 		if err := tt.Click(link.title); err != nil {
 			t.Fatal(err)
 		}

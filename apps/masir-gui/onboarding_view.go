@@ -1,6 +1,8 @@
 package main
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -119,12 +121,16 @@ func (a *app) hasOnboardingServers() bool {
 func (a *app) welcomeSlide(p palette) {
 	ui.Column().Style(style.Padding(4, 0, 8), style.Gap(6)).Children(func() {
 		label("Welcome!", 24, 29, 600, p.text)
-		label("Manage Xray servers and routing rules without editing config files.", sizeBody, 19, 400, p.muted)
+		location := "system tray"
+		if runtime.GOOS == "darwin" {
+			location = "menu bar"
+		}
+		label("Closing this panel keeps you connected. Click Masir in the "+location+" to reopen it. Quit Masir disconnects you.", sizeSubhead, 17, 400, p.muted)
 	})
 
 	cardBox(p, func() {
 		feature := func(icon *ui.SVG, fg, bg style.Color, title, detail string, links func()) {
-			ui.Row().Style(style.Padding(10, 12, 12), style.Gap(10), style.Align(style.Start)).Children(func() {
+			ui.Row().Style(style.Padding(9, 12, 10), style.Gap(10), style.Align(style.Start)).Children(func() {
 				ui.Box().Style(style.Width(24), style.Height(24), style.AlignSelf(style.Start), style.Margin(4, 0, 0), style.Radius(6), style.Background(bg), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 					ui.Icon(icon).Style(style.FontSize(14), style.TextColor(fg))
 				})
@@ -139,7 +145,9 @@ func (a *app) welcomeSlide(p palette) {
 		}
 		feature(iconLayers, p.accent, p.accentSurface, "Subscriptions", "Add a subscription link to import servers and keep them up to date.", nil)
 		cardDivider(p)
-		feature(iconShuffle, p.healthy, p.healthySurface, "Advanced routing", "Route each app or site separately with full support for Xray routing rules.", nil)
+		feature(iconShuffle, p.healthy, p.healthySurface, "Advanced routing", "Route each app or site separately with full support for Xray routing rules.", func() {
+			ui.Link("Create your first rule ↗", "").Style(style.FontSize(sizeCaption), style.FixedLineHeight(17), style.FontWeight(500), style.TextColor(p.accent)).OnClick(func() { a.openGitHubPage(repoURL + "#routing-rules") })
+		})
 		cardDivider(p)
 		feature(iconStar, p.degraded, p.degradedSurface, "Open source", "Your ideas, bug reports and contributions keep Masir going.", func() {
 			ui.Row().Style(style.Gap(14), style.Align(style.Center)).Children(func() {
