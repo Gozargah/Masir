@@ -125,7 +125,7 @@ func (a *app) welcomeSlide(p palette) {
 		if runtime.GOOS == "darwin" {
 			location = "menu bar"
 		}
-		label("Closing this panel keeps you connected. Click Masir in the "+location+" to reopen it. Quit Masir disconnects you.", sizeSubhead, 17, 400, p.muted)
+		label("Closing this panel keeps you connected. Click Masir in the "+location+" to reopen it. Quitting disconnects you by default.", sizeSubhead, 17, 400, p.muted)
 	})
 
 	cardBox(p, func() {

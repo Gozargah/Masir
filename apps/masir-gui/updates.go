@@ -623,6 +623,15 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 				return
 			}
 			st.manualActive, st.checking = false, false
+			if st.installGen != iGen {
+				// Only the feed answer requested by the installer is still relevant.
+				if checkApp && (st.wantUpdate || st.wantApp) {
+					a.completeAppCheck(key, appUpd, appErr)
+				} else if checkApp {
+					st.appChecking = false
+				}
+				return
+			}
 			staleDaemon := false
 			if rel != nil {
 				st.lastAttempt = time.Time{}
@@ -638,9 +647,6 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 				if installWaiting {
 					return // installation progress or a retryable error owns the UI
 				}
-			}
-			if st.installGen != iGen {
-				return // an installation attempt started after this check owns the UI
 			}
 			if err := errors.Join(dErr, appErr); err != nil {
 				a.fail("Couldn't check for updates: ", err)

@@ -164,6 +164,8 @@ type app struct {
 	starSyncInFlight      bool
 	starConnected         time.Duration
 	starConnectedSince    time.Time
+	starSubscription      string
+	starExpiry            time.Time
 	onTrayMenuChanged     func()
 
 	// What the system says about starting at login, read once rather than on every frame

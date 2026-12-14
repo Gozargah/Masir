@@ -75,6 +75,7 @@ func (a *app) startBundledDaemonUpdate() {
 	if !a.updates.state.bundleOffer || a.busyUpdate() || a.serviceBusy {
 		return
 	}
+	a.updates.state.installGen++
 	a.updates.state.bundleOffer = false
 	a.updates.state.bundleSync = true
 	a.updates.state.phase = updateAuthorizing

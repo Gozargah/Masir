@@ -1657,3 +1657,43 @@ func TestManualCheckDoesNotReportUpToDateAfterDaemonRestart(t *testing.T) {
 		t.Fatalf("retry did not apply available release: phase=%v rel=%v notices=%v", a.updates.state.phase, a.updates.state.rel, a.notices)
 	}
 }
+
+func TestManualCheckCannotRestoreInstalledRelease(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	a := newTestApp(f)
+	a.applyRelease(f.release)
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	a.startUpdate()
+	a.daemonFinished()
+	work[0]()
+	if a.updates.state.rel.GetAvailable() || a.updates.state.phase != updateIdle {
+		t.Fatal("manual check restored an installed release")
+	}
+}
+
+func TestBundledInstallOwnsPendingManualCheck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	a := newTestApp(ukServers())
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	st := &a.updates.state
+	st.bundleOffer, st.phase = true, updateAvailable
+	a.startUpdate()
+	if !st.bundleSync || len(work) != 2 {
+		t.Fatal("bundled install did not start")
+	}
+	st.phase, st.err = updateFailed, "installation failed"
+	work[0]()
+	if st.phase != updateFailed || st.err != "installation failed" || st.manualActive || st.checking {
+		t.Fatal("manual check displaced bundled failure")
+	}
+}

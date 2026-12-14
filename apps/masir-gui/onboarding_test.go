@@ -112,7 +112,7 @@ func TestOnboardingWelcomeLinks(t *testing.T) {
 	tt := newTestUI(a.view, panelWidth, onboardingHeight)
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Closing this panel keeps you connected") || !tt.HasText("Quit Masir disconnects you") || !tt.HasText("full support for Xray routing rules") || !tt.HasExactText("Open source") {
+	if !tt.HasText("Closing this panel keeps you connected") || !tt.HasText("Quitting disconnects you by default") || !tt.HasText("full support for Xray routing rules") || !tt.HasExactText("Open source") {
 		t.Fatal(tt.Texts())
 	}
 	old := openURL
@@ -1052,5 +1052,44 @@ func TestStarPromptStaysStickyAcrossTransients(t *testing.T) {
 	tt.Frame()
 	if a.showStarPrompt() || tt.HasExactText("Enjoying Masir?") {
 		t.Fatal("dismiss did not retire star prompt")
+	}
+}
+
+func TestStarTimeBelongsToPreviousSubscription(t *testing.T) {
+	old := nowTime
+	t.Cleanup(func() { nowTime = old })
+	now := time.Now()
+	f := ukServers()
+	f.status.XrayRunning, f.status.Settings.Power = true, true
+	a := newTestApp(f)
+	nowTime = func() time.Time { return now }
+	a.latency[serverKey{"s1", "c1"}] = 50
+	a.starConnectedSince = time.Time{}
+	a.trackStarConnection()
+	now = now.Add(100 * time.Second)
+	a.status.ActiveSubscriptionId = "expired"
+	a.subscriptions.subscriptions = append(a.subscriptions.subscriptions, &pb.Subscription{Id: "expired", Usage: &pb.Usage{ExpireAtMs: now.Add(-time.Hour).UnixMilli()}})
+	a.trackStarConnection()
+	if got := a.starConnectedTime(now); got != 100*time.Second {
+		t.Fatalf("credited %v after switching subscriptions", got)
+	}
+}
+
+func TestStarSyncRetriesNewerRetirement(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.starPromptDir = t.TempDir()
+	a.starHistory.Offers = 1
+	a.starSyncPending = true
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.retryStarSync(1)
+	a.starHistory.Starred = true
+	work[0]()
+	if !a.starSyncPending || len(work) != 2 {
+		t.Fatal("older sync lost pending retirement")
+	}
+	work[1]()
+	if a.starSyncPending || a.starSyncInFlight {
+		t.Fatal("retirement did not finish")
 	}
 }

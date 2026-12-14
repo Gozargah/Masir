@@ -56,7 +56,7 @@ func (a *app) starConnectedTime(now time.Time) time.Duration {
 		return a.starConnected
 	}
 	end := now
-	if exp, ok := a.activeSubscriptionExpiry(); ok && exp.Before(end) {
+	if exp := a.starExpiry; !exp.IsZero() && exp.Before(end) {
 		end = exp
 	}
 	return min(a.starPromptDelay(), a.starConnected+max(0, end.Sub(a.starConnectedSince)))
@@ -68,16 +68,23 @@ func (a *app) trackStarConnection() {
 		return
 	}
 	now := nowTime()
-	if a.healthyConnection(now) {
-		if a.starConnectedSince.IsZero() {
-			a.starConnectedSince = now
-		}
-		return
-	}
+	id := a.status.GetActiveSubscriptionId()
+	expiry, _ := a.activeSubscriptionExpiry()
+	healthy := a.healthyConnection(now)
 	if !a.starConnectedSince.IsZero() {
+		if healthy && id == a.starSubscription && expiry.Equal(a.starExpiry) {
+			return
+		}
+		// A refresh can reveal an earlier expiry for this same subscription.
+		if id == a.starSubscription && !expiry.IsZero() && (a.starExpiry.IsZero() || expiry.Before(a.starExpiry)) {
+			a.starExpiry = expiry
+		}
 		a.starConnected = a.starConnectedTime(now)
 		a.starConnectedSince = time.Time{}
 		a.saveGUISettingsDebounced()
+	}
+	if healthy && a.starConnected < a.starPromptDelay() {
+		a.starConnectedSince, a.starSubscription, a.starExpiry = now, id, expiry
 	}
 }
 
@@ -150,7 +157,9 @@ func (a *app) retryStarSync(attempts int) {
 		}
 		a.postUI(func() {
 			a.starSyncInFlight = false
-			if synced {
+			if history != a.starHistory {
+				a.retryStarSync(attempts)
+			} else if synced {
 				a.starSyncPending = false
 			}
 		})
