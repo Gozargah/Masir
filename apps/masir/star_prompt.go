@@ -44,9 +44,12 @@ func starMessage() string {
 // Avoid asking alongside a warning, while disconnected or during a partial
 // success. A status report can establish the same healthy connection as connect.
 func healthyForStar(st *pb.Status) bool {
-	return st.GetXrayRunning() && st.Settings.GetPower() && st.ActiveConfigId != "" &&
-		!st.ActiveStale && st.LastError == "" && st.FellBackRules == 0 && len(st.RuleProblems) == 0 &&
-		(!st.Settings.GetTun() || st.TunRunning)
+	if st == nil {
+		return false
+	}
+	return st.GetXrayRunning() && st.GetSettings().GetPower() && st.GetActiveConfigId() != "" &&
+		!st.GetActiveStale() && st.GetLastError() == "" && st.GetFellBackRules() == 0 && len(st.GetRuleProblems()) == 0 &&
+		(!st.GetSettings().GetTun() || st.GetTunRunning())
 }
 
 func verifiedForStar(st *pb.Status, c *connectivity) bool {
@@ -68,5 +71,29 @@ func starAfterRuleEdit() {
 	res, err := cachedClient.GetStatus(ctx, &pb.GetStatusRequest{})
 	if err == nil && healthyForStar(res.GetStatus()) && res.Status.Settings.GetRulesEnabled() {
 		starWin(false)
+	}
+}
+
+// A subscription refresh can succeed before the daemon is connected or while
+// the active config became stale (ActiveStale). Always accumulate usable wins,
+// but only claim an invitation when the daemon's current status is healthy.
+func starAfterSubRefresh() {
+	if !starTerminal() {
+		return
+	}
+	healthy := false
+	if cachedClient != nil {
+		ctx, cancel := context.WithTimeout(appCtx, 150*time.Millisecond)
+		defer cancel()
+		if res, err := cachedClient.GetStatus(ctx, &pb.GetStatusRequest{}); err == nil {
+			healthy = healthyForStar(res.GetStatus())
+		}
+	}
+	if healthy {
+		starWin(false)
+		return
+	}
+	if dir, err := paths.ConfigDir(); err == nil {
+		invitation.CLIRecordWin(dir, false)
 	}
 }

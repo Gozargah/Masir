@@ -450,6 +450,7 @@ func (a *app) privacySection(p palette) {
 			a.settingToggle(p, "analytics", "Anonymous Analytics",
 				"Sends anonymous usage and crash data to help improve Masir. It never includes addresses, names, or the sites you visit.",
 				a.analyticsOn(), a.setAnalytics)
+			a.analyticsPendingWarning(p, true)
 		})
 	})
 }

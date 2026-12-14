@@ -36,9 +36,9 @@ type fakeDaemon struct {
 	calls                                []string
 	failPow                              error
 	failFallback, failRemove, failEnable error
-	failAdd                              error
+	failAdd, failSettings                error
 	release                              *pb.ReleaseInfo
-	releaseErr                           error
+	releaseErr, startUpdateErr           error
 	updateJob                            *pb.UpdateJob
 	updateStream                         *fakeUpdateStream
 	sourceConfigJSON                     string
@@ -148,6 +148,12 @@ func (f *fakeDaemon) SelectConfig(_ context.Context, r *pb.SelectConfigRequest, 
 	return &pb.SelectConfigResponse{}, nil
 }
 func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsRequest, _ ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
+	f.mu.Lock()
+	failErr := f.failSettings
+	f.mu.Unlock()
+	if failErr != nil {
+		return nil, failErr
+	}
 	if r.RulesEnabled != nil {
 		f.log("rules enabled " + map[bool]string{true: "on", false: "off"}[*r.RulesEnabled])
 	}
@@ -180,6 +186,11 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	}
 	if r.Analytics != nil {
 		f.log("analytics " + map[bool]string{true: "on", false: "off"}[*r.Analytics])
+		f.mu.Lock()
+		if f.status != nil && f.status.Settings != nil {
+			f.status.Settings.Analytics = *r.Analytics
+		}
+		f.mu.Unlock()
 	}
 	if r.UpdateChannel != nil {
 		f.log("update channel " + updateChannelString(*r.UpdateChannel))
@@ -274,6 +285,9 @@ func (f *fakeDaemon) Shutdown(context.Context, *pb.ShutdownRequest, ...grpc.Call
 
 func (f *fakeDaemon) StartUpdate(context.Context, *pb.StartUpdateRequest, ...grpc.CallOption) (*pb.StartUpdateResponse, error) {
 	f.log("start update")
+	if f.startUpdateErr != nil {
+		return &pb.StartUpdateResponse{Job: f.updateJob}, f.startUpdateErr
+	}
 	return &pb.StartUpdateResponse{Job: f.updateJob}, f.releaseErr
 }
 

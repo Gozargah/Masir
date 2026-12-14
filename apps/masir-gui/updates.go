@@ -78,6 +78,7 @@ type updateState struct {
 	lastForeground time.Time
 	manualQueued   bool // a tray click during an automatic check
 	manualActive   bool
+	installGen     uint64
 	lastStart      int64
 	// parts counts separate payloads. Only a two-payload update shows part numbers.
 	parts int
@@ -559,6 +560,10 @@ func (a *app) runQueuedManualCheck() {
 }
 
 func (a *app) checkForUpdatesManual() {
+	a.checkForUpdatesManualAttempt(true)
+}
+
+func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 	st := &a.updates.state
 	if a.busyUpdate() || st.restarting {
 		a.notify("An update is already in progress")
@@ -587,7 +592,7 @@ func (a *app) checkForUpdatesManual() {
 	if checkApp {
 		st.appAttempt = time.Now()
 	}
-	dGen, aGen := st.daemonCheckGen, st.appCheckGen
+	dGen, aGen, iGen := st.daemonCheckGen, st.appCheckGen, st.installGen
 	previous := st.rel.GetLatestVersion()
 	a.async(func() {
 		var rel *pb.ReleaseInfo
@@ -618,10 +623,13 @@ func (a *app) checkForUpdatesManual() {
 				return
 			}
 			st.manualActive, st.checking = false, false
+			staleDaemon := false
 			if rel != nil {
 				st.lastAttempt = time.Time{}
 				if st.rel.GetLatestVersion() == previous {
 					a.applyRelease(rel)
+				} else {
+					staleDaemon = true
 				}
 			}
 			if checkApp {
@@ -630,6 +638,9 @@ func (a *app) checkForUpdatesManual() {
 				if installWaiting {
 					return // installation progress or a retryable error owns the UI
 				}
+			}
+			if st.installGen != iGen {
+				return // an installation attempt started after this check owns the UI
 			}
 			if err := errors.Join(dErr, appErr); err != nil {
 				a.fail("Couldn't check for updates: ", err)
@@ -640,6 +651,12 @@ func (a *app) checkForUpdatesManual() {
 					st.phase, st.err = updateAvailable, ""
 				}
 				a.notify("Update available")
+			} else if staleDaemon {
+				if allowRetry && a.reachable && !a.busyUpdate() && !st.restarting {
+					a.checkForUpdatesManualAttempt(false)
+					return
+				}
+				a.notifyWarning("The update check was interrupted. Try again.")
 			} else if !checkDaemon {
 				a.notifyWarning("Desktop app is up to date. The daemon couldn't be checked.")
 			} else if r := st.rel; r.GetAvailable() && a.ignored(r.GetLatestVersion()) {
@@ -779,6 +796,7 @@ func (a *app) startUpdate() {
 	if a.updates.state.block == blockReadOnly && !a.daemonUpdateAvailable() {
 		return
 	}
+	a.updates.state.installGen++
 	a.updates.state.err = ""
 	// Resolve the desktop half before touching the running daemon. A click can
 	// arrive while the normal foreground feed check is still in flight.
@@ -812,6 +830,7 @@ func (a *app) startUpdate() {
 }
 
 func (a *app) startDaemonUpdate() {
+	a.updates.state.installGen++
 	a.updates.state.phase = updateStarting
 	a.updates.state.tunWasOn = a.status != nil && a.status.GetTunRunning()
 	client := ""
@@ -940,8 +959,11 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 	}
 	a.updates.state.job = job
 	if updateActive(job.GetState()) {
+		a.updates.state.installGen++
 		a.updates.state.sawJob = true
 		a.updates.state.wantUpdate = false
+	} else if job.GetState() == pb.UpdateState_UPDATE_STATE_FAILED {
+		a.updates.state.installGen++
 	}
 	switch job.GetState() {
 	case pb.UpdateState_UPDATE_STATE_CHECKING:
@@ -1133,6 +1155,7 @@ func (a *app) startAppUpdate() {
 		// to restore the tunnel that was running before this attempt.
 		a.updates.state.tunWasOn = a.status != nil && a.status.GetTunRunning()
 	}
+	a.updates.state.installGen++
 	a.updates.state.phase = updateAppDownloading
 	a.updates.state.progress, a.updates.state.total = 0, 0
 	a.updates.state.appPaused = false
@@ -1158,6 +1181,7 @@ func (a *app) startAppUpdate() {
 			a.post(func() {
 				if run == a.updates.state.appRun && (a.updates.state.phase == updateAppDownloading || a.updates.state.phase == updateVerifying) {
 					phase := a.updates.state.phase
+					a.updates.state.installGen++
 					a.updates.state.phase = updateAppDownloading
 					a.updates.state.progress, a.updates.state.total = done, total
 					if total > 0 && done >= total {

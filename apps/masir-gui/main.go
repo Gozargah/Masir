@@ -67,6 +67,9 @@ func (a *app) resetForOpen() {
 	a.closeMenu()
 	a.clearHover()
 	a.prepareStarPromptForOpen()
+	if a.starSyncPending {
+		a.retryStarSync(3)
+	}
 	if !a.onboardingDone && !a.starPromptDemo {
 		a.openInitialOnboarding()
 	}
@@ -386,7 +389,10 @@ func main() {
 		a.initFirstRunState()
 		if name == "Masir" && !a.starPromptDemo {
 			a.starPromptDir, _ = paths.ConfigDir()
-			a.starHistory.Sync(a.starPromptDir)
+			if !a.starHistory.Sync(a.starPromptDir) {
+				a.starSyncPending = true
+				a.retryStarSync(5)
+			}
 		}
 		s.ready()
 		a.refreshLoginState()
@@ -430,9 +436,7 @@ func main() {
 					case "add":
 						a.openPage(addSubscriptionPath)
 					case "onboarding":
-						a.onboardingDone = false
-						a.onboardingStep = 0
-						a.openPage(onboardingPath)
+						a.startOnboardingDemo()
 					}
 					s.sync()
 				})

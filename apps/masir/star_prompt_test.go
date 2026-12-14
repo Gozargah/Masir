@@ -144,7 +144,29 @@ func TestStarSubscriptionRefreshNeedsVerifiedConnection(t *testing.T) {
 	}
 }
 
+func TestStarSubscriptionRefreshSkipsOfferWhenActiveStale(t *testing.T) {
+	f := setupStarDaemon(t)
+	starInteractive = func() bool { return true }
+	if out := updateOutput(t, func() error { return cmdConnect(args{flags: map[string][]string{"proxy": {"true"}}}) }); strings.Contains(out, "Star on GitHub") {
+		t.Fatalf("unexpected early offer: %q", out)
+	}
+	if out := updateOutput(t, func() error { return cmdSubUpdate(args{}) }); strings.Contains(out, "Star on GitHub") {
+		t.Fatalf("unexpected early offer on second win: %q", out)
+	}
+	f.status.ActiveStale = true
+	if out := updateOutput(t, func() error { return cmdSubUpdate(args{}) }); strings.Contains(out, "Star on GitHub") {
+		t.Fatalf("offered invitation while ActiveStale: %q", out)
+	}
+	f.status.ActiveStale = false
+	if out := updateOutput(t, func() error { return cmdSubUpdate(args{}) }); !strings.Contains(out, "Star on GitHub") {
+		t.Fatalf("expected invitation once healthy again: %q", out)
+	}
+}
+
 func TestStarNeedsHealthyConnection(t *testing.T) {
+	if healthyForStar(nil) || verifiedForStar(nil, &connectivity{Internet: probeResult{OK: true}, Proxy: probeResult{OK: true}}) {
+		t.Fatal("nil status must not be healthy or panic")
+	}
 	st := &pb.Status{XrayRunning: true, Settings: &pb.Settings{Power: true}, ActiveConfigId: "id"}
 	good := probeResult{OK: true}
 	for _, c := range []*connectivity{nil, {Proxy: good}, {Internet: good}, {Internet: good, Proxy: good, SubscriptionIssue: "expired"}} {

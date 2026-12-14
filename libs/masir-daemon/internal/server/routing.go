@@ -127,6 +127,8 @@ func (s *Server) parseTarget(raw string) (store.Target, error) {
 }
 
 func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*pb.TestRoutingResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	res, err := s.xray.TestRoute(ctx, xray.RouteQuery{
 		Domain:     req.Domain,
 		IP:         req.Ip,
@@ -139,14 +141,12 @@ func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*
 	}
 	out := &pb.TestRoutingResponse{OutboundTag: res.OutboundTag, Matched: res.Matched}
 	if res.RuleTag != "" {
-		s.mu.Lock()
 		for _, r := range s.resolved {
 			if r.Rule.Tag == res.RuleTag {
 				out.MatchedUserRule = true
 				break
 			}
 		}
-		s.mu.Unlock()
 	}
 	return out, nil
 }

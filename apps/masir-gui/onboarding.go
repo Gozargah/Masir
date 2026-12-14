@@ -15,6 +15,17 @@ func (a *app) initFirstRunState() {
 	}
 }
 
+func (a *app) startOnboardingDemo() {
+	if !a.onboardingDemo {
+		a.onboardingDemo = true
+		a.onboardingSavedDone = a.onboardingDone
+		a.onboardingSavedStep = a.onboardingStep
+	}
+	a.onboardingDone = false
+	a.onboardingStep = 0
+	a.openPage(onboardingPath)
+}
+
 func (a *app) enterOnboarding() {
 	a.refreshServiceState()
 	a.async(func() {

@@ -146,14 +146,22 @@ type app struct {
 	// First-run onboarding and progressive GitHub star prompt.
 	onboardingDone        bool
 	onboardingStep        int
+	onboardingDemo        bool
+	onboardingSavedDone   bool
+	onboardingSavedStep   int
 	onboardingNoticeWasOn bool
 	pendingAnalytics      *bool
+	analyticsSaveFailed   bool
+	analyticsRetries      int
+	analyticsRetryAt      time.Time
 	starHistory           invitation.History
 	starPromptDir         string
 	starPromptUpgrade     bool // installed before the first-run walkthrough existed
 	starPromptEligible    bool
 	starPromptShown       bool
 	starPromptDemo        bool // show on each open without consuming an offer
+	starSyncPending       bool
+	starSyncInFlight      bool
 	starConnected         time.Duration
 	starConnectedSince    time.Time
 	onTrayMenuChanged     func()
@@ -397,6 +405,12 @@ func (a *app) applyStatus(st *pb.Status) {
 	a.pend.caughtUp()
 	a.pend.caughtUpUpdateChannel(st)
 	if !wasReachable {
+		a.analyticsRetries = 0
+		a.analyticsRetryAt = time.Time{}
+		a.sendPendingAnalytics()
+	} else if a.pendingAnalytics != nil && a.analyticsSaveFailed &&
+		a.analyticsRetries < maxAnalyticsRetries &&
+		!a.analyticsRetryAt.IsZero() && !nowTime().Before(a.analyticsRetryAt) {
 		a.sendPendingAnalytics()
 	}
 	a.trackStarConnection()

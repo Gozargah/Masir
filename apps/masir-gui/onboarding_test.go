@@ -11,6 +11,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/invitation"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -877,4 +878,175 @@ func TestManualUpdateCheck(t *testing.T) {
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})
+}
+
+func TestOnboardingDemoPreservesSavedCompletion(t *testing.T) {
+	f := ukServers()
+	dir := t.TempDir()
+	settingsPath := filepath.Join(dir, "gui-settings.json")
+
+	a := newTestApp(f)
+	a.guiSettingsFile = settingsPath
+	a.onboardingDone = true
+	a.onboardingStep = 0
+	a.saveGUISettings()
+
+	// Launching onboarding demo and quitting mid-way must not reset saved state.
+	a.startOnboardingDemo()
+	if a.onboardingDone || a.path != onboardingPath {
+		t.Fatalf("demo did not open onboarding: done=%v path=%q", a.onboardingDone, a.path)
+	}
+	a.flushGUISettings()
+
+	b := newTestApp(f)
+	b.guiSettingsFile = settingsPath
+	b.initFirstRunState()
+	if !b.onboardingDone {
+		t.Fatal("MASIR_DEMO=onboarding clobbered saved onboarding_done")
+	}
+}
+
+func TestFailedAnalyticsOptOutShowsWarningAndRetries(t *testing.T) {
+	oldNow, oldDelay := nowTime, analyticsRetryDelay
+	t.Cleanup(func() { nowTime, analyticsRetryDelay = oldNow, oldDelay })
+	analyticsRetryDelay = 15 * time.Second
+
+	f := ukServers()
+	f.status.Settings.Analytics = true
+	f.failSettings = errors.New("disk full")
+	a := newTestApp(f)
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	nowTime = func() time.Time { return now }
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.openPage(settingsPath)
+	tt := tester(a)
+
+	a.setAnalytics(false)
+	tt.Frame()
+	if !a.analyticsSaveFailed || a.pendingAnalytics == nil || *a.pendingAnalytics {
+		t.Fatalf("expected failed pending opt-out, failed=%v pending=%v", a.analyticsSaveFailed, a.pendingAnalytics)
+	}
+	if !tt.HasText("Not saved to the daemon yet.") || !tt.HasText("Retry") {
+		t.Fatal("expected visible pending-analytics warning and Retry action in Settings")
+	}
+
+	// Reaching the retry window on a later status retries and clears the warning.
+	f.failSettings = nil
+	now = now.Add(analyticsRetryDelay)
+	a.applyStatus(f.status)
+	tt.Frame()
+	if a.analyticsSaveFailed || a.pendingAnalytics != nil || a.analyticsOn() {
+		t.Fatalf("bounded retry did not apply opt-out: failed=%v pending=%v on=%v", a.analyticsSaveFailed, a.pendingAnalytics, a.analyticsOn())
+	}
+	if tt.HasText("Not saved to the daemon yet.") {
+		t.Fatal("warning remained after opt-out was acknowledged")
+	}
+}
+
+func TestStarConnectedClampsAtSubscriptionExpiry(t *testing.T) {
+	oldNow := nowTime
+	t.Cleanup(func() { nowTime = oldNow })
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+
+	f := ukServers()
+	f.status.XrayRunning = true
+	f.status.Settings.Power = true
+	f.subs[0].Usage = &pb.Usage{ExpireAtMs: base.Add(2 * time.Second).UnixMilli()}
+	a := newTestApp(f)
+	nowTime = func() time.Time { return base }
+	a.starPromptUpgrade = true // 5-minute threshold (300s)
+	a.starConnected = 290 * time.Second
+	a.starConnectedSince = time.Time{}
+	a.latency[serverKey{"s1", "c1"}] = 50
+	a.trackStarConnection()
+	if a.starConnectedSince != base {
+		t.Fatalf("expected live segment start at %v, got %v", base, a.starConnectedSince)
+	}
+
+	// Observed 15s later (13s after expiry): only the 2s before expiry may count.
+	nowTime = func() time.Time { return base.Add(15 * time.Second) }
+	if got := a.starConnectedTime(nowTime()); got != 292*time.Second {
+		t.Fatalf("starConnectedTime = %v, want 292s", got)
+	}
+	a.trackStarConnection()
+	if a.starConnected != 292*time.Second || !a.starConnectedSince.IsZero() {
+		t.Fatalf("starConnected = %v since=%v, want 292s and stopped", a.starConnected, a.starConnectedSince)
+	}
+}
+
+func TestStarOnGitHubRetriesContendedSync(t *testing.T) {
+	oldOpen, oldDelay := openURL, starSyncRetryDelay
+	t.Cleanup(func() { openURL, starSyncRetryDelay = oldOpen, oldDelay })
+	openURL = func(string) error { return nil }
+	starSyncRetryDelay = time.Millisecond
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.starPromptDir = t.TempDir()
+	// Make initial Sync fail by pointing starPromptDir at a non-existent child first.
+	missingDir := filepath.Join(a.starPromptDir, "missing")
+	a.starPromptDir = missingDir
+
+	var retries []func()
+	a.async = func(fn func()) {
+		if a.starSyncInFlight {
+			retries = append(retries, fn)
+			return
+		}
+		fn()
+	}
+	a.starOnGitHub()
+	if !a.starSyncPending || len(retries) != 1 {
+		t.Fatalf("expected pending sync retry, pending=%v retries=%d", a.starSyncPending, len(retries))
+	}
+	// Once storage becomes writable, the queued retry persists Starred=true.
+	if err := os.MkdirAll(missingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	retries[0]()
+	if a.starSyncPending {
+		t.Fatal("starSyncPending not cleared after retry succeeded")
+	}
+	for range 3 {
+		if invitation.CLIWin(missingDir, time.Now().Add(30*24*time.Hour), true) {
+			t.Fatal("CLI offered after retried retirement write succeeded")
+		}
+	}
+}
+
+func TestStarPromptStaysStickyAcrossTransients(t *testing.T) {
+	f := ukServers()
+	f.status.XrayRunning = true
+	f.status.Settings.Power = true
+	a := newTestApp(f)
+	a.starPromptDir = t.TempDir()
+	a.latency[serverKey{"s1", "c1"}] = 95
+	a.starConnected = a.starPromptDelay()
+	a.resetForOpen()
+	tt := tester(a)
+	if !a.showStarPrompt() || !tt.HasExactText("Enjoying Masir?") {
+		t.Fatal("expected star prompt on open")
+	}
+	initialHeight := a.mainHeight
+
+	// Everyday transients while the panel is open must not retire the prompt or shrink the panel.
+	a.latency[serverKey{"s1", "c1"}] = degradedLatencyMS
+	a.connection.testing = true
+	a.busy = "Connecting…"
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+	tt.Frame()
+	if !a.showStarPrompt() || !tt.HasExactText("Enjoying Masir?") {
+		t.Fatal("transient state retired the already-open star prompt")
+	}
+	if abs32(a.mainHeight-initialHeight) > 0.5 {
+		t.Fatalf("panel height shifted during transient: before=%v after=%v", initialHeight, a.mainHeight)
+	}
+
+	// Explicit dismiss still retires it cleanly.
+	a.dismissStarPrompt()
+	tt.Frame()
+	if a.showStarPrompt() || tt.HasExactText("Enjoying Masir?") {
+		t.Fatal("dismiss did not retire star prompt")
+	}
 }

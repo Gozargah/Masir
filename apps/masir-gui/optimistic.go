@@ -460,11 +460,28 @@ func (a *app) setSubInterval(minutes uint32) {
 	})
 }
 
+const maxAnalyticsRetries = 3
+
+var analyticsRetryDelay = 15 * time.Second
+
 func (a *app) setAnalytics(on bool) {
 	// Keep the choice through a quit, even if the daemon is still starting
 	// or the RPC has not returned. Each choice owns an immutable snapshot.
 	a.pendingAnalytics = &on
+	a.analyticsSaveFailed = false
+	a.analyticsRetries = 0
+	a.analyticsRetryAt = time.Time{}
 	a.saveGUISettings()
+	a.sendPendingAnalytics()
+	a.refreshUI()
+}
+
+func (a *app) retryPendingAnalytics() {
+	if a.pendingAnalytics == nil || a.pend.analytics.inFlight() {
+		return
+	}
+	a.analyticsRetries = 0
+	a.analyticsRetryAt = time.Time{}
 	a.sendPendingAnalytics()
 	a.refreshUI()
 }
@@ -481,17 +498,36 @@ func (a *app) sendPendingAnalytics() {
 			a.noticeMarked = true
 		}
 		if choice != a.pendingAnalytics {
+			a.analyticsSaveFailed = false
+			a.analyticsRetries = 0
+			a.analyticsRetryAt = time.Time{}
 			a.sendPendingAnalytics()
 			return
 		}
 		a.pendingAnalytics = nil
+		a.analyticsSaveFailed = false
+		a.analyticsRetries = 0
+		a.analyticsRetryAt = time.Time{}
 		a.saveGUISettings()
 	}, func() {
 		a.pend.analytics.revert()
-		// Retain the failed choice for reconnect. A newer choice can go now.
+		// Retain the failed choice for reconnect and surface that it has not
+		// been applied to the daemon yet. A newer choice can go immediately.
 		if choice != a.pendingAnalytics {
+			a.analyticsSaveFailed = false
+			a.analyticsRetries = 0
+			a.analyticsRetryAt = time.Time{}
 			a.sendPendingAnalytics()
+			return
 		}
+		a.analyticsSaveFailed = true
+		a.analyticsRetries++
+		if a.analyticsRetries < maxAnalyticsRetries {
+			a.analyticsRetryAt = nowTime().Add(analyticsRetryDelay)
+		} else {
+			a.analyticsRetryAt = time.Time{}
+		}
+		a.refreshUI()
 	}, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{Analytics: choice})
 		return err

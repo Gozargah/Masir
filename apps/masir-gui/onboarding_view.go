@@ -250,5 +250,24 @@ func (a *app) onboardingAnalytics(p palette) {
 		})
 		label("Help improve Masir with anonymous usage and error reports. No sites or IPs.", sizeCaption, 15, 400, p.muted)
 		ui.Link("What is sent ↗", docsTelemetryURL).Style(style.FontSize(sizeCaption), style.FixedLineHeight(15), style.FontWeight(500), style.TextColor(p.accent))
+		a.analyticsPendingWarning(p, false)
+	})
+}
+
+func (a *app) analyticsPendingWarning(p palette, padded bool) {
+	ui.Dynamic(func() {
+		a.uiRevision.Get()
+		a.uiStatus.Get()
+		if !a.analyticsSaveFailed || a.pendingAnalytics == nil {
+			return
+		}
+		row := ui.Row().Key("analytics-pending-warning").Style(style.Align(style.Center), style.Gap(8))
+		if padded {
+			row.Style(style.Padding(0, tw(3), tw(2.5), tw(3)))
+		}
+		row.Children(func() {
+			label("Not saved to the daemon yet.", sizeCaption, 15, 500, p.errorC)
+			ui.Link("Retry", "").Style(style.FontSize(sizeCaption), style.FixedLineHeight(15), style.FontWeight(500), style.TextColor(p.accent)).OnClick(a.retryPendingAnalytics)
+		})
 	})
 }

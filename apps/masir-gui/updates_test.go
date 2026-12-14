@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -1576,5 +1577,83 @@ func TestManualCheckReportsPartialFailure(t *testing.T) {
 				t.Fatalf("partial failure reported as success: %v", a.notices)
 			}
 		})
+	}
+}
+
+func TestManualCheckPreservesLaterInstallFailure(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	f.startUpdateErr = errors.New("permission denied")
+	a := newTestApp(f)
+	a.applyRelease(f.release)
+
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("expected 1 check task, got %d", len(work))
+	}
+	// Click Update while the manual check is still in flight; install fails.
+	a.startUpdate()
+	if len(work) != 2 {
+		t.Fatalf("expected install task queued, got %d", len(work))
+	}
+	work[1]()
+	if a.updates.state.phase != updateFailed || a.updates.state.err == "" {
+		t.Fatalf("expected updateFailed before check completes, got phase=%v err=%q", a.updates.state.phase, a.updates.state.err)
+	}
+	savedErr := a.updates.state.err
+	// Now the older manual check finishes. It must not clear the failure.
+	work[0]()
+	if a.updates.state.phase != updateFailed || a.updates.state.err != savedErr {
+		t.Fatalf("older check overwrote install failure: phase=%v err=%q (want %q)", a.updates.state.phase, a.updates.state.err, savedErr)
+	}
+}
+
+func TestManualCheckDoesNotReportUpToDateAfterDaemonRestart(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, nil }
+
+	f := ukServers()
+	f.status.StartedAtMs = 1000
+	a := newTestApp(f)
+	a.applyRelease(releaseInfo("0.1.0", "0.1.0"))
+	f.release = releaseInfo("0.1.0", "0.2.0")
+
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("expected 1 check task, got %d", len(work))
+	}
+	// Standalone daemon restarts before the desktop feed finishes, clearing st.rel.
+	restarted := proto.Clone(f.status).(*pb.Status)
+	restarted.StartedAtMs = 2000
+	restarted.LatestRelease = nil
+	a.applyStatus(restarted)
+
+	// Completing the first check detects the stale release cache and retries once
+	// against the new daemon instead of falsely reporting "Masir is up to date".
+	beforeRetry := len(work)
+	work[0]()
+	for _, n := range a.notices {
+		if n == "Masir is up to date" {
+			t.Fatalf("falsely reported up to date after daemon restart: notices=%v", a.notices)
+		}
+	}
+	if len(work) <= beforeRetry {
+		t.Fatalf("expected retry check after invalidated release, tasks=%d notices=%v", len(work), a.notices)
+	}
+	for _, fn := range work[beforeRetry:] {
+		fn()
+	}
+	if a.updates.state.phase != updateAvailable || a.updates.state.rel.GetLatestVersion() != "0.2.0" {
+		t.Fatalf("retry did not apply available release: phase=%v rel=%v notices=%v", a.updates.state.phase, a.updates.state.rel, a.notices)
 	}
 }

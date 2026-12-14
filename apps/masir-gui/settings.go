@@ -319,7 +319,10 @@ type guiSettings struct {
 }
 
 func (a *app) currentGUISettings() guiSettings {
-	val, done := a.disconnectQuit, a.onboardingDone
+	val, done, step := a.disconnectQuit, a.onboardingDone, a.onboardingStep
+	if a.onboardingDemo {
+		done, step = a.onboardingSavedDone, a.onboardingSavedStep
+	}
 	var collapsed []string
 	for id, c := range a.collapsedSubs {
 		if c {
@@ -349,7 +352,7 @@ func (a *app) currentGUISettings() guiSettings {
 		RuleScrollKey:          a.ruleScrollKey,
 		RuleScrollRow:          a.ruleScrollRow,
 		OnboardingDone:         &done,
-		OnboardingStep:         a.onboardingStep,
+		OnboardingStep:         step,
 		PendingAnalytics:       a.pendingAnalytics,
 		StarConnectedSeconds:   int64(a.starConnectedTime(nowTime()) / time.Second),
 		StarPromptUpgrade:      a.starPromptUpgrade,

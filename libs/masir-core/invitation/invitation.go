@@ -50,13 +50,26 @@ func (h *History) claim(now time.Time) bool {
 // CLIWin counts one completed interactive action. A successful connectivity
 // check in either connect or status can establish the connection requirement.
 func CLIWin(dir string, now time.Time, verified bool) bool {
-	return update(dir, func(s *state) bool {
+	show, _ := update(dir, func(s *state) bool {
 		if s.Starred || s.Offers >= MaxOffers {
 			return false
 		}
 		s.Wins = min(s.Wins+1, requiredWins)
 		s.Verified = s.Verified || verified
 		return s.Wins == requiredWins && s.Verified && s.claim(now)
+	})
+	return show
+}
+
+// CLIRecordWin counts a completed interactive action without claiming an offer.
+func CLIRecordWin(dir string, verified bool) {
+	_, _ = update(dir, func(s *state) bool {
+		if s.Starred || s.Offers >= MaxOffers {
+			return false
+		}
+		s.Wins = min(s.Wins+1, requiredWins)
+		s.Verified = s.Verified || verified
+		return false
 	})
 }
 
@@ -67,7 +80,7 @@ func (h *History) ClaimDesktop(dir string, now time.Time) bool {
 		return h.claim(now)
 	}
 	var latest History
-	show := update(dir, func(s *state) bool {
+	show, _ := update(dir, func(s *state) bool {
 		s.merge(*h)
 		if !s.claim(now) {
 			// Cache a CLI cooldown or retirement instead of reading on every open.
@@ -84,10 +97,14 @@ func (h *History) ClaimDesktop(dir string, now time.Time) bool {
 }
 
 // Sync merges an existing desktop history on upgrade or after opening GitHub.
-func (h History) Sync(dir string) {
-	if dir != "" && (h.Starred || h.Offers > 0) {
-		update(dir, func(s *state) bool { s.merge(h); return false })
+// It reports whether the shared state reflects h (true on no-op or persisted write,
+// false when the lock or storage could not be updated).
+func (h History) Sync(dir string) bool {
+	if dir == "" || (!h.Starred && h.Offers <= 0) {
+		return true
 	}
+	_, ok := update(dir, func(s *state) bool { s.merge(h); return false })
+	return ok
 }
 
 func (s *state) merge(h History) {
@@ -101,42 +118,42 @@ func (s *state) merge(h History) {
 
 // Contention or unavailable storage skips the invitation. Hold a separate
 // lock across the atomic replacement so simultaneous commands cannot both win.
-func update(dir string, change func(*state) bool) bool {
+func update(dir string, change func(*state) bool) (show bool, ok bool) {
 	if dir == "" {
-		return false
+		return false, false
 	}
 	path := filepath.Join(dir, "github-invitation.json")
 	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer lock.Close()
 	if !tryLock(lock) {
-		return false
+		return false, false
 	}
 
 	var s state
 	data, err := os.ReadFile(path)
 	if err == nil {
 		if json.Unmarshal(data, &s) != nil {
-			return false
+			return false, false
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return false
+		return false, false
 	}
 	old := s
-	show := change(&s)
+	show = change(&s)
 	if s == old {
-		return false
+		return false, true
 	}
 	tmp, err := os.CreateTemp(dir, ".invitation-*")
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer os.Remove(tmp.Name())
 	err = json.NewEncoder(tmp).Encode(s)
 	if tmp.Close() != nil || err != nil || os.Rename(tmp.Name(), path) != nil {
-		return false
+		return false, false
 	}
-	return show
+	return show, true
 }

@@ -96,7 +96,7 @@ func cmdSubAdd(a args) error {
 	if err != nil {
 		return err
 	}
-	return selectNode(only, key, "Active outbound configured to", "interactive", responded && usableSubscription(sub))
+	return selectNode(only, key, "Active outbound configured to", "interactive", responded && usableSubscription(gr.Subscription))
 }
 
 func cmdSubList(a args) error {
@@ -267,7 +267,7 @@ func cmdSubUpdate(a args) error {
 		}
 		sp.Stop(fmt.Sprintf("%q updated (%d config%s).", ui.Visual(sub.Name), sub.ConfigCount, plural(int(sub.ConfigCount))))
 		if usableSubscription(sub) {
-			starWin(false)
+			starAfterSubRefresh()
 		}
 		return nil
 	}
@@ -307,7 +307,7 @@ func cmdSubUpdate(a args) error {
 		return errReported
 	}
 	if !unusable.Load() {
-		starWin(false)
+		starAfterSubRefresh()
 	}
 	return nil
 }

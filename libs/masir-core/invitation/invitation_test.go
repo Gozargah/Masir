@@ -94,3 +94,41 @@ func TestUnreadableHistoryStaysQuiet(t *testing.T) {
 		t.Fatal("overwrote broken file")
 	}
 }
+
+func TestSyncReportsContention(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, "github-invitation.json.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tryLock(lock) {
+		lock.Close()
+		t.Fatal("could not acquire test lock")
+	}
+	if (History{Starred: true}).Sync(dir) {
+		lock.Close()
+		t.Fatal("Sync reported success while lock was held")
+	}
+	lock.Close()
+
+	if !(History{Starred: true}).Sync(dir) {
+		t.Fatal("Sync failed after lock was released")
+	}
+	if CLIWin(dir, time.Now(), true) {
+		t.Fatal("CLI offered after retirement sync succeeded")
+	}
+}
+
+func TestCLIRecordWinAccumulatesWithoutClaiming(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	if CLIWin(dir, now, true) || CLIWin(dir, now, false) {
+		t.Fatal("early offer")
+	}
+	CLIRecordWin(dir, false)
+	// Still unoffered, so the next healthy CLIWin claims the first offer.
+	if !CLIWin(dir, now, false) {
+		t.Fatal("expected offer after CLIRecordWin did not consume it")
+	}
+}

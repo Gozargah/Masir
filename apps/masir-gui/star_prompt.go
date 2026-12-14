@@ -33,12 +33,33 @@ func (a *app) healthyConnection(now time.Time) bool {
 	return true
 }
 
-// Only elapsed use is saved. Time with the app closed never counts.
+func (a *app) activeSubscriptionExpiry() (time.Time, bool) {
+	id := a.status.GetActiveSubscriptionId()
+	if id == "" {
+		return time.Time{}, false
+	}
+	for _, sub := range a.subscriptions.subscriptions {
+		if sub.Id == id {
+			if ms := sub.GetUsage().GetExpireAtMs(); ms > 0 {
+				return time.UnixMilli(ms), true
+			}
+			return time.Time{}, false
+		}
+	}
+	return time.Time{}, false
+}
+
+// Only elapsed use is saved. Time with the app closed or past the active
+// subscription's expiry never counts.
 func (a *app) starConnectedTime(now time.Time) time.Duration {
 	if a.starConnectedSince.IsZero() {
 		return a.starConnected
 	}
-	return min(a.starPromptDelay(), a.starConnected+max(0, now.Sub(a.starConnectedSince)))
+	end := now
+	if exp, ok := a.activeSubscriptionExpiry(); ok && exp.Before(end) {
+		end = exp
+	}
+	return min(a.starPromptDelay(), a.starConnected+max(0, end.Sub(a.starConnectedSince)))
 }
 
 // Observe existing connection changes without polling or running extra probes.
@@ -83,7 +104,7 @@ func (a *app) canShowStarPrompt() bool {
 }
 
 func (a *app) showStarPrompt() bool {
-	return a.starPromptEligible && a.canShowStarPrompt()
+	return a.starPromptEligible && a.path == mainPath
 }
 
 // The router switches paths before the outgoing main page slides away.
@@ -108,7 +129,40 @@ func (a *app) dismissStarPrompt() {
 	a.refreshUI()
 }
 
-func (a *app) openGitHub() { a.openGitHubPage(repoURL) }
+var starSyncRetryDelay = 250 * time.Millisecond
+
+func (a *app) retryStarSync(attempts int) {
+	if !a.starSyncPending || a.starSyncInFlight || a.starPromptDir == "" || attempts <= 0 {
+		return
+	}
+	a.starSyncInFlight = true
+	dir, history := a.starPromptDir, a.starHistory
+	a.async(func() {
+		synced := false
+		for i := range attempts {
+			if i > 0 {
+				time.Sleep(starSyncRetryDelay)
+			}
+			if history.Sync(dir) {
+				synced = true
+				break
+			}
+		}
+		a.postUI(func() {
+			a.starSyncInFlight = false
+			if synced {
+				a.starSyncPending = false
+			}
+		})
+	})
+}
+
+func (a *app) openGitHub() {
+	if a.starSyncPending {
+		a.retryStarSync(3)
+	}
+	a.openGitHubPage(repoURL)
+}
 
 func (a *app) openGitHubPage(url string) {
 	a.async(func() {
@@ -122,9 +176,10 @@ func (a *app) starOnGitHub() {
 	dir, history := a.starPromptDir, a.starHistory
 	a.async(func() {
 		err := openURL(repoURL)
+		synced := dir == ""
 		if err == nil && dir != "" {
 			history.Starred = true
-			history.Sync(dir)
+			synced = history.Sync(dir)
 		}
 		a.postUI(func() {
 			if err != nil {
@@ -136,7 +191,11 @@ func (a *app) starOnGitHub() {
 			if !a.starPromptDemo {
 				a.starHistory.Starred = true
 				a.starHistory.NextAt = time.Time{}
+				a.starSyncPending = !synced && dir != ""
 				a.saveGUISettings()
+				if a.starSyncPending {
+					a.retryStarSync(5)
+				}
 				if a.onTrayMenuChanged != nil {
 					a.onTrayMenuChanged()
 				}
@@ -149,16 +208,9 @@ func (a *app) starOnGitHub() {
 func (a *app) starPromptBanner(p palette) {
 	ui.DynamicOn(func() bool {
 		a.uiRevision.Get()
-		a.uiStatus.Get()
-		a.uiSubs.Get()
-		a.uiUpdates.Get()
-		a.uiLatency.Get()
 		return a.starPromptInLayout()
 	}, func(visible bool) {
 		if !visible {
-			if a.starPromptShown {
-				a.starPromptEligible = false
-			}
 			return
 		}
 		a.recordStarPromptShown()
