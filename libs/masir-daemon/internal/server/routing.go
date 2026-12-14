@@ -137,5 +137,16 @@ func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	return &pb.TestRoutingResponse{OutboundTag: res.OutboundTag, Matched: res.Matched}, nil
+	out := &pb.TestRoutingResponse{OutboundTag: res.OutboundTag, Matched: res.Matched}
+	if res.RuleTag != "" {
+		s.mu.Lock()
+		for _, r := range s.resolved {
+			if r.Rule.Tag == res.RuleTag {
+				out.MatchedUserRule = true
+				break
+			}
+		}
+		s.mu.Unlock()
+	}
+	return out, nil
 }

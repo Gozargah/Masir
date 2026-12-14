@@ -16,6 +16,7 @@ const (
 	settingsPath            pagePath = "/settings"
 	addSubscriptionPath     pagePath = "/subscriptions/add"
 	editSubscriptionPath    pagePath = "/subscriptions/details/edit"
+	onboardingPath          pagePath = "/onboarding"
 )
 
 // page is one page of the panel: where the router shows it, how tall it opens
@@ -66,6 +67,14 @@ func init() {
 			build:  (*app).addSubscriptionView,
 			main:   false,
 		},
+		{
+			path:   onboardingPath,
+			title:  "Welcome",
+			height: onboardingHeight,
+			enter:  (*app).enterOnboarding,
+			build:  (*app).onboardingView,
+			main:   false,
+		},
 	}
 }
 
@@ -96,6 +105,9 @@ func pageAt(path pagePath) (page, bool) {
 func (a *app) installRouter() {
 	a.router = ui.NewRouter("/")
 	a.router.Animation = &ui.Animation{Duration: pageMotionDuration, Ease: easeApp}
+	if a.motion.instant {
+		a.router.Transition = ui.PageNone
+	}
 	setPageTransition(a)
 	// The router starts on the main page, and so does the panel. The field's
 	// zero value is no page at all, which every "is this a sub page" test would
@@ -140,6 +152,10 @@ func (a *app) syncPage() {
 	}
 	a.closeMenu()
 	a.fromHeight = a.windowHeight()
+	if a.path == mainPath && a.starPromptShown {
+		// Returning from a subpage must not repeat this session's invitation.
+		a.starPromptEligible = false
+	}
 	a.subpageMove = !pageOf(a.path).main && !pg.main
 	a.motion.detail = spring{}
 	if a.subpageMove {

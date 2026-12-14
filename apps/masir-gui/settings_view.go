@@ -28,7 +28,7 @@ func (a *app) settingsView(p palette) {
 					ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Start), style.Width(style.Fill), style.Gap(tw(0.5)), style.Grow(1)).Children(func() {
 						ui.Column().Style(style.Gap(tw(0.2))).Children(func() {
 							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
-							ui.Link("Github ↗", "https://github.com/Gozargah/Masir").Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(300), style.TextColor(style.Hex("#73b0ff")))
+							ui.Link("GitHub ↗", repoURL).Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(400), style.TextColor(p.accent))
 						})
 						ui.Dynamic(func() {
 							a.uiRevision.Get()

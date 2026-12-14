@@ -356,8 +356,12 @@ func newTestApp(f *fakeDaemon) *app {
 	startRootDaemon = func(string) error { return nil } // no password dialog in a test
 	startServiceNow = func(string) error { return nil }
 	markNoticeShown = func() {} // the test must not write the user's real config directory
+	noticeShown = func() bool { return false }
+	openURL = func(string) error { return nil }
+	nowTime = time.Now
 	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
+	a.onboardingDone = true
 	a.motion.instant = true
 	a.refreshUI() // no waiting for animations
 	a.refreshUI()

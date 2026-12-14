@@ -60,6 +60,10 @@ MASIR_SNAPSHOTS=/tmp/masir-snaps go test -count=1 -run TestSnapshots -v
 This runs the headless UI test on the host only; there is no cross-platform build. Do not
 confuse it with `make snapshot`, which runs GoReleaser for every release target.
 
+For the first-run walkthrough against an empty daemon, `make preview-onboarding` opens the
+real panel with no service and no subscriptions; its Install button is simulated. It uses
+the test fakes and its own app name, so it never changes the installed app.
+
 `TestSnapshots` only writes images; it asserts nothing. Read the PNGs to check spacing,
 centering, opacity, and theme colors. Snapshot images are also the fastest way to review a
 layout change without launching the app.

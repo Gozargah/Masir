@@ -134,15 +134,26 @@ func (a *app) windowHeight() float32 {
 	if a.subpageMove {
 		return a.fromHeight + (a.toHeight-a.fromHeight)*a.motion.detail.x
 	}
+	// Moving between pages doesn't invalidate the main page's measurement.
+	// Only an expanding or collapsing list needs an interpolated height.
+	main := a.mainHeight
+	if main <= 0 || !a.motion.listsSettled() {
+		main = a.mainBaseHeight() + a.motion.servers.x*a.naturalHeight("servers") + a.motion.rules.x*a.naturalHeight("rules")
+	}
+	return main + (a.subHeight()-main)*a.motion.page.x
+}
+
+// The persisted height excludes the invitation, but the current frame may
+// still contain it while a list animates.
+func (a *app) mainBaseHeight() float32 {
 	base := a.baseHeight
 	if base == 0 {
 		base = defaultPanelHeight
 	}
-	main := base + a.motion.servers.x*a.naturalHeight("servers") + a.motion.rules.x*a.naturalHeight("rules")
-	if a.motion.settled() && a.mainHeight > 0 {
-		main = a.mainHeight
+	if a.measuredStar {
+		base += starPromptHeight + mainPageGap()
 	}
-	return main + (a.subHeight()-main)*a.motion.page.x
+	return base
 }
 
 // naturalHeight is how tall a list is when fully open: as measured the last time it was
@@ -170,10 +181,7 @@ func (a *app) restHeight() float32 {
 	if a.mainHeight > 0 && a.open == a.measuredOpen && a.motion.listsSettled() {
 		return a.mainHeight // the content itself says how tall it is
 	}
-	base := a.baseHeight
-	if base == 0 {
-		base = defaultPanelHeight
-	}
+	base := a.mainBaseHeight()
 	if a.open == sectionServers {
 		base += a.naturalHeight("servers")
 	}
@@ -205,13 +213,20 @@ func (a *app) heightForOpen() float32 {
 	if !pageOf(a.path).main {
 		return a.restHeight()
 	}
+	h := a.baseHeight
 	if a.mainHeight > 0 && a.open == a.measuredOpen {
-		return a.mainHeight
+		h = a.mainHeight
+		if a.measuredStar {
+			h -= starPromptHeight + mainPageGap()
+		}
 	}
-	if a.baseHeight > 0 { // the main page with both lists closed, as it opens
-		return a.baseHeight
+	if h <= 0 {
+		h = defaultPanelHeight
 	}
-	return defaultPanelHeight
+	if a.showStarPrompt() {
+		h += starPromptHeight + mainPageGap()
+	}
+	return h
 }
 
 // settleHeight gives the window the height the page just drew, when nothing is moving.

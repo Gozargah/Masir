@@ -380,16 +380,16 @@ func TestOpenXrayConfigSaysWhenThereIsNone(t *testing.T) {
 	}
 }
 
-// The analytics notice is marked once, the first time settings shows it, so the daemon
-// may send anything at all.
-func TestAnalyticsNoticeIsMarkedOnce(t *testing.T) {
+// Opening Settings must never implicitly mark the analytics notice as shown; the notice
+// belongs to first-run onboarding (or the CLI).
+func TestOpeningSettingsDoesNotMarkAnalyticsNotice(t *testing.T) {
 	a := newTestApp(ukServers())
 	calls := 0
 	markNoticeShown = func() { calls++ }
 	t.Cleanup(func() { markNoticeShown = func() {} })
 	tt := openSettings(t, a)
-	if calls != 1 {
-		t.Fatalf("notice marked %d times, want 1", calls)
+	if calls != 0 {
+		t.Fatalf("notice marked %d times when opening settings, want 0", calls)
 	}
 	if err := tt.Click("Back"); err != nil {
 		t.Fatal(err)
@@ -399,8 +399,19 @@ func TestAnalyticsNoticeIsMarkedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if calls != 1 {
-		t.Fatalf("notice marked %d times after reopening, want 1", calls)
+	if calls != 0 {
+		t.Fatalf("notice marked %d times after reopening settings, want 0", calls)
+	}
+}
+
+func TestSettingsFooterOnlyLinksToGitHub(t *testing.T) {
+	tt := openSettings(t, newTestApp(ukServers()))
+	tt.Resize(panelWidth, settingsHeight)
+	tt.Frame()
+	tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 1400)
+	tt.Advance(time.Second)
+	if !tt.HasExactText("GitHub ↗") || tt.HasText("Star on GitHub") {
+		t.Fatalf("expected only the repository link in Settings: %q", tt.Texts())
 	}
 }
 

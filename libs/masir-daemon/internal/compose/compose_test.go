@@ -513,12 +513,16 @@ func TestBalancedProfileRoutesThroughProviderBalancer(t *testing.T) {
 	if err := engine.Apply(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	wantRule := map[string]string{"public.example": "masir-default-route", "selected.example": "use-selected", "pinned.example": "use-pinned"}
 	for domain, prefix := range map[string]string{
 		"public.example":   activeMembers,
 		"selected.example": activeMembers,
 		"pinned.example":   "masir-profile/feed/" + entry.ID + "/pinned/member-",
 	} {
 		got, err := engine.TestRoute(context.Background(), xray.RouteQuery{Domain: domain, Port: 443})
+		if got.RuleTag != wantRule[domain] {
+			t.Errorf("route %s matched rule %q, want %q", domain, got.RuleTag, wantRule[domain])
+		}
 		if err != nil || !strings.HasPrefix(got.OutboundTag, prefix) {
 			t.Errorf("route %s = %+v, %v, want %s", domain, got, err, prefix)
 		}

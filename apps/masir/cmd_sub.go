@@ -92,11 +92,11 @@ func cmdSubAdd(a args) error {
 		return err
 	}
 	only := []subNodes{{sub: gr.Subscription, configs: gr.Configs}}
-	key, err := pickNode(only, "Select active outbound config", active)
+	key, responded, err := pickNode(only, "Select active outbound config", active)
 	if err != nil {
 		return err
 	}
-	return selectNode(all, key, "Active outbound configured to", "interactive")
+	return selectNode(only, key, "Active outbound configured to", "interactive", responded && usableSubscription(sub))
 }
 
 func cmdSubList(a args) error {
@@ -266,6 +266,9 @@ func cmdSubUpdate(a args) error {
 			return errReported
 		}
 		sp.Stop(fmt.Sprintf("%q updated (%d config%s).", ui.Visual(sub.Name), sub.ConfigCount, plural(int(sub.ConfigCount))))
+		if usableSubscription(sub) {
+			starWin(false)
+		}
 		return nil
 	}
 
@@ -277,6 +280,7 @@ func cmdSubUpdate(a args) error {
 	}
 	live := ui.NewLive(rows...)
 	var failed atomic.Int32
+	var unusable atomic.Bool
 	var wg sync.WaitGroup
 	for i, s := range targets {
 		wg.Add(1)
@@ -288,6 +292,9 @@ func cmdSubUpdate(a args) error {
 				live.Set(i, ui.Red("✖ "+ui.Visual(shortErr(err)))+ui.Dim(fmt.Sprintf(" (kept its %d configs)", s.sub.ConfigCount)))
 				return
 			}
+			if !usableSubscription(sub) {
+				unusable.Store(true)
+			}
 			live.Set(i, ui.Green("✔")+fmt.Sprintf(" %d config%s", sub.ConfigCount, plural(int(sub.ConfigCount))))
 		}()
 	}
@@ -298,6 +305,9 @@ func cmdSubUpdate(a args) error {
 	}
 	if failed.Load() > 0 {
 		return errReported
+	}
+	if !unusable.Load() {
+		starWin(false)
 	}
 	return nil
 }

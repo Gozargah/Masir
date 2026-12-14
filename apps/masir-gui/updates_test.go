@@ -1503,3 +1503,78 @@ func TestIgnoreCapturesOfferChannel(t *testing.T) {
 		t.Fatalf("calls=%v phase=%v", f.calls, a.updates.state.phase)
 	}
 }
+
+func TestManualCheckDuringForegroundCheck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdateOnForeground()
+	a.checkForUpdatesManual()
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("concurrent checks: %d", len(work))
+	}
+	work[0]()
+	if len(work) != 2 {
+		t.Fatalf("missing forced check after foreground result: %d", len(work))
+	}
+	work[1]()
+	if f.count("check update force") != 1 || len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Masir is up to date" {
+		t.Fatalf("calls=%v notices=%v", f.calls, a.notices)
+	}
+}
+
+func TestManualCheckCompletesWaitingInstall(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	f := ukServers()
+	a := newTestApp(f)
+	f.release = releaseInfo("0.1.0", "0.2.0")
+	a.applyRelease(f.release)
+	appUpdatesEnabled = func() bool { return true }
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("feed unavailable") }
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	a.startUpdate()
+	if len(work) != 1 || !a.updates.state.wantUpdate {
+		t.Fatal("install did not join the pending manual check")
+	}
+	work[0]()
+	if a.updates.state.phase != updateFailed || a.updates.state.wantUpdate || a.busyUpdate() || f.called("start update") {
+		t.Fatal("failed feed must leave a retryable update")
+	}
+}
+
+func TestManualCheckReportsPartialFailure(t *testing.T) {
+	enabled, check := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = enabled, check })
+	for _, failed := range []string{"desktop", "daemon"} {
+		t.Run(failed, func(t *testing.T) {
+			appUpdatesEnabled = func() bool { return false }
+			f := ukServers()
+			f.release = releaseInfo("0.1.0", "0.1.0")
+			a := newTestApp(f)
+			appUpdatesEnabled = func() bool { return true }
+			if failed == "daemon" {
+				f.releaseErr = errors.New("daemon unavailable")
+			}
+			checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+				if failed == "desktop" {
+					return nil, errors.New("feed unavailable")
+				}
+				return nil, nil
+			}
+			a.checkForUpdatesManual()
+			if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Couldn't check for updates") {
+				t.Fatalf("partial failure reported as success: %v", a.notices)
+			}
+		})
+	}
+}

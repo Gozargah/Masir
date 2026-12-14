@@ -3456,11 +3456,13 @@ func (x *TestRoutingRequest) GetInboundTag() string {
 
 // matched is false when no rule applies and xray falls back to the first outbound.
 type TestRoutingResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	OutboundTag   string                 `protobuf:"bytes,1,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
-	Matched       bool                   `protobuf:"varint,2,opt,name=matched,proto3" json:"matched,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	OutboundTag string                 `protobuf:"bytes,1,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
+	Matched     bool                   `protobuf:"varint,2,opt,name=matched,proto3" json:"matched,omitempty"`
+	// A configured user rule won, excluding built-in routes and the default.
+	MatchedUserRule bool `protobuf:"varint,3,opt,name=matched_user_rule,json=matchedUserRule,proto3" json:"matched_user_rule,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TestRoutingResponse) Reset() {
@@ -3503,6 +3505,13 @@ func (x *TestRoutingResponse) GetOutboundTag() string {
 func (x *TestRoutingResponse) GetMatched() bool {
 	if x != nil {
 		return x.Matched
+	}
+	return false
+}
+
+func (x *TestRoutingResponse) GetMatchedUserRule() bool {
+	if x != nil {
+		return x.MatchedUserRule
 	}
 	return false
 }
@@ -7044,10 +7053,11 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x04port\x18\x03 \x01(\rR\x04port\x12\x18\n" +
 	"\anetwork\x18\x04 \x01(\tR\anetwork\x12\x1f\n" +
 	"\vinbound_tag\x18\x05 \x01(\tR\n" +
-	"inboundTag\"R\n" +
+	"inboundTag\"~\n" +
 	"\x13TestRoutingResponse\x12!\n" +
 	"\foutbound_tag\x18\x01 \x01(\tR\voutboundTag\x12\x18\n" +
-	"\amatched\x18\x02 \x01(\bR\amatched\"4\n" +
+	"\amatched\x18\x02 \x01(\bR\amatched\x12*\n" +
+	"\x11matched_user_rule\x18\x03 \x01(\bR\x0fmatchedUserRule\"4\n" +
 	"\fTaggedConfig\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x12\n" +
 	"\x04json\x18\x02 \x01(\tR\x04json\"\x15\n" +

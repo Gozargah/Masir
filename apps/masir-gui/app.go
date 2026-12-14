@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Gozargah/Masir/libs/masir-core/invitation"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -142,6 +143,21 @@ type app struct {
 	tunDNS       textSetting
 	noticeMarked bool // the analytics notice has been shown and marked
 
+	// First-run onboarding and progressive GitHub star prompt.
+	onboardingDone        bool
+	onboardingStep        int
+	onboardingNoticeWasOn bool
+	pendingAnalytics      *bool
+	starHistory           invitation.History
+	starPromptDir         string
+	starPromptUpgrade     bool // installed before the first-run walkthrough existed
+	starPromptEligible    bool
+	starPromptShown       bool
+	starPromptDemo        bool // show on each open without consuming an offer
+	starConnected         time.Duration
+	starConnectedSince    time.Time
+	onTrayMenuChanged     func()
+
 	// What the system says about starting at login, read once rather than on every frame
 	// (the OS call is not free).
 	loginOn            bool
@@ -200,6 +216,7 @@ type app struct {
 	lastSub      pagePath           // the page that slides over the main one, kept while it slides out
 	fromHeight   float32            // the height of the page a change leaves
 	toHeight     float32            // and of the page it goes to
+	measuredStar bool               // mainHeight includes the optional star row
 	mainHeight   float32            // the main page's height as last measured
 	measuredOpen section            // the section that was open when mainHeight was measured
 	baseHeight   float32            // the main page's height with both lists closed
@@ -364,6 +381,7 @@ func (a *app) applyStatus(st *pb.Status) {
 			a.refreshStatus()
 		}
 	}()
+	wasReachable := a.reachable
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
@@ -378,6 +396,10 @@ func (a *app) applyStatus(st *pb.Status) {
 	}
 	a.pend.caughtUp()
 	a.pend.caughtUpUpdateChannel(st)
+	if !wasReachable {
+		a.sendPendingAnalytics()
+	}
+	a.trackStarConnection()
 	if a.connected() && !wasOn {
 		a.since = time.Now()
 	} else if !a.connected() {
@@ -401,6 +423,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.trackStarConnection()
 	a.down, a.up = 0, 0
 	if changed {
 		a.refreshStatus()
@@ -497,6 +520,7 @@ func (a *app) refreshLists() {
 						a.recordLatency(s.key, r)
 					}
 				}
+				a.trackStarConnection()
 				bump(a.uiSubs)
 			}
 			if rerr == nil && !sameRules(a.rules.rules, rules) {

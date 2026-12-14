@@ -19,6 +19,28 @@ func TestSnapshots(t *testing.T) {
 	if dir == "" {
 		t.Skip("set MASIR_SNAPSHOTS to a directory to write the pictures to")
 	}
+	tourStep := func(step int) func(*app, *ui.Tester) {
+		return func(a *app, _ *ui.Tester) {
+			a.onboardingDone = false
+			a.onboardingStep = step
+			a.status.Settings.Analytics = true
+			a.subscriptions.servers = nil
+			a.openPage(onboardingPath)
+			a.binary = "masir"
+			a.refreshUI()
+		}
+	}
+	supportRow := func(a *app, _ *ui.Tester) {
+		a.onboardingDone = true
+		a.status.Settings.Power = true
+		a.status.XrayRunning = true
+		a.since = time.Now().Add(-a.starPromptDelay())
+		a.starConnected = a.starPromptDelay()
+		a.latency[serverKey{"s1", "c1"}] = 95
+		bump(a.uiLatency)
+		a.prepareStarPromptForOpen()
+		a.refreshUI()
+	}
 	shots := []struct {
 		name string
 		dark bool
@@ -403,6 +425,35 @@ func TestSnapshots(t *testing.T) {
 			a.subError = "Couldn't reach the provider. Check the link and try again."
 			a.refreshUI()
 			a.openPage(addSubscriptionPath)
+		}},
+		{"onboarding-step-0-dark", true, tourStep(0)},
+		{"onboarding-step-0-light", false, tourStep(0)},
+		{"onboarding-step-1-dark", true, tourStep(1)},
+		{"onboarding-step-1-light", false, tourStep(1)},
+		{"onboarding-service-installed", true, func(a *app, tt *ui.Tester) {
+			tourStep(1)(a, tt)
+			a.status.ServiceInstalled = true
+			a.status.ServiceRunning = true
+			a.status.ServiceEnabled = true
+			a.refreshStatus()
+		}},
+		{"main-star-prompt-dark", true, supportRow},
+		{"main-star-prompt-light", false, supportRow},
+		{"settings-footer-dark", true, func(a *app, tt *ui.Tester) {
+			_ = tt.Click("Settings")
+			tt.Advance(time.Second)
+			tt.Resize(float32(panelWidth), float32(settingsHeight))
+			tt.Frame()
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 1600)
+			tt.Advance(100 * time.Millisecond)
+		}},
+		{"settings-footer-light", false, func(a *app, tt *ui.Tester) {
+			_ = tt.Click("Settings")
+			tt.Advance(time.Second)
+			tt.Resize(float32(panelWidth), float32(settingsHeight))
+			tt.Frame()
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 1600)
+			tt.Advance(100 * time.Millisecond)
 		}},
 	}
 

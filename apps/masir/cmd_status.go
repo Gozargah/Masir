@@ -54,7 +54,10 @@ func cmdStatus(a args) error {
 	}
 	printStatus(st)
 	if check {
-		showConnectivity(c, st)
+		conn := showConnectivity(c, st)
+		if verifiedForStar(st, conn) && st.GeoUpdatedAt != "" && !st.LatestRelease.GetAvailable() {
+			starWin(true)
+		}
 	}
 	return appCtx.Err()
 }
@@ -319,10 +322,17 @@ func subscriptionIssue(c pb.DaemonServiceClient, st *pb.Status) string {
 	ctx, cancel := context.WithTimeout(appCtx, rpcTimeoutShort)
 	defer cancel()
 	res, err := c.GetSubscription(ctx, &pb.GetSubscriptionRequest{Id: st.ActiveSubscriptionId})
-	if err != nil || res.Subscription.GetUsage() == nil {
+	if err != nil {
 		return ""
 	}
-	sub, u := res.Subscription, res.Subscription.GetUsage()
+	return subscriptionProblem(res.Subscription)
+}
+
+func subscriptionProblem(sub *pb.Subscription) string {
+	u := sub.GetUsage()
+	if u == nil {
+		return ""
+	}
 	switch {
 	case u.ExpireAtMs > 0 && u.ExpireAtMs < time.Now().UnixMilli():
 		return fmt.Sprintf("Subscription %q expired on %s.", sub.Name, time.UnixMilli(u.ExpireAtMs).Format("2006-01-02"))

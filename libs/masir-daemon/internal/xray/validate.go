@@ -31,6 +31,7 @@ type RouteQuery struct {
 }
 
 type RouteResult struct {
+	RuleTag     string
 	OutboundTag string
 	Matched     bool // false means no rule matched and Xray falls back to the first outbound
 }
@@ -78,7 +79,11 @@ func (c *Core) TestRoute(ctx context.Context, q RouteQuery) (RouteResult, error)
 		}
 		return RouteResult{}, err
 	}
-	return RouteResult{OutboundTag: res.GetOutboundTag(), Matched: true}, nil
+	tag := rc.outerRuleTag
+	if tag == "" {
+		tag = res.GetRuleTag()
+	}
+	return RouteResult{RuleTag: tag, OutboundTag: res.GetOutboundTag(), Matched: true}, nil
 }
 
 // ValidateOutbound reports whether Xray can build raw as an outbound.
@@ -158,6 +163,7 @@ func buildRule(raw json.RawMessage) (*router.Config, error) {
 // Empty session fields preserve Xray's defaults for the remaining routing inputs.
 type routeContext struct {
 	routingsession.Context
+	outerRuleTag string
 	InboundTag   string
 	TargetDomain string
 	TargetPort   uint32

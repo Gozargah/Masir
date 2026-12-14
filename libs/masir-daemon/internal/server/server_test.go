@@ -547,3 +547,18 @@ func TestListSubscriptionsIncludeConfigs(t *testing.T) {
 		t.Fatalf("expected 2 configs with IncludeConfigs, got %d", len(found.Configs))
 	}
 }
+
+func TestRoutingDistinguishesUserRuleFromDefault(t *testing.T) {
+	s := newTestServer(t)
+	on(t, s)
+	ctx := context.Background()
+	if _, err := s.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: "example", RuleJson: `{"domain":["full:example.test"]}`, Target: "direct"}); err != nil {
+		t.Fatal(err)
+	}
+	for domain, want := range map[string]bool{"example.test": true, "other.test": false} {
+		r, err := s.TestRouting(ctx, &pb.TestRoutingRequest{Domain: domain, Port: 443})
+		if err != nil || !r.Matched || r.MatchedUserRule != want {
+			t.Fatalf("%s: %v, %v", domain, r, err)
+		}
+	}
+}

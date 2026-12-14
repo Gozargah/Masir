@@ -76,6 +76,8 @@ type updateState struct {
 	// lastForeground is the last check an open panel asked for.
 	lastAttempt    time.Time
 	lastForeground time.Time
+	manualQueued   bool // a tray click during an automatic check
+	manualActive   bool
 	lastStart      int64
 	// parts counts separate payloads. Only a two-payload update shows part numbers.
 	parts int
@@ -231,6 +233,10 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	st.appCheckGen++
 	st.checking = false
 	st.appChecking = false
+	if st.manualQueued || st.manualActive {
+		st.manualQueued, st.manualActive = false, false
+		a.notify("Update channel changed. Check again for updates.")
+	}
 	if st.phase == updateStarting && (st.wantUpdate || st.wantApp) && !st.restarting {
 		st.wantUpdate = false
 		st.wantApp = false
@@ -320,6 +326,7 @@ func (a *app) noteVersionGap(st *pb.Status) {
 				return
 			}
 			a.updates.state.checking = false
+			defer a.runQueuedManualCheck()
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
 			}
@@ -352,6 +359,9 @@ func (a *app) checkForUpdateOnForeground() {
 // refreshUpdateCheck asks the daemon for a release younger than maxAge, then the signed
 // app feed for a release it hasn't answered for. Neither call polls.
 func (a *app) refreshUpdateCheck(maxAge time.Duration) {
+	if a.updates.state.manualQueued || a.updates.state.manualActive {
+		return
+	}
 	if a.busyUpdate() || a.updates.state.checking || a.updates.state.restarting {
 		return
 	}
@@ -430,6 +440,7 @@ func (a *app) requestDaemonRelease(maxAge time.Duration, force bool) {
 				return
 			}
 			a.updates.state.checking = false
+			defer a.runQueuedManualCheck()
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
 			}
@@ -472,52 +483,59 @@ func (a *app) checkAppRelease() {
 			if a.updates.state.appCheckGen != gen {
 				return
 			}
-			a.updates.state.appChecking = false
-			if err == nil {
-				a.updates.state.app = u
-				// Keyed by the release the answer belongs to, so a release that appeared
-				// while this was in flight asks the feed again rather than trusting it.
-				a.updates.state.appCheckedVersion, a.updates.state.appCheckedAt = key, time.Now()
-			}
-			if a.updates.state.wantUpdate {
-				a.updates.state.wantUpdate = false
-				// A CLI update that arrived during the feed request owns the UI.
-				if a.updates.state.job != nil && updateActive(a.updates.state.job.GetState()) {
-					return
-				}
-				if err != nil {
-					a.updates.state.phase = updateFailed
-					a.updates.state.err = describe(err)
-					return
-				}
-				// A newer release arrived while the feed was in flight. Resolve
-				// that release before selecting its installer as well.
-				if key != a.updates.state.rel.GetLatestVersion() {
-					a.updates.state.wantUpdate = true
-					a.checkAppRelease()
-					return
-				}
-				a.updates.state.phase = updateAvailable
-				a.startUpdate()
-				return
-			}
-			if a.updates.state.wantApp {
-				a.updates.state.wantApp = false
-				if u != nil {
-					a.startAppUpdate()
-					return
-				}
-				a.updates.state.phase = updateIdle
-				a.updates.state.err = ""
-			}
-			if a.updates.state.phase == updateAvailable && !a.hasUpdate() {
-				a.updates.state.phase = updateIdle
-			}
-			if a.updates.state.phase == updateIdle && a.hasUpdate() {
-				a.updates.state.phase = updateAvailable
-			}
+			defer a.runQueuedManualCheck()
+			a.completeAppCheck(key, u, err)
 		})
 	})
+}
+
+// Both the tray and automatic checks may have an Update click waiting on
+// the same feed. Always resolve that click, including failed feed requests.
+func (a *app) completeAppCheck(key string, u *mygo.Update, err error) {
+	a.updates.state.appChecking = false
+	if err == nil {
+		a.updates.state.app = u
+		// Keyed by the release the answer belongs to, so a release that appeared
+		// while this was in flight asks the feed again rather than trusting it.
+		a.updates.state.appCheckedVersion, a.updates.state.appCheckedAt = key, time.Now()
+	}
+	if a.updates.state.wantUpdate {
+		a.updates.state.wantUpdate = false
+		// A CLI update that arrived during the feed request owns the UI.
+		if a.updates.state.job != nil && updateActive(a.updates.state.job.GetState()) {
+			return
+		}
+		if err != nil {
+			a.updates.state.phase = updateFailed
+			a.updates.state.err = describe(err)
+			return
+		}
+		// A newer release arrived while the feed was in flight. Resolve
+		// that release before selecting its installer as well.
+		if key != a.updates.state.rel.GetLatestVersion() {
+			a.updates.state.wantUpdate = true
+			a.checkAppRelease()
+			return
+		}
+		a.updates.state.phase = updateAvailable
+		a.startUpdate()
+		return
+	}
+	if a.updates.state.wantApp {
+		a.updates.state.wantApp = false
+		if u != nil {
+			a.startAppUpdate()
+			return
+		}
+		a.updates.state.phase = updateIdle
+		a.updates.state.err = ""
+	}
+	if a.updates.state.phase == updateAvailable && !a.hasUpdate() {
+		a.updates.state.phase = updateIdle
+	}
+	if a.updates.state.phase == updateIdle && a.hasUpdate() {
+		a.updates.state.phase = updateAvailable
+	}
 }
 
 // ignored reports whether this version is hidden by the daemon's ignore.
@@ -528,6 +546,109 @@ func (a *app) ignored(version string) bool {
 
 func sameVersion(a, b string) bool {
 	return strings.TrimPrefix(strings.TrimSpace(a), "v") == strings.TrimPrefix(strings.TrimSpace(b), "v")
+}
+
+// A foreground check may have started just before the tray click. Let it
+// finish, then force one fresh check for all the waiting clicks.
+func (a *app) runQueuedManualCheck() {
+	st := &a.updates.state
+	if st.manualQueued && !st.checking && !st.appChecking {
+		st.manualQueued = false
+		a.checkForUpdatesManual()
+	}
+}
+
+func (a *app) checkForUpdatesManual() {
+	st := &a.updates.state
+	if a.busyUpdate() || st.restarting {
+		a.notify("An update is already in progress")
+		return
+	}
+	if a.pend.updateChannel.inFlight() {
+		a.notify("Saving the update channel. Check again in a moment.")
+		return
+	}
+	if st.checking || st.appChecking {
+		st.manualQueued = !st.manualActive
+		a.notify("Checking for updates…")
+		return
+	}
+	a.flushDeferredChannelInvalidation(false)
+	checkDaemon, checkApp := a.reachable, appUpdatesEnabled()
+	if !checkDaemon && !checkApp {
+		a.notifyWarning("Waiting for the masir daemon to start")
+		return
+	}
+	st.manualActive = true
+	st.checking, st.appChecking = checkDaemon, checkApp
+	if checkDaemon {
+		st.lastAttempt = time.Now()
+	}
+	if checkApp {
+		st.appAttempt = time.Now()
+	}
+	dGen, aGen := st.daemonCheckGen, st.appCheckGen
+	previous := st.rel.GetLatestVersion()
+	a.async(func() {
+		var rel *pb.ReleaseInfo
+		var appUpd *mygo.Update
+		var dErr, appErr error
+		key := previous
+		if checkDaemon {
+			res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
+				return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
+			})
+			dErr = err
+			if err == nil {
+				rel = res.GetRelease()
+				if rel == nil {
+					dErr = errors.New("no release information from the daemon")
+				} else {
+					key = rel.GetLatestVersion()
+				}
+			}
+		}
+		if checkApp {
+			ctx, cancel := rpc()
+			appUpd, appErr = checkAppUpdate(ctx)
+			cancel()
+		}
+		a.postUI(func() {
+			if st.daemonCheckGen != dGen || st.appCheckGen != aGen {
+				return
+			}
+			st.manualActive, st.checking = false, false
+			if rel != nil {
+				st.lastAttempt = time.Time{}
+				if st.rel.GetLatestVersion() == previous {
+					a.applyRelease(rel)
+				}
+			}
+			if checkApp {
+				installWaiting := st.wantUpdate || st.wantApp
+				a.completeAppCheck(key, appUpd, appErr)
+				if installWaiting {
+					return // installation progress or a retryable error owns the UI
+				}
+			}
+			if err := errors.Join(dErr, appErr); err != nil {
+				a.fail("Couldn't check for updates: ", err)
+				return
+			}
+			if a.offerBundledDaemonUpdate(a.status) || a.hasUpdate() {
+				if st.phase == updateIdle || st.phase == updateFailed {
+					st.phase, st.err = updateAvailable, ""
+				}
+				a.notify("Update available")
+			} else if !checkDaemon {
+				a.notifyWarning("Desktop app is up to date. The daemon couldn't be checked.")
+			} else if r := st.rel; r.GetAvailable() && a.ignored(r.GetLatestVersion()) {
+				a.notify("Update " + versionLabel(r.GetLatestVersion()) + " was previously dismissed")
+			} else {
+				a.notifySuccess("Masir is up to date")
+			}
+		})
+	})
 }
 
 // daemonUpdateAvailable reports whether the daemon and CLI have a newer release that

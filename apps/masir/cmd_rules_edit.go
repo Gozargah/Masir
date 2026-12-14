@@ -280,6 +280,9 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 	line("position", fmt.Sprintf("#%d", orig.index+1), fmt.Sprintf("#%d", d.index+1))
 	line("matches", origJSON, dJSON)
 	ui.Note(ui.Visual(strings.Join(diff, "\n")), "Rule updated")
+	if !rules[orig.index].Disabled {
+		starAfterRuleEdit()
+	}
 	return nil
 }
 

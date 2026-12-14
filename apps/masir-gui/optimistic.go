@@ -217,6 +217,9 @@ func (a *app) subInterval() uint32 {
 
 // analyticsOn is the person's choice as shown; analytics is on out of the box.
 func (a *app) analyticsOn() bool {
+	if a.pendingAnalytics != nil {
+		return *a.pendingAnalytics
+	}
 	if v, ok := a.pend.analytics.get(); ok {
 		return v
 	}
@@ -458,9 +461,39 @@ func (a *app) setSubInterval(minutes uint32) {
 }
 
 func (a *app) setAnalytics(on bool) {
-	a.pend.analytics.set(on)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.analytics.done, a.pend.analytics.revert, func(ctx context.Context) error {
-		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{Analytics: &on})
+	// Keep the choice through a quit, even if the daemon is still starting
+	// or the RPC has not returned. Each choice owns an immutable snapshot.
+	a.pendingAnalytics = &on
+	a.saveGUISettings()
+	a.sendPendingAnalytics()
+	a.refreshUI()
+}
+
+func (a *app) sendPendingAnalytics() {
+	if !a.reachable || a.pendingAnalytics == nil || a.pend.analytics.inFlight() {
+		return
+	}
+	choice := a.pendingAnalytics
+	a.pend.analytics.set(*choice)
+	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+		a.pend.analytics.done()
+		if *choice {
+			a.noticeMarked = true
+		}
+		if choice != a.pendingAnalytics {
+			a.sendPendingAnalytics()
+			return
+		}
+		a.pendingAnalytics = nil
+		a.saveGUISettings()
+	}, func() {
+		a.pend.analytics.revert()
+		// Retain the failed choice for reconnect. A newer choice can go now.
+		if choice != a.pendingAnalytics {
+			a.sendPendingAnalytics()
+		}
+	}, func(ctx context.Context) error {
+		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{Analytics: choice})
 		return err
 	})
 }

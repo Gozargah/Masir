@@ -375,7 +375,12 @@ message MoveRoutingResponse {}
 
 message TestRoutingRequest { string domain = 1; string ip = 2; uint32 port = 3; string network = 4; string inbound_tag = 5; }
 // matched is false when no rule applies and xray falls back to the first outbound.
-message TestRoutingResponse { string outbound_tag = 1; bool matched = 2; }
+message TestRoutingResponse {
+  string outbound_tag = 1;
+  bool matched = 2;
+  // A configured user rule won, excluding built-in routes and the default.
+  bool matched_user_rule = 3;
+}
 
 // inbounds and outbounds: custom ones only; the built-ins come from settings.
 

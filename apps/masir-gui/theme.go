@@ -91,6 +91,7 @@ const (
 
 	// Heights of the screens that don't size themselves to their content.
 	settingsHeight         = 520
+	onboardingHeight       = 464
 	addSubscriptionHeight  = 268
 	subscriptionEditHeight = 342 // first-layout estimate; the form reports its actual height
 

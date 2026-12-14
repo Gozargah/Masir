@@ -7,9 +7,10 @@ region). This page lists everything it can send. To turn it off:
 masir settings set analytics off      # or DO_NOT_TRACK=1, or MASIR_ANALYTICS=off
 ```
 
-Nothing is sent until masir has shown a one-time notice on your first interactive
-command, or you have turned analytics on yourself. Opting out deletes the install ID and
-any events still waiting to be sent.
+Masir sends nothing until you see the notice on the last screen of the desktop
+walkthrough or on your first interactive CLI command, or you turn analytics on
+yourself. Skipping the walkthrough before the last screen leaves the desktop
+notice unmarked. Opting out deletes the install ID and any events waiting to be sent.
 
 ## Identity
 

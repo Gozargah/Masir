@@ -90,7 +90,7 @@ func TestProberCancelsRowsThatScrollAway(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := &prober{c: f, ctx: ctx, inflight: map[string]inflight{}, results: map[string]string{},
-		done: map[string]bool{}, visible: map[string]bool{}, sem: make(chan struct{}, probeWorkers)}
+		responded: map[string]bool{}, visible: map[string]bool{}, sem: make(chan struct{}, probeWorkers)}
 	p.picker = ui.NewPicker(ui.PickParams{Message: "x"})
 
 	p.onVisible([]string{"s/a", "s/b"})
@@ -113,7 +113,7 @@ func TestProberCancelsRowsThatScrollAway(t *testing.T) {
 
 	// b answers: it's done and isn't tested again while it stays on screen.
 	close(f.gate("b"))
-	eventually(t, "b to finish", func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.done["s/b"] })
+	eventually(t, "b to finish", func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.responded["s/b"] })
 	p.onVisible([]string{"s/b", "s/c"})
 	if b, _ := f.counts("b"); b != 1 {
 		t.Fatalf("b was tested %d times; a finished row shouldn't be retested by scrolling", b)
@@ -137,7 +137,7 @@ func TestProberCancelsRowsThatScrollAway(t *testing.T) {
 	p.wg.Wait()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.done["s/c"] {
+	if _, tested := p.responded["s/c"]; tested {
 		t.Fatal("a cancelled test must not record a result")
 	}
 }
