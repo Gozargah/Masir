@@ -164,6 +164,7 @@ type Manager struct {
 	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
 	// set before Run; OnChange is called without the manager's lock held.
 	Log               func(level, msg string)
+	Diagnostic        func(context.Context, string, string, error)
 	OnChange          func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
 
@@ -411,16 +412,15 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	// finishing near its deadline must not cancel the subsequent rebuild.
 	fetchCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	f, configs, ferr := m.download(fetchCtx, cur.URL)
-	if ferr == nil {
-		// Parsing cannot be interrupted; reject a result that outlived its budget.
-		ferr = wrapFetch(fetchCtx.Err())
-	}
 	cancel()
 
 	m.mu.Lock()
 	s, err := m.load(id) // re-read: it may have changed or gone while we fetched
 	if err != nil {
 		m.mu.Unlock()
+		if ferr != nil && m.Diagnostic != nil {
+			m.Diagnostic(ctx, "error", "Fetch before subscription reload failed", ferr)
+		}
 		return nil, err
 	}
 	s.CheckedAt = m.now()
@@ -432,10 +432,13 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	err = m.save(s)
 	m.mu.Unlock()
 	if ferr != nil {
+		if err != nil && m.Diagnostic != nil {
+			m.Diagnostic(ctx, "error", "Save failed refresh", err)
+		}
 		return nil, ferr
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
 	m.configsChanged(ctx, s, notify)
 	return s, nil
@@ -618,7 +621,11 @@ func (m *Manager) refreshDue(ctx context.Context) {
 			defer wg.Done()
 			u, err := m.update(ctx, s.ID, false)
 			if err != nil {
-				m.log("warn", fmt.Sprintf("subscription %s: %v", s.Name, err))
+				if m.Diagnostic != nil {
+					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh "+s.ID, err)
+				} else {
+					m.log("warn", fmt.Sprintf("subscription %s: %v", s.Name, err))
+				}
 			} else {
 				refreshed.Add(1)
 				m.log("info", fmt.Sprintf("subscription %s refreshed (%d configs)", u.Name, len(u.Configs)))
@@ -744,11 +751,25 @@ func (m *Manager) changed(ctx context.Context) {
 // (censored provider domains, or an ISP serving a block page).
 func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
 	f, configs, err := fetchAndParse(ctx, m.direct, u)
-	if err == nil || m.viaProxy == nil {
-		return f, configs, wrapFetch(err)
+	if err == nil {
+		// Parsing cannot be interrupted; reject a result that outlived its budget
+		// before any diagnostic persistence can delay the return.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fetched{}, nil, wrapFetch(ctxErr)
+		}
+		return f, configs, nil
+	}
+	if m.viaProxy == nil {
+		return fetched{}, nil, wrapFetch(err)
 	}
 	f, configs, perr := fetchAndParse(ctx, m.viaProxy, u)
 	if perr == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fetched{}, nil, wrapFetch(ctxErr)
+		}
+		if m.Diagnostic != nil {
+			m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy", err)
+		}
 		return f, configs, nil
 	}
 	if errors.Is(perr, xray.ErrNotRunning) {

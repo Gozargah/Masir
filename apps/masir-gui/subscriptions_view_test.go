@@ -116,7 +116,7 @@ func TestSubscriptionRefreshFailureKeepsNodesAndIsVisible(t *testing.T) {
 	a.refreshUI()
 	a.openSubscription("s1")
 	a.subscriptionAction("refresh", nil)
-	if len(a.subscriptions.servers) != 2 || a.subscriptionPage.err != "provider offline" {
+	if len(a.subscriptions.servers) != 2 || a.subscriptionPage.err != "Couldn't reach the provider. Your saved servers are still available." || len(a.notices) != 0 {
 		t.Fatalf("state=%+v", a.subscriptionPage)
 	}
 	if got := a.subscriptions.subscriptions[0].LastError; got != "provider offline" {

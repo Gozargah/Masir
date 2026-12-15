@@ -14,8 +14,12 @@ const logHistory = 1000
 
 // Log lets the rest of the daemon publish entries that StreamLogs fans out.
 func (s *Server) Log(level, msg string) {
+	s.logAt(time.Now(), level, msg)
+}
+
+func (s *Server) logAt(at time.Time, level, msg string) {
 	s.logs.publish(&pb.LogEntry{
-		TimestampMs: time.Now().UnixMilli(),
+		TimestampMs: at.UnixMilli(),
 		Level:       level,
 		Message:     msg,
 	})
@@ -39,6 +43,11 @@ func (s *Server) StreamLogs(req *pb.StreamLogsRequest, stream pb.DaemonService_S
 			continue
 		}
 		if err := stream.Send(&pb.StreamLogsResponse{Entry: e}); err != nil {
+			return err
+		}
+	}
+	if req.ReplayMarker {
+		if err := stream.Send(&pb.StreamLogsResponse{ReplayComplete: true}); err != nil {
 			return err
 		}
 	}

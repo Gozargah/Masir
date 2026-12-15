@@ -162,7 +162,7 @@ func printStatus(st *pb.Status) {
 		rows = append(rows, [2]string{"Rules", ui.Red(text)})
 	}
 	if st.LastError != "" {
-		rows = append(rows, [2]string{"Error", ui.Red(st.LastError)})
+		rows = append(rows, [2]string{"Error", ui.Red(actionMessage(errors.New(st.LastError), "couldn't apply the connection settings. Run masir logs for details"))})
 	}
 	if !st.XrayRunning && st.LastError == "" {
 		rows = append(rows, [2]string{"", ui.Dim("turn it on with `masir connect` (or `masir connect --proxy` for proxy only)")})
@@ -284,6 +284,7 @@ func probeInternetDirect() probeResult {
 	start := time.Now()
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
+		cliDiagnostic("Probe internet", err)
 		return probeResult{Error: shortErr(err)}
 	}
 	resp.Body.Close()
@@ -302,12 +303,15 @@ func probeProxy(c pb.DaemonServiceClient, st *pb.Status) probeResult {
 	var r probeResult
 	err := probe(ctx, c, st.ActiveSubscriptionId, []string{st.ActiveConfigId}, func(_ string, l *pb.LatencyResult) {
 		if l.Error != "" {
-			r = probeResult{Error: shortErr(errors.New(l.Error))}
+			probeErr := errors.New(l.Error)
+			cliDiagnostic("Probe proxy", probeErr)
+			r = probeResult{Error: shortErr(probeErr)}
 		} else {
 			r = probeResult{OK: true, LatencyMs: l.LatencyMs}
 		}
 	})
 	if err != nil && !r.OK && r.Error == "" {
+		cliDiagnostic("Probe proxy", err)
 		r.Error = shortErr(err)
 	}
 	return r
@@ -381,10 +385,7 @@ func shortErr(err error) string {
 	case strings.Contains(msg, "Client.Timeout") || strings.Contains(msg, "deadline"):
 		return "timeout"
 	}
-	if i := strings.LastIndex(msg, ": "); i >= 0 {
-		return msg[i+2:]
-	}
-	return msg
+	return actionMessage(err, "unreachable")
 }
 
 // formatAge is a rough duration: minutes, hours or days.

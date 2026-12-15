@@ -206,7 +206,7 @@ func TestRuleEditorFailureRetainsDraft(t *testing.T) {
 	a.rulePage.values["port"] = "443"
 	a.refreshUI()
 	a.saveRule()
-	if a.path != ruleEditPath || a.rulePage.busy || !strings.Contains(a.rulePage.err, "save failed") || a.ruleByTag("work") != nil {
+	if a.path != ruleEditPath || a.rulePage.busy || !strings.Contains(a.rulePage.err, "Check the rule conditions") || a.ruleByTag("work") != nil {
 		t.Fatalf("failed save lost draft: %+v", a.rulePage)
 	}
 }

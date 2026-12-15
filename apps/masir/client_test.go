@@ -65,7 +65,7 @@ func TestDescribe(t *testing.T) {
 		t.Fatalf("describe = %q, %+v", msg, adv)
 	}
 	msg, adv = describe(status.Error(codes.InvalidArgument, "background worker: permission denied"))
-	if !strings.Contains(msg, "permission denied") || !strings.Contains(adv.text, "permission") {
+	if !strings.Contains(msg, "permission") || !strings.Contains(adv.text, "permission") {
 		t.Fatalf("describe = %q, %+v", msg, adv)
 	}
 }

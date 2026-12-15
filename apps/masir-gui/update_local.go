@@ -117,8 +117,8 @@ func (a *app) startBundledDaemonUpdate() {
 			}
 			if err != nil {
 				a.updates.state.phase = updateFailed
-				a.updates.state.err = describe(err)
-				a.notifyError("Couldn't update the daemon: " + a.updates.state.err)
+				a.updates.state.err = reportError("Update daemon", err, "try finishing the update again")
+				a.actionError("Couldn't update the background service", a.updates.state.err, nil)
 				return
 			}
 			if unitPending {

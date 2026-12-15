@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -187,8 +188,12 @@ func (a *app) banner(p palette) {
 		}
 		ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
-				label("Connection Failed", sizeSubhead, 16, 600, p.errorC)
-				mono(a.status.LastError, sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+				title := "Couldn't connect"
+				if a.status.GetXrayRunning() {
+					title = "Couldn't apply changes"
+				}
+				label(title, sizeSubhead, 16, 600, p.errorC)
+				label(inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
 			})
 			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
 				defer a.refreshUI()

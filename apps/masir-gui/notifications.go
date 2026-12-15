@@ -5,7 +5,44 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+type noticeDetail struct {
+	title, hint, action string
+	retry               func()
+}
+
+// Keep the full accessible message as the identity used to coalesce notices.
+func (a *app) actionError(title, hint string, retry func()) {
+	a.actionErrorFor(title+". "+hint, title, hint, retry)
+}
+
+func (a *app) actionErrorFor(msg, title, hint string, retry func()) {
+	if a.noticeDetails == nil {
+		a.noticeDetails = make(map[string]noticeDetail)
+	}
+	detail := noticeDetail{title: title, hint: hint, retry: retry}
+	if retry != nil {
+		detail.action = "Retry"
+	}
+	a.noticeDetails[msg] = detail
+	a.notifyError(msg)
+}
+
+func (a *app) retryFailure(title string, err error, retry func()) {
+	if isConnectionDrop(err) {
+		a.fail(title, err)
+		return
+	}
+	recordFailure(title, err.Error())
+	if status.Code(err) == codes.FailedPrecondition {
+		// Permission, selection and broken-rule refusals need a change before retrying.
+		retry = nil
+	}
+	a.actionError(title, inlineHint(err, "try again in a moment"), retry)
+}
 
 func (a *app) notify(message string)        { a.queueNotice(message, "info") }
 func (a *app) notifyError(message string)   { a.queueNotice(message, "error") }
@@ -64,10 +101,16 @@ func (a *app) toastViewport(p palette) {
 			tint = 0.12
 		}
 		surface := p.popup.Mix(color, tint)
+		padding := s.Padding(8, 10)
+		if notice.Action != "" {
+			// The 24px dismiss target adds leading above the title. Redistribute
+			// the inset so the visible text has equal space above and below.
+			padding = s.Padding(5, 10, 11)
+		}
 		toast.Root.Hidden(func() bool {
 			a.uiNotices.Get()
 			return len(a.notices) == 0 || a.notices[len(a.notices)-1] != notice.ID
-		}).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(s.Padding(8, 10)).Style(s.Gap(4)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
+		}).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(padding).Style(s.Gap(0)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
 			Label("Notification: " + title)
 		if !a.motion.instant {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
@@ -82,7 +125,11 @@ func (a *app) toastViewport(p palette) {
 						// metrics, including fonts taller than the requested leading.
 						label("\u00a0", sizeSubhead, 12, 400, p.text).Style(s.Opacity(0)).Role(ui.RoleNone)
 						ui.Box().Style(s.Position(s.Absolute), s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
-							ui.Icon(icon).Label("Notification status icon").Style(s.FontSize(12), s.TextColor(color))
+							statusIcon := ui.Icon(icon).Label("Notification status icon").Style(s.FontSize(12), s.TextColor(color))
+							if notice.Description != "" {
+								// Match the visible top of the bold title.
+								statusIcon.Style(s.Y(2))
+							}
 						})
 					})
 					height := c.Size().Peek().Height
@@ -92,9 +139,13 @@ func (a *app) toastViewport(p palette) {
 					}
 					ui.ScrollView().Label("Notification message").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, messageLimit))).ScrollbarInsets(s.Pad(0, 0, 0)).Children(func() {
 						ui.Column().Style(s.Gap(2), s.NoShrink(true)).Children(func() {
-							label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
 							if notice.Description != "" {
-								label(notice.Description, sizeCaption, 12, 400, p.muted).Selectable()
+								label(notice.Title, sizeSubhead, 16, 600, p.text).Selectable()
+							} else {
+								label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
+							}
+							if notice.Description != "" && notice.Action == "" {
+								label(notice.Description, sizeCaption, 15, 400, p.text).Selectable()
 							}
 						})
 					})
@@ -106,7 +157,17 @@ func (a *app) toastViewport(p palette) {
 				})
 			})
 			if notice.Action != "" {
-				toast.ActionButton().Label(notice.Action).Style(s.Padding(5, 8)).Style(s.Radius(5)).Style(s.Background(color.Alpha(0.12))).Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
+				ui.Row().Style(s.PaddingStart(16), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, c.Size().Peek().Height-96))).Children(func() {
+						label(notice.Description, sizeCaption, 15, 400, p.text).Style(s.NoShrink(true)).Selectable()
+					})
+					action := toast.ActionButton().Label(notice.Action).Style(
+						s.NoShrink(true), s.Padding(4, 10),
+						s.Radius(5), s.Background(color.Alpha(0.12)), s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(color.Alpha(0.2))),
+					)
+					action.Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
+				})
 			}
 		})
 	})

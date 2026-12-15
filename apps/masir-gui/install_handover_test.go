@@ -61,7 +61,7 @@ func TestRemovingTheServiceSurfacesAPortThatStayedTaken(t *testing.T) {
 
 	a.removeDaemonService()
 
-	if !hasNotice(a, "Couldn't remove the background service: proxy: listen tcp 0.0.0.0:7890: bind: address already in use") {
+	if !hasNotice(a, "Couldn't remove the background service. That port is busy. Choose another port.") {
 		t.Fatalf("notices = %v", a.notices)
 	}
 	if a.binary != before {
@@ -90,7 +90,7 @@ func TestRemovingTheServiceSkipsTheWaitWhenTheUnloadFailed(t *testing.T) {
 	if waited {
 		t.Fatal("waited for ports of a service that was never removed")
 	}
-	if !hasNotice(a, "Couldn't remove the background service: permission wasn't granted") {
+	if !hasNotice(a, "Couldn't remove the background service. Administrator permission is required.") {
 		t.Fatalf("notices = %v", a.notices)
 	}
 }

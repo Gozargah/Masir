@@ -187,7 +187,7 @@ func validateRuleCondition(key, value string) error {
 			}
 			if _, err := netip.ParseAddr(v); err != nil {
 				if _, err := netip.ParsePrefix(v); err != nil {
-					return fmt.Errorf("%q is not an IP address or CIDR range.", v)
+					return fmt.Errorf("Enter a valid IP address or CIDR range.")
 				}
 			}
 		case "network":
@@ -201,7 +201,7 @@ func validateRuleCondition(key, value string) error {
 		case "domain":
 			if strings.HasPrefix(v, "regexp:") {
 				if _, err := regexp.Compile(strings.TrimPrefix(v, "regexp:")); err != nil {
-					return fmt.Errorf("Invalid domain regular expression: %v", err)
+					return fmt.Errorf("Check the domain regular expression.")
 				}
 				continue
 			}
@@ -243,7 +243,11 @@ func (st *rulePageState) matchJSON() (string, error) {
 		return "", fmt.Errorf("Add at least one matching condition.")
 	}
 	b, err := json.Marshal(m)
-	return string(b), err
+	if err != nil {
+		recordFailure("Encode rule", err.Error())
+		return "", fmt.Errorf("This rule has invalid match data and cannot be saved.")
+	}
+	return string(b), nil
 }
 func (a *app) saveRule() {
 	st := &a.rulePage
@@ -299,7 +303,7 @@ func (a *app) saveRule() {
 		a.postUI(func() {
 			st.busy = false
 			if err != nil {
-				st.err = humanizeRPCError(err)
+				st.err = reportError("Save rule", err, "check the rule conditions and try again")
 				return
 			}
 			disabled := false
@@ -347,7 +351,7 @@ func (a *app) deleteSelectedRule() {
 		a.postUI(func() {
 			st.busy = false
 			if err != nil {
-				st.err = humanizeRPCError(err)
+				st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
 				return
 			}
 			for i, r := range a.rules.rules {

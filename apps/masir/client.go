@@ -130,6 +130,29 @@ func message(err error) string {
 
 // describe splits an error into what went wrong and what to do about it, so the UI can
 // show them in separate places.
+// specializedDescribe reports whether describe has a failure-specific mapping
+// that a prefixed caller must keep instead of its generic action copy.
+func specializedDescribe(err error) bool {
+	if _, ok := asUserError(err); ok {
+		return true
+	}
+	var se *client.StartError
+	if errors.As(err, &se) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	if st.Code() == codes.Unavailable && strings.Contains(st.Message(), "connection error") {
+		return true
+	}
+	if st.Code() == codes.Unimplemented || errorReason(err) == "RULES_BROKEN" {
+		return true
+	}
+	return false
+}
+
 func describe(err error) (string, advice) {
 	if ue, ok := asUserError(err); ok {
 		return ue.headline, ue.advice
@@ -140,6 +163,9 @@ func describe(err error) (string, advice) {
 	}
 	st, ok := status.FromError(err)
 	if !ok {
+		if strings.Contains(err.Error(), "://") || strings.Contains(err.Error(), "dial tcp") || strings.Contains(err.Error(), "rpc error:") {
+			return actionMessage(err, "Masir couldn't complete the request"), actionAdvice(err)
+		}
 		return err.Error(), advice{}
 	}
 	// The daemon itself answers Unavailable when a subscription provider can't be
@@ -150,8 +176,10 @@ func describe(err error) (string, advice) {
 	if st.Code() == codes.Unimplemented {
 		return "The running masir daemon is older than this masir", staleDaemonAdvice()
 	}
-	msg := st.Message()
-	return msg, explain(msg)
+	if errorReason(err) == "RULES_BROKEN" {
+		return "Some rules can't be built.", advice{"Review your rules:", []string{"masir rules check"}}
+	}
+	return actionMessage(err, "Masir couldn't complete the request"), actionAdvice(err)
 }
 
 // startAdvice points at the daemon's own output. The failure already names the sockets;

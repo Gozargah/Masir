@@ -108,7 +108,7 @@ func (a *app) saveBootstrapDNS(text string) {
 		if err == nil {
 			a.notifyWarning("Bootstrap DNS needs at least one address")
 		} else {
-			a.notifyWarning(err.Error())
+			a.notifyWarning("Enter valid DNS server IP addresses, separated by commas.")
 		}
 		a.dns.text = strings.Join(a.status.GetSettings().GetDnsServers(), ", ")
 		return
@@ -127,7 +127,7 @@ func (a *app) saveTunDNS(text string) {
 	a.tunDNS.edited = false
 	list, err := parseIPList(text)
 	if err != nil {
-		a.notifyWarning(err.Error())
+		a.notifyWarning("Enter valid DNS server IP addresses, separated by commas.")
 		a.tunDNS.text = strings.Join(a.status.GetSettings().GetTunDns(), ", ")
 		return
 	}
@@ -251,7 +251,7 @@ func (a *app) setLoginEnabled(on bool) {
 	}
 	if err != nil {
 		a.loginNeedsApproval = strings.Contains(err.Error(), "Login Items")
-		a.fail("Couldn't change it: ", err)
+		a.fail("Couldn't change the login setting: ", err)
 		return
 	}
 	a.loginNeedsApproval = false

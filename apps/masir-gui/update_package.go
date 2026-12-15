@@ -312,8 +312,9 @@ func (a *app) packageFailed(err error, files packageFiles, format string) {
 		a.pkgSerial(func() func() { os.RemoveAll(dir); return nil })
 	}
 	st.phase = updateFailed
+	recordFailure("Install package", err.Error())
 	st.err = text
-	a.notifyError("The update failed: " + text)
+	a.actionError("Update failed", text, nil)
 }
 
 // packageFailure is the text for a failed package update, "" for a dismissed dialog,
@@ -321,7 +322,7 @@ func (a *app) packageFailed(err error, files packageFiles, format string) {
 func packageFailure(err error) (text string, deleteDownload bool) {
 	kind, code, ok := elevationKindOf(err)
 	if !ok {
-		return describe(err), false
+		return inlineHint(err, "try again or update Masir with your package manager"), false
 	}
 	switch kind {
 	case elevationCancelled:
@@ -341,9 +342,7 @@ func packageFailure(err error) (text string, deleteDownload bool) {
 	case pkgExitNotNewer:
 		return "This version is already installed. Restart Masir.", false
 	}
-	msg := strings.TrimPrefix(err.Error(), "root permission wasn't granted: ")
-	lines := strings.Split(strings.TrimSpace(msg), "\n")
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[len(lines)-1]), "error: ")), false
+	return "The installer failed. Try again or use your package manager.", false
 }
 
 // removeOtherVersions deletes downloads of other releases: a newer release makes an

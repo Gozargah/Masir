@@ -357,6 +357,9 @@ func main() {
 		return
 	}
 
+	stopFailureLog := startFailureLog()
+	defer stopFailureLog()
+	mygo.App.OnQuit(stopFailureLog)
 	conn, d, err := client.DialWithSource("gui")
 	if err != nil {
 		log.Fatal(err)

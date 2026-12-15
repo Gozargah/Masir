@@ -130,6 +130,7 @@ func (a *app) loadRuleGeoFor(key string) {
 		a.postUI(func() {
 			st.loading = false
 			if err != nil {
+				recordFailure("Load geo categories", err.Error())
 				st.err = "Couldn't load " + catalog.noun + ". Try refreshing the list."
 				return
 			}

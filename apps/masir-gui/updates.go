@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -331,6 +332,9 @@ func (a *app) noteVersionGap(st *pb.Status) {
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
 			}
+			if err != nil {
+				recordFailure("Automatic daemon update check", err.Error())
+			}
 			if err == nil && res.GetRelease() != nil {
 				a.applyRelease(res.GetRelease())
 			}
@@ -445,6 +449,9 @@ func (a *app) requestDaemonRelease(maxAge time.Duration, force bool) {
 			if a.offerBundledDaemonUpdate(a.status) {
 				return
 			}
+			if err != nil {
+				recordFailure("Automatic daemon update check", err.Error())
+			}
 			if err == nil && res.GetRelease() != nil {
 				// The attempt worked, so a later open may ask again: the retry wait is
 				// for failures, and an open should not inherit the launch check's.
@@ -485,6 +492,9 @@ func (a *app) checkAppRelease() {
 				return
 			}
 			defer a.runQueuedManualCheck()
+			if err != nil && !a.updates.state.wantUpdate {
+				recordFailure("Automatic desktop update check", err.Error())
+			}
 			a.completeAppCheck(key, u, err)
 		})
 	})
@@ -508,7 +518,7 @@ func (a *app) completeAppCheck(key string, u *mygo.Update, err error) {
 		}
 		if err != nil {
 			a.updates.state.phase = updateFailed
-			a.updates.state.err = describe(err)
+			a.updates.state.err = reportError("Check app release", err, "try checking for updates again later")
 			return
 		}
 		// A newer release arrived while the feed was in flight. Resolve
@@ -649,7 +659,7 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 				}
 			}
 			if err := errors.Join(dErr, appErr); err != nil {
-				a.fail("Couldn't check for updates: ", err)
+				a.retryFailure("Couldn't check for updates", err, a.checkForUpdatesManual)
 				return
 			}
 			if a.offerBundledDaemonUpdate(a.status) || a.hasUpdate() {
@@ -851,8 +861,8 @@ func (a *app) startDaemonUpdate() {
 			// start the service instead of quietly taking over.
 			a.postUI(func() {
 				a.updates.state.phase = updateFailed
-				a.updates.state.err = "the background service isn't running; start it in Settings"
-				a.notifyError("The update failed: " + a.updates.state.err)
+				a.updates.state.err = "Start the background service in Settings."
+				a.actionError("Update failed", a.updates.state.err, nil)
 			})
 			return
 		}
@@ -864,8 +874,8 @@ func (a *app) startDaemonUpdate() {
 		a.postUI(func() {
 			if err != nil {
 				a.updates.state.phase = updateFailed
-				a.updates.state.err = describe(err)
-				a.notifyError("The update failed: " + a.updates.state.err)
+				a.updates.state.err = reportError("Start daemon update", err, "try starting the update again")
+				a.actionError("Update failed", a.updates.state.err, nil)
 				return
 			}
 			a.updates.state.job = res.GetJob()
@@ -903,8 +913,8 @@ func (a *app) watchDaemonUpdate() {
 					return // no job to attach to is not a failed update
 				}
 				a.updates.state.phase = updateFailed
-				a.updates.state.err = describe(err)
-				a.notifyError("The update failed: " + a.updates.state.err)
+				a.updates.state.err = reportError("Watch daemon update", err, "check the update status again")
+				a.actionError("Update failed", a.updates.state.err, nil)
 			})
 			return
 		}
@@ -994,14 +1004,17 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 		a.flushDeferredChannelInvalidation(true)
 	case pb.UpdateState_UPDATE_STATE_FAILED, pb.UpdateState_UPDATE_STATE_BLOCKED:
 		a.updates.state.phase = updateFailed
-		a.updates.state.err = job.GetError()
-		if a.updates.state.err == "" && len(job.GetBlockedRules()) > 0 {
-			a.updates.state.err = "the new version can't build some of your rules"
+		a.updates.state.err = ""
+		if msg := job.GetError(); msg != "" {
+			a.updates.state.err = reportError("Install daemon update", errors.New(msg), "try installing the update again")
+		}
+		if len(job.GetBlockedRules()) > 0 {
+			a.updates.state.err = "Review your rules before installing this version."
 		}
 		if a.updates.state.err == "" {
-			a.updates.state.err = "the update couldn't be installed"
+			a.updates.state.err = "Try installing the update again."
 		}
-		a.notifyError("The update failed: " + a.updates.state.err)
+		a.actionError("Update failed", a.updates.state.err, nil)
 	}
 }
 
@@ -1034,8 +1047,24 @@ func (a *app) daemonWatchEnded() {
 		return
 	}
 	a.updates.state.phase = updateFailed
-	a.updates.state.err = "lost the update while it was running"
-	a.notifyError("The update failed: " + a.updates.state.err)
+	a.updates.state.err = "Masir lost track of the update. Check for updates again."
+	a.actionError("Update failed", a.updates.state.err, nil)
+}
+
+type versionMismatch struct{ want, got string }
+
+func (e *versionMismatch) Error() string {
+	return fmt.Sprintf("expected daemon %s, last reported %s", e.want, e.got)
+}
+
+var displayVersion = regexp.MustCompile(`^v?[0-9][a-zA-Z0-9.+-]{0,23}$`)
+
+func restartFailure(err error) string {
+	if mismatch, ok := err.(*versionMismatch); ok && displayVersion.MatchString(mismatch.want) && displayVersion.MatchString(mismatch.got) {
+		recordFailure("Restart after update", err.Error())
+		return fmt.Sprintf("Expected version %s, but the daemon last reported %s. Restart Masir.", mismatch.want, mismatch.got)
+	}
+	return reportError("Restart after update", err, "Masir didn't reconnect. Restart the app")
 }
 
 // awaitDaemon waits for the restarted daemon to report the version the update installed,
@@ -1044,14 +1073,14 @@ func (a *app) awaitDaemon(version string) {
 	tunWasOn := a.updates.state.tunWasOn
 	a.async(func() {
 		if err := a.waitForDaemonWithTun(version, daemonWaitTimeout, tunWasOn); err != nil {
-			msg := err.Error()
+			msg := restartFailure(err)
 			if service.Installed() {
-				msg += "; run `masir daemon rollback` to put the previous version back"
+				msg += " You can restore the previous version with masir daemon rollback."
 			}
 			a.postUI(func() {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = msg
-				a.notifyError("The update failed: " + a.updates.state.err)
+				a.actionError("Update failed", a.updates.state.err, nil)
 			})
 			return
 		}
@@ -1101,7 +1130,7 @@ func (a *app) waitForDaemonWithTun(version string, timeout time.Duration, tunWas
 		return errors.New("the daemon came back without the tunnel; it will be back when masir reconnects")
 	}
 	if lastVersion != "" && version != "" {
-		return fmt.Errorf("the daemon did not report %s after the update; last reported version was %s", version, lastVersion)
+		return &versionMismatch{version, lastVersion}
 	}
 	return errors.New("the daemon didn't come back after the update")
 }
@@ -1255,8 +1284,8 @@ func (a *app) startAppUpdate() {
 				a.updates.state.phase = updateAppPaused
 			case err != nil:
 				a.updates.state.phase = updateFailed
-				a.updates.state.err = err.Error()
-				a.notifyError("The app update failed: " + a.updates.state.err)
+				a.updates.state.err = reportError("Update app", err, "try installing the update again")
+				a.actionError("App update failed", a.updates.state.err, nil)
 			default:
 				a.updates.state.phase = updateIdle
 				// A daemon that runs from the old bundle must restart into the new one
@@ -1300,7 +1329,7 @@ func (a *app) pauseUpdate() {
 			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
-					a.updates.state.err = describe(err)
+					a.updates.state.err = reportError("Pause update", err, "couldn't pause the update. Try again")
 					return
 				}
 				a.applyJob(res.GetJob())
@@ -1327,7 +1356,7 @@ func (a *app) resumeUpdate() {
 			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
-					a.updates.state.err = describe(err)
+					a.updates.state.err = reportError("Resume update", err, "couldn't resume the update. Try again")
 					return
 				}
 				a.applyJob(res.GetJob())
@@ -1357,7 +1386,7 @@ func (a *app) cancelUpdate() {
 			a.postUI(func() {
 				if err != nil {
 					a.updates.state.phase = updateFailed
-					a.updates.state.err = describe(err)
+					a.updates.state.err = reportError("Cancel update", err, "couldn't cancel the update. Try again")
 					return
 				}
 				a.applyJob(res.GetJob())
@@ -1624,16 +1653,16 @@ func (a *app) followDaemonRestart(version string, request bool) {
 			}
 		}
 		if err := a.waitForDaemonWithTun(version, daemonWaitTimeout, tunWasOn); err != nil {
-			msg := err.Error()
+			msg := restartFailure(err)
 			if service.Installed() {
-				msg += "; run `masir daemon rollback` to put the previous version back"
+				msg += " You can restore the previous version with masir daemon rollback."
 			}
 			a.postUI(func() {
 				a.updates.state.restarting = false
 				a.updates.state.relaunchAfterRestart = false
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = msg
-				a.notifyError("The update failed: " + a.updates.state.err)
+				a.actionError("Update failed", a.updates.state.err, nil)
 				// The package manager already replaced this app: keep running the old
 				// one and a retry can only find the new version installed.
 				if a.updates.state.pkgSync {

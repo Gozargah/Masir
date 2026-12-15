@@ -244,6 +244,7 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		if !measuredRPCs[method] {
 			resp, err := handler(ctx, req)
 			if err != nil && status.Code(err) != codes.Canceled {
+				s.diagnostic(ctx, "error", method, err)
 				s.trackError("rpc_failed", err, map[string]any{"method": method}, false)
 			}
 			return resp, err
@@ -262,6 +263,9 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		outcome := "success"
 		if err != nil {
 			outcome = "failure"
+			if status.Code(err) != codes.Canceled {
+				s.diagnostic(ctx, "error", method, err)
+			}
 		}
 		if status.Code(err) == codes.Canceled {
 			outcome = "cancelled"

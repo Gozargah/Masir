@@ -41,7 +41,7 @@ func cmdConnect(a args) error {
 		sp.Fail("Cancelled.")
 		return tunErr
 	case tunErr != nil:
-		sp.Fail("TUN couldn't start: " + message(tunErr))
+		failWith(sp, "Couldn't change tunnel mode. ", tunErr)
 		if st.ProxyRunning {
 			ui.Warn(fmt.Sprintf("masir is on in proxy mode only: apps set to use %s go through it.", st.ProxyAddress))
 		}

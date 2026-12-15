@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"sync"
 	"time"
 
@@ -26,7 +25,16 @@ func (a *app) setPower(on bool) {
 		a.postUI(func() {
 			a.busy = ""
 			if err != nil {
-				a.fail("Couldn't "+map[bool]string{true: "connect", false: "disconnect"}[on]+": ", err)
+				title := "Couldn't connect"
+				if !on {
+					title = "Couldn't disconnect"
+				}
+				a.retryFailure(title, err, func() {
+					if (on && !a.connected()) || (!on && a.wantsOn()) {
+						a.setPower(on)
+						a.refreshUI()
+					}
+				})
 			}
 		})
 	})
@@ -82,7 +90,7 @@ func (a *app) disconnectOnQuit() {
 	ctx, cancel := context.WithTimeout(context.Background(), quitTimeout)
 	defer cancel()
 	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}); err != nil {
-		log.Print("disconnect on quit: ", err)
+		recordFailure("Disconnect on quit", err.Error())
 	}
 }
 
@@ -218,7 +226,7 @@ func (a *app) watch(ctx context.Context) {
 				if dir, e := paths.ConfigDir(); e == nil {
 					coreanalytics.StartupFailure(dir, version, "gui", "daemon_start", err)
 				}
-				warn("Couldn't start the masir daemon: " + err.Error())
+				warn("Couldn't start Masir. " + reportError("Start daemon", err, "restart the app and try again"))
 				// Start fails as soon as the daemon does, so back off rather than spawn
 				// a broken daemon every three seconds.
 				failed++

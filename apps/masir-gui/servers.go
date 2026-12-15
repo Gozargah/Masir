@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -237,14 +238,37 @@ func (a *app) refreshSubscription(id string) {
 		a.postUI(func() {
 			delete(a.subscriptionRefreshing, id)
 			a.refreshLists() // failed fetches also change last_error and checked_at
-			if a.subscriptionPage.id == id {
-				a.subscriptionPage.err = ""
+			if a.subscriptionPage.id == id && a.path == subscriptionDetailsPath {
+				st := &a.subscriptionPage
+				st.err = ""
+				st.refreshFailed = err != nil
 				if err != nil {
-					a.subscriptionPage.err = describe(err)
+					sub := a.selectedSubscription()
+					st.refreshCheckedAt = sub.GetCheckedAtMs()
+					recordFailure("Refresh subscription", err.Error())
+					st.err = failure.RefreshHint(err, len(sub.GetConfigs()) > 0)
 				}
+				return
 			}
 			if err != nil {
-				a.fail("Couldn't refresh the subscription: ", err)
+				recordFailure("Refresh subscription", err.Error())
+				saved := false
+				for _, sub := range a.subscriptions.subscriptions {
+					if sub.Id == id {
+						saved = len(sub.GetConfigs()) > 0
+						break
+					}
+				}
+				hint := failure.RefreshHint(err, saved)
+				a.actionErrorFor("refresh-"+id+"-"+hint, "Couldn't refresh the subscription", hint, func() {
+					for _, sub := range a.subscriptions.subscriptions {
+						if sub.Id == id {
+							a.refreshSubscription(id)
+							a.refreshUI()
+							return
+						}
+					}
+				})
 			}
 		})
 	})
@@ -267,7 +291,7 @@ func (a *app) addSubscription() {
 		a.postUI(func() {
 			a.subBusy = false
 			if err != nil {
-				a.subError = describe(err)
+				a.subError = reportError("Add subscription", err, "check the subscription link and try again")
 				return
 			}
 			msg := "Subscription added"

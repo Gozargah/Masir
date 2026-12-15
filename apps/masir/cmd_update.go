@@ -461,6 +461,7 @@ func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpd
 			printFailureBody(problemText(job.BlockedRules), adv, note)
 			return errReported
 		}
+		cliDiagnostic("Install update", errors.New(job.Error))
 		headline, adv := friendlyUpdateError(job.Error)
 		pr.Fail("Update failed: " + headline)
 		printFailureBody("", adv, "")
@@ -472,7 +473,8 @@ func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpd
 		pr.SetLabel("Starting masir " + job.Version)
 		failed := false
 		if err := awaitDaemon(job.Version); err != nil {
-			pr.Fail(err.Error())
+			cliDiagnostic("Restart after update", err)
+			pr.Fail("Masir didn't reconnect after the update. Check masir status.")
 			failed = true
 		}
 		if failed {
@@ -566,6 +568,7 @@ func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
 			return finishSelfWithElevation(job, src, self)
 		}
+		cliDiagnostic("Replace masir", err)
 		trackSelfUpdate("failed", false, job, err)
 		ui.Warn(fmt.Sprintf("The daemon is updated to %s, but this copy of masir couldn't replace itself: %s", job.Version, friendlyFileError(err, self)))
 		return false, nil
@@ -693,7 +696,7 @@ func friendlyFileError(err error, path string) string {
 	case strings.Contains(msg, "being used by another process"):
 		return "another process is using the file; close it and try again"
 	}
-	return msg
+	return "the replacement failed. Check file permissions and retry"
 }
 
 // installPath pulls the path out of the daemon's "install <path>: <error>" message.
@@ -726,9 +729,9 @@ func friendlyUpdateError(raw string) (string, advice) {
 	case strings.Contains(raw, "text file busy"), strings.Contains(raw, "being used by another process"):
 		return "The binary is in use.", advice{"Close the other masir process, then try again:", []string{"masir update"}}
 	case strings.Contains(raw, "checksum"):
-		return capitalize(raw), advice{"Download a fresh copy:", []string{"masir update"}}
+		return "Masir couldn't verify the download.", advice{"Download a fresh copy:", []string{"masir update"}}
 	}
-	return capitalize(raw), advice{}
+	return actionMessage(errors.New(raw), "couldn't install the update"), advice{"View diagnostics:", []string{"masir logs"}}
 }
 
 // syncServiceBinary brings the system service's own copy of masir up to the new
@@ -836,11 +839,13 @@ func daemonSyncSelf(a args) error {
 		return elevate(syncSelfArgs(src, dst, cleanup)...)
 	}
 	if err := replaceSelf(src, dst); err != nil {
+		cliDiagnostic("Replace masir", err)
 		return fail("replace %s: %s", dst, friendlyFileError(err, dst))
 	}
 	if snapshotRoot != nil {
 		if err := snapshotRoot.Remove(filepath.Base(src)); err != nil {
-			ui.Warn("masir is installed, but its source snapshot couldn't be removed: " + err.Error())
+			cliDiagnostic("Remove update snapshot", err)
+			ui.Warn("Masir was installed, but the temporary update files couldn't be removed.")
 			return nil
 		}
 		snapshotRoot.Close()
@@ -986,7 +991,8 @@ func jobSummary(j *pb.UpdateJob) string {
 	case pb.UpdateState_UPDATE_STATE_UP_TO_DATE:
 		return "already the latest (" + j.Version + ")" + when
 	case pb.UpdateState_UPDATE_STATE_FAILED:
-		return ui.Red("failed: "+j.Error) + when
+		headline, _ := friendlyUpdateError(j.Error)
+		return ui.Red("failed: "+headline) + when
 	case pb.UpdateState_UPDATE_STATE_BLOCKED:
 		return ui.Yellow(fmt.Sprintf("not installed: the new data can't build %s", ofYourRules(len(j.BlockedRules)))) + when
 	case pb.UpdateState_UPDATE_STATE_STOPPED:

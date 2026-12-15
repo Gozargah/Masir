@@ -84,7 +84,7 @@ func (a *app) loadRuleApps() {
 			a.ruleApps.all = apps
 			a.ruleApps.loading = false
 			if err != nil && a.ruleApps.err == "" {
-				a.ruleApps.err = err.Error()
+				a.ruleApps.err = reportError("List apps", err, "couldn't load apps. Add a path manually")
 			}
 			a.filterRuleApps()
 		})
@@ -252,7 +252,7 @@ func (a *app) pickRuleApp(directory bool) {
 			}
 			st.picking = false
 			if err != nil {
-				st.err = err.Error()
+				st.err = reportError("Choose app", err, "couldn't open the picker. Enter the path manually")
 				return
 			}
 			a.addPickedRuleApps(paths, directory)

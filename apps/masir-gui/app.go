@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"maps"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,6 +127,7 @@ type app struct {
 	ruleQuery              string
 	notices                []string // toasts waiting for the next frame
 	noticeTypes            map[string]string
+	noticeDetails          map[string]noticeDetail
 	dismissed              string // the last_error the person closed
 
 	// The add-subscription form.
@@ -356,16 +358,14 @@ const quitTimeout = 2 * time.Second
 
 // fail tells the person what went wrong with an action.
 func (a *app) fail(prefix string, err error) {
+	action := strings.TrimSuffix(prefix, ": ")
+	recordFailure(action, err.Error())
+	hint := inlineHint(err, "try again in a moment")
 	if isConnectionDrop(err) {
-		a.notifyError(describe(err))
+		a.notifyError(hint)
 		return
 	}
-	a.notifyError(prefix + describe(err))
-}
-
-// describe turns a daemon error into one line for a toast.
-func describe(err error) string {
-	return humanizeRPCError(err)
+	a.actionError(action, hint, nil)
 }
 
 // ---- state from the daemon ----
@@ -386,6 +386,9 @@ func sameStatus(old, next *pb.Status) bool {
 
 func (a *app) applyStatus(st *pb.Status) {
 	previousStatus := a.status
+	if msg := st.GetLastError(); msg != "" && msg != previousStatus.GetLastError() {
+		recordFailure("Connection", msg)
+	}
 	defer func() {
 		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
 			a.refreshStatus()
@@ -526,6 +529,14 @@ func (a *app) refreshLists() {
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
+				if st := &a.subscriptionPage; st.refreshFailed {
+					for _, sub := range subs {
+						if sub.Id == st.id && sub.CheckedAtMs > st.refreshCheckedAt {
+							st.err = ""
+							st.refreshFailed = false
+						}
+					}
+				}
 				a.subscriptions.errors = subErrors
 				a.subsRev++
 				if rowsChanged {

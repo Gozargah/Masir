@@ -116,13 +116,21 @@ type failer interface{ Fail(msg string) }
 // failWith ends a spinner or progress bar with err's headline (after prefix), then shows
 // the rest of the failure under it in the common format.
 func failWith(f failer, prefix string, err error) {
+	cliDiagnostic(strings.TrimRight(prefix, ":. "), err)
 	headline, adv := describe(err)
+	if prefix != "" && !specializedDescribe(err) {
+		headline = actionMessage(err, "try again in a moment")
+		adv = actionAdvice(err)
+	}
 	details, note := startDetail(err), ""
 	if ue, ok := asUserError(err); ok {
 		if ue.details != "" {
 			details = ue.details
 		}
 		note = ue.note
+	}
+	if prefix != "" {
+		prefix = strings.TrimRight(prefix, ":. ") + ". "
 	}
 	f.Fail(prefix + headline)
 	printFailureBody(details, adv, note)
