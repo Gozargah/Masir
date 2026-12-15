@@ -8,14 +8,16 @@ import (
 // listState keeps a pending scroll request until its virtualized list mounts.
 // Keys identify domain rows rather than their current position in the list.
 type listState struct {
-	scroll  *ui.ScrollState
-	Key     func(int) any
-	Header  func(int) bool
-	Label   func(int) string
-	list    *ui.ListElement[int, any]
-	pending bool
-	row     int
-	align   s.Alignment
+	scroll    *ui.ScrollState
+	Key       func(int) any
+	Header    func(int) bool
+	Label     func(int) string
+	list      *ui.ListElement[int, any]
+	resume    *ui.ScrollState
+	resumeRow int
+	pending   bool
+	row       int
+	align     s.Alignment
 }
 
 func indexedList(st *listState, count int, row func(int)) ui.Element {
@@ -80,4 +82,19 @@ func (st *listState) ScrollToEnd() {
 	} else {
 		st.ScrollTo(1<<30, s.End)
 	}
+}
+
+// Keep MyGo's row and fractional offset across accordion remounts. Aligning
+// the first visible row to Start again can reveal the preceding row.
+func (st *listState) rememberPosition(first int) {
+	st.resume, st.resumeRow = st.scroll, first
+}
+
+func (st *listState) restorePosition(target int) {
+	if st.resume != nil && target == st.resumeRow {
+		st.scroll, st.pending = st.resume, false
+	} else if target > 0 || st.resume != nil {
+		st.ScrollTo(target, s.Start)
+	}
+	st.resume = nil
 }

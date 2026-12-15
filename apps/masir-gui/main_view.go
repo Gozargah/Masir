@@ -423,6 +423,7 @@ func (a *app) rememberListScroll(s section) {
 		}
 		first, last := a.serversList.Visible()
 		if first >= 0 && last > first && first < len(a.serverItems) {
+			a.serversList.rememberPosition(first)
 			a.serverScrollRow = first
 			a.serverScrollKey = serverItemKey(a.serverItems[first])
 		}
@@ -432,6 +433,7 @@ func (a *app) rememberListScroll(s section) {
 		}
 		first, last := a.rulesList.Visible()
 		if first >= 0 && last > first && first < len(a.ruleItems) {
+			a.rulesList.rememberPosition(first)
 			a.ruleScrollRow = first
 			a.ruleScrollKey = ruleItemKey(a.ruleItems[first])
 		}
