@@ -92,11 +92,6 @@ func errorHint(err error, fallback string) string {
 	if code == codes.InvalidArgument {
 		return "check the details you entered and try again"
 	}
-	if code == codes.FailedPrecondition {
-		if msg := strings.TrimRight(strings.TrimSpace(status.Convert(err).Message()), ". "); msg != "" {
-			return msg
-		}
-	}
 	return fallback
 }
 

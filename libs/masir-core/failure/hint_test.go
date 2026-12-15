@@ -35,10 +35,14 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"Select a server before using the proxy fallback."},
 		{status.Error(codes.FailedPrecondition, "can't be enabled: r1: missing geo"),
 			"Some rules can't be built with the installed geo data. Review them with masir rules check."},
-		{status.Error(codes.FailedPrecondition, "custom precondition refusal"),
-			"Custom precondition refusal."},
+		{status.Error(codes.FailedPrecondition, "exit status 1: installer failed at /private/tmp/secret"),
+			"Try installing the update again."},
 	} {
-		if got := Hint(tc.err, "try again"); got != tc.want {
+		fallback := "try again"
+		if tc.want == "Try installing the update again." {
+			fallback = "try installing the update again"
+		}
+		if got := Hint(tc.err, fallback); got != tc.want {
 			t.Errorf("Hint(%v) = %q, want %q", tc.err, got, tc.want)
 		}
 	}

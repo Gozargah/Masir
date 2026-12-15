@@ -156,6 +156,8 @@ message Status {
   // Cumulative traffic bytes per outbound tag since the daemon started, retained across
   // Xray restarts only for this daemon process lifetime.
   repeated OutboundTraffic outbound_traffic = 30;
+  // This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
+  bool log_replay_marker = 31;
 }
 
 message GetStatusRequest {}
@@ -270,6 +272,7 @@ message StreamLogsRequest {
   bool follow = 1;       // send history, then keep streaming
   uint32 lines = 2;      // most recent entries to send first; 0 means all buffered
   string min_level = 3;  // debug, info, warn, error; empty means all
+  bool replay_marker = 4; // client handles a marker-only replay_complete response
 }
 message StreamLogsResponse {
   LogEntry entry = 1;

@@ -36,7 +36,7 @@ func TestHubHistoryAndLevels(t *testing.T) {
 	s.Log("error", "three")
 
 	stream := &fakeLogStream{ctx: context.Background()}
-	if err := s.StreamLogs(&pb.StreamLogsRequest{Follow: false, MinLevel: "warn"}, stream); err != nil {
+	if err := s.StreamLogs(&pb.StreamLogsRequest{Follow: false, MinLevel: "warn", ReplayMarker: true}, stream); err != nil {
 		t.Fatal(err)
 	}
 	if len(stream.sent) != 2 || stream.sent[0].Message != "two" || stream.sent[1].Message != "three" || !stream.replayed {
@@ -47,8 +47,8 @@ func TestHubHistoryAndLevels(t *testing.T) {
 	if err := s.StreamLogs(&pb.StreamLogsRequest{Follow: false, Lines: 1}, stream); err != nil {
 		t.Fatal(err)
 	}
-	if len(stream.sent) != 1 || stream.sent[0].Message != "three" {
-		t.Fatalf("last entry = %+v", stream.sent)
+	if len(stream.sent) != 1 || stream.sent[0].Message != "three" || stream.replayed {
+		t.Fatalf("legacy last entry = %+v marker=%v", stream.sent, stream.replayed)
 	}
 }
 

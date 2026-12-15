@@ -63,6 +63,26 @@ func TestCombinedLogOrderingAndLimits(t *testing.T) {
 	}
 }
 
+func TestDaemonWindowCountsAndBounds(t *testing.T) {
+	w := newDaemonWindow(2)
+	a := daemonKey(&pb.LogEntry{TimestampMs: 1, Level: "error", Message: "same"})
+	if a != daemonKey(&pb.LogEntry{TimestampMs: 1, Level: "error", Message: "[daemon] same"}) {
+		t.Fatal("component prefix changed the daemon identity")
+	}
+	w.add(a)
+	w.add(a)
+	if w.count(a) != 2 {
+		t.Fatalf("count = %d", w.count(a))
+	}
+	b := daemonKey(&pb.LogEntry{TimestampMs: 2, Level: "error", Message: "other"})
+	c := daemonKey(&pb.LogEntry{TimestampMs: 3, Level: "error", Message: "third"})
+	w.add(b)
+	w.add(c)
+	if w.count(a) != 0 || w.count(b) != 1 || w.count(c) != 1 {
+		t.Fatalf("bounded counts: a=%d b=%d c=%d", w.count(a), w.count(b), w.count(c))
+	}
+}
+
 func TestLogMessageRenderingStaysOnPrefixedLines(t *testing.T) {
 	got := cleanLogMessage("\x1b[31mfirst\x1b[0m\nsecond\x00\x07\x1b]0;title\x07")
 	if strings.ContainsAny(got, "\x00\x07\x1b") {

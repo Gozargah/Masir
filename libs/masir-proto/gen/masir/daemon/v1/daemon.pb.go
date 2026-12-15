@@ -360,6 +360,8 @@ type Status struct {
 	// Cumulative traffic bytes per outbound tag since the daemon started, retained across
 	// Xray restarts only for this daemon process lifetime.
 	OutboundTraffic []*OutboundTraffic `protobuf:"bytes,30,rep,name=outbound_traffic,json=outboundTraffic,proto3" json:"outbound_traffic,omitempty"`
+	// This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
+	LogReplayMarker bool `protobuf:"varint,31,opt,name=log_replay_marker,json=logReplayMarker,proto3" json:"log_replay_marker,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -602,6 +604,13 @@ func (x *Status) GetOutboundTraffic() []*OutboundTraffic {
 		return x.OutboundTraffic
 	}
 	return nil
+}
+
+func (x *Status) GetLogReplayMarker() bool {
+	if x != nil {
+		return x.LogReplayMarker
+	}
+	return false
 }
 
 type GetStatusRequest struct {
@@ -1950,9 +1959,10 @@ func (*SetTunEnabledResponse) Descriptor() ([]byte, []int) {
 
 type StreamLogsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Follow        bool                   `protobuf:"varint,1,opt,name=follow,proto3" json:"follow,omitempty"`                    // send history, then keep streaming
-	Lines         uint32                 `protobuf:"varint,2,opt,name=lines,proto3" json:"lines,omitempty"`                      // most recent entries to send first; 0 means all buffered
-	MinLevel      string                 `protobuf:"bytes,3,opt,name=min_level,json=minLevel,proto3" json:"min_level,omitempty"` // debug, info, warn, error; empty means all
+	Follow        bool                   `protobuf:"varint,1,opt,name=follow,proto3" json:"follow,omitempty"`                                 // send history, then keep streaming
+	Lines         uint32                 `protobuf:"varint,2,opt,name=lines,proto3" json:"lines,omitempty"`                                   // most recent entries to send first; 0 means all buffered
+	MinLevel      string                 `protobuf:"bytes,3,opt,name=min_level,json=minLevel,proto3" json:"min_level,omitempty"`              // debug, info, warn, error; empty means all
+	ReplayMarker  bool                   `protobuf:"varint,4,opt,name=replay_marker,json=replayMarker,proto3" json:"replay_marker,omitempty"` // client handles a marker-only replay_complete response
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2006,6 +2016,13 @@ func (x *StreamLogsRequest) GetMinLevel() string {
 		return x.MinLevel
 	}
 	return ""
+}
+
+func (x *StreamLogsRequest) GetReplayMarker() bool {
+	if x != nil {
+		return x.ReplayMarker
+	}
+	return false
 }
 
 type StreamLogsResponse struct {
@@ -6835,7 +6852,7 @@ var File_masir_daemon_v1_daemon_proto protoreflect.FileDescriptor
 
 const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\n" +
-	"\x1cmasir/daemon/v1/daemon.proto\x12\x0fmasir.daemon.v1\"\xd1\t\n" +
+	"\x1cmasir/daemon/v1/daemon.proto\x12\x0fmasir.daemon.v1\"\xfd\t\n" +
 	"\x06Status\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12!\n" +
 	"\fxray_version\x18\x02 \x01(\tR\vxrayVersion\x12%\n" +
@@ -6873,7 +6890,8 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x0fservice_running\x18\x1b \x01(\bR\x0eserviceRunning\x12'\n" +
 	"\x0fservice_enabled\x18\x1c \x01(\bR\x0eserviceEnabled\x12\x18\n" +
 	"\abundled\x18\x1d \x01(\bR\abundled\x12K\n" +
-	"\x10outbound_traffic\x18\x1e \x03(\v2 .masir.daemon.v1.OutboundTrafficR\x0foutboundTraffic\"\x12\n" +
+	"\x10outbound_traffic\x18\x1e \x03(\v2 .masir.daemon.v1.OutboundTrafficR\x0foutboundTraffic\x12*\n" +
+	"\x11log_replay_marker\x18\x1f \x01(\bR\x0flogReplayMarker\"\x12\n" +
 	"\x10GetStatusRequest\"D\n" +
 	"\x11GetStatusResponse\x12/\n" +
 	"\x06status\x18\x01 \x01(\v2\x17.masir.daemon.v1.StatusR\x06status\"\x14\n" +
@@ -6973,11 +6991,12 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x13SetFallbackResponse\"0\n" +
 	"\x14SetTunEnabledRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\"\x17\n" +
-	"\x15SetTunEnabledResponse\"^\n" +
+	"\x15SetTunEnabledResponse\"\x83\x01\n" +
 	"\x11StreamLogsRequest\x12\x16\n" +
 	"\x06follow\x18\x01 \x01(\bR\x06follow\x12\x14\n" +
 	"\x05lines\x18\x02 \x01(\rR\x05lines\x12\x1b\n" +
-	"\tmin_level\x18\x03 \x01(\tR\bminLevel\"n\n" +
+	"\tmin_level\x18\x03 \x01(\tR\bminLevel\x12#\n" +
+	"\rreplay_marker\x18\x04 \x01(\bR\freplayMarker\"n\n" +
 	"\x12StreamLogsResponse\x12/\n" +
 	"\x05entry\x18\x01 \x01(\v2\x19.masir.daemon.v1.LogEntryR\x05entry\x12'\n" +
 	"\x0freplay_complete\x18\x02 \x01(\bR\x0ereplayComplete\"w\n" +

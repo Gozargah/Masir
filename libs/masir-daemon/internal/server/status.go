@@ -75,6 +75,7 @@ func (s *Server) status() *pb.Status {
 		LastError:        s.lastErr,
 		Settings:         settings,
 		Revision:         s.changes.revision.Load(),
+		LogReplayMarker:  true,
 	}
 	if !s.id.Privileged {
 		st.TunUnavailableReason = "ROOT_REQUIRED"

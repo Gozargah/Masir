@@ -412,10 +412,6 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	// finishing near its deadline must not cancel the subsequent rebuild.
 	fetchCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	f, configs, ferr := m.download(fetchCtx, cur.URL)
-	if ferr == nil {
-		// Parsing cannot be interrupted; reject a result that outlived its budget.
-		ferr = wrapFetch(fetchCtx.Err())
-	}
 	cancel()
 
 	m.mu.Lock()
@@ -755,11 +751,22 @@ func (m *Manager) changed(ctx context.Context) {
 // (censored provider domains, or an ISP serving a block page).
 func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
 	f, configs, err := fetchAndParse(ctx, m.direct, u)
-	if err == nil || m.viaProxy == nil {
-		return f, configs, wrapFetch(err)
+	if err == nil {
+		// Parsing cannot be interrupted; reject a result that outlived its budget
+		// before any diagnostic persistence can delay the return.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fetched{}, nil, wrapFetch(ctxErr)
+		}
+		return f, configs, nil
+	}
+	if m.viaProxy == nil {
+		return fetched{}, nil, wrapFetch(err)
 	}
 	f, configs, perr := fetchAndParse(ctx, m.viaProxy, u)
 	if perr == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fetched{}, nil, wrapFetch(ctxErr)
+		}
 		if m.Diagnostic != nil {
 			m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy", err)
 		}

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -88,16 +90,46 @@ func recentLogs(rows []*pb.LogEntry, n int) []*pb.LogEntry {
 	return rows
 }
 
-// daemonKey identifies a daemon entry across file reads and stream replay. The
-// file reader prefixes the component, while the stream already omits it.
+// daemonKey identifies a daemon occurrence across file reads and stream replay.
+// The file reader prefixes the component, while the stream already omits it.
+// Messages are hashed so retained deduplication state stays small.
 func daemonKey(e *pb.LogEntry) string {
-	msg := e.Message
-	if strings.HasPrefix(msg, "[") {
-		if i := strings.Index(msg, "] "); i > 0 {
-			msg = msg[i+2:]
+	msg := strings.TrimPrefix(e.Message, "[daemon] ")
+	sum := sha256.Sum256([]byte(msg))
+	return fmt.Sprintf("%d\x00%s\x00%x", e.TimestampMs, e.Level, sum[:16])
+}
+
+const daemonHistoryWindow = 1000
+
+// daemonWindow remembers the most recent shown daemon occurrences. Counts keep
+// duplicate messages with the same timestamp distinct while replaying history.
+type daemonWindow struct {
+	limit  int
+	counts map[string]int
+	ring   []string
+	next   int
+}
+
+func newDaemonWindow(limit int) *daemonWindow {
+	return &daemonWindow{limit: limit, counts: map[string]int{}, ring: make([]string, 0, limit)}
+}
+
+func (w *daemonWindow) count(key string) int { return w.counts[key] }
+
+func (w *daemonWindow) add(key string) {
+	if len(w.ring) < w.limit {
+		w.ring = append(w.ring, key)
+	} else {
+		old := w.ring[w.next]
+		if w.counts[old] <= 1 {
+			delete(w.counts, old)
+		} else {
+			w.counts[old]--
 		}
+		w.ring[w.next] = key
+		w.next = (w.next + 1) % w.limit
 	}
-	return fmt.Sprintf("%d\x00%s\x00%s", e.TimestampMs, e.Level, msg)
+	w.counts[key]++
 }
 
 // cleanLogMessage keeps one record on prefixed lines and keeps terminal control
@@ -115,8 +147,9 @@ func cleanLogMessage(msg string) string {
 	}, msg)
 }
 
-// cmdLogs never starts a daemon. The first burst contains the daemon's
-// history; an explicit replay-complete marker separates it from live output.
+// cmdLogs never starts a daemon. The daemon's history is merged with the user
+// logs before switching to live output; newer daemons mark the replay boundary,
+// while older daemons use an EOF-delimited history stream.
 func cmdLogs(a args) error {
 	level, err := logLevelFilter(a.str("level"))
 	if err != nil {
@@ -190,22 +223,51 @@ func cmdLogs(a args) error {
 	gen := 0
 	attached, replaying, live := false, false, false
 	var daemonHistory []*pb.LogEntry
-	shownDaemon := map[string]bool{}
+	shown := newDaemonWindow(daemonHistoryWindow)
+	replaySeen := map[string]int{}
 	var streamCancel context.CancelFunc = func() {}
-	attach := func() (bool, error) {
-		c, ok := runningDaemon()
-		if !ok {
-			return false, nil
+	legacySkipKey := ""
+	legacySkipPending := false
+
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+	startTicker := func() {
+		if ticker == nil && follow {
+			ticker = time.NewTicker(time.Second)
+			tick = ticker.C
 		}
-		sctx, scancel := context.WithCancel(ctx)
-		stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: follow, MinLevel: level})
-		if err != nil {
-			scancel()
-			return false, err
+	}
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
 		}
+	}()
+
+	processHistory := func(fresh []*pb.LogEntry, initial bool) error {
+		for _, e := range fresh {
+			shown.add(daemonKey(e))
+		}
+		if initial && !live {
+			entries := append(readLocal(), fresh...)
+			if !follow && len(entries) == 0 && !jsonOut {
+				ui.Info("No log entries yet.")
+			}
+			if err := flush(entries, n); err != nil {
+				return err
+			}
+			live = true
+			startTicker()
+			return nil
+		}
+		if len(fresh) == 0 {
+			return nil
+		}
+		return flush(fresh, 0)
+	}
+
+	startStream := func(stream pb.DaemonService_StreamLogsClient, scancel context.CancelFunc) {
 		gen++
 		g := gen
-		attached, replaying = true, true
 		streamCancel = scancel
 		go func() {
 			defer scancel()
@@ -226,38 +288,87 @@ func cmdLogs(a args) error {
 				}
 			}
 		}()
-		return true, nil
-	}
-	flushLate := func() error {
-		var fresh []*pb.LogEntry
-		for _, e := range daemonHistory {
-			if e == nil {
-				continue
-			}
-			k := daemonKey(e)
-			if shownDaemon[k] {
-				continue
-			}
-			shownDaemon[k] = true
-			fresh = append(fresh, e)
-		}
-		daemonHistory = nil
-		return flush(fresh, 0)
 	}
 
-	var ticker *time.Ticker
-	var tick <-chan time.Time
-	startTicker := func() {
-		if ticker == nil && follow {
-			ticker = time.NewTicker(time.Second)
-			tick = ticker.C
+	attach := func() (bool, error) {
+		c, ok := runningDaemon()
+		if !ok {
+			return false, nil
 		}
+		gctx, gcancel := context.WithTimeout(ctx, rpcTimeoutShort)
+		statusRes, statusErr := c.GetStatus(gctx, &pb.GetStatusRequest{})
+		gcancel()
+		markerSupported := statusErr == nil && statusRes.GetStatus().GetLogReplayMarker()
+
+		if follow && !markerSupported {
+			// Older daemons don't send a replay marker: collect the history to its
+			// explicit EOF, then follow with at most one replayed entry to skip.
+			sctx, scancel := context.WithCancel(ctx)
+			stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: false, MinLevel: level})
+			if err != nil {
+				scancel()
+				return false, err
+			}
+			var snapshot []*pb.LogEntry
+			for {
+				res, err := stream.Recv()
+				if err != nil {
+					if errors.Is(err, io.EOF) || sctx.Err() != nil {
+						break
+					}
+					scancel()
+					return false, err
+				}
+				if res.GetReplayComplete() {
+					continue
+				}
+				if e := res.GetEntry(); e != nil {
+					snapshot = append(snapshot, e)
+				}
+			}
+			scancel()
+			seen := map[string]int{}
+			var fresh []*pb.LogEntry
+			for _, e := range snapshot {
+				k := daemonKey(e)
+				seen[k]++
+				if seen[k] > shown.count(k) {
+					fresh = append(fresh, e)
+				}
+			}
+			if err := processHistory(fresh, !live); err != nil {
+				return false, err
+			}
+			sctx, scancel = context.WithCancel(ctx)
+			stream, err = c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: true, Lines: 1, MinLevel: level})
+			if err != nil {
+				scancel()
+				return false, err
+			}
+			if len(snapshot) > 0 {
+				legacySkipKey = daemonKey(snapshot[len(snapshot)-1])
+				legacySkipPending = true
+			} else {
+				legacySkipKey, legacySkipPending = "", false
+			}
+			attached, replaying = true, false
+			replaySeen = map[string]int{}
+			startStream(stream, scancel)
+			return true, nil
+		}
+
+		sctx, scancel := context.WithCancel(ctx)
+		stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: follow, MinLevel: level, ReplayMarker: markerSupported})
+		if err != nil {
+			scancel()
+			return false, err
+		}
+		attached, replaying = true, markerSupported
+		legacySkipKey, legacySkipPending = "", false
+		replaySeen = map[string]int{}
+		startStream(stream, scancel)
+		return true, nil
 	}
-	defer func() {
-		if ticker != nil {
-			ticker.Stop()
-		}
-	}()
 
 	connected, err := attach()
 	if err != nil {
@@ -269,11 +380,7 @@ func cmdLogs(a args) error {
 			dl := clientLog{path: filepath.Join(dir, "masir-daemon.log")}
 			if rows, err := dl.read(); err == nil {
 				for _, e := range rows {
-					k := daemonKey(e)
-					if shownDaemon[k] {
-						continue
-					}
-					shownDaemon[k] = true
+					shown.add(daemonKey(e))
 					initial = append(initial, e)
 				}
 			}
@@ -314,27 +421,12 @@ func cmdLogs(a args) error {
 				attached = false
 				replaying = false
 				streamCancel = func() {}
-				if live {
-					if err := flushLate(); err != nil {
-						return err
-					}
-				} else {
-					entries := append(readLocal(), daemonHistory...)
-					if !follow && len(entries) == 0 && !jsonOut {
-						ui.Info("No log entries yet.")
-					}
-					for _, e := range daemonHistory {
-						shownDaemon[daemonKey(e)] = true
-					}
-					daemonHistory = nil
-					if err := flush(entries, n); err != nil {
-						return err
-					}
-					live = true
-					startTicker()
+				if err := processHistory(daemonHistory, !live); err != nil {
+					return err
 				}
+				daemonHistory = nil
 				if !follow {
-					if r.err != nil && r.err != io.EOF && ctx.Err() == nil {
+					if r.err != nil && !errors.Is(r.err, io.EOF) && ctx.Err() == nil {
 						return r.err
 					}
 					return nil
@@ -343,25 +435,10 @@ func cmdLogs(a args) error {
 			}
 			if r.replay {
 				replaying = false
-				if live {
-					if err := flushLate(); err != nil {
-						return err
-					}
-				} else {
-					entries := append(readLocal(), daemonHistory...)
-					if !follow && len(entries) == 0 && !jsonOut {
-						ui.Info("No log entries yet.")
-					}
-					for _, e := range daemonHistory {
-						shownDaemon[daemonKey(e)] = true
-					}
-					daemonHistory = nil
-					if err := flush(entries, n); err != nil {
-						return err
-					}
-					live = true
-					startTicker()
+				if err := processHistory(daemonHistory, !live); err != nil {
+					return err
 				}
+				daemonHistory = nil
 				if !follow {
 					streamCancel()
 					return nil
@@ -371,21 +448,27 @@ func cmdLogs(a args) error {
 			if r.entry == nil {
 				continue
 			}
+			if legacySkipPending {
+				legacySkipPending = false
+				if daemonKey(r.entry) == legacySkipKey {
+					continue
+				}
+			}
 			if !live {
 				daemonHistory = append(daemonHistory, r.entry)
 				continue
 			}
 			if replaying {
-				if !shownDaemon[daemonKey(r.entry)] {
-					daemonHistory = append(daemonHistory, r.entry)
+				k := daemonKey(r.entry)
+				replaySeen[k]++
+				if replaySeen[k] <= shown.count(k) {
+					continue
 				}
+				daemonHistory = append(daemonHistory, r.entry)
 				continue
 			}
 			k := daemonKey(r.entry)
-			if shownDaemon[k] {
-				continue
-			}
-			shownDaemon[k] = true
+			shown.add(k)
 			if err := printEntry(r.entry); err != nil {
 				return err
 			}

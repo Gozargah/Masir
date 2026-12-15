@@ -221,6 +221,35 @@ func TestUpdateRejectsSuccessfulResultAfterDeadline(t *testing.T) {
 	}
 }
 
+// A diagnostic write after a successful proxied fetch must not make the fetch
+// look late just because the write ran past the fetch budget.
+func TestDiagnosticDelayDoesNotRejectInBudgetProxyFetch(t *testing.T) {
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, p.srv.Listener.Addr().String())
+	})
+	s, err := m.Add(context.Background(), "http://sub.invalid/x", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousTimeout := refreshTimeout
+	refreshTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { refreshTimeout = previousTimeout })
+	m.Diagnostic = func(context.Context, string, string, error) {
+		time.Sleep(450 * time.Millisecond)
+	}
+	p.set(strings.Replace(trojanWS, "one.example.com", "two.example.com", 1), http.StatusOK)
+	later := s.CheckedAt.Add(time.Minute)
+	m.now = func() time.Time { return later }
+	updated, err := m.Update(context.Background(), s.ID)
+	if err != nil {
+		t.Fatalf("update = %v, want success despite diagnostic delay", err)
+	}
+	if updated.LastError != "" || !updated.CheckedAt.Equal(later) {
+		t.Fatalf("updated = %+v", updated)
+	}
+}
+
 func TestUpdateTimeoutKeepsExistingConfigs(t *testing.T) {
 	previousTimeout := refreshTimeout
 	refreshTimeout = 100 * time.Millisecond
