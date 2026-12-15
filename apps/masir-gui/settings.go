@@ -224,9 +224,14 @@ func (a *app) refreshLoginState() {
 		return
 	}
 	a.loginChecking = true
+	a.loginGen++
+	gen := a.loginGen
 	a.async(func() {
 		on := openAtLogin()
 		a.postUI(func() {
+			if gen != a.loginGen {
+				return
+			}
 			a.loginChecking = false
 			if on {
 				a.loginNeedsApproval = false
@@ -256,6 +261,8 @@ func (a *app) setLoginEnabled(on bool) {
 		a.fail("Couldn't change the login setting: ", err)
 		return
 	}
+	a.loginGen++
+	a.loginChecking = false
 	a.loginNeedsApproval = false
 	a.loginOn, a.loginChecked = on, true
 	if !on {

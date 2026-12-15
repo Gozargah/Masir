@@ -60,7 +60,7 @@ func (a *app) maybeConnectOnLaunch() {
 		a.launchConnectDone = true
 		return
 	}
-	if !a.listsLoaded || a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+	if !a.listsLoaded || a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting || a.updates.state.attaching {
 		a.launchConnectWaiting = true
 		return
 	}

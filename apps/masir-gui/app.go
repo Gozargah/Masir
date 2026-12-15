@@ -181,6 +181,7 @@ type app struct {
 	loginOn            bool
 	loginChecked       bool
 	loginChecking      bool
+	loginGen           uint64
 	loginNeedsApproval bool // the system has the item but needs the person to allow it
 
 	// GUI settings.

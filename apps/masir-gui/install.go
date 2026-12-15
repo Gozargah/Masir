@@ -304,6 +304,7 @@ func (a *app) removeDaemonService() {
 	bin := a.binary
 	a.async(func() {
 		err := removeServiceFn(bin)
+		removed := err == nil
 		if err == nil {
 			// `masir daemon disable` stops the service and waits for its ports; this is
 			// the second half of the same wait, and it catches a CLI too old to have the
@@ -312,6 +313,9 @@ func (a *app) removeDaemonService() {
 			err = daemonPortWait()
 		}
 		a.postUI(func() {
+			if removed {
+				a.disableConnectOnLaunch()
+			}
 			a.serviceBusy = false
 			if err != nil {
 				a.fail("Couldn't remove the background service: ", err)

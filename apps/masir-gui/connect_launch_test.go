@@ -306,6 +306,7 @@ func TestConnectOnLaunchDefersWhileBusy(t *testing.T) {
 	}{
 		{"service action", func(a *app) { a.serviceBusy = true }, func(a *app) { a.serviceBusy = false }},
 		{"update", func(a *app) { a.updates.state.phase = updateDownloading }, func(a *app) { a.updates.state.phase = updateIdle }},
+		{"update attach", func(a *app) { a.updates.state.attaching = true }, func(a *app) { a.updates.state.attaching = false }},
 		{"restart", func(a *app) { a.updates.state.restarting = true }, func(a *app) { a.updates.state.restarting = false }},
 		{"lists not loaded", func(a *app) { a.listsLoaded = false }, func(a *app) { a.listsLoaded = true }},
 	}
@@ -335,6 +336,79 @@ func TestConnectOnLaunchDefersWhileBusy(t *testing.T) {
 				t.Fatalf("done=%v waiting=%v, want completed", a.launchConnectDone, a.launchConnectWaiting)
 			}
 		})
+	}
+}
+
+// Removing the service cancels a pending launch decision before the asynchronous
+// service-state refresh can disable the setting.
+func TestRemovingServiceCancelsPendingLaunchConnect(t *testing.T) {
+	oldRemove, oldWait := removeServiceFn, daemonPortWait
+	t.Cleanup(func() { removeServiceFn, daemonPortWait = oldRemove, oldWait })
+
+	f := ukServers()
+	activateService(f)
+	a := newTestApp(f)
+	a.binary = "masir"
+	resetLaunchConnect(a, true)
+	a.listsLoaded = true
+
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	removeServiceFn = func(string) error { return nil }
+	daemonPortWait = func() error { return nil }
+
+	a.removeDaemonService()
+	if !a.serviceBusy || len(work) != 1 {
+		t.Fatalf("removal busy=%v queued=%d, want busy with one worker", a.serviceBusy, len(work))
+	}
+	a.maybeConnectOnLaunch()
+	if !a.launchConnectWaiting {
+		t.Fatal("launch decision did not wait for the service removal")
+	}
+
+	work[0]()
+	if a.connectOnLaunchEnabled() {
+		t.Fatal("removing the service left Connect on Launch on")
+	}
+	if f.called("power on") || f.called("tun") {
+		t.Fatalf("removing the service still started a connection: %v", f.calls)
+	}
+	if a.serviceBusy {
+		t.Fatal("the app stayed busy after the removal finished")
+	}
+}
+
+// A stale Open at Login read must not undo a newer manual change or clear the
+// Connect on Launch choice made after it.
+func TestStaleLoginRefreshDoesNotClearConnectOnLaunch(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.loginChecked, a.loginOn = true, false
+
+	oldOpen, oldSet := openAtLogin, setOpenAtLogin
+	t.Cleanup(func() { openAtLogin, setOpenAtLogin = oldOpen, oldSet })
+	openAtLogin = func() bool { return false }
+	setOpenAtLogin = func(bool) error { return nil }
+
+	var workers, posts []func()
+	a.async = func(fn func()) { workers = append(workers, fn) }
+	a.post = func(fn func()) { posts = append(posts, fn) }
+
+	a.refreshLoginState()
+	if len(workers) != 1 {
+		t.Fatalf("login workers = %d, want 1", len(workers))
+	}
+	workers[0]() // reads false, then waits to post its result
+	if len(posts) != 1 {
+		t.Fatalf("login posts = %d, want 1", len(posts))
+	}
+
+	a.setLoginEnabled(true)
+	a.setConnectOnLaunch(true)
+	posts[0]()
+
+	if !a.loginOn || !a.connectOnLaunchEnabled() {
+		t.Fatalf("stale login read left loginOn=%v Connect on Launch=%v, want both true", a.loginOn, a.connectOnLaunchEnabled())
 	}
 }
 
