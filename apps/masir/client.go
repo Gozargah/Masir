@@ -130,6 +130,29 @@ func message(err error) string {
 
 // describe splits an error into what went wrong and what to do about it, so the UI can
 // show them in separate places.
+// specializedDescribe reports whether describe has a failure-specific mapping
+// that a prefixed caller must keep instead of its generic action copy.
+func specializedDescribe(err error) bool {
+	if _, ok := asUserError(err); ok {
+		return true
+	}
+	var se *client.StartError
+	if errors.As(err, &se) {
+		return true
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		return false
+	}
+	if st.Code() == codes.Unavailable && strings.Contains(st.Message(), "connection error") {
+		return true
+	}
+	if st.Code() == codes.Unimplemented || errorReason(err) == "RULES_BROKEN" {
+		return true
+	}
+	return false
+}
+
 func describe(err error) (string, advice) {
 	if ue, ok := asUserError(err); ok {
 		return ue.headline, ue.advice

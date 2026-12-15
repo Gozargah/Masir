@@ -5,6 +5,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type noticeDetail struct {
@@ -35,6 +37,10 @@ func (a *app) retryFailure(title string, err error, retry func()) {
 		return
 	}
 	recordFailure(title, err.Error())
+	if status.Code(err) == codes.FailedPrecondition {
+		// Permission, selection and broken-rule refusals need a change before retrying.
+		retry = nil
+	}
 	a.actionError(title, inlineHint(err, "try again in a moment"), retry)
 }
 

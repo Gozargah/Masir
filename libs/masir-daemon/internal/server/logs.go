@@ -42,6 +42,9 @@ func (s *Server) StreamLogs(req *pb.StreamLogsRequest, stream pb.DaemonService_S
 			return err
 		}
 	}
+	if err := stream.Send(&pb.StreamLogsResponse{ReplayComplete: true}); err != nil {
+		return err
+	}
 	if !req.Follow {
 		return nil
 	}

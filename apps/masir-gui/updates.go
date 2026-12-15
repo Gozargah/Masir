@@ -1054,7 +1054,7 @@ func (a *app) daemonWatchEnded() {
 type versionMismatch struct{ want, got string }
 
 func (e *versionMismatch) Error() string {
-	return fmt.Sprintf("expected daemon %s, running %s", e.want, e.got)
+	return fmt.Sprintf("expected daemon %s, last reported %s", e.want, e.got)
 }
 
 var displayVersion = regexp.MustCompile(`^v?[0-9][a-zA-Z0-9.+-]{0,23}$`)
@@ -1062,7 +1062,7 @@ var displayVersion = regexp.MustCompile(`^v?[0-9][a-zA-Z0-9.+-]{0,23}$`)
 func restartFailure(err error) string {
 	if mismatch, ok := err.(*versionMismatch); ok && displayVersion.MatchString(mismatch.want) && displayVersion.MatchString(mismatch.got) {
 		recordFailure("Restart after update", err.Error())
-		return fmt.Sprintf("Expected version %s, but %s is still running. Restart Masir.", mismatch.want, mismatch.got)
+		return fmt.Sprintf("Expected version %s, but the daemon last reported %s. Restart Masir.", mismatch.want, mismatch.got)
 	}
 	return reportError("Restart after update", err, "Masir didn't reconnect. Restart the app")
 }

@@ -30,7 +30,7 @@ func (a *app) setPower(on bool) {
 					title = "Couldn't disconnect"
 				}
 				a.retryFailure(title, err, func() {
-					if a.connected() != on {
+					if (on && !a.connected()) || (!on && a.wantsOn()) {
 						a.setPower(on)
 						a.refreshUI()
 					}

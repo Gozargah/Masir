@@ -59,7 +59,7 @@ func main() {
 	ui.OnInterrupt = stop // a spinner catching Ctrl-C also ends the app's work
 	// fang parses arguments and renders help; errors that reach it are cobra's usage
 	// errors (unknown command, bad flag), which handleError prints in masir's style.
-	cliLogEnabled = !internalRun() && os.Geteuid() != 0
+	cliLogEnabled = !internalRun() && !elevated()
 	err := executeCLI(ctx, os.Args[1:])
 	stop()
 	if elevatedResult != "" {
@@ -483,7 +483,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(connect, disconnect, status,
 		leaf("doctor", "Check the installation and the network path, and suggest fixes", cmdDoctor, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"},
-			flagSpec{names: []string{"verbose"}, bool: true, help: "include checks that do not apply here"}),
+			flagSpec{names: []string{"all"}, bool: true, help: "include checks that do not apply here"}),
 		use, mode, sub, rules, settings,
 		logs,
 		daemonGroup, updateCmd, getConfig,
@@ -521,6 +521,9 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 	return func(cmd *cobra.Command, pos []string) error {
 		a := argsFrom(cmd, pos)
 		reportError := report
+		previousJSONMode := jsonDiagnosticMode
+		jsonDiagnosticMode = jsonOutput(cmd)
+		defer func() { jsonDiagnosticMode = previousJSONMode }()
 		if jsonOutput(cmd) {
 			reportError = reportJSON
 		}
@@ -532,7 +535,7 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 			maybeAnalyticsNotice()
 		}
 		if err := fn(a); err != nil {
-			if _, ok := asUserError(err); !ok && !jsonOutput(cmd) {
+			if _, ok := asUserError(err); !ok {
 				cliDiagnostic(cmd.CommandPath(), err)
 			}
 			exitStatus = reportError(err)

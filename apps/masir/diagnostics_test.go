@@ -2,12 +2,16 @@ package main
 
 import (
 	"errors"
+	"io"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -56,5 +60,66 @@ func TestCombinedLogOrderingAndLimits(t *testing.T) {
 	got := recentLogs(filterLogs(rows, "warning"), 2)
 	if len(got) != 2 || got[0].TimestampMs != 2 || got[1].TimestampMs != 3 {
 		t.Fatal(got)
+	}
+}
+
+func TestLogMessageRenderingStaysOnPrefixedLines(t *testing.T) {
+	got := cleanLogMessage("\x1b[31mfirst\x1b[0m\nsecond\x00\x07\x1b]0;title\x07")
+	if strings.ContainsAny(got, "\x00\x07\x1b") {
+		t.Fatalf("control bytes survived: %q", got)
+	}
+	if strings.Split(got, "\n")[0] != "first" || !strings.Contains(got, "second") {
+		t.Fatalf("message = %q", got)
+	}
+}
+
+func TestJSONDiagnosticPersistsWithoutPlainStderr(t *testing.T) {
+	dir := t.TempDir()
+	switch runtime.GOOS {
+	case "darwin":
+		t.Setenv("HOME", dir)
+	case "windows":
+		t.Setenv("AppData", dir)
+	default:
+		t.Setenv("XDG_CONFIG_HOME", dir)
+	}
+	oldLog, oldVerbose, oldJSON := cliLogEnabled, verboseErrors, jsonDiagnosticMode
+	t.Cleanup(func() {
+		cliLogEnabled, verboseErrors, jsonDiagnosticMode = oldLog, oldVerbose, oldJSON
+	})
+	cliLogEnabled, verboseErrors, jsonDiagnosticMode = true, true, true
+	oldStderr := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	cliDiagnostic("masir status", status.Error(codes.Internal, "GetStatus failed: private token=secret"))
+	w.Close()
+	os.Stderr = oldStderr
+	stderr, _ := io.ReadAll(r)
+	r.Close()
+	if len(stderr) != 0 {
+		t.Fatalf("plain verbose output leaked into JSON stderr: %q", stderr)
+	}
+	cfg, err := paths.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := diagnostics.Recent(filepath.Join(cfg, "masir-cli.log"), 10)
+	if err != nil || len(rows) != 1 || !strings.Contains(rows[0].Detail, "GetStatus failed") || strings.Contains(rows[0].Detail, "secret") {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+}
+
+type captureFailer struct{ msg string }
+
+func (f *captureFailer) Fail(msg string) { f.msg = msg }
+
+func TestPrefixedFailureKeepsSpecializedGuidance(t *testing.T) {
+	var f captureFailer
+	failWith(&f, "Couldn't add the subscription. ", status.Error(codes.Unimplemented, "method not supported"))
+	if !strings.Contains(f.msg, "older than this masir") {
+		t.Fatalf("headline = %q", f.msg)
 	}
 }

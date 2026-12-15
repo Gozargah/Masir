@@ -2009,10 +2009,11 @@ func (x *StreamLogsRequest) GetMinLevel() string {
 }
 
 type StreamLogsResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Entry         *LogEntry              `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Entry          *LogEntry              `protobuf:"bytes,1,opt,name=entry,proto3" json:"entry,omitempty"`
+	ReplayComplete bool                   `protobuf:"varint,2,opt,name=replay_complete,json=replayComplete,proto3" json:"replay_complete,omitempty"` // sent once after the history replay, before live entries
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *StreamLogsResponse) Reset() {
@@ -2050,6 +2051,13 @@ func (x *StreamLogsResponse) GetEntry() *LogEntry {
 		return x.Entry
 	}
 	return nil
+}
+
+func (x *StreamLogsResponse) GetReplayComplete() bool {
+	if x != nil {
+		return x.ReplayComplete
+	}
+	return false
 }
 
 // CaptureEvent is the CLI's analytics hook. properties_json is a JSON object; the
@@ -6969,9 +6977,10 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x11StreamLogsRequest\x12\x16\n" +
 	"\x06follow\x18\x01 \x01(\bR\x06follow\x12\x14\n" +
 	"\x05lines\x18\x02 \x01(\rR\x05lines\x12\x1b\n" +
-	"\tmin_level\x18\x03 \x01(\tR\bminLevel\"E\n" +
+	"\tmin_level\x18\x03 \x01(\tR\bminLevel\"n\n" +
 	"\x12StreamLogsResponse\x12/\n" +
-	"\x05entry\x18\x01 \x01(\v2\x19.masir.daemon.v1.LogEntryR\x05entry\"w\n" +
+	"\x05entry\x18\x01 \x01(\v2\x19.masir.daemon.v1.LogEntryR\x05entry\x12'\n" +
+	"\x0freplay_complete\x18\x02 \x01(\bR\x0ereplayComplete\"w\n" +
 	"\x13CaptureEventRequest\x12\x14\n" +
 	"\x05event\x18\x01 \x01(\tR\x05event\x12'\n" +
 	"\x0fproperties_json\x18\x02 \x01(\tR\x0epropertiesJson\x12!\n" +

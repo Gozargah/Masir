@@ -18,7 +18,7 @@ func (s *Server) initDiagnostics() {
 		s.diagnosticPath = filepath.Join(dir, "masir-daemon.log")
 		entries, err := diagnostics.Recent(s.diagnosticPath, 100)
 		if err != nil {
-			log.Print("read daemon diagnostics: ", err)
+			log.Print("read daemon diagnostics: ", diagnostics.Redact(err.Error()))
 			return
 		}
 		for _, e := range entries {
@@ -41,7 +41,7 @@ func (s *Server) diagnostic(ctx context.Context, level, action string, err error
 	s.Log(level, action+": "+diagnostics.Redact(e.Detail))
 	if s.diagnosticPath != "" {
 		if writeErr := diagnostics.Append(s.diagnosticPath, e); writeErr != nil {
-			log.Print("daemon diagnostics: ", writeErr)
+			log.Print("daemon diagnostics: ", diagnostics.Redact(writeErr.Error()))
 		}
 	}
 }

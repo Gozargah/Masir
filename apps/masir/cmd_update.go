@@ -568,6 +568,7 @@ func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
 			return finishSelfWithElevation(job, src, self)
 		}
+		cliDiagnostic("Replace masir", err)
 		trackSelfUpdate("failed", false, job, err)
 		ui.Warn(fmt.Sprintf("The daemon is updated to %s, but this copy of masir couldn't replace itself: %s", job.Version, friendlyFileError(err, self)))
 		return false, nil
@@ -838,6 +839,7 @@ func daemonSyncSelf(a args) error {
 		return elevate(syncSelfArgs(src, dst, cleanup)...)
 	}
 	if err := replaceSelf(src, dst); err != nil {
+		cliDiagnostic("Replace masir", err)
 		return fail("replace %s: %s", dst, friendlyFileError(err, dst))
 	}
 	if snapshotRoot != nil {

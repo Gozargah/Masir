@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,11 @@ import (
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
+
+// ruleInputError is app-authored guidance for something the JSON editor can fix.
+type ruleInputError struct{ msg string }
+
+func (e ruleInputError) Error() string { return e.msg }
 
 type ruleDraft struct {
 	name   string
@@ -208,6 +214,11 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 		case "json":
 			m, err := editJSON(d.match)
 			if err != nil {
+				var input ruleInputError
+				if errors.As(err, &input) {
+					ui.Error(input.Error())
+					continue
+				}
 				cliDiagnostic("Edit rule JSON", err)
 				ui.Error("Couldn't edit the rule. Check your editor and the JSON syntax.")
 				continue
@@ -346,11 +357,11 @@ func editJSON(m ruleMatch) (ruleMatch, error) {
 	}
 	for _, k := range []string{"outboundTag", "balancerTag", "ruleTag"} {
 		if _, ok := out[k]; ok {
-			return nil, fail("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)
+			return nil, ruleInputError{fmt.Sprintf("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)}
 		}
 	}
 	if len(out) == 0 {
-		return nil, fail("a rule needs at least one thing to match")
+		return nil, ruleInputError{"a rule needs at least one thing to match"}
 	}
 	return out, nil
 }

@@ -17,6 +17,7 @@ import (
 
 var verboseErrors bool
 var cliLogEnabled bool
+var jsonDiagnosticMode bool
 
 // Only the ordinary CLI writes a user log. The daemon and elevated helpers
 // have their own output and must never append to an unprivileged path.
@@ -27,7 +28,7 @@ func cliDiagnostic(action string, err error) {
 	if action == "" {
 		action = "Command failed"
 	}
-	if verboseErrors {
+	if verboseErrors && !jsonDiagnosticMode {
 		fmt.Fprintln(os.Stderr, ui.Visual(diagnostics.Redact(diagnostics.Detail(err))))
 	}
 	if !cliLogEnabled {
@@ -37,7 +38,7 @@ func cliDiagnostic(action string, err error) {
 	if e == nil {
 		e = diagnostics.Append(filepath.Join(dir, "masir-cli.log"), diagnostics.Entry{Time: time.Now(), Level: "error", Component: "cli", Action: action, Detail: diagnostics.Detail(err), Version: version})
 	}
-	if e != nil && verboseErrors {
+	if e != nil && verboseErrors && !jsonDiagnosticMode {
 		fmt.Fprintln(os.Stderr, "Could not write the CLI log.")
 	}
 }

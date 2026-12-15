@@ -16,6 +16,7 @@ import (
 // may contain multiple RPC, HTTP and installer diagnostics.
 func errorHint(err error, fallback string) string {
 	code := status.Code(err)
+	msg := strings.ToLower(err.Error())
 	switch {
 	case code == codes.Unavailable && strings.Contains(status.Convert(err).Message(), "connection error"):
 		return "Masir lost contact with the background service. Try again in a moment"
@@ -23,6 +24,16 @@ func errorHint(err error, fallback string) string {
 		return "update Masir to use this feature"
 	case client.ErrorReason(err) == "ROOT_REQUIRED":
 		return "install the background service to use tunnel mode"
+	case client.ErrorReason(err) == "RULES_BROKEN":
+		return "some rules can't be built. Review them with masir rules check"
+	case code == codes.FailedPrecondition && strings.Contains(msg, "select a config before using the proxy fallback"):
+		return "select a server before using the proxy fallback"
+	case code == codes.FailedPrecondition && strings.Contains(msg, "can't be enabled:"):
+		return "some rules can't be built with the installed geo data. Review them with masir rules check"
+	case strings.Contains(msg, "couldn't save the updated subscription"):
+		return "Masir fetched the servers but couldn't save them. Check disk space and permissions"
+	case code == codes.PermissionDenied && verificationFailure(msg):
+		return "Masir couldn't verify the update. Try downloading it again"
 	case code == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
 		return "the request timed out. Try again"
 	case code == codes.PermissionDenied || errors.Is(err, os.ErrPermission):
@@ -30,8 +41,13 @@ func errorHint(err error, fallback string) string {
 	case code == codes.AlreadyExists:
 		return "this item already exists"
 	}
-	msg := strings.ToLower(err.Error())
 	switch {
+	case strings.Contains(msg, "can't be built with the installed geo data"):
+		return "some rules can't be built. Review them with masir rules check"
+	case strings.Contains(msg, "select a config before using the proxy fallback"):
+		return "select a server before using the proxy fallback"
+	case strings.Contains(msg, "can't be enabled:"):
+		return "some rules can't be built with the installed geo data. Review them with masir rules check"
 	case strings.Contains(msg, "predates update channels"):
 		return "update Masir before switching release channels"
 	case strings.Contains(msg, "without the tunnel"):
@@ -58,10 +74,10 @@ func errorHint(err error, fallback string) string {
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):
 		return "free up some disk space and try again"
-	case strings.Contains(msg, "signature") || strings.Contains(msg, "checksum"):
-		return "Masir couldn't verify the download. Try downloading it again"
-	case strings.Contains(msg, "certificate"):
-		return "the server's certificate couldn't be verified. Check your device clock"
+	case verificationFailure(msg):
+		return "Masir couldn't verify the update. Try downloading it again"
+	case strings.Contains(msg, "certificate"), strings.Contains(msg, "tls handshake"):
+		return "couldn't establish a secure connection. Check your network and try again"
 	case strings.Contains(msg, "timeout"), strings.Contains(msg, "timed out"), strings.Contains(msg, "deadline exceeded"):
 		return "the request timed out. Try again"
 	case strings.Contains(msg, "could not be reached"), strings.Contains(msg, "no such host") || strings.Contains(msg, "network is unreachable") || strings.Contains(msg, "offline") || strings.Contains(msg, "connection refused") || strings.Contains(msg, "dial tcp"):
@@ -76,7 +92,22 @@ func errorHint(err error, fallback string) string {
 	if code == codes.InvalidArgument {
 		return "check the details you entered and try again"
 	}
+	if code == codes.FailedPrecondition {
+		if msg := strings.TrimRight(strings.TrimSpace(status.Convert(err).Message()), ". "); msg != "" {
+			return msg
+		}
+	}
 	return fallback
+}
+
+func verificationFailure(msg string) bool {
+	return strings.Contains(msg, "signature") || strings.Contains(msg, "checksum") ||
+		strings.Contains(msg, "component hash") || strings.Contains(msg, "descriptor") ||
+		strings.Contains(msg, "trusted component signing key") ||
+		strings.Contains(msg, "component role or platform") ||
+		strings.Contains(msg, "invalid component:") ||
+		strings.Contains(msg, "requires exactly three components") ||
+		strings.Contains(msg, "downgrade or replace a development daemon")
 }
 
 func RefreshHint(err error, saved bool) string {

@@ -1087,7 +1087,7 @@ func TestLegacyUpdateAlwaysVerifiesDaemonBeforeRelaunch(t *testing.T) {
 			}
 			relaunchApp = func() { t.Error("relaunched without confirming the new daemon") }
 			a.startAppUpdate()
-			if a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "still running") || f.called("restart") {
+			if a.updates.state.phase != updateFailed || !strings.Contains(a.updates.state.err, "last reported") || f.called("restart") {
 				t.Fatalf("phase=%v err=%s calls=%v", a.updates.state.phase, a.updates.state.err, f.calls)
 			}
 		})

@@ -193,7 +193,7 @@ func (a *app) banner(p palette) {
 					title = "Couldn't apply changes"
 				}
 				label(title, sizeSubhead, 16, 600, p.errorC)
-				label(inlineHint(errors.New(a.status.LastError), "try another server or reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+				label(inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
 			})
 			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
 				defer a.refreshUI()

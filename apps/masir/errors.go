@@ -118,11 +118,9 @@ type failer interface{ Fail(msg string) }
 func failWith(f failer, prefix string, err error) {
 	cliDiagnostic(strings.TrimRight(prefix, ":. "), err)
 	headline, adv := describe(err)
-	if prefix != "" {
-		if _, ok := asUserError(err); !ok {
-			headline = actionMessage(err, "try again in a moment")
-			adv = actionAdvice(err)
-		}
+	if prefix != "" && !specializedDescribe(err) {
+		headline = actionMessage(err, "try again in a moment")
+		adv = actionAdvice(err)
 	}
 	details, note := startDetail(err), ""
 	if ue, ok := asUserError(err); ok {

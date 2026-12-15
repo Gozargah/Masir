@@ -122,7 +122,7 @@ func TestRunFetchExitCodes(t *testing.T) {
 	}{
 		{20, "error: Can't reach github.com", "GitHub isn't reachable. Connect Masir and try again.", false},
 		{10, "error: sha256 mismatch", "The download didn't match the signed release; nothing was installed.", true},
-		{1, "error: Boom", "Boom", false},
+		{1, "error: Boom", "The installer failed. Try again or use your package manager.", false},
 	} {
 		bin := fakeCLI(t, fmt.Sprintf("echo 'progress 1 2'\necho '  masir update'\necho %q >&2\nexit %d", c.stderr, c.exit))
 		_, err := runFetch(context.Background(), bin, packageFetch{"1.2.3", "deb", t.TempDir(), ""}, func(int64, int64) {})

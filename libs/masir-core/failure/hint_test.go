@@ -1,0 +1,68 @@
+package failure
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func withReason(t *testing.T, code codes.Code, reason, msg string) error {
+	t.Helper()
+	st := status.New(code, msg)
+	detailed, err := st.WithDetails(&errdetails.ErrorInfo{Domain: "masir", Reason: reason})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return detailed.Err()
+}
+
+func TestHintPreconditionGuidance(t *testing.T) {
+	if reason := client.ErrorReason(withReason(t, codes.FailedPrecondition, "RULES_BROKEN", "rules")); reason != "RULES_BROKEN" {
+		t.Fatalf("reason = %q", reason)
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{withReason(t, codes.FailedPrecondition, "RULES_BROKEN", "1 rule(s) can't be built"),
+			"Some rules can't be built. Review them with masir rules check."},
+		{status.Error(codes.FailedPrecondition, "select a config before using the proxy fallback"),
+			"Select a server before using the proxy fallback."},
+		{status.Error(codes.FailedPrecondition, "can't be enabled: r1: missing geo"),
+			"Some rules can't be built with the installed geo data. Review them with masir rules check."},
+		{status.Error(codes.FailedPrecondition, "custom precondition refusal"),
+			"Custom precondition refusal."},
+	} {
+		if got := Hint(tc.err, "try again"); got != tc.want {
+			t.Errorf("Hint(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestHintVerificationAndRetryability(t *testing.T) {
+	badSignature := status.Error(codes.PermissionDenied, "the release's signature doesn't match")
+	if got := Hint(badSignature, "fallback"); !strings.Contains(got, "couldn't verify the update") {
+		t.Fatalf("bad signature hint = %q", got)
+	}
+	hashMismatch := status.Error(codes.PermissionDenied, "component hash mismatch")
+	if got := Hint(hashMismatch, "fallback"); !strings.Contains(got, "couldn't verify the update") {
+		t.Fatalf("hash mismatch hint = %q", got)
+	}
+	saveFailure := errors.New(`couldn't save the updated subscription: open /cfg: permission denied`)
+	if got := Hint(saveFailure, "check the subscription link and try again"); !strings.Contains(got, "couldn't save them") {
+		t.Fatalf("save failure hint = %q", got)
+	}
+	refresh := RefreshHint(saveFailure, true)
+	if strings.Contains(strings.ToLower(refresh), "link") || !strings.Contains(refresh, "couldn't save") {
+		t.Fatalf("refresh hint = %q", refresh)
+	}
+	cert := errors.New("tls: failed to verify certificate: x509: certificate signed by unknown authority")
+	if got := Hint(cert, "fallback"); !strings.Contains(got, "secure connection") || strings.Contains(got, "clock") {
+		t.Fatalf("certificate hint = %q", got)
+	}
+}

@@ -18,7 +18,7 @@ import (
 // cmdDoctor gathers what the daemon reports, then runs the read-only checks.
 // Nothing here changes state: every problem comes back as a suggested command.
 func cmdDoctor(a args) error {
-	verbose := a.boolean("verbose", false)
+	verbose := a.boolean("all", false) || a.boolean("verbose", false)
 	var reports []doctor.Report
 
 	if a.boolean("json", false) {

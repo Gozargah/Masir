@@ -62,7 +62,7 @@ func TestLocalDiagnosticsWithoutAnalytics(t *testing.T) {
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("%v %v", rows, err)
 	}
-	for i, want := range []string{"403", "address already in use", "final cause"} {
+	for i, want := range []string{"403", "bind", "final cause"} {
 		e := rows[i]
 		if e.Source != "gui" || e.ID == "" || strings.Contains(e.Detail, "private") || !strings.Contains(strings.ToLower(e.Detail), want) {
 			t.Fatalf("entry %d: %+v", i, e)

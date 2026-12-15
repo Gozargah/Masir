@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
@@ -86,8 +88,35 @@ func recentLogs(rows []*pb.LogEntry, n int) []*pb.LogEntry {
 	return rows
 }
 
+// daemonKey identifies a daemon entry across file reads and stream replay. The
+// file reader prefixes the component, while the stream already omits it.
+func daemonKey(e *pb.LogEntry) string {
+	msg := e.Message
+	if strings.HasPrefix(msg, "[") {
+		if i := strings.Index(msg, "] "); i > 0 {
+			msg = msg[i+2:]
+		}
+	}
+	return fmt.Sprintf("%d\x00%s\x00%s", e.TimestampMs, e.Level, msg)
+}
+
+// cleanLogMessage keeps one record on prefixed lines and keeps terminal control
+// sequences out of its detail.
+func cleanLogMessage(msg string) string {
+	msg = ui.StripANSI(msg)
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n':
+			return r
+		case r == '\t' || unicode.IsControl(r):
+			return ' '
+		}
+		return r
+	}, msg)
+}
+
 // cmdLogs never starts a daemon. The first burst contains the daemon's
-// history. Merge it with user logs before switching to live output.
+// history; an explicit replay-complete marker separates it from live output.
 func cmdLogs(a args) error {
 	level, err := logLevelFilter(a.str("level"))
 	if err != nil {
@@ -100,8 +129,9 @@ func cmdLogs(a args) error {
 	follow, jsonOut := a.boolean("follow", true), a.boolean("json", false)
 	ctx, cancel := context.WithCancel(appCtx)
 	defer cancel()
+	dir, _ := paths.ConfigDirNoCreate()
 	var local []*clientLog
-	if dir, err := paths.ConfigDirNoCreate(); err == nil {
+	if dir != "" {
 		for _, file := range []string{"masir-gui.log", "masir-cli.log"} {
 			local = append(local, &clientLog{path: filepath.Join(dir, file)})
 		}
@@ -132,114 +162,232 @@ func cmdLogs(a args) error {
 				Message string `json:"message"`
 			}{t.Format(time.RFC3339), e.Level, e.Message})
 		}
-		_, err := fmt.Printf("%s %s %s\n", ui.Dim(t.Format("15:04:05")), levelText(e.Level), ui.Visual(e.Message))
+		prefix := ui.Dim(t.Format("15:04:05")) + " " + levelText(e.Level) + " "
+		for _, line := range strings.Split(cleanLogMessage(e.Message), "\n") {
+			if _, err := fmt.Printf("%s%s\n", prefix, ui.Visual(line)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	flush := func(entries []*pb.LogEntry, limit int) error {
+		for _, e := range recentLogs(filterLogs(entries, level), limit) {
+			if err := printEntry(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	type streamResult struct {
+		entry  *pb.LogEntry
+		replay bool
+		done   bool
+		err    error
+		gen    int
+	}
+	events := make(chan streamResult, 128)
+	gen := 0
+	attached, replaying, live := false, false, false
+	var daemonHistory []*pb.LogEntry
+	shownDaemon := map[string]bool{}
+	var streamCancel context.CancelFunc = func() {}
+	attach := func() (bool, error) {
+		c, ok := runningDaemon()
+		if !ok {
+			return false, nil
+		}
+		sctx, scancel := context.WithCancel(ctx)
+		stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: follow, MinLevel: level})
+		if err != nil {
+			scancel()
+			return false, err
+		}
+		gen++
+		g := gen
+		attached, replaying = true, true
+		streamCancel = scancel
+		go func() {
+			defer scancel()
+			for {
+				res, err := stream.Recv()
+				if err != nil {
+					select {
+					case events <- streamResult{done: true, err: err, gen: g}:
+					case <-ctx.Done():
+					}
+					return
+				}
+				result := streamResult{gen: g, entry: res.GetEntry(), replay: res.GetReplayComplete()}
+				select {
+				case events <- result:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return true, nil
+	}
+	flushLate := func() error {
+		var fresh []*pb.LogEntry
+		for _, e := range daemonHistory {
+			if e == nil {
+				continue
+			}
+			k := daemonKey(e)
+			if shownDaemon[k] {
+				continue
+			}
+			shownDaemon[k] = true
+			fresh = append(fresh, e)
+		}
+		daemonHistory = nil
+		return flush(fresh, 0)
+	}
+
+	var ticker *time.Ticker
+	var tick <-chan time.Time
+	startTicker := func() {
+		if ticker == nil && follow {
+			ticker = time.NewTicker(time.Second)
+			tick = ticker.C
+		}
+	}
+	defer func() {
+		if ticker != nil {
+			ticker.Stop()
+		}
+	}()
+
+	connected, err := attach()
+	if err != nil {
 		return err
 	}
-	history := readLocal()
-	c, ok := runningDaemon()
-	if !ok {
-		if dir, err := paths.ConfigDirNoCreate(); err == nil {
-			l := clientLog{path: filepath.Join(dir, "masir-daemon.log")}
-			if rows, err := l.read(); err == nil {
-				history = append(history, rows...)
+	if !connected {
+		initial := readLocal()
+		if dir != "" {
+			dl := clientLog{path: filepath.Join(dir, "masir-daemon.log")}
+			if rows, err := dl.read(); err == nil {
+				for _, e := range rows {
+					k := daemonKey(e)
+					if shownDaemon[k] {
+						continue
+					}
+					shownDaemon[k] = true
+					initial = append(initial, e)
+				}
 			}
 		}
 		if !jsonOut {
 			fmt.Fprintf(os.Stderr, "Daemon offline. Startup output: %s\n", daemonLogPath())
 		}
-	}
-	type result struct {
-		entry *pb.LogEntry
-		err   error
-	}
-	events := make(chan result, 64)
-	if ok {
-		stream, err := c.StreamLogs(ctx, &pb.StreamLogsRequest{Follow: follow, Lines: uint32(n), MinLevel: level})
-		if err != nil {
+		if !follow || !a.has("follow") {
+			return flush(initial, n)
+		}
+		if err := flush(initial, n); err != nil {
 			return err
 		}
-		go func() {
-			for {
-				r, err := stream.Recv()
-				select {
-				case events <- result{r.GetEntry(), err}:
-				case <-ctx.Done():
-					return
-				}
-				if err != nil {
-					return
-				}
-			}
-		}()
-	} else {
-		events = nil
+		live = true
+		startTicker()
 	}
-	flush := func() error {
-		for _, e := range recentLogs(filterLogs(history, level), n) {
-			if err := printEntry(e); err != nil {
-				return err
-			}
-		}
-		history = nil
-		return nil
-	}
-	if !ok && (!follow || !a.has("follow")) {
-		return flush()
-	}
+
 	if follow && ui.Interactive() {
 		fmt.Fprintln(os.Stderr, ui.Dim("Following Masir logs. Ctrl-C to stop."))
 	}
-	var ready <-chan time.Time
-	var tick <-chan time.Time
-	if follow {
-		ready = time.After(200 * time.Millisecond)
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		tick = ticker.C
-	}
-	live := false
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ready:
-			if err := flush(); err != nil {
+		case <-tick:
+			if err := flush(readLocal(), 0); err != nil {
 				return err
 			}
-			live = true
-		case <-tick:
-			for _, e := range recentLogs(filterLogs(readLocal(), level), 0) {
-				if err := printEntry(e); err != nil {
-					return err
-				}
+			if follow && !attached {
+				_, _ = attach()
 			}
 		case r := <-events:
-			if r.err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				if !live {
-					if len(history) == 0 && !jsonOut && !follow {
-						ui.Info("No log entries yet.")
-					}
-					if err := flush(); err != nil {
+			if r.gen != gen {
+				continue
+			}
+			if r.done {
+				attached = false
+				replaying = false
+				streamCancel = func() {}
+				if live {
+					if err := flushLate(); err != nil {
 						return err
 					}
+				} else {
+					entries := append(readLocal(), daemonHistory...)
+					if !follow && len(entries) == 0 && !jsonOut {
+						ui.Info("No log entries yet.")
+					}
+					for _, e := range daemonHistory {
+						shownDaemon[daemonKey(e)] = true
+					}
+					daemonHistory = nil
+					if err := flush(entries, n); err != nil {
+						return err
+					}
+					live = true
+					startTicker()
 				}
-				if r.err == io.EOF {
+				if !follow {
+					if r.err != nil && r.err != io.EOF && ctx.Err() == nil {
+						return r.err
+					}
 					return nil
 				}
-				return r.err
+				continue
+			}
+			if r.replay {
+				replaying = false
+				if live {
+					if err := flushLate(); err != nil {
+						return err
+					}
+				} else {
+					entries := append(readLocal(), daemonHistory...)
+					if !follow && len(entries) == 0 && !jsonOut {
+						ui.Info("No log entries yet.")
+					}
+					for _, e := range daemonHistory {
+						shownDaemon[daemonKey(e)] = true
+					}
+					daemonHistory = nil
+					if err := flush(entries, n); err != nil {
+						return err
+					}
+					live = true
+					startTicker()
+				}
+				if !follow {
+					streamCancel()
+					return nil
+				}
+				continue
 			}
 			if r.entry == nil {
 				continue
 			}
-			if live {
-				if err := printEntry(r.entry); err != nil {
-					return err
+			if !live {
+				daemonHistory = append(daemonHistory, r.entry)
+				continue
+			}
+			if replaying {
+				if !shownDaemon[daemonKey(r.entry)] {
+					daemonHistory = append(daemonHistory, r.entry)
 				}
-			} else {
-				history = append(history, r.entry)
+				continue
+			}
+			k := daemonKey(r.entry)
+			if shownDaemon[k] {
+				continue
+			}
+			shownDaemon[k] = true
+			if err := printEntry(r.entry); err != nil {
+				return err
 			}
 		}
 	}

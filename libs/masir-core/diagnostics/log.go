@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Gozargah/Masir/libs/masir-core/analytics"
 )
@@ -35,29 +36,100 @@ type Entry struct {
 	Version   string    `json:"version,omitempty"`
 }
 
-var credential = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s"<>]+|\b(?:bearer\s+|basic\s+|(?:token|password|secret|api[_-]?key|authorization|cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?)[^\s,;]+`)
+var (
+	quoted     = regexp.MustCompile(`"(?:\\[^\n]|[^"\\\n])*"|` + "`[^`]*`")
+	credential = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://(?:\\.|[^\s"<>])+|\b(?:bearer\s+|basic\s+|(?:token|password|secret|api[_-]?key|authorization|cookie)\s*[:=]\s*(?:(?:bearer|basic)\s+)?)(?:\\.|[^\s,;])+`)
+)
 
 // Redact each line independently so quoted text cannot swallow a joined cause.
 func Redact(detail string) string {
 	lines := strings.Split(detail, "\n")
 	for i, line := range lines {
+		// Consume complete quoted strings first, including escaped quotes, so a
+		// credential cannot end early and leave its tail outside the match.
+		line = quoted.ReplaceAllString(line, "<str>")
 		lines[i] = analytics.RedactMessage(credential.ReplaceAllString(line, "<redacted>"))
 	}
 	return strings.Join(lines, "\n")
 }
 
-// Each process owns a separate file. Serialize rotation with append.
+// Each process owns a separate file. Serialize rotation and append in this process
+// with fileMu, and across processes with an advisory lock on a sibling file.
 var fileMu sync.Mutex
+
+const (
+	maxRecordBytes = 1 << 20
+	truncatedMark  = "\n…[truncated]"
+)
+
+func truncatedPrefix(s string, limit int) (string, bool) {
+	if len(s) <= limit {
+		return s, false
+	}
+	if limit <= 0 {
+		return "", true
+	}
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], true
+}
+
+// marshalRecord keeps every successful append within what Recent can read back.
+func marshalRecord(e Entry) ([]byte, error) {
+	b, err := json.Marshal(e)
+	if err != nil || len(b) <= maxRecordBytes {
+		return b, err
+	}
+	limit := min(len(e.Detail), maxRecordBytes)
+	for {
+		prefix, cut := truncatedPrefix(e.Detail, limit)
+		candidate := e
+		candidate.Detail = prefix
+		if cut {
+			candidate.Detail += truncatedMark
+		}
+		b, err := json.Marshal(candidate)
+		if err != nil {
+			return nil, err
+		}
+		if len(b) <= maxRecordBytes {
+			return b, nil
+		}
+		if limit == 0 {
+			return nil, errors.New("diagnostic record exceeds size limit")
+		}
+		over := len(b) - maxRecordBytes
+		next := limit - max(over, max(1, limit/4))
+		if next < 0 {
+			next = 0
+		}
+		if next >= limit {
+			next = limit - 1
+		}
+		limit = next
+	}
+}
 
 func Append(path string, e Entry) error {
 	e.Detail = Redact(e.Detail)
 	e.Source = Redact(e.Source)
-	b, err := json.Marshal(e)
+	b, err := marshalRecord(e)
 	if err != nil {
 		return err
 	}
 	fileMu.Lock()
 	defer fileMu.Unlock()
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lockFile(lock); err != nil {
+		return err
+	}
+	defer unlockFile(lock)
 	if info, err := os.Lstat(path); err == nil {
 		if !info.Mode().IsRegular() {
 			return errors.New("diagnostic log must be a regular file")

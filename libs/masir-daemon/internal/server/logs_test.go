@@ -11,12 +11,19 @@ import (
 
 type fakeLogStream struct {
 	grpc.ServerStream
-	ctx  context.Context
-	sent []*pb.LogEntry
+	ctx      context.Context
+	sent     []*pb.LogEntry
+	replayed bool
 }
 
 func (f *fakeLogStream) Send(r *pb.StreamLogsResponse) error {
-	f.sent = append(f.sent, r.Entry)
+	if r.ReplayComplete {
+		f.replayed = true
+		return nil
+	}
+	if r.Entry != nil {
+		f.sent = append(f.sent, r.Entry)
+	}
 	return nil
 }
 
@@ -32,7 +39,7 @@ func TestHubHistoryAndLevels(t *testing.T) {
 	if err := s.StreamLogs(&pb.StreamLogsRequest{Follow: false, MinLevel: "warn"}, stream); err != nil {
 		t.Fatal(err)
 	}
-	if len(stream.sent) != 2 || stream.sent[0].Message != "two" || stream.sent[1].Message != "three" {
+	if len(stream.sent) != 2 || stream.sent[0].Message != "two" || stream.sent[1].Message != "three" || !stream.replayed {
 		t.Fatalf("warn history = %+v", stream.sent)
 	}
 

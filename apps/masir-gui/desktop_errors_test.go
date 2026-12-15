@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -74,6 +75,7 @@ func TestDesktopLogDrainsFullCauses(t *testing.T) {
 	stop := runFailureLog(path)
 	recordFailure("Refresh subscription", strings.Repeat("retry failed ", 60)+"\nvia proxy: https://provider.example/token?secret=private: final cause")
 	stop()
+	stop() // OnQuit and the main defer can both drain the log
 	entries, err := diagnostics.Recent(path, 10)
 	if err != nil || len(entries) != 1 || !strings.Contains(entries[0].Detail, "final cause") || strings.Contains(entries[0].Detail, "private") {
 		t.Fatalf("%v %v", entries, err)
@@ -105,5 +107,49 @@ func TestRetryToastRunsOnceAndHidesRawError(t *testing.T) {
 	tt.Frame()
 	if calls != 1 || len(a.notices) != 0 {
 		t.Fatalf("calls=%d, notices=%v", calls, a.notices)
+	}
+}
+
+func TestDisconnectRetryRunsWhenTunnelStoppedButPowerSavedOn(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.Power = true
+	f.status.XrayRunning = false
+	f.failPow = errors.New("the daemon went away")
+	a := newTestApp(f)
+	a.setPower(false)
+	if len(a.notices) == 0 {
+		t.Fatal("missing disconnect failure notice")
+	}
+	detail := a.noticeDetails[a.notices[len(a.notices)-1]]
+	if detail.retry == nil {
+		t.Fatal("disconnect failure has no retry action")
+	}
+	detail.retry()
+	off := 0
+	for _, call := range f.calls {
+		if call == "power off" {
+			off++
+		}
+	}
+	if off != 2 {
+		t.Fatalf("power off attempts = %d, calls=%v", off, f.calls)
+	}
+}
+
+func TestPreconditionFailureHasGuidanceWithoutRetry(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := tester(a)
+	st := status.New(codes.FailedPrecondition, "1 rule(s) can't be built with the installed geo data: r1")
+	detailed, err := st.WithDetails(&errdetails.ErrorInfo{Domain: "masir", Reason: "RULES_BROKEN"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.retryFailure("Couldn't connect", detailed.Err(), func() { t.Error("retry should not be offered") })
+	tt.Frame()
+	if !tt.HasText("Some rules can't be built. Review them with masir rules check.") {
+		t.Fatalf("texts = %v", tt.Texts())
+	}
+	if tt.HasText("Retry") {
+		t.Fatal("deterministic precondition refusal offered Retry")
 	}
 }

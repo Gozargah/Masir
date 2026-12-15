@@ -44,7 +44,7 @@ const desktopLogName = "masir-gui.log"
 func startFailureLog() func() {
 	dir, err := paths.ConfigDir()
 	if err != nil {
-		log.Print("desktop log: ", err)
+		log.Print("desktop log: ", diagnostics.Redact(err.Error()))
 		return func() {}
 	}
 	return runFailureLog(filepath.Join(dir, desktopLogName))
@@ -60,7 +60,7 @@ func runFailureLog(path string) func() {
 		defer close(done)
 		for e := range entries {
 			if err := diagnostics.Append(path, e); err != nil {
-				log.Print("desktop log: ", err)
+				log.Print("desktop log: ", diagnostics.Redact(err.Error()))
 			}
 			failureQueue.Lock()
 			dropped := failureQueue.dropped
@@ -71,11 +71,14 @@ func runFailureLog(path string) func() {
 			}
 		}
 	}()
+	var once sync.Once
 	return func() {
-		failureQueue.Lock()
-		failureQueue.entries = nil
-		close(entries)
-		failureQueue.Unlock()
-		<-done
+		once.Do(func() {
+			failureQueue.Lock()
+			failureQueue.entries = nil
+			close(entries)
+			failureQueue.Unlock()
+			<-done
+		})
 	}
 }

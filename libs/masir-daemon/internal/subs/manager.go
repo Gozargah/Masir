@@ -442,7 +442,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		return nil, ferr
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
 	m.configsChanged(ctx, s, notify)
 	return s, nil
@@ -626,7 +626,7 @@ func (m *Manager) refreshDue(ctx context.Context) {
 			u, err := m.update(ctx, s.ID, false)
 			if err != nil {
 				if m.Diagnostic != nil {
-					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh", err)
+					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh "+s.ID, err)
 				} else {
 					m.log("warn", fmt.Sprintf("subscription %s: %v", s.Name, err))
 				}
