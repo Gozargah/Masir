@@ -226,8 +226,7 @@ func cmdLogs(a args) error {
 	shown := newDaemonWindow(daemonHistoryWindow)
 	replaySeen := map[string]int{}
 	var streamCancel context.CancelFunc = func() {}
-	legacySkipKey := ""
-	legacySkipPending := false
+	var legacyPending map[string]int
 
 	var ticker *time.Ticker
 	var tick <-chan time.Time
@@ -340,16 +339,17 @@ func cmdLogs(a args) error {
 				return false, err
 			}
 			sctx, scancel = context.WithCancel(ctx)
-			stream, err = c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: true, Lines: 1, MinLevel: level})
+			stream, err = c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: true, Lines: 0, MinLevel: level})
 			if err != nil {
 				scancel()
 				return false, err
 			}
+			legacyPending = nil
 			if len(snapshot) > 0 {
-				legacySkipKey = daemonKey(snapshot[len(snapshot)-1])
-				legacySkipPending = true
-			} else {
-				legacySkipKey, legacySkipPending = "", false
+				legacyPending = make(map[string]int, len(snapshot))
+				for _, e := range snapshot {
+					legacyPending[daemonKey(e)]++
+				}
 			}
 			attached, replaying = true, false
 			replaySeen = map[string]int{}
@@ -364,7 +364,7 @@ func cmdLogs(a args) error {
 			return false, err
 		}
 		attached, replaying = true, markerSupported
-		legacySkipKey, legacySkipPending = "", false
+		legacyPending = nil
 		replaySeen = map[string]int{}
 		startStream(stream, scancel)
 		return true, nil
@@ -448,11 +448,20 @@ func cmdLogs(a args) error {
 			if r.entry == nil {
 				continue
 			}
-			if legacySkipPending {
-				legacySkipPending = false
-				if daemonKey(r.entry) == legacySkipKey {
+			if legacyPending != nil {
+				k := daemonKey(r.entry)
+				if legacyPending[k] > 0 {
+					legacyPending[k]--
+					if legacyPending[k] == 0 {
+						delete(legacyPending, k)
+					}
+					if len(legacyPending) == 0 {
+						legacyPending = nil
+					}
 					continue
 				}
+				// The replayed snapshot has ended; this and later entries are new.
+				legacyPending = nil
 			}
 			if !live {
 				daemonHistory = append(daemonHistory, r.entry)

@@ -48,6 +48,24 @@ func errorHint(err error, fallback string) string {
 		return "select a server before using the proxy fallback"
 	case strings.Contains(msg, "can't be enabled:"):
 		return "some rules can't be built with the installed geo data. Review them with masir rules check"
+	case strings.Contains(msg, "doesn't allow while it runs with root rights"):
+		return "Masir blocked a local file in this config. Choose a different server"
+	case strings.Contains(msg, "isn't installed") && (strings.Contains(msg, "geoip.dat") || strings.Contains(msg, "geosite.dat")):
+		return "the geo data is missing. Run masir update geo"
+	case strings.Contains(msg, "is the target of rule"):
+		return "that outbound is used by a rule. Change or remove the rule first"
+	case strings.Contains(msg, "xray is not running"):
+		return "Masir isn't connected yet. Connect first"
+	case strings.Contains(msg, "an update is already running"):
+		return "an update is already running. Pause or stop it first"
+	case strings.Contains(msg, "no update is running"):
+		return "no update is running"
+	case strings.Contains(msg, "the update isn't paused"):
+		return "the update isn't paused"
+	case strings.Contains(msg, "update is installing and can't be interrupted"):
+		return "the update is installing and can't be interrupted now"
+	case strings.Contains(msg, "updates are unavailable"):
+		return "updates are unavailable right now"
 	case strings.Contains(msg, "predates update channels"):
 		return "update Masir before switching release channels"
 	case strings.Contains(msg, "without the tunnel"):

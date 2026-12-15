@@ -37,6 +37,14 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"Some rules can't be built with the installed geo data. Review them with masir rules check."},
 		{status.Error(codes.FailedPrecondition, "exit status 1: installer failed at /private/tmp/secret"),
 			"Try installing the update again."},
+		{status.Error(codes.FailedPrecondition, "/certificateFile reads a certificate from a file, which masir doesn't allow while it runs with root rights"),
+			"Masir blocked a local file in this config. Choose a different server."},
+		{status.Error(codes.FailedPrecondition, "geosite.dat isn't installed; `masir update geo` downloads it"),
+			"The geo data is missing. Run masir update geo."},
+		{status.Error(codes.FailedPrecondition, `outbound "alt" is the target of rule "r1": in use`),
+			"That outbound is used by a rule. Change or remove the rule first."},
+		{status.Error(codes.FailedPrecondition, "an update is already running; pause or stop it first"),
+			"An update is already running. Pause or stop it first."},
 	} {
 		fallback := "try again"
 		if tc.want == "Try installing the update again." {
