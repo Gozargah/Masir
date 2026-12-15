@@ -132,7 +132,7 @@ func (a *app) advancedSection(p palette) {
 }
 
 // connectOnLaunchHint explains why Connect on Launch is unavailable until the
-// background service is installed and Open at Login is on.
+// background service is installed, enabled and running and Open at Login is on.
 func (a *app) connectOnLaunchHint() string {
 	if a.connectOnLaunchAvailable() {
 		return ""
@@ -141,8 +141,14 @@ func (a *app) connectOnLaunchHint() string {
 	switch {
 	case !st.GetServiceInstalled():
 		return "Install the Background Service below to connect automatically when Masir opens."
-	default:
+	case !a.loginOn:
 		return "Turn on Open at Login above to connect automatically when Masir opens."
+	case !st.GetServiceEnabled():
+		return "Enable the Background Service below to connect automatically when Masir opens."
+	case !st.GetServiceRunning():
+		return "Start the Background Service below to connect automatically when Masir opens."
+	default:
+		return ""
 	}
 }
 

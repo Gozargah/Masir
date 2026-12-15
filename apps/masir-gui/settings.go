@@ -546,10 +546,11 @@ func (a *app) setDisconnectOnQuit(on bool) {
 func (a *app) connectOnLaunchEnabled() bool { return a.connectOnLaunch }
 
 // connectOnLaunchAvailable reports whether Connect on Launch can be offered: Open at
-// Login must be on and the background service installed.
+// Login must be on and the background service installed, enabled and running.
 func (a *app) connectOnLaunchAvailable() bool {
 	st := a.status
-	return st != nil && st.GetServiceInstalled() && a.loginOn
+	return st != nil && a.loginOn &&
+		st.GetServiceInstalled() && st.GetServiceEnabled() && st.GetServiceRunning()
 }
 
 // setConnectOnLaunch saves the preference for future launches. Toggling it in a running

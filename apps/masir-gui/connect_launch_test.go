@@ -107,7 +107,8 @@ func TestConnectOnLaunchServiceHints(t *testing.T) {
 		{"not installed with open at login", false, false, false, false, true, "Install the Background Service below to connect automatically when Masir opens."},
 		{"active without open at login", true, true, true, true, false, "Turn on Open at Login above to connect automatically when Masir opens."},
 		{"stopped without open at login", true, false, true, true, false, "Turn on Open at Login above to connect automatically when Masir opens."},
-		{"installed with open at login", true, false, false, false, true, ""},
+		{"stopped with open at login", true, false, true, true, true, "Start the Background Service below to connect automatically when Masir opens."},
+		{"disabled with open at login", true, true, false, true, true, "Enable the Background Service below to connect automatically when Masir opens."},
 		{"active with open at login", true, true, true, true, true, ""},
 	}
 	for _, tc := range cases {
@@ -163,6 +164,16 @@ func TestConnectOnLaunchOnlyTogglesOffAutomatically(t *testing.T) {
 	}
 
 	a.setConnectOnLaunch(true)
+	f.status.ServiceRunning = false
+	a.applyStatus(f.status)
+	if !a.connectOnLaunchEnabled() {
+		t.Fatal("stopping the service toggled Connect on Launch")
+	}
+	if a.connectOnLaunchAvailable() {
+		t.Fatal("Connect on Launch stayed available while the service was stopped")
+	}
+	f.status.ServiceRunning = true
+	a.applyStatus(f.status)
 	oldRead := readService
 	readService = func() service.Info { return service.Info{} }
 	t.Cleanup(func() { readService = oldRead })
