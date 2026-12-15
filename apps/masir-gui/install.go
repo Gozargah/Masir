@@ -44,6 +44,9 @@ func (a *app) refreshServiceState() {
 			a.status.ServiceInstalled = info.Installed
 			a.status.ServiceRunning = info.Running
 			a.status.ServiceEnabled = info.Enabled
+			if !info.Installed {
+				a.disableConnectOnLaunch()
+			}
 			if info.Installed != a.lastServiceInstalled {
 				a.lastServiceInstalled = info.Installed
 				a.binary = daemonBinary()

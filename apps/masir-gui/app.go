@@ -107,6 +107,12 @@ type app struct {
 	listRefresh uint64
 	down, up    uint64 // bytes per second
 
+	// Connect on Launch is a one-shot decision for this process. The lists must have
+	// loaded before it can check for an active server, and a busy action defers it.
+	listsLoaded          bool
+	launchConnectDone    bool
+	launchConnectWaiting bool
+
 	// latency is the last result per server, in milliseconds; negative means a failed probe.
 	latency   map[serverKey]int64
 	latencyAt map[serverKey]int64
@@ -185,6 +191,7 @@ type app struct {
 	guiSettingsTimer  *time.Timer
 	guiSettingsSnap   guiSettings
 	disconnectQuit    bool
+	connectOnLaunch   bool
 	rememberedChannel pb.UpdateChannel
 
 	// Scroll positions for server picker and rules list.
@@ -403,6 +410,9 @@ func (a *app) applyStatus(st *pb.Status) {
 		a.connection.checked = false
 		a.connection.generation++
 	}
+	if !st.GetServiceInstalled() {
+		a.disableConnectOnLaunch()
+	}
 	if st.GetServiceInstalled() != a.lastServiceInstalled {
 		a.lastServiceInstalled = st.GetServiceInstalled()
 		a.binary = daemonBinary()
@@ -434,6 +444,7 @@ func (a *app) applyStatus(st *pb.Status) {
 		a.refreshLists()
 	}
 	a.observeUpdates(st)
+	a.maybeConnectOnLaunch()
 }
 
 func (a *app) setUnreachable() {
@@ -522,6 +533,7 @@ func (a *app) refreshLists() {
 			if refresh != a.listRefresh {
 				return
 			}
+			a.listsLoaded = true
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
@@ -568,6 +580,7 @@ func (a *app) refreshLists() {
 				bump(a.uiRules)
 			}
 			a.validateMenu()
+			a.maybeConnectOnLaunch()
 		})
 	})
 }

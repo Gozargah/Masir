@@ -50,7 +50,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 	tt := openSettings(t, a)
 	for _, want := range []string{
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
-		"Disconnect on Quit", "Refresh Subscriptions",
+		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
 		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"PRIVACY", "Anonymous Analytics",

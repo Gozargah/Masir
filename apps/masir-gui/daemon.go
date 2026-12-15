@@ -14,6 +14,10 @@ import (
 )
 
 func (a *app) setPower(on bool) {
+	// A manual choice, including the tray and the switch, ends any pending launch
+	// decision: Connect on Launch must never act on top of it.
+	a.launchConnectDone = true
+	a.launchConnectWaiting = false
 	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
 		return
 	}
@@ -38,6 +42,46 @@ func (a *app) setPower(on bool) {
 			}
 		})
 	})
+}
+
+// maybeConnectOnLaunch makes the one-shot decision for this process: when the person
+// chose Connect on Launch, Open at Login is on, the background service is installed, the
+// lists have loaded, and the action isn't busy, reconnect to the daemon's remembered
+// server. A busy action defers the decision; every other outcome ends it for this launch.
+func (a *app) maybeConnectOnLaunch() {
+	if a.launchConnectDone {
+		return
+	}
+	st := a.status
+	if st == nil || !a.reachable {
+		return
+	}
+	if !a.onboardingDone || a.onboardingDemo {
+		a.launchConnectDone = true
+		return
+	}
+	if !a.listsLoaded || a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+		a.launchConnectWaiting = true
+		return
+	}
+	// Open at Login is checked off the main thread and can enable Connect on Launch
+	// when the service is installed; wait for that answer before deciding.
+	if st.GetServiceInstalled() && !a.loginChecked {
+		a.launchConnectWaiting = true
+		return
+	}
+	a.launchConnectWaiting = false
+	a.launchConnectDone = true
+	if !a.connectOnLaunch || a.wantsOn() {
+		return
+	}
+	if !a.connectOnLaunchAvailable() {
+		return
+	}
+	if st.GetActiveConfigId() == "" || len(a.subscriptions.servers) == 0 {
+		return
+	}
+	a.setPower(true)
 }
 
 // The socket check and the permission-prompting commands, replaceable in tests so they

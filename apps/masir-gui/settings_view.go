@@ -109,6 +109,10 @@ func (a *app) advancedSection(p palette) {
 				}
 			})
 			cardDivider(p)
+			a.settingToggle(p, "connect-launch", "Connect on Launch", "Reconnect to your last selected server when Masir opens.", a.connectOnLaunchEnabled(), func(on bool) {
+				a.setConnectOnLaunch(on)
+			}, a.connectOnLaunchHint)
+			cardDivider(p)
 			a.settingToggle(p, "disconnect-quit", "Disconnect on Quit", "Turn off the connection when you quit Masir.", a.disconnectOnQuitEnabled(), func(on bool) {
 				a.setDisconnectOnQuit(on)
 			})
@@ -127,6 +131,21 @@ func (a *app) advancedSection(p palette) {
 	})
 }
 
+// connectOnLaunchHint explains why Connect on Launch is unavailable until the
+// background service is installed and Open at Login is on.
+func (a *app) connectOnLaunchHint() string {
+	if a.connectOnLaunchAvailable() {
+		return ""
+	}
+	st := a.status
+	switch {
+	case !st.GetServiceInstalled():
+		return "Install the Background Service below to connect automatically when Masir opens."
+	default:
+		return "Turn on Open at Login above to connect automatically when Masir opens."
+	}
+}
+
 // settingToggle is a card row with a title, a subdued switch and a hint under them.
 func (a *app) settingToggle(p palette, key, title, hint string, on bool, set func(bool), liveHint ...func() string) {
 	ui.Row().Key("toggle-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -142,6 +161,11 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 						return a.busyUpdate() || a.updates.state.restarting || a.pend.updateChannel.inFlight()
 					}))
 				}
+				if key == "connect-launch" {
+					sw.Disabled(binding(a, func() bool {
+						return !a.connectOnLaunchAvailable() || a.serviceBusy
+					}))
+				}
 			})
 			if len(liveHint) > 0 {
 				ui.Dynamic(func() {
@@ -151,7 +175,11 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 					if text == "" {
 						text = hint
 					}
-					label(text, sizeCaption, 14.85, 400, p.muted)
+					color := p.muted
+					if key == "connect-launch" && !a.connectOnLaunchAvailable() {
+						color = p.degraded
+					}
+					label(text, sizeCaption, 14.85, 400, color)
 				})
 			} else {
 				label(hint, sizeCaption, 14.85, 400, p.muted)
@@ -597,6 +625,8 @@ func (a *app) settingOn(key string, fallback bool) bool {
 		return a.allowLAN()
 	case "login":
 		return a.loginEnabled()
+	case "connect-launch":
+		return a.connectOnLaunchEnabled()
 	case "disconnect-quit":
 		return a.disconnectOnQuitEnabled()
 	case "analytics":
