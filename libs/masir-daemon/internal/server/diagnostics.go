@@ -38,7 +38,7 @@ func (s *Server) diagnostic(ctx context.Context, level, action string, err error
 		op = analytics.NewOperation(action, "background")
 	}
 	e := diagnostics.Entry{Time: time.Now(), Component: "daemon", Level: level, Action: action, Detail: err.Error(), ID: op.ID, Source: op.Source, Duration: time.Since(op.Started).Milliseconds(), Version: Version}
-	s.Log(level, action+": "+diagnostics.Redact(e.Detail))
+	s.logAt(e.Time, level, action+": "+diagnostics.Redact(e.Detail))
 	if s.diagnosticPath != "" {
 		if writeErr := diagnostics.Append(s.diagnosticPath, e); writeErr != nil {
 			log.Print("daemon diagnostics: ", diagnostics.Redact(writeErr.Error()))

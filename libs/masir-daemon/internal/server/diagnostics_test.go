@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,20 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
 )
+
+func TestDiagnosticLiveTimestampMatchesPersisted(t *testing.T) {
+	s := &Server{logs: newHub(), diagnosticPath: filepath.Join(t.TempDir(), "masir-daemon.log")}
+	s.diagnostic(context.Background(), "error", "Apply", errors.New("boom"))
+	rows, err := diagnostics.Recent(s.diagnosticPath, 10)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("rows=%v err=%v", rows, err)
+	}
+	history, _, stop := s.logs.subscribeWithHistory()
+	defer stop()
+	if len(history) != 1 || history[0].TimestampMs != rows[0].Time.UnixMilli() {
+		t.Fatalf("history=%+v persisted timestamp=%d", history, rows[0].Time.UnixMilli())
+	}
+}
 
 func TestLocalDiagnosticsWithoutAnalytics(t *testing.T) {
 	s := newTestServer(t)
