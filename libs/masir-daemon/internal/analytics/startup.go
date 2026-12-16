@@ -12,7 +12,7 @@ import (
 // SpoolStartup uses the pinned filesystem when privileged. No network client is
 // opened, and an early failure cannot opt the person into analytics.
 func SpoolStartup(dir, version, stage string, err error) {
-	if err == nil || !coreanalytics.Allowed(dir, version) {
+	if err == nil || !coreanalytics.AllowedWith(userfs.ReadFile, dir, version) {
 		return
 	}
 	e := coreanalytics.Event{ID: coreanalytics.EventID(), Event: "daemon_start_failed", CreatedAt: time.Now().UTC(), Properties: map[string]any{

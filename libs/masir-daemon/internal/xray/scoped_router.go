@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -30,6 +31,7 @@ type scopedRouter struct {
 	staging         bool
 	observersOnIdle func()
 	profiles        map[string]*profileRouter // updated under Core.mu or before the instance starts
+	retiredProfiles []*profileRouter          // closed after publication readers drain
 }
 
 type routeTable struct {
@@ -113,6 +115,28 @@ type profileRouter struct {
 	prefix        string
 	firstOutbound string
 	loopbacks     map[string]string
+	scope         json.RawMessage
+}
+
+var closeProfileRouter = func(r *router.Router) error {
+	if r == nil {
+		return nil
+	}
+	return r.Close()
+}
+
+var startProfileRouter = func(r *router.Router) error {
+	if r == nil {
+		return nil
+	}
+	return r.Start()
+}
+
+func (p *profileRouter) close() error {
+	if p == nil {
+		return nil
+	}
+	return closeProfileRouter(p.router)
 }
 
 type profileRouteContext struct {
@@ -169,11 +193,15 @@ func (p *profileRouter) pick(ctx routing.Context) routing.Route {
 
 func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
 	next := make(map[string]*profileRouter, len(p.scopes))
-	for tag, scope := range r.profiles {
-		next[tag] = scope
+	var created []*profileRouter
+	closeCreated := func() {
+		for _, scope := range created {
+			_ = scope.close()
+		}
 	}
 	for tag, raw := range p.scopes {
-		if _, exists := next[tag]; exists {
+		if existing := r.profiles[tag]; existing != nil && bytes.Equal(existing.scope, raw) {
+			next[tag] = existing
 			continue
 		}
 		var settings struct {
@@ -182,28 +210,48 @@ func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
 			Loopbacks     map[string]string `json:"loopbacks"`
 		}
 		if err := json.Unmarshal(raw, &settings); err != nil {
+			closeCreated()
 			return err
 		}
 		cfg, err := settings.Build()
 		if err != nil {
+			closeCreated()
 			return fmt.Errorf("build provider routing: %w", err)
 		}
 		if err := validateRuleAttributes(cfg); err != nil {
+			closeCreated()
 			return err
 		}
 		obj, err := core.CreateObject(inst, cfg)
 		if err != nil {
+			closeCreated()
 			return fmt.Errorf("prepare provider routing: %w", err)
 		}
 		scope := obj.(*router.Router)
-		if err := scope.Start(); err != nil {
+		if err := startProfileRouter(scope); err != nil {
+			_ = closeProfileRouter(scope)
+			closeCreated()
 			return err
 		}
-		next[tag] = &profileRouter{router: scope, prefix: strings.TrimPrefix(tag, "masir-profile-route/"),
-			firstOutbound: settings.FirstOutbound, loopbacks: settings.Loopbacks}
+		createdScope := &profileRouter{
+			router: scope, prefix: strings.TrimPrefix(tag, "masir-profile-route/"),
+			firstOutbound: settings.FirstOutbound, loopbacks: settings.Loopbacks,
+			scope: append(json.RawMessage(nil), raw...),
+		}
+		created = append(created, createdScope)
+		next[tag] = createdScope
 	}
+	var retired []*profileRouter
+	for tag, existing := range r.profiles {
+		if next[tag] != existing {
+			retired = append(retired, existing)
+		}
+	}
+	r.publication.Lock()
 	r.profiles = next
 	r.publishTable()
+	r.retiredProfiles = append(r.retiredProfiles, retired...)
+	r.publication.Unlock()
 	return nil
 }
 
@@ -212,6 +260,11 @@ func (r *scopedRouter) retainScopes(p *Profile) {
 	next := make(map[string]*profileRouter, len(p.scopes))
 	for tag := range p.scopes {
 		next[tag] = r.profiles[tag]
+	}
+	for tag, existing := range r.profiles {
+		if _, keep := p.scopes[tag]; !keep {
+			r.retiredProfiles = append(r.retiredProfiles, existing)
+		}
 	}
 	r.profiles = next
 }
@@ -232,4 +285,40 @@ func (r *scopedRouter) cleanupIfIdle() {
 		r.observersOnIdle()
 		r.observersOnIdle = nil
 	}
+	if len(r.retiredProfiles) != 0 {
+		retired := r.retiredProfiles
+		r.retiredProfiles = nil
+		for _, scope := range retired {
+			_ = scope.close()
+		}
+	}
+}
+
+// Close releases the profile routers along with the outer router when Xray stops.
+func (r *scopedRouter) Close() error {
+	r.publication.Lock()
+	profiles := r.profiles
+	r.profiles = nil
+	retired := r.retiredProfiles
+	r.retiredProfiles = nil
+	r.publication.Unlock()
+	var err error
+	seen := make(map[*profileRouter]bool)
+	closeScope := func(scope *profileRouter) {
+		if scope == nil || seen[scope] {
+			return
+		}
+		seen[scope] = true
+		err = errors.Join(err, scope.close())
+	}
+	for _, scope := range profiles {
+		closeScope(scope)
+	}
+	for _, scope := range retired {
+		closeScope(scope)
+	}
+	if r.Router != nil {
+		err = errors.Join(err, r.Router.Close())
+	}
+	return err
 }

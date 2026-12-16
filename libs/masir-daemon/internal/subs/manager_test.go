@@ -834,3 +834,93 @@ func TestLatencyMixRunsInParallel(t *testing.T) {
 		}
 	}
 }
+
+func TestConcurrentAlterIsNotOverwrittenByOlderRefresh(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var count atomic.Int32
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if count.Add(1) == 2 {
+			close(started)
+			<-release
+		}
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	defer oldSrv.Close()
+	newProviderServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(ssLink()))
+	}))
+	defer newProviderServer.Close()
+
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), oldSrv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Update(context.Background(), s.ID)
+		done <- err
+	}()
+	<-started
+	newURL := newProviderServer.URL
+	if _, err := m.Alter(context.Background(), s.ID, nil, &newURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.URL != newURL || len(got.Configs) != 1 || got.Configs[0].Protocol == "trojan" {
+		t.Fatalf("stale refresh overwrote newer URL: urlChanged=%v configs=%+v", got.URL == newURL, got.Configs)
+	}
+}
+
+func TestStaleRefreshFailureDoesNotMarkNewURL(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var count atomic.Int32
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if count.Add(1) == 2 {
+			close(started)
+			<-release
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	defer oldSrv.Close()
+	newProviderServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(ssLink()))
+	}))
+	defer newProviderServer.Close()
+
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), oldSrv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.Update(context.Background(), s.ID)
+		done <- err
+	}()
+	<-started
+	newURL := newProviderServer.URL
+	if _, err := m.Alter(context.Background(), s.ID, nil, &newURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	got, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LastError != "" || got.URL != newURL || len(got.Configs) == 0 || got.Configs[0].Protocol == "trojan" {
+		t.Fatalf("stale failed refresh polluted newer subscription: %+v", got)
+	}
+}

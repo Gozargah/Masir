@@ -173,6 +173,57 @@ func TestProbeDoesNotOpenConfiguredLogFiles(t *testing.T) {
 	}
 }
 
+func TestProbeSanitizesGlobalsAndRejectsLocalFiles(t *testing.T) {
+	const envKey = "MASIR_TEST_PROBE_ENV_SHOULD_NOT_APPLY"
+	_ = os.Unsetenv(envKey)
+	defer os.Unsetenv(envKey)
+	raw := []byte(`{
+		"env":{"` + envKey + `":"injected"},
+		"geodata":{"cron":"@daily","assets":[{"url":"https://example.com/geoip.dat","file":"geoip.dat"}]},
+		"log":{"loglevel":"debug","access":"/tmp/masir-probe-access.log","error":"/tmp/masir-probe-error.log"},
+		"outbounds":[{"protocol":"freedom"}]
+	}`)
+	clean, err := sanitizeProbeConfig(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"env", "geodata", "MASIR_TEST_PROBE_ENV", "masir-probe-access.log", "masir-probe-error.log"} {
+		if strings.Contains(string(clean), forbidden) {
+			t.Fatalf("sanitized probe config kept %s: %s", forbidden, clean)
+		}
+	}
+	for name, config := range map[string]string{
+		"masterKeyLog":    `{"outbounds":[{"protocol":"freedom","streamSettings":{"tlsSettings":{"masterKeyLog":"/tmp/keys"}}}]}`,
+		"certificateFile": `{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"certificateFile":"/etc/ssl/a.pem"}]}}}]}`,
+		"keyFile":         `{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"keyFile":"/etc/ssl/a.key"}]}}}]}`,
+		"directory":       `{"inbounds":[{"streamSettings":{"masquerade":{"type":"file","dir":"/"}}}]}`,
+	} {
+		if _, err := sanitizeProbeConfig([]byte(config)); err == nil {
+			t.Errorf("%s config accepted by probe", name)
+		}
+	}
+	// Balanced profiles enforce the same local-file boundary.
+	if _, err := sanitizeProbeConfig([]byte(`{"outbounds":[{"protocol":"freedom"}],"streamSettings":{"tlsSettings":{"masterKeyLog":"/tmp/keys"}}}`)); err == nil {
+		t.Fatal("balanced config with masterKeyLog accepted")
+	}
+}
+
+func TestProbeRejectsConfigWithLocalFile(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	for _, opt := range []LatencyOptions{
+		{URL: srv.URL, Attempts: 1},
+		{URL: srv.URL, Attempts: 1, BalancedProfile: true},
+	} {
+		_, err := MeasureDelay(context.Background(), []byte(`{"outbounds":[{"protocol":"freedom","streamSettings":{"tlsSettings":{"masterKeyLog":"/tmp/masir-probe-keys.log"}}}]}`), opt)
+		if err == nil || !strings.Contains(err.Error(), "masterKeyLog") {
+			t.Fatalf("balanced=%v err=%v, want masterKeyLog rejection", opt.BalancedProfile, err)
+		}
+	}
+}
+
 func TestNullProbeDoesNotFailValidNeighbor(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer srv.Close()

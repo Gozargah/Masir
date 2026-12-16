@@ -20,9 +20,9 @@ func (s *Server) GetSettings(ctx context.Context, _ *pb.GetSettingsRequest) (*pb
 
 func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsRequest) (*pb.UpdateSettingsResponse, error) {
 	var out store.Settings
-	// Switching always-on proxy on means "proxy now", idle or not.
-	wasIdle := req.AlwaysOnProxy != nil && *req.AlwaysOnProxy && s.idle.Swap(false)
-	err := s.change(ctx, "settings updated", func(st *store.State) error {
+	turnOn := req.AlwaysOnProxy != nil && *req.AlwaysOnProxy
+	wasIdle := false
+	err := s.changeWith(ctx, "settings updated", func(st *store.State) error {
 		set := &st.Settings
 		if req.AlwaysOnProxy != nil {
 			set.AlwaysOnProxy = *req.AlwaysOnProxy
@@ -66,23 +66,42 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		}
 		out = *set
 		return set.Validate()
+	}, changeHooks{
+		begin: func() {
+			// Switching always-on proxy on means "proxy now", idle or not. The swap
+			// is serialized with the change and apply under s.mu.
+			if turnOn {
+				wasIdle = s.idle.Swap(false)
+			}
+		},
+		abort: func() {
+			if wasIdle {
+				wasIdle = false
+				s.idle.Store(true)
+			}
+		},
+		commit: func(st store.State) {
+			// Side effects run under the same lock as the saved state transition so
+			// two concurrent requests cannot apply them in the opposite order.
+			if req.Analytics != nil && s.analytics != nil {
+				if *req.Analytics {
+					s.analytics.SetEnabled(true)
+					s.trackLocked(st, "analytics_enabled", map[string]any{"source": "settings"})
+				} else {
+					// Opt-out disables the client before tracking: analytics_disabled
+					// must not be queued through the client being closed.
+					s.analytics.SetEnabled(false)
+					s.trackLocked(st, "analytics_disabled", map[string]any{"source": "settings"})
+				}
+			}
+			if s.subs != nil {
+				s.subs.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
+			}
+		},
 	})
 	if err != nil {
-		if wasIdle {
-			s.idle.Store(true)
-		}
 		return nil, err
 	}
-	if req.Analytics != nil && s.analytics != nil {
-		if *req.Analytics {
-			s.analytics.SetEnabled(true)
-			s.track("analytics_enabled", map[string]any{"source": "settings"})
-		} else {
-			s.track("analytics_disabled", map[string]any{"source": "settings"})
-			s.analytics.SetEnabled(false)
-		}
-	}
-	s.subs.SetInterval(time.Duration(out.SubIntervalMinutes) * time.Minute)
 	return &pb.UpdateSettingsResponse{Settings: toPBSettings(out)}, nil
 }
 
@@ -91,25 +110,33 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 	if req.On {
 		msg = "masir turned on"
 	}
-	wasIdle := req.On && s.idle.Swap(false) // turning masir on ends idle
-	err := s.change(ctx, msg, func(st *store.State) error {
+	wasIdle := false
+	err := s.changeWith(ctx, msg, func(st *store.State) error {
 		st.Settings.Power = req.On
 		return nil
+	}, changeHooks{
+		begin: func() {
+			if req.On {
+				wasIdle = s.idle.Swap(false) // turning masir on ends idle
+			}
+		},
+		abort: func() {
+			if wasIdle {
+				wasIdle = false
+				s.idle.Store(true)
+			}
+		},
+		commit: func(st store.State) {
+			s.trackLocked(st, "power_changed", map[string]any{
+				"on":  req.On,
+				"tun": st.Settings.Tun,
+			})
+		},
 	})
 	if err != nil {
-		if wasIdle {
-			s.idle.Store(true)
-		}
 		s.trackError("power_changed_failed", err, map[string]any{"on": req.On}, false)
 		return nil, err
 	}
-	s.mu.Lock()
-	tun := s.state.Settings.Tun
-	s.mu.Unlock()
-	s.track("power_changed", map[string]any{
-		"on":  req.On,
-		"tun": tun,
-	})
 	return &pb.SetPowerResponse{}, nil
 }
 
@@ -120,17 +147,19 @@ func (s *Server) SetFallback(ctx context.Context, req *pb.SetFallbackRequest) (*
 		f = store.FallbackDirect
 	case pb.Fallback_FALLBACK_PROXY:
 		f = store.FallbackProxy
-		active, err := s.subs.Active()
-		if err != nil {
-			return nil, toStatus(err)
-		}
-		if len(active.Outbound) == 0 {
-			return nil, status.Error(codes.FailedPrecondition, "select a config before using the proxy fallback")
-		}
 	default:
 		return nil, status.Error(codes.InvalidArgument, "fallback is required")
 	}
 	err := s.change(ctx, "fallback set to "+string(f), func(st *store.State) error {
+		if f == store.FallbackProxy {
+			active, err := s.subs.Active()
+			if err != nil {
+				return err
+			}
+			if len(active.Outbound) == 0 {
+				return status.Error(codes.FailedPrecondition, "select a config before using the proxy fallback")
+			}
+		}
 		st.Settings.Fallback = f
 		return nil
 	})
@@ -149,19 +178,21 @@ func (s *Server) SetTunEnabled(ctx context.Context, req *pb.SetTunEnabledRequest
 		s.trackError("tun_failed", err, map[string]any{"enabled": true}, false)
 		return nil, err
 	}
-	s.mu.Lock()
-	prevTun := s.state.Settings.Tun
-	s.mu.Unlock()
-	err := s.change(ctx, fmt.Sprintf("tun enabled: %v", req.Enabled), func(st *store.State) error {
+	prevTun := false
+	err := s.changeWith(ctx, fmt.Sprintf("tun enabled: %v", req.Enabled), func(st *store.State) error {
 		st.Settings.Tun = req.Enabled
 		return nil
+	}, changeHooks{
+		begin: func() { prevTun = s.state.Settings.Tun },
+		commit: func(st store.State) {
+			if prevTun != req.Enabled {
+				s.trackLocked(st, "tun_changed", map[string]any{"enabled": req.Enabled})
+			}
+		},
 	})
 	if err != nil {
 		s.trackError("tun_failed", err, map[string]any{"enabled": req.Enabled}, false)
 		return nil, err
-	}
-	if prevTun != req.Enabled {
-		s.track("tun_changed", map[string]any{"enabled": req.Enabled})
 	}
 	return &pb.SetTunEnabledResponse{}, nil
 }

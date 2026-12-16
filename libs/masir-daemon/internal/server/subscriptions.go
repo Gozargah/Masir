@@ -104,8 +104,12 @@ func (s *Server) UpdateSubscription(ctx context.Context, req *pb.UpdateSubscript
 }
 
 func (s *Server) TestSubscriptionLatency(req *pb.TestSubscriptionLatencyRequest, stream pb.DaemonService_TestSubscriptionLatencyServer) error {
-	ctx := stream.Context()
+	ctx, cancel := s.stoppingContext(stream.Context())
+	defer cancel()
 	err := s.subs.TestLatency(ctx, req.SubscriptionId, req.ConfigIds, req.ProbeUrl, s.probeTunName, func(id string, l subs.Latency) {
+		if ctx.Err() != nil {
+			return
+		}
 		// A send fails only once the client is gone, which also cancels ctx and stops the test.
 		_ = stream.Send(&pb.TestSubscriptionLatencyResponse{ConfigId: id, Result: toPBLatency(&l)})
 	})

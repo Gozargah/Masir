@@ -17,7 +17,16 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-var cachedClient pb.DaemonServiceClient
+var (
+	cachedClient         pb.DaemonServiceClient
+	cachedClientFromDial bool
+)
+
+// resetCachedClient forgets the cached client, e.g. before starting a fallback daemon.
+func resetCachedClient() {
+	cachedClient = nil
+	cachedClientFromDial = false
+}
 
 // liveSocket is where a daemon answers right now.
 func liveSocket() (string, bool) { return client.LiveSocket() }
@@ -25,15 +34,28 @@ func liveSocket() (string, bool) { return client.LiveSocket() }
 // daemonAlive reports whether any daemon answers.
 func daemonAlive() bool { return client.Alive() }
 
+// Hooks so tests can exercise the real daemon() cached-client path without
+// starting or contacting a host daemon.
+var (
+	daemonAliveFn = daemonAlive
+	daemonEnsure  = ensureDaemon
+	daemonDial    = dial
+)
+
 // daemon returns a client, starting a background daemon first if none answers.
 func daemon() (pb.DaemonServiceClient, error) {
 	if cachedClient != nil {
-		return cachedClient, nil
+		// A client obtained by dial() can outlive the daemon it was created for.
+		// Test-injected clients aren't marked as dialed and are returned as-is.
+		if !cachedClientFromDial || daemonAliveFn() {
+			return cachedClient, nil
+		}
+		resetCachedClient()
 	}
-	if err := ensureDaemon(true); err != nil { // idle: only `masir connect` starts Xray
+	if err := daemonEnsure(true); err != nil { // idle: only `masir connect` starts Xray
 		return nil, err
 	}
-	return dial()
+	return daemonDial()
 }
 
 // runningDaemon returns a client only if a daemon already answers; it never starts one.
@@ -52,6 +74,7 @@ func dial() (pb.DaemonServiceClient, error) {
 		return nil, err
 	}
 	cachedClient = c
+	cachedClientFromDial = true
 	return c, nil
 }
 

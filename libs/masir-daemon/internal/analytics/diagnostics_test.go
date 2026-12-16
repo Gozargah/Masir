@@ -129,7 +129,7 @@ func TestOptOutPurgesDurableTelemetry(t *testing.T) {
 func TestExceptionPrivacyAndExpectedFailures(t *testing.T) {
 	sink := &exceptionSink{}
 	c := &Client{dir: t.TempDir(), installID: "install", enabled: true, api: sink}
-	c.TrackError("xray_apply_failed", errors.New("listen tcp 127.0.0.1:7890: address already in use"), nil, true)
+	c.TrackError("xray_apply_failed", errors.New("listen tcp 127.0.0.1:7890: address already in use"), nil, false)
 	if len(sink.exceptions) != 0 {
 		t.Fatal("expected failure became an exception")
 	}

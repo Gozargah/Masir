@@ -52,7 +52,7 @@ func logLines(lines string) (int, error) {
 	}
 	n, err := strconv.Atoi(lines)
 	if err != nil || n < 0 {
-		return 0, fail("--lines is a whole number of entries")
+		return 0, fail("--lines is a non-negative whole number of entries")
 	}
 	return n, nil
 }

@@ -35,6 +35,16 @@ func (s *Server) geoData() rulecheck.Data {
 // less protected than the rule did. A suspended rule is not disabled: it comes back by
 // itself once the data can build it.
 func (s *Server) gate(st store.State, hasProxy, runs, attended bool) (skip map[string]bool, err error) {
+	prevProblems := slices.Clone(s.ruleProblems)
+	prevSuspended := maps.Clone(s.suspended)
+	defer func() {
+		// ruleProblems and suspended are part of status. Notify when they change
+		// even if apply fails before its normal success notification.
+		if !sameProblems(prevProblems, s.ruleProblems) || !maps.Equal(prevSuspended, s.suspended) {
+			s.changes.notify()
+		}
+	}()
+
 	rules := st.Rules
 	if !st.Settings.RulesEnabled {
 		rules = nil // none of them runs, so none can fail to build
@@ -86,6 +96,12 @@ func tags(problems []rulecheck.Problem) string {
 		out = append(out, p.Tag)
 	}
 	return strings.Join(out, ", ")
+}
+
+func sameProblems(a, b []rulecheck.Problem) bool {
+	return slices.EqualFunc(a, b, func(x, y rulecheck.Problem) bool {
+		return x.Tag == y.Tag && x.Message == y.Message && slices.Equal(x.Missing, y.Missing)
+	})
 }
 
 // rulesBroken is the refusal: FailedPrecondition with reason RULES_BROKEN, which clients

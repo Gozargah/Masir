@@ -58,17 +58,116 @@ func applyServiceDefinition(path, text string, retry bool) error {
 	return err
 }
 
-func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool, err error) {
-	changed, err := writeServiceDefinition(path, text)
-	if err != nil || (!changed && !retry) {
-		return false, err
+type linuxServiceState struct {
+	active  bool
+	enabled bool
+}
+
+func systemctlOK(args ...string) bool {
+	return exec.Command("systemctl", args...).Run() == nil
+}
+
+func linuxServiceStateNow() linuxServiceState {
+	return linuxServiceState{
+		active:  systemctlOK("is-active", "--quiet", "masird.service"),
+		enabled: systemctlOK("is-enabled", "--quiet", "masird.service"),
+	}
+}
+
+// withLinuxRollbackError keeps the original failure as the wrapped cause while
+// reporting any failure to restore the previous service state.
+func withLinuxRollbackError(cause, rollbackErr error) error {
+	if rollbackErr == nil {
+		return cause
+	}
+	return fmt.Errorf("%w (rolling back the service definition failed: %v)", cause, rollbackErr)
+}
+
+// rollbackLinuxServiceDefinition restores the previous unit (or removes the new one),
+// reloads systemd, restores enable/active state, and surfaces every rollback failure.
+func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) error {
+	var errs []error
+	if hadOld {
+		if err := writeFileAtomic(path, old, 0o644); err != nil {
+			errs = append(errs, fmt.Errorf("restore the previous service definition: %w", err))
+		}
+	} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		errs = append(errs, fmt.Errorf("remove the failed service definition: %w", err))
+	}
+	if !hadOld {
+		if restoreEnabled {
+			if err := run("systemctl", "disable", "masird.service"); err != nil {
+				errs = append(errs, fmt.Errorf("disable the failed service: %w", err))
+			}
+		}
+		if err := run("systemctl", "daemon-reload"); err != nil {
+			errs = append(errs, fmt.Errorf("reload systemd: %w", err))
+		}
+		if prior.active {
+			if err := run("systemctl", "restart", "masird.service"); err != nil {
+				errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
+			}
+		}
+		return errors.Join(errs...)
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
+		errs = append(errs, fmt.Errorf("reload systemd: %w", err))
+	}
+	if restoreEnabled {
+		if prior.enabled {
+			if err := run("systemctl", "enable", "masird.service"); err != nil {
+				errs = append(errs, fmt.Errorf("enable the previous service: %w", err))
+			}
+		} else if err := run("systemctl", "disable", "masird.service"); err != nil {
+			errs = append(errs, fmt.Errorf("disable the failed service: %w", err))
+		}
+	}
+	if prior.active {
+		if err := run("systemctl", "restart", "masird.service"); err != nil {
+			errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool, err error) {
+	old, oldErr := os.ReadFile(path)
+	hadOld := oldErr == nil
+	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
+		return false, oldErr
+	}
+	if hadOld && string(old) == text {
+		if !retry {
+			return false, nil
+		}
+		if err := run("systemctl", "daemon-reload"); err != nil {
+			return false, err
+		}
+		if exec.Command("systemctl", "is-active", "--quiet", "masird.service").Run() == nil {
+			err := run("systemctl", "restart", "masird.service")
+			return err == nil, err
+		}
+		return false, nil
+	}
+	prior := linuxServiceState{active: systemctlOK("is-active", "--quiet", "masird.service")}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
-	if exec.Command("systemctl", "is-active", "--quiet", "masird.service").Run() == nil {
-		err := run("systemctl", "restart", "masird.service")
-		return err == nil, err
+	if err := writeFileAtomic(path, []byte(text), 0o644); err != nil {
+		return false, err
+	}
+	fail := func(cause error) (bool, error) {
+		rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, false)
+		return false, withLinuxRollbackError(cause, rb)
+	}
+	if err := run("systemctl", "daemon-reload"); err != nil {
+		return fail(err)
+	}
+	if prior.active {
+		if err := run("systemctl", "restart", "masird.service"); err != nil {
+			return fail(err)
+		}
+		return true, nil
 	}
 	return false, nil
 }
@@ -104,19 +203,42 @@ func installService(bin, user string) error {
 	if err != nil {
 		return fail("the service's user must be a uid, not %q", user)
 	}
-	if err := os.MkdirAll(filepath.Dir(service.DefinitionPath()), 0o755); err != nil {
+	return installLinuxService(service.DefinitionPath(), serviceUnit(bin, uid))
+}
+
+// installLinuxService writes the unit and enables and starts it. A failure after
+// writing restores a previous unit or removes the new one, and disables it so an
+// installed definition isn't left unenabled or unloaded.
+func installLinuxService(path, text string) error {
+	old, oldErr := os.ReadFile(path)
+	hadOld := oldErr == nil
+	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
+		return oldErr
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(service.DefinitionPath(), []byte(serviceUnit(bin, uid)), 0o644); err != nil {
+	var prior linuxServiceState
+	if hadOld {
+		prior = linuxServiceStateNow()
+	}
+	if err := writeFileAtomic(path, []byte(text), 0o644); err != nil {
 		return err
+	}
+	fail := func(cause error) error {
+		rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, true)
+		return withLinuxRollbackError(cause, rb)
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
-		return err
+		return fail(err)
 	}
 	if err := run("systemctl", "enable", "masird.service"); err != nil {
-		return err
+		return fail(err)
 	}
-	return run("systemctl", "restart", "masird.service") // `enable --now` wouldn't restart an older running copy
+	if err := run("systemctl", "restart", "masird.service"); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 func uninstallService() error {

@@ -192,7 +192,7 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 	if st.busy || a.subscriptionRefreshing[st.id] {
 		return
 	}
-	id := st.id
+	id, session, nav := st.id, st.session, a.navRev
 	var subName string
 	if s := a.selectedSubscription(); s != nil {
 		subName = subscriptionName(s)
@@ -211,7 +211,11 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		a.postUI(func() {
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
-			if a.subscriptionPage.id != id {
+			if a.subscriptionPage.id != id || a.subscriptionPage.session != session {
+				return
+			}
+			if a.navRev != nav {
+				a.subscriptionPage.busy = false
 				return
 			}
 			a.subscriptionPage.busy = false

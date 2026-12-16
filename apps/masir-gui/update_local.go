@@ -58,7 +58,7 @@ func (a *app) offerBundledDaemonUpdate(st *pb.Status) bool {
 		}
 		return false
 	}
-	if a.busyUpdate() || a.updates.state.checking || a.updates.state.attaching || a.serviceBusy {
+	if a.busyUpdate() || a.updates.state.restarting || a.updates.state.checking || a.updates.state.attaching || a.serviceBusy || a.daemonStartInProgress() {
 		return false
 	}
 	gap := a.version + "|" + st.GetVersion()
@@ -72,7 +72,10 @@ func (a *app) offerBundledDaemonUpdate(st *pb.Status) bool {
 }
 
 func (a *app) startBundledDaemonUpdate() {
-	if !a.updates.state.bundleOffer || a.busyUpdate() || a.serviceBusy {
+	if !a.updates.state.bundleOffer || a.busyUpdate() || a.serviceBusy || a.updates.state.restarting {
+		return
+	}
+	if !a.readyForLifecycle(a.startBundledDaemonUpdate) {
 		return
 	}
 	a.updates.state.installGen++

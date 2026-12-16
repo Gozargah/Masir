@@ -491,7 +491,7 @@ func (a *app) privacySection(p palette) {
 
 type systemSectionKey struct {
 	installed, running, enabled, privileged bool
-	serviceBusy                             bool
+	serviceBusy, serviceBlocked             bool
 	cliInstalled, cliOurs, cliOnPath        bool
 	cliNeedsShell                           bool
 	cliPath, cliDir                         string
@@ -504,18 +504,19 @@ func (a *app) systemSectionKey() systemSectionKey {
 	st := a.status
 	cli := a.cliState()
 	return systemSectionKey{
-		installed:     st.GetServiceInstalled(),
-		running:       st.GetServiceRunning(),
-		enabled:       st.GetServiceEnabled(),
-		privileged:    st.GetPrivileged(),
-		serviceBusy:   a.serviceBusy,
-		cliInstalled:  cli.installed,
-		cliOurs:       cli.ours,
-		cliOnPath:     cli.onPath,
-		cliNeedsShell: cli.needsShell,
-		cliPath:       cli.path,
-		cliDir:        cli.dir,
-		cliBusy:       a.cliBusy,
+		installed:      st.GetServiceInstalled(),
+		running:        st.GetServiceRunning(),
+		enabled:        st.GetServiceEnabled(),
+		privileged:     st.GetPrivileged(),
+		serviceBusy:    a.serviceBusy,
+		serviceBlocked: a.serviceActionBlocked(),
+		cliInstalled:   cli.installed,
+		cliOurs:        cli.ours,
+		cliOnPath:      cli.onPath,
+		cliNeedsShell:  cli.needsShell,
+		cliPath:        cli.path,
+		cliDir:         cli.dir,
+		cliBusy:        a.cliBusy,
 	}
 }
 
@@ -527,6 +528,7 @@ func (a *app) systemSection(p palette) {
 func (a *app) systemSectionBody(p palette) {
 	st := a.status
 	cli := a.cliState()
+	serviceBlocked := a.serviceActionBlocked()
 	titled(p, "SYSTEM", nil, func() {
 		cardBox(p, func() {
 			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
@@ -552,7 +554,7 @@ func (a *app) systemSectionBody(p palette) {
 				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
 					if st.GetServiceInstalled() {
 						if !st.GetServiceRunning() {
-							thinButton("service-start", "Start Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+							thinButton("service-start", "Start Service", true, serviceBlocked, a.serviceBusy, p).OnClick(func() {
 								defer a.refreshUI()
 								a.startDaemonService()
 							})
@@ -565,12 +567,12 @@ func (a *app) systemSectionBody(p palette) {
 								}
 							})
 						}
-						thinButton("service-remove", "Remove Service", false, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+						thinButton("service-remove", "Remove Service", false, serviceBlocked, a.serviceBusy, p).OnClick(func() {
 							defer a.refreshUI()
 							a.removeDaemonService()
 						})
 					} else {
-						thinButton("service-install", "Install Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() { a.installDaemonService(); a.refreshUI() })
+						thinButton("service-install", "Install Service", true, serviceBlocked, a.serviceBusy, p).OnClick(func() { a.installDaemonService(); a.refreshUI() })
 					}
 				})
 			})

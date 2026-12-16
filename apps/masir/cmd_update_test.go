@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -9,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
@@ -587,6 +589,315 @@ func TestUpdateChannelApplySettingVerifiesDaemonResponse(t *testing.T) {
 			t.Fatalf("err = %v, want legacy-daemon error", err)
 		}
 	})
+}
+
+func captureCommandOutput(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = w, w
+	runErr := fn()
+	w.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	out, readErr := io.ReadAll(r)
+	r.Close()
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	return string(out), runErr
+}
+
+type stepWatchStream struct {
+	jobs []*pb.UpdateJob
+}
+
+func (s *stepWatchStream) Recv() (*pb.WatchUpdateResponse, error) {
+	if len(s.jobs) == 0 {
+		return nil, io.EOF
+	}
+	j := s.jobs[0]
+	s.jobs = s.jobs[1:]
+	return &pb.WatchUpdateResponse{Job: j}, nil
+}
+func (s *stepWatchStream) Header() (metadata.MD, error) { return nil, nil }
+func (s *stepWatchStream) Trailer() metadata.MD         { return nil }
+func (s *stepWatchStream) CloseSend() error             { return nil }
+func (s *stepWatchStream) Context() context.Context     { return context.Background() }
+func (s *stepWatchStream) SendMsg(any) error            { return nil }
+func (s *stepWatchStream) RecvMsg(any) error            { return nil }
+
+func TestFollowUpdateStreamEOFBeforeTerminalStateFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial *pb.UpdateJob
+		jobs    []*pb.UpdateJob
+		wantErr bool
+	}{
+		{"downloading then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesDone: 10, BytesTotal: 100}}, true},
+		{"initial checking then EOF", &pb.UpdateJob{State: pb.UpdateState_UPDATE_STATE_CHECKING}, nil, true},
+		{"verifying then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_VERIFYING}}, true},
+		{"installing then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_INSTALLING, Version: "0.2.0"}}, true},
+		{"unspecified then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_UNSPECIFIED}}, true},
+		{"done then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_DONE, Version: "0.2.0"}}, false},
+		{"stopped then EOF", nil, []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_STOPPED}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := captureCommandOutput(t, func() error {
+				return followUpdateStream(pb.UpdateTarget_UPDATE_TARGET_MASIR, &stepWatchStream{jobs: tc.jobs}, tc.initial)
+			})
+			if tc.wantErr {
+				if !errors.Is(err, errReported) {
+					t.Fatalf("err = %v, want errReported", err)
+				}
+				if strings.Contains(out, "Update finished.") {
+					t.Fatalf("mid-job EOF reported success: %q", out)
+				}
+				if strings.Contains(out, "Update installed.") {
+					t.Fatalf("mid-job EOF reported installed: %q", out)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("terminal job returned %v, output %q", err, out)
+			}
+		})
+	}
+}
+
+type staticWatchDaemon struct {
+	pb.DaemonServiceClient
+	stream pb.DaemonService_WatchUpdateClient
+}
+
+func (d *staticWatchDaemon) WatchUpdate(context.Context, *pb.WatchUpdateRequest, ...grpc.CallOption) (pb.DaemonService_WatchUpdateClient, error) {
+	return d.stream, nil
+}
+
+func TestWatchStatusTargetInitialEOFIsAClearError(t *testing.T) {
+	oldClient := cachedClient
+	cachedClient = &staticWatchDaemon{stream: &stepWatchStream{}}
+	t.Cleanup(func() { cachedClient = oldClient })
+
+	out, err := captureCommandOutput(t, func() error {
+		return watchStatusTarget(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+	})
+	if err == nil || errors.Is(err, io.EOF) {
+		t.Fatalf("err = %v, output %q; want a clear non-EOF error", err, out)
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "daemon") {
+		t.Fatalf("err = %q, want it to name the daemon", err)
+	}
+}
+
+type versionStatusDaemon struct {
+	pb.DaemonServiceClient
+	getStatus func() (*pb.GetStatusResponse, error)
+}
+
+func (d *versionStatusDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	return d.getStatus()
+}
+
+func testStatusVersion(version string) func() (*pb.GetStatusResponse, error) {
+	return func() (*pb.GetStatusResponse, error) {
+		return &pb.GetStatusResponse{Status: &pb.Status{Version: version}}, nil
+	}
+}
+
+func withAwaitSeams(t *testing.T, running func() (pb.DaemonServiceClient, bool), start func() (pb.DaemonServiceClient, error)) {
+	t.Helper()
+	oldRun, oldStart := awaitRunningDaemon, awaitStartDaemon
+	oldTimeout, oldPoll, oldWait := awaitDaemonTimeout, awaitDaemonPoll, awaitStartedWait
+	oldClient, oldFromDial := cachedClient, cachedClientFromDial
+	t.Cleanup(func() {
+		awaitRunningDaemon, awaitStartDaemon = oldRun, oldStart
+		awaitDaemonTimeout, awaitDaemonPoll, awaitStartedWait = oldTimeout, oldPoll, oldWait
+		cachedClient, cachedClientFromDial = oldClient, oldFromDial
+	})
+	awaitRunningDaemon, awaitStartDaemon = running, start
+	awaitDaemonTimeout, awaitDaemonPoll, awaitStartedWait = 30*time.Millisecond, 2*time.Millisecond, 300*time.Millisecond
+}
+
+func TestAwaitDaemonTimeoutRejectsOldVersion(t *testing.T) {
+	old := &versionStatusDaemon{getStatus: testStatusVersion("0.1.10")}
+	started := false
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return old, true },
+		func() (pb.DaemonServiceClient, error) { started = true; return old, nil },
+	)
+	err := awaitDaemon("0.2.0")
+	if err == nil || !strings.Contains(err.Error(), "0.1.10") || !strings.Contains(err.Error(), "0.2.0") {
+		t.Fatalf("err = %v, want an old-version mismatch naming both versions", err)
+	}
+	if started {
+		t.Fatal("started a fallback daemon although the old one answered")
+	}
+}
+
+func TestAwaitDaemonTimeoutAcceptsMatchingVersion(t *testing.T) {
+	matching := &versionStatusDaemon{getStatus: testStatusVersion("0.2.0")}
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return matching, true },
+		func() (pb.DaemonServiceClient, error) {
+			t.Fatal("started a daemon although one answered")
+			return nil, nil
+		},
+	)
+	if err := awaitDaemon("v0.2.0"); err != nil {
+		t.Fatalf("awaitDaemon = %v", err)
+	}
+}
+
+func TestAwaitDaemonFallbackDiscardsStaleCachedClient(t *testing.T) {
+	oldEnsure, oldDial := daemonEnsure, daemonDial
+	oldClient, oldFromDial := cachedClient, cachedClientFromDial
+	t.Cleanup(func() {
+		daemonEnsure, daemonDial = oldEnsure, oldDial
+		cachedClient, cachedClientFromDial = oldClient, oldFromDial
+	})
+	stale := &versionStatusDaemon{getStatus: testStatusVersion("0.1.10")}
+	fresh := &versionStatusDaemon{getStatus: testStatusVersion("0.2.0")}
+	ensureCalls := 0
+	daemonEnsure = func(bool) error {
+		ensureCalls++
+		return nil
+	}
+	daemonDial = func() (pb.DaemonServiceClient, error) {
+		cachedClient = fresh
+		cachedClientFromDial = true
+		return fresh, nil
+	}
+	cachedClient, cachedClientFromDial = nil, false
+	seenOld := false
+	// The old daemon answers during the wait, caching its client through dial().
+	// It exits before the timeout; the fallback must not reuse that cached client.
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) {
+			if !seenOld {
+				seenOld = true
+				cachedClient = stale
+				cachedClientFromDial = true
+				return stale, true
+			}
+			return nil, false
+		},
+		daemon, // exercise the real cached-client fallback path
+	)
+	if err := awaitDaemon("v0.2.0"); err != nil {
+		t.Fatalf("awaitDaemon = %v", err)
+	}
+	if ensureCalls != 1 {
+		t.Fatalf("ensureDaemon calls = %d, want the fallback daemon started once", ensureCalls)
+	}
+	if cachedClient != fresh {
+		t.Fatalf("cachedClient = %v, want the freshly dialed daemon", cachedClient)
+	}
+}
+
+func TestDaemonIgnoresStaleDialedClient(t *testing.T) {
+	oldAlive, oldEnsure, oldDial := daemonAliveFn, daemonEnsure, daemonDial
+	oldClient, oldFromDial := cachedClient, cachedClientFromDial
+	t.Cleanup(func() {
+		daemonAliveFn, daemonEnsure, daemonDial = oldAlive, oldEnsure, oldDial
+		cachedClient, cachedClientFromDial = oldClient, oldFromDial
+	})
+	stale := &versionStatusDaemon{getStatus: testStatusVersion("0.1.10")}
+	fresh := &versionStatusDaemon{getStatus: testStatusVersion("0.2.0")}
+	cachedClient, cachedClientFromDial = stale, true
+	daemonAliveFn = func() bool { return false }
+	ensured, dialed := 0, 0
+	daemonEnsure = func(bool) error { ensured++; return nil }
+	daemonDial = func() (pb.DaemonServiceClient, error) {
+		dialed++
+		cachedClient = fresh
+		cachedClientFromDial = true
+		return fresh, nil
+	}
+	got, err := daemon()
+	if err != nil {
+		t.Fatalf("daemon() = %v", err)
+	}
+	if got != fresh || ensured != 1 || dialed != 1 {
+		t.Fatalf("got=%v ensured=%d dialed=%d, want fresh client after discard", got, ensured, dialed)
+	}
+}
+
+func TestAwaitDaemonStartsFallbackAndChecksVersion(t *testing.T) {
+	fresh := &versionStatusDaemon{getStatus: testStatusVersion("0.2.0")}
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return nil, false },
+		func() (pb.DaemonServiceClient, error) { return fresh, nil },
+	)
+	if err := awaitDaemon("0.2.0"); err != nil {
+		t.Fatalf("awaitDaemon = %v", err)
+	}
+
+	retried := false
+	late := &versionStatusDaemon{getStatus: func() (*pb.GetStatusResponse, error) {
+		if !retried {
+			retried = true
+			return nil, errors.New("starting")
+		}
+		return testStatusVersion("0.2.0")()
+	}}
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return nil, false },
+		func() (pb.DaemonServiceClient, error) { return late, nil },
+	)
+	if err := awaitDaemon("0.2.0"); err != nil {
+		t.Fatalf("awaitDaemon waiting for fallback = %v", err)
+	}
+
+	wrong := &versionStatusDaemon{getStatus: testStatusVersion("0.1.10")}
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return nil, false },
+		func() (pb.DaemonServiceClient, error) { return wrong, nil },
+	)
+	if err := awaitDaemon("0.2.0"); err == nil || !strings.Contains(err.Error(), "0.1.10") {
+		t.Fatalf("awaitDaemon wrong fallback version = %v", err)
+	}
+
+	withAwaitSeams(t,
+		func() (pb.DaemonServiceClient, bool) { return nil, false },
+		func() (pb.DaemonServiceClient, error) { return nil, errors.New("cannot start") },
+	)
+	if err := awaitDaemon("0.2.0"); err == nil || !strings.Contains(err.Error(), "didn't come back") {
+		t.Fatalf("awaitDaemon start error = %v", err)
+	}
+}
+
+func TestReplaceSelfWindowsRestoresDestinationWhenSecondRenameFails(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "new")
+	dst := filepath.Join(dir, "masir.exe")
+	if err := os.WriteFile(src, []byte("new binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("old binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	rename := func(from, to string) error {
+		calls++
+		if calls == 2 {
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(from, to)
+	}
+	if err := replaceSelfFor("windows", src, dst, rename); err == nil {
+		t.Fatal("replaceSelfFor succeeded despite the failing rename")
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != "old binary" {
+		t.Fatalf("destination = %q, %v; want the old binary restored", got, err)
+	}
+	for _, leftover := range []string{dst + ".new", dst + ".old"} {
+		if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+			t.Fatalf("leftover %s: %v", leftover, err)
+		}
+	}
 }
 
 func TestUpdateChannelSettingHelpers(t *testing.T) {

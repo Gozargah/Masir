@@ -121,6 +121,7 @@ func (a *app) installRouter() {
 // closing the panel is not a page to come back to, so Back has nowhere to go
 // when it opens again.
 func (a *app) resetRouter() {
+	a.navRev++
 	if a.router.Path() == string(mainPath) && !a.router.CanGoBack() && !a.router.CanGoForward() {
 		return
 	}
@@ -150,6 +151,7 @@ func (a *app) syncPage() {
 	if a.path == pg.path {
 		return
 	}
+	a.navRev++
 	a.closeMenu()
 	a.fromHeight = a.windowHeight()
 	if a.path == mainPath && a.starPromptShown {
@@ -188,6 +190,9 @@ func (a *app) goBack() {
 			return
 		}
 		a.subscriptionPage.err = ""
+	}
+	if a.path == subscriptionDetailsPath && a.subscriptionPage.busy {
+		return
 	}
 	if a.path == ruleEditPath {
 		a.rulePage.removing = false

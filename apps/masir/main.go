@@ -41,14 +41,22 @@ var exitStatus int
 // goes to this file. lastErr is what failed.
 var elevatedResult, lastErr string
 
+func cliPanicProps(value any, stack []byte) map[string]any {
+	return map[string]any{
+		"message":            analytics.SanitizeMessage(fmt.Sprint(value)),
+		"stack_fingerprint":  analytics.StackFingerprint(stack),
+		"component":          "cli",
+		"app_version":        version,
+		"origin_component":   "cli",
+		"origin_app_version": version,
+	}
+}
+
 func main() {
 	defer func() {
 		if r := recover(); r != nil {
 			if !internalRun() { // the daemon reports its own panics
-				captureEvent("cli_panic", map[string]any{
-					"message":           analytics.SanitizeMessage(fmt.Sprint(r)),
-					"stack_fingerprint": analytics.Fingerprint(string(debug.Stack())),
-				})
+				captureEvent("cli_panic", cliPanicProps(r, debug.Stack()))
 			}
 			panic(r)
 		}
@@ -190,15 +198,26 @@ func report(err error) int {
 // It deliberately avoids the terminal UI, whose styled output uses stdout.
 func reportJSON(err error) int {
 	code, reason := 1, "command_failed"
-	switch {
-	case cancelled(err):
-		code, reason, lastErr = 130, "cancelled", "cancelled"
-	case errors.Is(err, errReported):
-		lastErr = "The operation failed."
-	default:
-		lastErr = message(err)
+	var ce *codedError
+	if errors.As(err, &ce) {
+		// Mirror report: a coded error carries its own exit status even from JSON mode.
+		code = ce.code
+		reason = codedReason(ce.code)
 		if r := errorReason(err); r != "" {
 			reason = r
+		}
+		lastErr = message(err)
+	} else {
+		switch {
+		case cancelled(err):
+			code, reason, lastErr = 130, "cancelled", "cancelled"
+		case errors.Is(err, errReported):
+			lastErr = "The operation failed."
+		default:
+			lastErr = message(err)
+			if r := errorReason(err); r != "" {
+				reason = r
+			}
 		}
 	}
 	result := struct {
@@ -213,6 +232,28 @@ func reportJSON(err error) int {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(result)
 	return code
+}
+
+func codedReason(code int) string {
+	switch code {
+	case exitMismatch:
+		return "package_mismatch"
+	case exitInstallerBusy:
+		return "installer_busy"
+	case exitInstallFailed:
+		return "install_failed"
+	case exitServicePending:
+		return "service_pending"
+	case exitNotNewer:
+		return "not_newer"
+	case exitAuthorizationCancelled:
+		return "authorization_cancelled"
+	case exitUnitPending:
+		return "unit_pending"
+	case exitUnreachable:
+		return "release_unreachable"
+	}
+	return "coded_failure"
 }
 
 func capitalize(s string) string {

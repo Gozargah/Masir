@@ -254,27 +254,73 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 			return err
 		}
 	}
-	req := &pb.AlterRoutingRequest{RuleTag: orig.name}
-	if dJSON != origJSON {
-		req.RuleJson = &dJSON
+	contentChanged := origJSON != dJSON || orig.target != d.target || orig.name != d.name
+	moving := d.index != orig.index
+	var intent ruleMoveIntent
+	if moving {
+		// d.index was chosen against the snapshot from when the editor opened.
+		// Resolve it to an anchor relative to the rule's neighbours, then check
+		// against the current rules before changing anything.
+		intent = moveIntent(orig.name, rules, d.index)
+		current, err := listRules()
+		if err != nil {
+			return err
+		}
+		if err := checkMovePrecondition(current, orig, origJSON, intent); err != nil {
+			return err
+		}
 	}
-	if d.target != orig.target {
-		req.Target = &d.target
+	label := "Moving the rule"
+	if contentChanged {
+		label = "Checking the rule with xray"
 	}
-	if d.name != orig.name {
-		req.NewRuleTag = &d.name
-	}
-	sp := ui.Spin("Checking the rule with xray")
-	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterRoutingResponse, error) {
-		return c.AlterRouting(ctx, req)
-	}); err != nil {
-		failWith(sp, "", err)
-		return errReported
-	}
-	if d.index != orig.index {
-		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.MoveRoutingResponse, error) {
-			return c.MoveRouting(ctx, &pb.MoveRoutingRequest{RuleTag: d.name, Index: uint32(d.index)})
+	sp := ui.Spin(label)
+	var beforeAlter []*pb.RoutingRule
+	altered := false
+	if contentChanged {
+		if moving {
+			// Re-read right before altering: the anchor can disappear or the rule
+			// can change after the earlier check, and moving must not start a
+			// partial edit when its destination is already gone.
+			current, err := listRules()
+			if err != nil {
+				failWith(sp, "", err)
+				return errReported
+			}
+			if err := checkMovePrecondition(current, orig, origJSON, intent); err != nil {
+				failWith(sp, "", err)
+				return errReported
+			}
+			beforeAlter = current
+		}
+		req := &pb.AlterRoutingRequest{RuleTag: orig.name}
+		if dJSON != origJSON {
+			req.RuleJson = &dJSON
+		}
+		if d.target != orig.target {
+			req.Target = &d.target
+		}
+		if d.name != orig.name {
+			req.NewRuleTag = &d.name
+		}
+		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterRoutingResponse, error) {
+			return c.AlterRouting(ctx, req)
 		}); err != nil {
+			failWith(sp, "", err)
+			return errReported
+		}
+		altered = true
+	}
+	if moving {
+		if err := moveRule(d.name, intent); err != nil {
+			if altered {
+				if rbErr := restoreAlteredRule(orig, d, origJSON, dJSON, beforeAlter); rbErr != nil {
+					failWith(sp, "", fmt.Errorf("the rule was only partially updated: moving it failed (%v), and restoring its previous state failed (%v)", err, rbErr))
+					return errReported
+				}
+				failWith(sp, "", fmt.Errorf("the rule wasn't moved: %v; the earlier change was undone", err))
+				return errReported
+			}
 			failWith(sp, "", err)
 			return errReported
 		}
@@ -292,10 +338,224 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 	line("position", fmt.Sprintf("#%d", orig.index+1), fmt.Sprintf("#%d", d.index+1))
 	line("matches", origJSON, dJSON)
 	ui.Note(ui.Visual(strings.Join(diff, "\n")), "Rule updated")
-	if !rules[orig.index].Disabled {
+	if orig.index >= 0 && orig.index < len(rules) && !rules[orig.index].Disabled {
 		starAfterRuleEdit()
 	}
 	return nil
+}
+
+// ruleMoveIntent is where a rule should land without depending on unrelated rules
+// that were added or removed since the editor listed them.
+type ruleMoveIntent struct {
+	last   bool
+	before string // tag of the rule this one should precede
+}
+
+// moveIntent translates a position chosen against the snapshot rules into an
+// anchor among the other rules.
+func moveIntent(origName string, rules []*pb.RoutingRule, index int) ruleMoveIntent {
+	var others []string
+	for _, r := range rules {
+		if r.RuleTag != origName {
+			others = append(others, r.RuleTag)
+		}
+	}
+	if index < 0 {
+		index = 0
+	}
+	if index >= len(others) {
+		return ruleMoveIntent{last: true}
+	}
+	return ruleMoveIntent{before: others[index]}
+}
+
+func rulePosition(rules []*pb.RoutingRule, tag string) int {
+	for i, r := range rules {
+		if r.RuleTag == tag {
+			return i
+		}
+	}
+	return -1
+}
+
+// moveInsertion returns where tag must be inserted in the current rules (after
+// removing it) to satisfy intent. It reports false when the anchor is gone.
+func moveInsertion(rules []*pb.RoutingRule, tag string, intent ruleMoveIntent) (int, bool) {
+	pos := 0
+	for _, r := range rules {
+		if r.RuleTag == tag {
+			continue
+		}
+		if !intent.last && r.RuleTag == intent.before {
+			return pos, true
+		}
+		pos++
+	}
+	return pos, intent.last
+}
+
+// moveSatisfied reports whether tag already sits where intent asks. anchorMissing
+// distinguishes a removed anchor from a rule that has yet to be moved.
+func moveSatisfied(rules []*pb.RoutingRule, tag string, intent ruleMoveIntent) (ok, anchorMissing bool) {
+	pos := rulePosition(rules, tag)
+	if pos < 0 {
+		return false, false
+	}
+	if intent.last {
+		return pos == len(rules)-1, false
+	}
+	for i, r := range rules {
+		if r.RuleTag == intent.before {
+			return pos == i-1, false
+		}
+	}
+	return false, true
+}
+
+// checkMovePrecondition verifies that the rule and its destination anchor still
+// match the snapshot the editor edited.
+func checkMovePrecondition(current []*pb.RoutingRule, orig ruleDraft, origJSON string, intent ruleMoveIntent) error {
+	pos := rulePosition(current, orig.name)
+	if pos < 0 {
+		return fail("rule %q no longer exists", orig.name)
+	}
+	if _, ok := moveInsertion(current, orig.name, intent); !ok {
+		return fail("the rules changed while editing; try again")
+	}
+	r := current[pos]
+	m, err := parseMatch(r.RuleJson)
+	if err != nil || m.json() != origJSON || r.Target != orig.target {
+		return fail("the rule changed while editing; try again")
+	}
+	return nil
+}
+
+// restoreAlteredRule undoes an AlterRouting that was followed by a failed move:
+// it restores the original content and name, then best-effort puts the rule back
+// at its previous position relative to surviving neighbours.
+func restoreAlteredRule(orig, d ruleDraft, origJSON, dJSON string, before []*pb.RoutingRule) error {
+	req := &pb.AlterRoutingRequest{RuleTag: d.name}
+	if dJSON != origJSON {
+		req.RuleJson = &origJSON
+	}
+	if d.target != orig.target {
+		req.Target = &orig.target
+	}
+	if d.name != orig.name {
+		req.NewRuleTag = &orig.name
+	}
+	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterRoutingResponse, error) {
+		return c.AlterRouting(ctx, req)
+	}); err != nil {
+		return err
+	}
+	return restoreRulePosition(orig.name, before)
+}
+
+// restoreRulePosition moves tag back to where it sat in before, using surviving
+// neighbours rather than a possibly shifted absolute index.
+func restoreRulePosition(tag string, before []*pb.RoutingRule) error {
+	origPos := rulePosition(before, tag)
+	if origPos < 0 {
+		return nil
+	}
+	current, err := listRules()
+	if err != nil {
+		return err
+	}
+	curPos := rulePosition(current, tag)
+	if curPos < 0 {
+		return nil
+	}
+	desired, ok := originalInsertionIndex(current, tag, before, origPos)
+	if !ok || desired == curPos {
+		return nil
+	}
+	_, err = call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.MoveRoutingResponse, error) {
+		return c.MoveRouting(ctx, &pb.MoveRoutingRequest{RuleTag: tag, Index: uint32(desired)})
+	})
+	return err
+}
+
+// originalInsertionIndex computes where tag belongs among the current rules (minus
+// tag itself) to match its neighbours in before.
+func originalInsertionIndex(current []*pb.RoutingRule, tag string, before []*pb.RoutingRule, origPos int) (int, bool) {
+	remaining := make([]string, 0, len(current))
+	for _, r := range current {
+		if r.RuleTag != tag {
+			remaining = append(remaining, r.RuleTag)
+		}
+	}
+	indexOf := func(name string) int {
+		for i, s := range remaining {
+			if s == name {
+				return i
+			}
+		}
+		return -1
+	}
+	for i := origPos - 1; i >= 0; i-- {
+		name := before[i].RuleTag
+		if name == tag {
+			continue
+		}
+		if p := indexOf(name); p >= 0 {
+			return p + 1, true
+		}
+	}
+	for i := origPos + 1; i < len(before); i++ {
+		name := before[i].RuleTag
+		if name == tag {
+			continue
+		}
+		if p := indexOf(name); p >= 0 {
+			return p, true
+		}
+	}
+	if origPos > len(remaining) {
+		origPos = len(remaining)
+	}
+	return origPos, true
+}
+
+// moveRule moves tag relative to its current neighbours. If another writer changes
+// the order between the list and the move, it recomputes the position and retries
+// rather than applying the stale absolute index.
+func moveRule(tag string, intent ruleMoveIntent) error {
+	const attempts = 3
+	for attempt := 0; attempt < attempts; attempt++ {
+		current, err := listRules()
+		if err != nil {
+			return err
+		}
+		if rulePosition(current, tag) < 0 {
+			return fmt.Errorf("rule %q no longer exists", tag)
+		}
+		idx, ok := moveInsertion(current, tag, intent)
+		if !ok {
+			return errors.New("the rules changed while editing; try again")
+		}
+		if ok, missing := moveSatisfied(current, tag, intent); ok {
+			return nil
+		} else if missing {
+			return errors.New("the rules changed while editing; try again")
+		}
+		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.MoveRoutingResponse, error) {
+			return c.MoveRouting(ctx, &pb.MoveRoutingRequest{RuleTag: tag, Index: uint32(idx)})
+		}); err != nil {
+			return err
+		}
+		after, err := listRules()
+		if err != nil {
+			return err
+		}
+		if ok, missing := moveSatisfied(after, tag, intent); ok {
+			return nil
+		} else if missing {
+			return errors.New("the rules changed while editing; try again")
+		}
+	}
+	return errors.New("the rules kept changing; try again")
 }
 
 func sameDraft(a, b ruleDraft) bool {

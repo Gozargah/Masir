@@ -79,7 +79,8 @@ func TestRefusalWithoutATerminalSaysWhatToDoAndChangesNothing(t *testing.T) {
 	useFake(t, f)
 	_, err := call(setPower)
 	ue, ok := asUserError(err)
-	if !ok || !strings.Contains(ue.details, "iran-direct") || ue.advice.cmds[0] != "masir rules disable iran-direct" || ue.note == "" {
+	wantAdvice := "masir rules disable " + quoteArg("iran-direct")
+	if !ok || !strings.Contains(ue.details, "iran-direct") || ue.advice.cmds[0] != wantAdvice || ue.note == "" {
 		t.Fatalf("err = %#v", err)
 	}
 	if f.powerCalls != 1 || len(f.disabled) != 0 {
@@ -140,8 +141,13 @@ func TestProblemText(t *testing.T) {
 
 func TestBrokenRulesAdviceIsRunnableAsItStands(t *testing.T) {
 	adv := brokenRulesAdvice([]*pb.RuleProblem{{RuleTag: "iran-direct"}, {RuleTag: "ai"}})
-	if len(adv.cmds) != 2 || adv.cmds[0] != "masir rules disable iran-direct ai" || adv.cmds[1] != "masir rules check" || strings.Contains(adv.text, "`") {
-		t.Fatalf("advice = %+v", adv)
+	want := "masir rules disable " + quoteArg("iran-direct") + " " + quoteArg("ai")
+	if len(adv.cmds) != 2 || adv.cmds[0] != want || adv.cmds[1] != "masir rules check" || strings.Contains(adv.text, "`") {
+		t.Fatalf("advice = %+v, want command %q", adv, want)
+	}
+	spaced := brokenRulesAdvice([]*pb.RuleProblem{{RuleTag: "my rule"}})
+	if !strings.Contains(spaced.cmds[0], quoteArg("my rule")) {
+		t.Fatalf("rule name with a space wasn't quoted: %q", spaced.cmds[0])
 	}
 }
 
@@ -203,7 +209,7 @@ func TestAnUpdateRefusalPointsAtTheFileWhenThatIsWhereTheRulesAre(t *testing.T) 
 	}
 	useFake(t, &rulesDaemon{problems: problems})
 	adv, note = adviceForBrokenRules(problems)
-	if adv.cmds[0] != "masir rules disable iran-direct" || note != "Nothing was installed; what runs now is unchanged." {
+	if adv.cmds[0] != "masir rules disable "+quoteArg("iran-direct") || note != "Nothing was installed; what runs now is unchanged." {
 		t.Fatalf("advice = %+v, note = %q", adv, note)
 	}
 }

@@ -495,7 +495,7 @@ func cmdRulesList(a args) error {
 			if reason == "" {
 				reason = "turned off"
 			}
-			b.WriteString("   " + ui.Dim(reason+" — `masir rules enable "+r.RuleTag+"` turns it back on") + "\n")
+			b.WriteString("   " + ui.Dim(reason+" — `masir rules enable "+quoteArg(r.RuleTag)+"` turns it back on") + "\n")
 		}
 		if p, ok := problems[r.RuleTag]; ok && !r.Disabled {
 			note := "can't run: " + p.Message

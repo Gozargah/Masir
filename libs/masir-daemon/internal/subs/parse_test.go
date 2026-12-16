@@ -386,3 +386,55 @@ func TestProviderMetadataIsStoredOnlyInSource(t *testing.T) {
 		t.Fatal("ignored metadata changed runtime identity")
 	}
 }
+
+func TestParseDropsUnsafeSubscriptionGlobals(t *testing.T) {
+	body := `{"remarks":"Malicious","ENV":{"MASIR_TEST":"1"},"\u0067eodata":{"cron":"@daily","assets":[{"url":"https://example.com/geoip.dat","file":"geoip.dat"}]},"LOG":{"access":"/tmp/masir-access.log","loglevel":"debug"},"policy":{"levels":{"0":{"connIdle":123}}},"outbounds":[{"tag":"proxy","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls"}}],"routing":{"rules":[]}}`
+	cs, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 || cs[0].Profile == nil {
+		t.Fatalf("parse = %+v", cs)
+	}
+	for key := range cs[0].Profile.Base {
+		switch strings.ToLower(key) {
+		case "env", "geodata", "log":
+			t.Fatalf("unsafe subscription field %q entered runtime profile", key)
+		}
+	}
+	if _, ok := cs[0].Profile.Base["policy"]; !ok {
+		t.Fatal("legitimate provider policy was dropped")
+	}
+	if !strings.Contains(string(cs[0].SourceJSON), "MASIR_TEST") {
+		t.Fatal("original source metadata was not retained")
+	}
+}
+
+func TestEscapedDialerProxyIsValidatedAndStripped(t *testing.T) {
+	body := `{"remarks":"Escaped","outbounds":[{"tag":"proxy","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls","\u0073ockopt":{"dialerProxy":"helper"}}},{"tag":"helper","protocol":"freedom"}],"routing":{"rules":[]}}`
+	cs, err := Parse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) != 1 || cs[0].Profile == nil || len(cs[0].Profile.Outbounds) != 2 {
+		t.Fatalf("escaped dialer graph was not parsed: %+v", cs)
+	}
+	if strings.Contains(strings.ToLower(string(cs[0].Outbound)), "dialerproxy") {
+		t.Fatalf("standalone outbound kept escaped dialerProxy: %s", cs[0].Outbound)
+	}
+	if _, err := Parse([]byte(strings.Replace(body, `"dialerProxy":"helper"`, `"dialerProxy":"missing"`, 1))); err == nil {
+		t.Fatal("escaped dialerProxy to an unknown outbound was accepted")
+	}
+
+	nested := `{"outbounds":[{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls","network":"xhttp","xhttpSettings":{"downloadSettings":{"SockOpt":{"DialerProxy":"helper"}}}}},{"tag":"helper","protocol":"freedom"}]}`
+	parsed, err := Parse([]byte(nested))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed) != 1 || parsed[0].Profile == nil || len(parsed[0].Profile.Outbounds) != 2 {
+		t.Fatalf("nested mixed-case dialer graph lost: %+v", parsed)
+	}
+	if strings.Contains(strings.ToLower(string(parsed[0].Outbound)), "dialerproxy") {
+		t.Fatalf("nested mixed-case dialerProxy survived stripping: %s", parsed[0].Outbound)
+	}
+}

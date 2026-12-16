@@ -70,6 +70,7 @@ type Manager struct {
 	lock        func(string) (func(), error)
 	checkRoutes func(context.Context, string, []string) error
 	flushCache  func()
+	saveHook    func(map[string]record) error // tests inject journal failures
 }
 
 func New() (*Manager, error) {
@@ -227,12 +228,21 @@ func (m *Manager) Stop() error {
 		m.cancel, m.watchEnd, m.done = nil, nil, nil
 	}
 	defer m.mu.Unlock()
-	if m.unlock == nil {
+	if m.unlock == nil && len(m.records) == 0 {
 		return nil
 	}
-	err := m.restore()
+	if m.unlock == nil {
+		if err := m.acquire(); err != nil {
+			return err
+		}
+	}
+	if err := m.restore(); err != nil {
+		// Keep the machine lock and retained journal so a later Stop/Recover
+		// retries the restore instead of forgetting ownership of the override.
+		return err
+	}
 	m.release()
-	return err
+	return nil
 }
 
 func matchesInstalled(s service, r record) bool {
@@ -334,10 +344,11 @@ func (m *Manager) restore() error {
 	}); err != nil {
 		return fmt.Errorf("restore macOS DNS: %w", err)
 	}
-	m.records = map[string]record{}
-	if err := m.save(); err != nil {
+	empty := map[string]record{}
+	if err := m.saveRecords(empty); err != nil {
 		return err
 	}
+	m.records = empty
 	if changed && m.flushCache != nil {
 		m.flushCache()
 	}
@@ -345,7 +356,16 @@ func (m *Manager) restore() error {
 }
 
 func (m *Manager) save() error {
-	raw, err := json.Marshal(m.records)
+	return m.saveRecords(m.records)
+}
+
+func (m *Manager) saveRecords(records map[string]record) error {
+	if m.saveHook != nil {
+		if err := m.saveHook(records); err != nil {
+			return err
+		}
+	}
+	raw, err := json.Marshal(records)
 	if err != nil {
 		return err
 	}

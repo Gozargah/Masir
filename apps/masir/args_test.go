@@ -39,6 +39,34 @@ func TestArgsFromCobra(t *testing.T) {
 	}
 }
 
+func TestNoFlagsTakeTheLastArgument(t *testing.T) {
+	specs := []flagSpec{
+		{names: []string{"follow"}, bool: true, def: true},
+		{names: []string{"no-follow"}, bool: true},
+		{names: []string{"check"}, bool: true, def: true},
+		{names: []string{"no-check"}, bool: true},
+	}
+	for _, tc := range []struct {
+		argv []string
+		want [2]bool // follow, check
+	}{
+		{[]string{"--no-follow", "--follow"}, [2]bool{true, true}},
+		{[]string{"--follow", "--no-follow"}, [2]bool{false, true}},
+		{[]string{"--no-check", "--check"}, [2]bool{true, true}},
+		{[]string{"--check", "--no-check"}, [2]bool{true, false}},
+		{[]string{"--no-check", "--check", "--no-check", "--check"}, [2]bool{true, true}},
+		{[]string{"--check", "--no-check", "--check", "--no-check"}, [2]bool{true, false}},
+		{[]string{"--no-follow", "--no-check"}, [2]bool{false, false}},
+		{[]string{}, [2]bool{true, true}},
+	} {
+		a := parse(t, tc.argv, specs...)
+		got := [2]bool{a.boolean("follow", true), a.boolean("check", true)}
+		if got != tc.want {
+			t.Errorf("argv %v -> %v, want %v", tc.argv, got, tc.want)
+		}
+	}
+}
+
 func TestCommandTree(t *testing.T) {
 	root := rootCmd()
 	for _, path := range [][]string{

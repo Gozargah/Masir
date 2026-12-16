@@ -1,7 +1,9 @@
 package main
 
 import (
+	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -17,6 +19,57 @@ type flagSpec struct {
 	help  string
 }
 
+// setOrder records the order in which boolean flags were set on a FlagSet so a
+// --no-x/x pair takes the last flag on the command line, not alphabetical order.
+type setOrder struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (o *setOrder) record(name string) {
+	o.mu.Lock()
+	o.seen = append(o.seen, name)
+	o.mu.Unlock()
+}
+
+func (o *setOrder) snapshot() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.seen...)
+}
+
+var flagSetOrders sync.Map // *pflag.FlagSet -> *setOrder
+
+func orderFor(fs *pflag.FlagSet) *setOrder {
+	if v, ok := flagSetOrders.Load(fs); ok {
+		return v.(*setOrder)
+	}
+	o := &setOrder{}
+	actual, _ := flagSetOrders.LoadOrStore(fs, o)
+	return actual.(*setOrder)
+}
+
+// recordedBool is pflag's bool value (same String/Type/NoOptDefVal behavior) that
+// also records each Set call for argument-order resolution.
+type recordedBool struct {
+	p    *bool
+	name string
+	log  *setOrder
+}
+
+func (b *recordedBool) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	*b.p = v
+	b.log.record(b.name)
+	return nil
+}
+func (b *recordedBool) String() string   { return strconv.FormatBool(*b.p) }
+func (b *recordedBool) Type() string     { return "bool" }
+func (b *recordedBool) IsBoolFlag() bool { return true }
+
 func addFlags(c *cobra.Command, specs []flagSpec) {
 	for _, s := range specs {
 		long, short := s.names[0], ""
@@ -25,7 +78,9 @@ func addFlags(c *cobra.Command, specs []flagSpec) {
 		}
 		switch {
 		case s.bool:
-			c.Flags().BoolP(long, short, s.def, s.help)
+			v := s.def
+			f := c.Flags().VarPF(&recordedBool{p: &v, name: long, log: orderFor(c.Flags())}, long, short, s.help)
+			f.NoOptDefVal = "true"
 		case s.many:
 			c.Flags().VarP(&listFlag{}, long, short, s.help)
 		default:
@@ -40,10 +95,30 @@ type args struct {
 	flags map[string][]string // only the flags that were given
 }
 
-// argsFrom collects what cobra parsed. A --no-x flag reads as x=false.
+// argsFrom collects what cobra parsed. A --no-x flag reads as x=false, and when
+// both --x and --no-x appear, the last one on the command line wins.
 func argsFrom(cmd *cobra.Command, pos []string) args {
 	a := args{pos: pos, flags: map[string][]string{}}
-	cmd.Flags().Visit(func(f *pflag.Flag) {
+	fs := cmd.Flags()
+	handled := map[string]bool{}
+	for _, name := range orderFor(fs).snapshot() {
+		f := fs.Lookup(name)
+		if f == nil {
+			continue
+		}
+		handled[name] = true
+		if base, ok := strings.CutPrefix(name, "no-"); ok && f.Value.Type() == "bool" {
+			if f.Value.String() == "true" {
+				a.flags[base] = []string{"false"}
+			}
+			continue
+		}
+		a.flags[name] = []string{f.Value.String()}
+	}
+	fs.Visit(func(f *pflag.Flag) {
+		if handled[f.Name] {
+			return
+		}
 		if base, ok := strings.CutPrefix(f.Name, "no-"); ok && f.Value.Type() == "bool" {
 			if f.Value.String() == "true" {
 				a.flags[base] = []string{"false"}

@@ -105,9 +105,10 @@ func profileBaseline(managed obj, profiles []*subs.OutboundProfile) (obj, error)
 			}
 			// Masir owns all listeners, including API and debug listeners outside
 			// the ordinary inbounds list, and builds its internal routing tables.
+			// Subscriptions may not inject process environment, geodata or logs.
 			for key := range base {
 				switch strings.ToLower(key) {
-				case "api", "metrics", "masirprofileroutes", "masirobservers":
+				case "api", "metrics", "masirprofileroutes", "masirobservers", "env", "geodata", "log":
 					delete(base, key)
 				}
 			}

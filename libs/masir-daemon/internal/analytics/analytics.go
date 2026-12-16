@@ -1,11 +1,14 @@
 package analytics
 
 import (
+	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/posthog/posthog-go"
@@ -28,6 +31,13 @@ type Options struct {
 	Proxy   Proxy
 }
 
+// ErrorOptions makes message retention and exception emission explicit rather than
+// inferring either from the error kind.
+type ErrorOptions struct {
+	UnexpectedMessage bool
+	Exception         bool
+}
+
 type enqueuer interface {
 	Enqueue(posthog.Message) error
 	Close() error
@@ -42,6 +52,7 @@ type outboxItem struct {
 
 // Client wraps PostHog. A nil or disabled client is safe to use: every method is a no-op.
 type Client struct {
+	transitionMu     sync.Mutex // serializes enable/disable/purge and sync
 	deliveryMu       sync.Mutex
 	deliveries       map[string]bool // false=in flight, true=acknowledged
 	deliveryFailures uint64
@@ -54,9 +65,12 @@ type Client struct {
 	proxy            Proxy
 	desired          bool // the user's setting: on, once the notice has been shown
 	enabled          bool // the PostHog client is open
+	needsFreshID     bool // previous identity was forgotten; create a new one before enabling
 	api              enqueuer
+	gate             *gateTransport
 	outboxReady      bool
 	outboxIndexed    bool
+	outboxDirty      atomic.Bool
 	outboxItems      []outboxItem
 	outboxTotalBytes int64
 }
@@ -68,13 +82,27 @@ var newPostHog = func(key string, cfg posthog.Config) (enqueuer, error) {
 
 // New loads the install ID and opens the PostHog client when analytics is enabled.
 // A missing key, DO_NOT_TRACK, MASIR_ANALYTICS=off, or a development build disables it.
+// No identity is created or loaded while disabled or before all gates allow sending.
 func New(opts Options) *Client {
 	c := &Client{dir: opts.Dir, version: opts.Version, proxy: opts.Proxy, runID: coreanalytics.EventID(), desired: opts.Enabled}
-	if id, err := installID(opts.Dir); err == nil {
-		c.installID = id
+	if explicitEnvOptOut() || !opts.Enabled {
+		c.needsFreshID = true
+		c.purgeDurable()
+		return c
 	}
 	c.sync() // stays a no-op on failure; analytics must never break the daemon
 	return c
+}
+
+func explicitEnvOptOut() bool {
+	if v := os.Getenv("DO_NOT_TRACK"); v != "" && v != "0" {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MASIR_ANALYTICS"))) {
+	case "off", "0", "false", "no":
+		return true
+	}
+	return false
 }
 
 // sync opens the PostHog client once analytics is wanted and allowed. The daemon can
@@ -84,18 +112,19 @@ func (c *Client) sync() {
 	c.mu.Lock()
 	pending := c.desired && !c.enabled
 	c.mu.Unlock()
-	if pending && c.canEnable() {
-		_ = c.open()
+	if !pending {
+		return
 	}
+	c.transitionMu.Lock()
+	defer c.transitionMu.Unlock()
+	c.syncLocked()
 }
 
-func (c *Client) canEnable() bool {
-	if os.Getenv("DO_NOT_TRACK") != "" && os.Getenv("DO_NOT_TRACK") != "0" {
+func (c *Client) policyAllowed() bool {
+	if explicitEnvOptOut() || c.dir == "" {
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("MASIR_ANALYTICS"))) {
-	case "off", "0", "false", "no":
-		return false
 	case "on", "1", "true", "yes":
 		// Explicit on overrides the development-build guard below.
 	default:
@@ -106,16 +135,65 @@ func (c *Client) canEnable() bool {
 	if key := projectKey(); key == "" {
 		return false
 	}
-	c.mu.Lock()
-	id := c.installID
-	c.mu.Unlock()
-	if id == "" {
-		return false
-	}
-	return coreanalytics.NoticeShown(c.dir)
+	return coreanalytics.NoticeShownWith(userfs.ReadFile, c.dir)
 }
 
-func (c *Client) open() error {
+func (c *Client) ensureIdentity() (string, error) {
+	c.mu.Lock()
+	id, fresh := c.installID, c.needsFreshID
+	c.mu.Unlock()
+	if !fresh && id != "" {
+		return id, nil
+	}
+	if c.dir == "" {
+		return "", errors.New("analytics config dir unavailable")
+	}
+	path := filepath.Join(c.dir, identityFile)
+	if fresh {
+		// Never reuse an identity that opt-out tried to forget.
+		if err := userfs.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+	}
+	newID, err := installID(c.dir)
+	if err != nil {
+		return "", err
+	}
+	if newID == "" {
+		return "", errors.New("analytics install ID unavailable")
+	}
+	c.mu.Lock()
+	c.installID = newID
+	c.needsFreshID = false
+	c.mu.Unlock()
+	return newID, nil
+}
+
+func (c *Client) syncLocked() {
+	c.mu.Lock()
+	if c.enabled || !c.desired {
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	if explicitEnvOptOut() {
+		c.mu.Lock()
+		active := c.enabled || c.api != nil || c.installID != "" || c.gate != nil || c.outboxReady || c.outboxIndexed
+		c.mu.Unlock()
+		if active {
+			c.disableLocked(true, false)
+		}
+		return
+	}
+	if !c.policyAllowed() {
+		return
+	}
+	id, err := c.ensureIdentity()
+	if err != nil {
+		log.Printf("analytics disabled: %v", err)
+		return
+	}
+	gate := newGateTransport(newTransport(c.proxy))
 	client, err := newPostHog(projectKey(), posthog.Config{
 		Endpoint:        endpoint(),
 		Callback:        c,
@@ -127,22 +205,23 @@ func (c *Client) open() error {
 		DisableGeoIP:    posthog.Ptr(true),
 		IsServer:        posthog.Ptr(false),
 		Compression:     posthog.CompressionGzip,
-		Transport:       newTransport(c.proxy),
+		Transport:       gate,
 		Logger:          silentLogger{},
 	})
 	if err != nil {
+		gate.block()
 		log.Printf("analytics disabled: %v", err)
-		return err
+		return
 	}
 	c.mu.Lock()
-	if c.enabled || !c.desired { // another caller opened it first, or opt-out won
+	if c.enabled || !c.desired {
 		c.mu.Unlock()
+		gate.block()
 		_ = client.Close()
-		return nil
+		return
 	}
-	c.api, c.enabled = client, true
+	c.api, c.gate, c.enabled, c.installID = client, gate, true, id
 	c.mu.Unlock()
-	return nil
 }
 
 // Enabled reports whether events are currently sent.
@@ -153,35 +232,76 @@ func (c *Client) Enabled() bool {
 	return c.enabled
 }
 
-// SetEnabled turns analytics on or off. Turning it off flushes and closes the client.
+// SetEnabled turns analytics on or off. Turning it off blocks the transport and drops
+// queued and durable telemetry before closing the SDK; it must never flush on opt-out.
 func (c *Client) SetEnabled(on bool) {
-	c.mu.Lock()
-	c.desired = on
-	if on {
-		// A fresh ID if the last opt-out deleted it.
-		if id, err := installID(c.dir); err == nil {
-			c.installID = id
-		}
-		// Turning it on is as good as having read the notice.
-		_ = userfs.MkdirAll(filepath.Dir(coreanalytics.NoticePath(c.dir)))
-		_ = userfs.Write(coreanalytics.NoticePath(c.dir), []byte("shown\n"))
-	}
-	c.mu.Unlock()
-	if on {
-		c.sync()
+	c.transitionMu.Lock()
+	defer c.transitionMu.Unlock()
+	if !on {
+		c.disableLocked(true, true)
 		return
 	}
-	c.FlushAndClose()
+	c.mu.Lock()
+	c.desired = true
+	c.mu.Unlock()
+	if c.dir == "" {
+		return
+	}
+	marker := coreanalytics.NoticePath(c.dir)
+	if userfs.MkdirAll(filepath.Dir(marker)) != nil {
+		return
+	}
+	if userfs.Write(marker, []byte("shown\n")) != nil {
+		return
+	}
+	c.syncLocked()
+}
+
+// disableLocked drops queues, durable spool/outbox/identity and deliveries before
+// closing the SDK. Caller holds transitionMu. The SDK is closed only after its
+// transport is blocked, so a drain during Close cannot reach the network.
+func (c *Client) disableLocked(closeClient, optOut bool) {
+	c.mu.Lock()
+	if optOut {
+		c.desired = false
+	}
+	client, gate := c.api, c.gate
+	c.api, c.gate, c.enabled = nil, nil, false
+	c.installID = ""
+	c.needsFreshID = true
+	c.outboxReady = false
+	c.outboxIndexed = false
+	c.outboxDirty.Store(false)
+	c.outboxItems = nil
+	c.outboxTotalBytes = 0
+	if gate != nil {
+		gate.block()
+	}
+	c.mu.Unlock()
+	c.clearDeliveries()
+	c.purgeDurable()
+	if closeClient && client != nil {
+		_ = client.Close()
+	}
+	if client != nil {
+		c.clearDeliveries()
+	}
+}
+
+func (c *Client) clearDeliveries() {
+	c.deliveryMu.Lock()
+	c.deliveries = nil
+	c.deliveryMu.Unlock()
+}
+
+func (c *Client) purgeDurable() {
+	if c.dir == "" {
+		return
+	}
 	c.clearSpool()
 	_ = userfs.RemoveAll(filepath.Join(c.dir, outboxDir))
 	_ = userfs.Remove(filepath.Join(c.dir, pendingUpdateFile))
-	_ = userfs.Remove(filepath.Join(c.dir, identityFile)) // opting out forgets the install ID
-	c.mu.Lock()
-	c.outboxReady = false
-	c.outboxIndexed = false
-	c.outboxItems = nil
-	c.outboxTotalBytes = 0
-	c.mu.Unlock()
+	_ = userfs.Remove(filepath.Join(c.dir, identityFile))
 }
 
 // Track records one anonymous event. Person profiles are explicitly disabled.
@@ -195,7 +315,7 @@ func (c *Client) TrackAt(event string, props map[string]any, ts time.Time) {
 }
 
 func (c *Client) trackAt(event string, props map[string]any, ts time.Time) bool {
-	if event == "" {
+	if event == "" || event == "analytics_disabled" {
 		return false
 	}
 	c.sync()
@@ -211,6 +331,10 @@ func (c *Client) trackAt(event string, props map[string]any, ts time.Time) bool 
 	p := posthog.NewProperties()
 	for k, v := range coreanalytics.Properties(props) {
 		p.Set(k, v)
+	}
+	// Timezone is daemon-generated context, not an arbitrary client property.
+	if tz, _ := props["$timezone"].(string); tz != "" {
+		p.Set("$timezone", coreanalytics.SanitizeMessage(tz))
 	}
 	p.Set("schema_version", coreanalytics.SchemaVersion)
 	p.Set("component", "daemon")
@@ -234,8 +358,13 @@ func (c *Client) trackAt(event string, props map[string]any, ts time.Time) bool 
 }
 
 // TrackError records a failure. Expected failures keep only the kind and fingerprint;
-// unexpected ones also keep a scrubbed message.
+// unexpected ones keep a scrubbed message and emit a native exception.
 func (c *Client) TrackError(event string, err error, props map[string]any, unexpected bool) {
+	c.TrackErrorWithOptions(event, err, props, ErrorOptions{UnexpectedMessage: unexpected, Exception: unexpected})
+}
+
+// TrackErrorWithOptions records a failure with explicit message and exception choices.
+func (c *Client) TrackErrorWithOptions(event string, err error, props map[string]any, opts ErrorOptions) {
 	if err == nil {
 		return
 	}
@@ -260,23 +389,29 @@ func (c *Client) TrackError(event string, err error, props map[string]any, unexp
 	if code := HTTPStatus(err); code != 0 {
 		props["http_status"] = code
 	}
-	if unexpected {
+	if opts.UnexpectedMessage {
 		props["error_message"] = sanitized
 	}
 	c.Track(event, props)
-	if unexpected && (strings.Contains(event, "panic") || kind == "other" || kind == "internal") {
+	if opts.Exception {
 		c.trackException(event, err, props)
 	}
 }
 
-// FlushAndClose sends what is queued and stops the client. Safe to call repeatedly.
+// FlushAndClose sends what is queued and stops the client for daemon shutdown.
+// Safe to call repeatedly. Explicit opt-out uses SetEnabled(false) instead.
 func (c *Client) FlushAndClose() {
+	c.transitionMu.Lock()
+	defer c.transitionMu.Unlock()
 	c.mu.Lock()
-	client := c.api
-	c.api, c.enabled, c.desired = nil, false, false
+	client, gate := c.api, c.gate
+	c.api, c.gate, c.enabled, c.desired = nil, nil, false, false
 	c.mu.Unlock()
 	if client != nil {
 		_ = client.Close()
+	}
+	if gate != nil {
+		gate.block()
 	}
 }
 

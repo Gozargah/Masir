@@ -30,8 +30,12 @@ func parseOutboundProfile(obj map[string]json.RawMessage, outbounds json.RawMess
 	}
 	profile.Base = make(map[string]json.RawMessage)
 	for key, raw := range obj {
-		switch key {
-		case "remarks", "inbounds", "outbounds", "routing", "observatory", "burstObservatory":
+		switch strings.ToLower(key) {
+		case "remarks", "inbounds", "outbounds", "routing", "observatory", "burstobservatory":
+			continue
+		// These global process/file settings are unsafe for an untrusted
+		// subscription: Masir owns logging and geo data for its daemon.
+		case "env", "geodata", "log":
 			continue
 		}
 		// Metadata remains in Config.SourceJSON; only fields consumed by Xray

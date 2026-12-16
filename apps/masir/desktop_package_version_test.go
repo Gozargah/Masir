@@ -21,10 +21,10 @@ func TestExpectedPackageVersion(t *testing.T) {
 
 func TestCompareInstalledPackageVersion(t *testing.T) {
 	for _, tc := range []struct {
-		name                             string
+		name                              string
 		format, cand, instPkg, origSemVer string
-		wantCmp                          int
-		wantOK                           bool
+		wantCmp                           int
+		wantOK                            bool
 	}{
 		{
 			name:       "hyphenated prerelease uses original semver: rc-10 < rc-2",

@@ -40,6 +40,16 @@ func linuxTerminalArgs(bin, script string) []string {
 	}
 }
 
+// startReaped starts cmd and waits for it in the background so a short-lived child
+// cannot remain a zombie for the lifetime of the long-running GUI.
+func startReaped(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
 // openTerminalCommand opens the first terminal emulator it finds and runs cmd in it.
 func openTerminalCommand(cmd string) error {
 	binDir, _ := cliBinDir()
@@ -52,7 +62,7 @@ func openTerminalCommand(cmd string) error {
 		"xterm",
 	} {
 		if _, err := exec.LookPath(bin); err == nil {
-			return exec.Command(bin, linuxTerminalArgs(bin, script)...).Start()
+			return startReaped(exec.Command(bin, linuxTerminalArgs(bin, script)...))
 		}
 	}
 	return errNoTerminal
@@ -63,7 +73,7 @@ func openFile(path string) error {
 	if _, err := exec.LookPath("xdg-open"); err != nil {
 		return errNoOpener
 	}
-	return exec.Command("xdg-open", path).Start()
+	return startReaped(exec.Command("xdg-open", path))
 }
 
 // errNoOpener is returned when nothing on the system can open a file.

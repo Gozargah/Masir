@@ -120,6 +120,7 @@ type app struct {
 
 	// What the person is doing.
 	path                   pagePath
+	navRev                 uint64 // increments when navigation or the panel session changes
 	open                   section
 	subscriptionNodes      listState
 	subscriptionRefreshing map[string]bool
@@ -522,7 +523,7 @@ func (a *app) refreshLists() {
 			rules = rulesRes.GetRules()
 			metas = make(map[string]ruleMeta, len(rules))
 			for _, r := range rules {
-				if m, ok := prevMetas[r.RuleTag]; ok && m.json == r.RuleJson {
+				if m, ok := prevMetas[r.RuleTag]; ok && m.matches(r) {
 					metas[r.RuleTag] = m
 				} else {
 					metas[r.RuleTag] = buildRuleMeta(r)
