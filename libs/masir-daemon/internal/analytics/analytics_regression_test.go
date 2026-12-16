@@ -17,6 +17,15 @@ import (
 	"github.com/posthog/posthog-go"
 )
 
+func purgedAnalyticsPaths(dir string) []string {
+	return []string{
+		filepath.Join(dir, identityFile),
+		filepath.Join(dir, outboxDir),
+		coreanalytics.SpoolDir(dir),
+		filepath.Join(dir, pendingUpdateFile),
+	}
+}
+
 func TestOptOutDoesNotFlushQueuedEvents(t *testing.T) {
 	var requests atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -44,8 +53,8 @@ func TestOptOutDoesNotFlushQueuedEvents(t *testing.T) {
 	if got := requests.Load(); got != 0 {
 		t.Fatalf("opt-out sent %d queued HTTP requests", got)
 	}
-	for _, p := range []string{outboxDir, coreanalytics.SpoolDir(dir), pendingUpdateFile, identityFile} {
-		if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+	for _, p := range purgedAnalyticsPaths(dir) {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("opt-out retained %s: %v", p, err)
 		}
 	}
@@ -101,8 +110,8 @@ func TestNoIdentityCreatedOrRetainedWhenDisabled(t *testing.T) {
 		if c.Enabled() {
 			t.Fatal("disabled startup enabled analytics")
 		}
-		for _, p := range []string{identityFile, outboxDir, coreanalytics.SpoolDir(dir), pendingUpdateFile} {
-			if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+		for _, p := range purgedAnalyticsPaths(dir) {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
 				t.Errorf("disabled startup retained %s: %v", p, err)
 			}
 		}
@@ -157,8 +166,8 @@ func TestNoIdentityCreatedOrRetainedWhenDisabled(t *testing.T) {
 				t.Fatal("environment opt-out enabled analytics")
 			}
 			c.Track("daemon_started", nil)
-			for _, p := range []string{identityFile, outboxDir, coreanalytics.SpoolDir(dir), pendingUpdateFile} {
-				if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+			for _, p := range purgedAnalyticsPaths(dir) {
+				if _, err := os.Stat(p); !os.IsNotExist(err) {
 					t.Errorf("environment opt-out retained %s: %v", p, err)
 				}
 			}
@@ -229,8 +238,8 @@ func TestOptOutPurgesBeforeClosingAndClearsMemory(t *testing.T) {
 	}
 	purgedBeforeClose := false
 	sink.check = func() {
-		for _, p := range []string{identityFile, outboxDir, coreanalytics.SpoolDir(dir), pendingUpdateFile} {
-			if _, err := os.Stat(filepath.Join(dir, p)); !os.IsNotExist(err) {
+		for _, p := range purgedAnalyticsPaths(dir) {
+			if _, err := os.Stat(p); !os.IsNotExist(err) {
 				t.Errorf("file %s still present when SDK.Close ran: %v", p, err)
 			}
 		}
