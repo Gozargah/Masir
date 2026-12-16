@@ -249,12 +249,15 @@ func TestInstallBinaryRestartsServiceOnLaterFailure(t *testing.T) {
 	oldDir, oldPath := serviceInstallDir, serviceBinaryPath
 	oldStop, oldRestart := stopServiceForInstallFn, restartServiceFn
 	oldRoots, oldLabel := ensureRootDir, labelServiceBinary
+	oldEnsureDir := ensureInstalledDirectory
 	t.Cleanup(func() {
 		serviceInstallDir, serviceBinaryPath = oldDir, oldPath
 		stopServiceForInstallFn, restartServiceFn = oldStop, oldRestart
 		ensureRootDir, labelServiceBinary = oldRoots, oldLabel
+		ensureInstalledDirectory = oldEnsureDir
 	})
 	ensureRootDir = func(string, int, os.FileMode) error { return nil }
+	ensureInstalledDirectory = func(string) error { return nil }
 	serviceInstallDir = func() string { return "" } // per subtest
 	serviceBinaryPath = func() string { return "" } // per subtest
 	stopServiceForInstallFn = func() (bool, error) { return true, nil }

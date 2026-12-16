@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -34,10 +35,11 @@ var (
 		return waitFor(ok, timeout, failure)
 	}
 
-	stopServiceForInstallFn = stopServiceForInstall
-	restartServiceFn        = restartService
-	serviceInstallDir       = service.InstallDir
-	serviceBinaryPath       = service.BinaryPath
+	stopServiceForInstallFn  = stopServiceForInstall
+	restartServiceFn         = restartService
+	serviceInstallDir        = service.InstallDir
+	serviceBinaryPath        = service.BinaryPath
+	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
 )
 
 func daemonStart(args) error {
@@ -736,9 +738,9 @@ func ensureInstallRoots(goos, dir string) error {
 	var roots []string
 	switch goos {
 	case "darwin":
-		roots = []string{"/Library", filepath.Dir(dir), dir}
+		roots = []string{"/Library", path.Dir(dir), dir}
 	case "linux":
-		roots = []string{filepath.Dir(dir), dir}
+		roots = []string{path.Dir(dir), dir}
 	default:
 		return nil
 	}
@@ -770,7 +772,7 @@ func installBinary(src string) (string, error) {
 	if err := ensureInstallRoots(runtime.GOOS, dir); err != nil {
 		return "", err
 	}
-	if err := geopack.EnsureInstalledDirectory(dir); err != nil {
+	if err := ensureInstalledDirectory(dir); err != nil {
 		return "", err
 	}
 	managedGeo, err := geopack.Managed(dir)
