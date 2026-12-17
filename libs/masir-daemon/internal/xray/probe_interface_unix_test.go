@@ -1,7 +1,10 @@
+//go:build darwin || (linux && !android)
+
 package xray
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -37,5 +40,20 @@ func TestProbeRetriesWhenTunDisappears(t *testing.T) {
 	})
 	if err != nil || snapshots != 2 {
 		t.Fatalf("expected successful retry without TUN, snapshots=%d err=%v", snapshots, err)
+	}
+}
+
+func TestProbeBindingIgnoresEmptyTunName(t *testing.T) {
+	if err := configureProbeInterface(""); err != nil {
+		t.Fatalf("empty tun name must leave probes unbound: %v", err)
+	}
+}
+
+func TestProbeBindingReportsMissingTun(t *testing.T) {
+	if _, ok := any(new(tun.InterfaceUpdater)).(probeSocketBinder); !ok {
+		t.Skip("stock dependency build")
+	}
+	if err := configureProbeInterface("masir-test-interface-that-does-not-exist"); !errors.Is(err, errProbeTunMissing) {
+		t.Fatalf("missing TUN: got %v, want errProbeTunMissing", err)
 	}
 }
