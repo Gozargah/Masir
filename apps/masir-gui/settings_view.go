@@ -86,7 +86,7 @@ func (a *app) advancedSection(p palette) {
 			})
 			cardDivider(p)
 			login := a.loginEnabled()
-			a.settingToggle(p, "login", "Open at Login", "Start Masir in the menu bar when you sign in.", login, func(on bool) {
+			a.settingToggle(p, "login", "Open at Login", "Start Masir in the "+trayLocation()+" when you sign in.", login, func(on bool) {
 				a.setLoginEnabled(on)
 			}, func() string {
 				if a.loginNeedsApproval {
@@ -109,6 +109,10 @@ func (a *app) advancedSection(p palette) {
 				}
 			})
 			cardDivider(p)
+			a.settingToggle(p, "connect-launch", "Connect on Launch", "Reconnect to your last selected server when Masir opens.", a.connectOnLaunchEnabled(), func(on bool) {
+				a.setConnectOnLaunch(on)
+			}, a.connectOnLaunchHint)
+			cardDivider(p)
 			a.settingToggle(p, "disconnect-quit", "Disconnect on Quit", "Turn off the connection when you quit Masir.", a.disconnectOnQuitEnabled(), func(on bool) {
 				a.setDisconnectOnQuit(on)
 			})
@@ -127,6 +131,27 @@ func (a *app) advancedSection(p palette) {
 	})
 }
 
+// connectOnLaunchHint explains why Connect on Launch is unavailable until the
+// background service is installed, enabled and running and Open at Login is on.
+func (a *app) connectOnLaunchHint() string {
+	if a.connectOnLaunchAvailable() {
+		return ""
+	}
+	st := a.status
+	switch {
+	case !st.GetServiceInstalled():
+		return "Install the Background Service below to connect automatically when Masir opens."
+	case !a.loginOn:
+		return "Turn on Open at Login above to connect automatically when Masir opens."
+	case !st.GetServiceEnabled():
+		return "Enable the Background Service below to connect automatically when Masir opens."
+	case !st.GetServiceRunning():
+		return "Start the Background Service below to connect automatically when Masir opens."
+	default:
+		return ""
+	}
+}
+
 // settingToggle is a card row with a title, a subdued switch and a hint under them.
 func (a *app) settingToggle(p palette, key, title, hint string, on bool, set func(bool), liveHint ...func() string) {
 	ui.Row().Key("toggle-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
@@ -142,6 +167,11 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 						return a.busyUpdate() || a.updates.state.restarting || a.pend.updateChannel.inFlight()
 					}))
 				}
+				if key == "connect-launch" {
+					sw.Disabled(binding(a, func() bool {
+						return !a.connectOnLaunchAvailable() || a.serviceBusy
+					}))
+				}
 			})
 			if len(liveHint) > 0 {
 				ui.Dynamic(func() {
@@ -151,7 +181,11 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 					if text == "" {
 						text = hint
 					}
-					label(text, sizeCaption, 14.85, 400, p.muted)
+					color := p.muted
+					if key == "connect-launch" && !a.connectOnLaunchAvailable() {
+						color = p.degraded
+					}
+					label(text, sizeCaption, 14.85, 400, color)
 				})
 			} else {
 				label(hint, sizeCaption, 14.85, 400, p.muted)
@@ -457,7 +491,7 @@ func (a *app) privacySection(p palette) {
 
 type systemSectionKey struct {
 	installed, running, enabled, privileged bool
-	serviceBusy                             bool
+	serviceBusy, serviceBlocked             bool
 	cliInstalled, cliOurs, cliOnPath        bool
 	cliNeedsShell                           bool
 	cliPath, cliDir                         string
@@ -470,18 +504,19 @@ func (a *app) systemSectionKey() systemSectionKey {
 	st := a.status
 	cli := a.cliState()
 	return systemSectionKey{
-		installed:     st.GetServiceInstalled(),
-		running:       st.GetServiceRunning(),
-		enabled:       st.GetServiceEnabled(),
-		privileged:    st.GetPrivileged(),
-		serviceBusy:   a.serviceBusy,
-		cliInstalled:  cli.installed,
-		cliOurs:       cli.ours,
-		cliOnPath:     cli.onPath,
-		cliNeedsShell: cli.needsShell,
-		cliPath:       cli.path,
-		cliDir:        cli.dir,
-		cliBusy:       a.cliBusy,
+		installed:      st.GetServiceInstalled(),
+		running:        st.GetServiceRunning(),
+		enabled:        st.GetServiceEnabled(),
+		privileged:     st.GetPrivileged(),
+		serviceBusy:    a.serviceBusy,
+		serviceBlocked: a.serviceActionBlocked(),
+		cliInstalled:   cli.installed,
+		cliOurs:        cli.ours,
+		cliOnPath:      cli.onPath,
+		cliNeedsShell:  cli.needsShell,
+		cliPath:        cli.path,
+		cliDir:         cli.dir,
+		cliBusy:        a.cliBusy,
 	}
 }
 
@@ -493,6 +528,7 @@ func (a *app) systemSection(p palette) {
 func (a *app) systemSectionBody(p palette) {
 	st := a.status
 	cli := a.cliState()
+	serviceBlocked := a.serviceActionBlocked()
 	titled(p, "SYSTEM", nil, func() {
 		cardBox(p, func() {
 			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
@@ -513,12 +549,16 @@ func (a *app) systemSectionBody(p palette) {
 				})
 				label("Starts the daemon at boot, so connecting in tunnel mode never asks for permission again.", sizeCaption, 14.85, 400, p.muted)
 				if st.GetServiceInstalled() && !st.GetServiceEnabled() {
-					label("The system has it turned off. Allow Masir in Login Items, or start it here.", sizeCaption, 14.85, 400, p.degraded)
+					text := "The system has it turned off, so it won't start at boot."
+					if runtime.GOOS == "darwin" {
+						text = "The system has it turned off. Allow Masir in Login Items, or start it here."
+					}
+					label(text, sizeCaption, 14.85, 400, p.degraded)
 				}
 				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
 					if st.GetServiceInstalled() {
 						if !st.GetServiceRunning() {
-							thinButton("service-start", "Start Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+							thinButton("service-start", "Start Service", true, serviceBlocked, a.serviceBusy, p).OnClick(func() {
 								defer a.refreshUI()
 								a.startDaemonService()
 							})
@@ -531,12 +571,12 @@ func (a *app) systemSectionBody(p palette) {
 								}
 							})
 						}
-						thinButton("service-remove", "Remove Service", false, a.serviceBusy, a.serviceBusy, p).OnClick(func() {
+						thinButton("service-remove", "Remove Service", false, serviceBlocked, a.serviceBusy, p).OnClick(func() {
 							defer a.refreshUI()
 							a.removeDaemonService()
 						})
 					} else {
-						thinButton("service-install", "Install Service", true, a.serviceBusy, a.serviceBusy, p).OnClick(func() { a.installDaemonService(); a.refreshUI() })
+						thinButton("service-install", "Install Service", true, serviceBlocked, a.serviceBusy, p).OnClick(func() { a.installDaemonService(); a.refreshUI() })
 					}
 				})
 			})
@@ -597,6 +637,8 @@ func (a *app) settingOn(key string, fallback bool) bool {
 		return a.allowLAN()
 	case "login":
 		return a.loginEnabled()
+	case "connect-launch":
+		return a.connectOnLaunchEnabled()
 	case "disconnect-quit":
 		return a.disconnectOnQuitEnabled()
 	case "analytics":

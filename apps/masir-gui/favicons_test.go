@@ -10,6 +10,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +72,9 @@ func TestCleanRuleDomain(t *testing.T) {
 
 func TestFaviconStoreSWRAndFallback(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	png1 := makeTestPNG(t, color.RGBA{R: 255, A: 255})
 	png2 := makeTestPNG(t, color.RGBA{B: 255, A: 255})
 
@@ -174,6 +180,9 @@ func TestFaviconStoreSWRAndFallback(t *testing.T) {
 
 func TestFaviconStoreDiskPersistenceAcrossRestarts(t *testing.T) {
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	pngData := makeTestPNG(t, color.RGBA{G: 255, A: 255})
 	domain := "github.com"
 
@@ -272,5 +281,169 @@ func TestRoutingRuleDomainInfo(t *testing.T) {
 	inf3 := ruleInfo(r3)
 	if inf3.domain != "" {
 		t.Errorf("expected empty domain for app rule, got %q", inf3.domain)
+	}
+}
+
+func TestFaviconLookupDuringFetchDoesNotDuplicateFetch(t *testing.T) {
+	pngData := makeTestPNG(t, color.RGBA{R: 20, A: 255})
+	store := newFaviconStore()
+	store.cacheDir = t.TempDir()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var startOnce sync.Once
+	var fetchCalls atomic.Int32
+	store.fetchFn = func(domain string, sz int) ([]byte, error) {
+		fetchCalls.Add(1)
+		startOnce.Do(func() { close(started) })
+		<-release
+		return pngData, nil
+	}
+	var work []func()
+	async := func(fn func()) { work = append(work, fn) }
+	var firstDone, secondDone atomic.Int32
+	store.lookup("dup.example", async, func() { firstDone.Add(1) })
+	if len(work) != 1 {
+		t.Fatalf("initial work calls = %d, want 1", len(work))
+	}
+	finished := make(chan struct{})
+	go func() {
+		work[0]()
+		close(finished)
+	}()
+	<-started
+	// A second lookup while the first fetch is blocked must join the same fetch.
+	store.lookup("dup.example", async, func() { secondDone.Add(1) })
+	if len(work) != 1 {
+		t.Fatalf("second lookup queued extra work: calls=%d", len(work))
+	}
+	close(release)
+	<-finished
+	if got := fetchCalls.Load(); got != 1 {
+		t.Fatalf("duplicate in-flight fetch: fetch calls = %d, want 1", got)
+	}
+	if firstDone.Load() != 1 || secondDone.Load() != 1 {
+		t.Fatalf("waiters notified: first=%d second=%d, want 1 each", firstDone.Load(), secondDone.Load())
+	}
+	store.mu.Lock()
+	entry := store.known["dup.example"]
+	gotBmp := entry != nil && entry.bitmap != nil
+	store.mu.Unlock()
+	if !gotBmp {
+		t.Fatal("fetch result was not stored")
+	}
+}
+
+func TestFaviconPrivateDirectoryAndPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission model")
+	}
+	if got := filepath.Base(os.TempDir()); got == "" {
+		t.Fatal("missing temp dir")
+	}
+	fallback, ok := fallbackFaviconDir()
+	if !ok {
+		t.Fatal("fallback favicon dir is unavailable")
+	}
+	if want := fmt.Sprintf("masir-favicons-%d", os.Getuid()); filepath.Base(fallback) != want {
+		t.Fatalf("fallback dir = %q, want base %q", fallback, want)
+	}
+	if filepath.Base(fallback) == "masir-favicons" {
+		t.Fatal("fallback still uses the shared temp directory")
+	}
+	dir := filepath.Join(t.TempDir(), "favicons")
+	pngData := makeTestPNG(t, color.RGBA{B: 255, A: 255})
+	store := newFaviconStore()
+	store.cacheDir = dir
+	store.fetchFn = func(string, int) ([]byte, error) { return pngData, nil }
+	inlineAsync := func(fn func()) { fn() }
+	_ = store.lookup("private.example", inlineAsync, nil)
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("favicon dir mode = %o, want 700", fi.Mode().Perm())
+	}
+	fileInfo, err := os.Stat(store.diskPath("private.example"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("favicon file mode = %o, want 600", fileInfo.Mode().Perm())
+	}
+}
+
+func TestFaviconRefusesTamperedDirAndSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permission and symlink model")
+	}
+	base := t.TempDir()
+	pngData := makeTestPNG(t, color.RGBA{G: 255, A: 255})
+
+	loose := filepath.Join(base, "loose")
+	if err := os.Mkdir(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ensurePrivateFaviconDir(loose) {
+		t.Fatal("accepted a group/world-accessible directory")
+	}
+	saveFaviconDisk(loose, filepath.Join(loose, "favicon.png"), pngData)
+	if _, err := os.Lstat(filepath.Join(loose, "favicon.png")); !os.IsNotExist(err) {
+		t.Fatalf("wrote into a tampered directory: %v", err)
+	}
+
+	target := filepath.Join(base, "target")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link-dir")
+	if err := os.Symlink(target, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if ensurePrivateFaviconDir(linkDir) || privateFaviconDirOK(linkDir) {
+		t.Fatal("accepted a symlinked favicon directory")
+	}
+
+	priv := filepath.Join(base, "private")
+	if !ensurePrivateFaviconDir(priv) {
+		t.Fatal("private directory rejected")
+	}
+	validPath := filepath.Join(priv, "favicon.png")
+	saveFaviconDisk(priv, validPath, pngData)
+	if fi, err := os.Lstat(validPath); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("saved favicon fixture: %v %v", fi, err)
+	}
+	if err := os.Chmod(validPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := readFaviconDisk(validPath); ok {
+		t.Fatal("read a favicon with group/world permissions")
+	}
+	if err := os.Chmod(validPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := readFaviconDisk(validPath); !ok {
+		t.Fatal("refused a valid private favicon")
+	}
+
+	outside := filepath.Join(base, "outside.png")
+	if err := os.WriteFile(outside, pngData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(priv, "linked.png")
+	if err := os.Symlink(outside, linkFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := readFaviconDisk(linkFile); ok {
+		t.Fatal("read a symlinked favicon file")
+	}
+	other := makeTestPNG(t, color.RGBA{R: 255, A: 255})
+	saveFaviconDisk(priv, linkFile, other)
+	got, err := os.ReadFile(outside)
+	if err != nil || !bytes.Equal(got, pngData) {
+		t.Fatal("writing through a symlink changed the target")
 	}
 }

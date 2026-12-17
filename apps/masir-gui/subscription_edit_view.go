@@ -34,9 +34,13 @@ func (a *app) subscriptionEditView(p palette) {
 			form.Children(func() {
 				cardBox(p, func() {
 					ui.Column().Style(style.Padding(10), style.Gap(10)).Children(func() {
-						labeledInput(p, "edit-sub-name", "Name", &st.name, "Name", iconTag, p.muted, inputHeight, nil, a).AutoFocus()
-						field(p, "edit-sub-url", "URL", &st.url, "https://…", iconLink, p.muted, nil, a)
-						field(p, "edit-sub-interval", "Interval (minutes; 0 = automatic)", &st.interval, "0", iconClock, p.muted, nil, a)
+						busy := binding(a, func() bool { return st.busy })
+						nameIn := labeledInput(p, "edit-sub-name", "Name", &st.name, "Name", iconTag, p.muted, inputHeight, nil, a).AutoFocus()
+						nameIn.Disabled(busy)
+						urlIn := field(p, "edit-sub-url", "URL", &st.url, "https://…", iconLink, p.muted, nil, a)
+						urlIn.Disabled(busy)
+						intervalIn := field(p, "edit-sub-interval", "Interval (minutes; 0 = automatic)", &st.interval, "0", iconClock, p.muted, nil, a)
+						intervalIn.Disabled(busy)
 					})
 				})
 				ui.Dynamic(func() {

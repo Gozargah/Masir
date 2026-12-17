@@ -4,11 +4,18 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
+)
+
+const (
+	maxDeeplinkRaw  = 16 << 10
+	maxDeeplinkURL  = 8 << 10
+	maxDeeplinkName = 256
 )
 
 type deeplinkImport struct {
@@ -26,6 +33,9 @@ func parseDeeplink(raw string) (*deeplinkImport, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, errors.New("empty deeplink")
+	}
+	if len(raw) > maxDeeplinkRaw {
+		return nil, fmt.Errorf("deeplink is too long (%d bytes, max %d)", len(raw), maxDeeplinkRaw)
 	}
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -51,16 +61,25 @@ func parseDeeplink(raw string) (*deeplinkImport, error) {
 	if subURL == "" {
 		return nil, errors.New("missing subscription url in deeplink")
 	}
+	if len(subURL) > maxDeeplinkURL {
+		return nil, fmt.Errorf("subscription url in deeplink is too long (%d bytes, max %d)", len(subURL), maxDeeplinkURL)
+	}
 	name := strings.TrimSpace(q.Get("name"))
+	if len(name) > maxDeeplinkName {
+		return nil, fmt.Errorf("subscription name in deeplink is too long (%d bytes, max %d)", len(name), maxDeeplinkName)
+	}
 
 	var interval uint32
 	if refStr := strings.TrimSpace(q.Get("refresh")); refStr != "" {
-		n, err := strconv.Atoi(refStr)
+		n, err := strconv.ParseInt(refStr, 10, 64)
 		if err != nil {
 			return nil, fmt.Errorf("invalid refresh parameter: %w", err)
 		}
 		if n < 15 {
 			n = 15
+		}
+		if n > math.MaxUint32 {
+			return nil, fmt.Errorf("refresh parameter is out of range: %s", refStr)
 		}
 		interval = uint32(n)
 	}

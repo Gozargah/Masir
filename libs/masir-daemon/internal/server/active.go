@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -26,8 +28,14 @@ func (s *Server) SelectConfig(ctx context.Context, req *pb.SelectConfigRequest) 
 		return nil, toStatus(err)
 	}
 	if err := s.applyLockedWithCollection(ctx, s.state, true, false); err != nil {
-		if rerr := s.subs.SetActive(prev); rerr == nil {
-			_ = s.applyLocked(context.WithoutCancel(ctx), s.state, false)
+		if rerr := s.subs.SetActive(prev); rerr != nil {
+			// The new selection is still on disk while the old one runs. Report
+			// the divergence and let the retry loop reconcile to the saved state.
+			s.recordApplyFailureLocked(ctx, "Restore previous selection", errors.Join(err, fmt.Errorf("restore selection: %w", rerr)))
+			return nil, err
+		}
+		if aerr := s.applyLocked(context.WithoutCancel(ctx), s.state, false); aerr != nil {
+			s.recordApplyFailureLocked(ctx, "Restore previous configuration", aerr)
 		}
 		return nil, err
 	}

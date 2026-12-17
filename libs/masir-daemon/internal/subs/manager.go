@@ -56,6 +56,10 @@ type Subscription struct {
 	LastError               string                     `json:"lastError,omitempty"`
 	Usage                   *Usage                     `json:"usage,omitempty"`
 	Configs                 []Config                   `json:"configs"`
+
+	// revision advances on every committed subscription mutation in this
+	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
+	revision uint64
 }
 
 type Latency struct {
@@ -340,6 +344,9 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.CheckedAt = m.now()
 		s.applyFetch(f, configs, s.CheckedAt)
 	}
+	if newURL != "" || name != nil || customIntervalMinutes != nil {
+		s.revision++
+	}
 	err = m.save(s)
 	m.mu.Unlock()
 	if err != nil {
@@ -423,12 +430,19 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		}
 		return nil, err
 	}
+	if s.URL != cur.URL || s.revision != cur.revision {
+		// A concurrent Alter/Update replaced the subscription while this fetch
+		// ran. Never commit stale provider data over the newer definition.
+		m.mu.Unlock()
+		return s, nil
+	}
 	s.CheckedAt = m.now()
 	if ferr != nil {
 		s.LastError = ferr.Error()
 	} else {
 		s.applyFetch(f, configs, s.CheckedAt)
 	}
+	s.revision++
 	err = m.save(s)
 	m.mu.Unlock()
 	if ferr != nil {

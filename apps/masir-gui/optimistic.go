@@ -358,8 +358,10 @@ func (a *app) setFallback(f pb.Fallback) {
 }
 
 func (a *app) selectServer(s server) {
-	a.onSectionClosed(sectionServers)
-	a.open = sectionNone
+	if a.open == sectionServers {
+		a.onSectionClosed(sectionServers)
+		a.open = sectionNone
+	}
 	a.query = ""
 	a.requestHeight() // the list folds away, and the window with it
 	a.pend.active.set(s.key)
@@ -378,8 +380,11 @@ func (a *app) setRulesEnabled(on bool) {
 }
 
 func (a *app) setRuleEnabled(tag string, on bool) {
-	a.rulePendingRev++
 	o := perRule(a.pend.ruleEnabled, tag)
+	if o.inFlight() {
+		return
+	}
+	a.rulePendingRev++
 	o.set(on)
 	a.mutate("Couldn't change that rule: ", func() {
 		o.done()

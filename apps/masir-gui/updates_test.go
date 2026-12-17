@@ -13,6 +13,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -1513,6 +1516,7 @@ func TestManualCheckDuringForegroundCheck(t *testing.T) {
 	f.release = releaseInfo("0.1.0", "0.1.0")
 	a := newTestApp(f)
 	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.updates.state.attached = true // isolate the check queue from the idle watch reattach
 	var work []func()
 	a.async = func(fn func()) { work = append(work, fn) }
 	a.checkForUpdateOnForeground()
@@ -1695,5 +1699,303 @@ func TestBundledInstallOwnsPendingManualCheck(t *testing.T) {
 	work[0]()
 	if st.phase != updateFailed || st.err != "installation failed" || st.manualActive || st.checking {
 		t.Fatal("manual check displaced bundled failure")
+	}
+}
+
+// A daemon restart reported during an update's own restart phase must not be consumed
+// without clearing the cached release; the reset happens once the update settles, and
+// the restart success path also drops any stale offer immediately.
+func TestDaemonRestartDuringBusyUpdateClearsStaleOffer(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.status.StartedAtMs = 1000
+	f.status.Version = "0.1.0"
+	a := newTestApp(f)
+	a.version = "0.2.0"
+	a.updates.state.rel = &pb.ReleaseInfo{
+		CurrentVersion: "0.1.0",
+		LatestVersion:  "v0.2.0",
+		Available:      true,
+		CheckedAtMs:    time.Now().UnixMilli(),
+	}
+	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.updates.state.phase = updateRestarting
+	a.updates.state.restarting = true
+	a.updates.state.lastStart = 1000
+
+	restarted := proto.Clone(f.status).(*pb.Status)
+	restarted.StartedAtMs = 2000
+	restarted.Version = "0.2.0"
+	restarted.LatestRelease = nil
+	a.applyStatus(restarted)
+	if a.updates.state.lastStart != 1000 {
+		t.Fatalf("lastStart = %d, want the busy restart deferred", a.updates.state.lastStart)
+	}
+	if a.updates.state.rel == nil || !a.updates.state.rel.GetAvailable() {
+		t.Fatal("busy restart cleared the offer before the update settled")
+	}
+
+	// The restart verification finishes; the next status applies the deferred reset.
+	a.updates.state.restarting = false
+	a.updates.state.phase = updateIdle
+	a.applyStatus(restarted)
+	if a.updates.state.lastStart != 2000 {
+		t.Fatalf("lastStart = %d, want 2000", a.updates.state.lastStart)
+	}
+	if a.updates.state.rel != nil || a.updates.state.app != nil || a.updates.state.attached {
+		t.Fatalf("deferred reset left cached state: rel=%v app=%v attached=%v", a.updates.state.rel, a.updates.state.app, a.updates.state.attached)
+	}
+	a.completeAppCheck("v0.2.0", nil, nil)
+	if a.updates.state.phase == updateAvailable || a.showUpdateControl() {
+		t.Fatalf("stale offer returned after reset: phase=%v control=%v", a.updates.state.phase, a.showUpdateControl())
+	}
+}
+
+// A daemon-only restart success clears the old daemon's cached release even when
+// bundleSync is false.
+func TestFollowDaemonRestartClearsStaleRelease(t *testing.T) {
+	old := appUpdatesEnabled
+	oldReconcile := reconcileUpdatedService
+	t.Cleanup(func() { appUpdatesEnabled, reconcileUpdatedService = old, oldReconcile })
+	appUpdatesEnabled = func() bool { return false }
+	reconcileUpdatedService = func() error { return nil }
+
+	f := ukServers()
+	f.status.Version = "0.2.0"
+	a := newTestApp(f)
+	a.version = "0.2.0"
+	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
+	a.updates.state.phase = updateAvailable
+	a.updates.state.lastAttempt = time.Now()
+	a.followDaemonRestart("0.2.0", false)
+	if a.updates.state.restarting || a.updates.state.phase != updateIdle {
+		t.Fatalf("restart state=%+v", a.updates.state)
+	}
+	if a.updates.state.rel != nil || a.updates.state.bundleSync {
+		t.Fatalf("stale release survived daemon restart: rel=%+v bundleSync=%v", a.updates.state.rel, a.updates.state.bundleSync)
+	}
+}
+
+// An idle WatchUpdate stream must leave the app detached so a later status revision
+// reattaches and follows an external job started by the CLI.
+func TestIdleUpdateWatchReattachesForExternalJob(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{{State: pb.UpdateState_UPDATE_STATE_UNSPECIFIED}}}
+	a := newTestApp(f)
+	if a.updates.state.attached || a.updates.state.attaching || a.updates.state.sawJob {
+		t.Fatalf("idle attach stranded flags: attached=%v attaching=%v sawJob=%v",
+			a.updates.state.attached, a.updates.state.attaching, a.updates.state.sawJob)
+	}
+	watches := f.count("watch update")
+	if watches != 1 {
+		t.Fatalf("watch update calls = %d, want 1", watches)
+	}
+
+	// Repeating the same status does not reopen the idle stream.
+	a.applyStatus(f.status)
+	if got := f.count("watch update"); got != watches {
+		t.Fatalf("identical status reopened the watch: calls=%d", got)
+	}
+
+	// An external CLI job starts; the next status revision reattaches and follows it.
+	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesTotal: 100},
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_FAILED, Error: "external job failed"},
+	}}
+	st := proto.Clone(f.status).(*pb.Status)
+	st.Revision++
+	a.applyStatus(st)
+	if got := f.count("watch update"); got != watches+1 {
+		t.Fatalf("status revision did not reattach: calls=%d", got)
+	}
+	if a.updates.state.phase != updateFailed || a.updates.state.job.GetState() != pb.UpdateState_UPDATE_STATE_FAILED || a.updates.state.job.GetError() != "external job failed" {
+		t.Fatalf("external job was not followed: phase=%v job=%+v", a.updates.state.phase, a.updates.state.job)
+	}
+	if a.updates.state.attached {
+		t.Fatal("finished stream left attached set")
+	}
+}
+
+// Opening the panel or focusing the window also reattaches an idle stream even when no
+// status revision arrived.
+func TestForegroundOpenReattachesIdleUpdateWatch(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.updateStream = &fakeUpdateStream{}
+	a := newTestApp(f)
+	if a.updates.state.attached {
+		t.Fatal("setup: idle stream stayed attached")
+	}
+	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesTotal: 100},
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_FAILED, Error: "foreground external job"},
+	}}
+	watches := f.count("watch update")
+	a.checkForUpdateOnForeground()
+	if got := f.count("watch update"); got != watches+1 {
+		t.Fatalf("foreground open did not reattach: calls=%d", got)
+	}
+	if a.updates.state.phase != updateFailed || a.updates.state.job.GetState() != pb.UpdateState_UPDATE_STATE_FAILED || a.updates.state.job.GetError() != "foreground external job" {
+		t.Fatalf("foreground reattach did not follow job: phase=%v job=%+v", a.updates.state.phase, a.updates.state.job)
+	}
+}
+
+type watchErrorDaemon struct {
+	*fakeDaemon
+	err error
+}
+
+func (d watchErrorDaemon) WatchUpdate(context.Context, *pb.WatchUpdateRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.WatchUpdateResponse], error) {
+	d.log("watch update")
+	return nil, d.err
+}
+
+// An attach-time WatchUpdate RPC error must clear attached without failing the update
+// control, and a later status revision can still attach.
+func TestUpdateWatchAttachErrorClearsAttached(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	a := newTestApp(f)
+	if a.updates.state.attached {
+		t.Fatal("setup: idle stream stayed attached")
+	}
+	a.d = watchErrorDaemon{fakeDaemon: f, err: errors.New("watch failed")}
+	rev := proto.Clone(f.status).(*pb.Status)
+	rev.Revision++
+	a.applyStatus(rev)
+	if a.updates.state.attached || a.updates.state.attaching || a.updates.state.sawJob {
+		t.Fatalf("attach error left flags set: attached=%v attaching=%v sawJob=%v",
+			a.updates.state.attached, a.updates.state.attaching, a.updates.state.sawJob)
+	}
+	if a.updates.state.phase == updateFailed || a.busyUpdate() {
+		t.Fatalf("attach error failed the control: phase=%v", a.updates.state.phase)
+	}
+
+	a.d = f
+	f.updateStream = &fakeUpdateStream{jobs: []*pb.UpdateJob{
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_DOWNLOADING, BytesTotal: 100},
+		{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: pb.UpdateState_UPDATE_STATE_FAILED, Error: "later external job"},
+	}}
+	next := proto.Clone(rev).(*pb.Status)
+	next.Revision++
+	a.applyStatus(next)
+	if a.updates.state.phase != updateFailed || a.updates.state.job.GetState() != pb.UpdateState_UPDATE_STATE_FAILED || a.updates.state.job.GetError() != "later external job" {
+		t.Fatalf("later job not followed after attach error: phase=%v job=%+v", a.updates.state.phase, a.updates.state.job)
+	}
+}
+
+// A daemon that doesn't implement WatchUpdate is not retried on every status; a
+// foreground open retries it once.
+func TestUnsupportedUpdateWatchDoesNotSpamStatuses(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.d = watchErrorDaemon{fakeDaemon: f, err: status.Error(codes.Unimplemented, "unsupported")}
+	rev := proto.Clone(f.status).(*pb.Status)
+	rev.Revision++
+	a.applyStatus(rev)
+	if !a.updateWatchIsUnsupported() || a.updates.state.attached {
+		t.Fatalf("unsupported stream flags: unsupported=%v attached=%v", a.updateWatchIsUnsupported(), a.updates.state.attached)
+	}
+	calls := f.count("watch update")
+	for i := 0; i < 3; i++ {
+		next := proto.Clone(rev).(*pb.Status)
+		next.Revision++
+		a.applyStatus(next)
+		rev = next
+	}
+	if got := f.count("watch update"); got != calls {
+		t.Fatalf("unsupported stream retried on statuses: calls=%d want %d", got, calls)
+	}
+	a.checkForUpdateOnForeground()
+	if got := f.count("watch update"); got != calls+1 {
+		t.Fatalf("foreground retry did not try once: calls=%d want %d", got, calls+1)
+	}
+}
+
+// A server-streaming daemon that lacks WatchUpdate reports Unimplemented on the
+// first Recv after WatchUpdate returned a stream. That must also stop status spam.
+func TestUnsupportedUpdateWatchFromStreamRecvDoesNotSpamStatuses(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.updateStream = &fakeUpdateStream{err: status.Error(codes.Unimplemented, "unsupported")}
+	a := newTestApp(f)
+	if !a.updateWatchIsUnsupported() || a.updates.state.attached {
+		t.Fatalf("unimplemented Recv flags: unsupported=%v attached=%v", a.updateWatchIsUnsupported(), a.updates.state.attached)
+	}
+	calls := f.count("watch update")
+	for i := 0; i < 3; i++ {
+		next := proto.Clone(f.status).(*pb.Status)
+		next.Revision++
+		a.applyStatus(next)
+	}
+	if got := f.count("watch update"); got != calls {
+		t.Fatalf("unimplemented Recv stream retried on statuses: calls=%d want %d", got, calls)
+	}
+	a.checkForUpdateOnForeground()
+	if got := f.count("watch update"); got != calls+1 {
+		t.Fatalf("foreground retry did not try once: calls=%d want %d", got, calls+1)
+	}
+}
+
+// Update starts are blocked while a service action is in progress.
+func TestUpdateStartsRespectServiceBusy(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+	a.updates.state.rel = releaseInfo("0.1.0", "v0.2.0")
+	a.updates.state.phase = updateAvailable
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	f.calls = nil
+	a.serviceBusy = true
+
+	a.startUpdate()
+	if a.updates.state.phase != updateAvailable || len(work) != 0 || f.called("start update") {
+		t.Fatalf("startUpdate ran during service action: phase=%v work=%d calls=%v", a.updates.state.phase, len(work), f.calls)
+	}
+	a.updates.state.bundleOffer = true
+	a.startBundledDaemonUpdate()
+	if a.updates.state.phase != updateAvailable || len(work) != 0 {
+		t.Fatalf("bundled update ran during service action: phase=%v work=%d", a.updates.state.phase, len(work))
+	}
+	a.updates.state.bundleOffer = false
+	a.updates.state.app = &mygo.Update{Version: "0.2.0"}
+	a.startAppUpdate()
+	if a.updates.state.phase != updateAvailable || len(work) != 0 {
+		t.Fatalf("app update ran during service action: phase=%v work=%d", a.updates.state.phase, len(work))
+	}
+	a.followDaemonRestart("0.2.0", true)
+	if a.updates.state.restarting || len(work) != 0 || f.called("restart") {
+		t.Fatalf("restart ran during service action: restarting=%v work=%d calls=%v", a.updates.state.restarting, len(work), f.calls)
+	}
+
+	a.serviceBusy = false
+	a.startUpdate()
+	if a.updates.state.phase != updateStarting || len(work) != 1 {
+		t.Fatalf("update did not start after service action: phase=%v work=%d", a.updates.state.phase, len(work))
 	}
 }

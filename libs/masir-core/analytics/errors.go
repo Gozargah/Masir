@@ -72,7 +72,8 @@ func errorKindWithInfo(err error, info *errdetails.ErrorInfo) string {
 	switch {
 	case strings.Contains(msg, "permission denied") || strings.Contains(msg, "operation not permitted"):
 		return "permission_denied"
-	case strings.Contains(msg, "address already in use"):
+	case strings.Contains(msg, "address already in use"),
+		strings.Contains(msg, "only one usage of each socket address"):
 		return "port_in_use"
 	case strings.Contains(msg, "failed to add system route"):
 		return "tun_route_conflict"

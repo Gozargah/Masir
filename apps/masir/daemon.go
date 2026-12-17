@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -24,8 +25,25 @@ import (
 
 var errNoService = errors.New("installing the masir daemon as a service isn't supported on this OS yet")
 
+// Machine calls replaceable in tests so they never touch the host.
+var (
+	serviceIsInstalled = service.Installed
+	serviceIsSupported = service.Supported
+
+	startElevatedDaemonFn = startElevatedDaemon
+	privilegedWait        = func(ok func() bool, timeout time.Duration, failure string) error {
+		return waitFor(ok, timeout, failure)
+	}
+
+	stopServiceForInstallFn  = stopServiceForInstall
+	restartServiceFn         = restartService
+	serviceInstallDir        = service.InstallDir
+	serviceBinaryPath        = service.BinaryPath
+	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
+)
+
 func daemonStart(args) error {
-	if service.Installed() { // the service is the supervisor; start it, not a second daemon
+	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
 		s := ui.Spin("Starting the masir service (" + elevationHint + ")")
 		if err := restartService(); err != nil {
 			failWith(s, "Couldn't start the service. ", err)
@@ -63,7 +81,7 @@ func daemonStop(args) error {
 }
 
 func daemonRestart(a args) error {
-	if service.Installed() {
+	if serviceIsInstalled() {
 		s := ui.Spin("Restarting the masir service (" + elevationHint + ")")
 		if err := restartService(); err != nil {
 			failWith(s, "Couldn't restart the service. ", err)
@@ -104,7 +122,7 @@ func daemonEnable(a args) error {
 // system relabel left the binary with a label that starts the daemon confined
 // (docs/selinux.md).
 func daemonLabel(args) error {
-	if !service.Installed() {
+	if !serviceIsInstalled() {
 		return fail("no service is installed, so there is no service binary to relabel")
 	}
 	if !elevated() {
@@ -123,56 +141,205 @@ func daemonLabel(args) error {
 // daemonRollback restores the service's previous binary after an update that installed
 // but didn't start. `masir update` keeps it beside the service's copy.
 func daemonRollback(args) error {
-	if !service.Installed() {
+	if !serviceIsInstalled() {
 		return fail("no service is installed, so there is no previous service version to restore")
 	}
 	if !elevated() {
 		return elevate("daemon", "rollback")
 	}
-	prev := service.BinaryPath() + ".previous"
+	bin := service.BinaryPath()
+	prev := bin + ".previous"
 	if _, err := os.Stat(prev); err != nil {
 		return fail("there is no previous version to restore")
 	}
-	if err := copyFile(prev, service.BinaryPath(), 0o755); err != nil {
-		return err
-	}
-	if same, err := sameContent(prev, service.BinaryPath()); err != nil || !same {
-		return fail("the restored copy doesn't match the saved version")
-	}
-	// Combined updates save the active geo pair beside the service binary. Older
-	// binary-only updates have no pair to restore.
-	assets := filepath.Dir(service.BinaryPath())
-	ip := filepath.Join(assets, "geoip.dat")
-	site := filepath.Join(assets, "geosite.dat")
-	if _, err := os.Stat(ip + ".previous"); err == nil {
-		if _, err := os.Stat(site + ".previous"); err == nil {
-			for _, dst := range []string{ip, site} {
-				if err := copyFile(dst+".previous", dst, 0o644); err != nil {
-					return err
-				}
-			}
-			meta := filepath.Join(assets, geopack.InstalledName)
-			if _, err := os.Stat(meta + ".previous"); err == nil {
-				if err := copyFile(meta+".previous", meta, 0o600); err != nil {
-					return err
-				}
-			} else if os.IsNotExist(err) {
-				if err := os.Remove(meta); err != nil && !os.IsNotExist(err) {
-					return err
-				}
-			} else {
-				return err
-			}
-		}
-	}
-	// The restore rewrote the binary, so the SELinux label of the fresh copy applies.
-	if err := labelServiceBinary(service.BinaryPath()); err != nil {
-		return err
-	}
-	if err := restartService(); err != nil {
+	if err := rollbackServiceBinary(bin, stopServiceForInstall, restartService, labelServiceBinary); err != nil {
 		return err
 	}
 	ui.Success("The previous masir version is running.")
+	return nil
+}
+
+// stageRollbackFile copies from to dst+".rollback" and verifies the copy, leaving dst
+// untouched until the service is stopped and every file has been staged.
+func stageRollbackFile(from, dst string, mode os.FileMode) error {
+	tmp := dst + ".rollback"
+	os.Remove(tmp)
+	if err := copyFile(from, tmp, mode); err != nil {
+		return err
+	}
+	same, err := sameContent(from, tmp)
+	if err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	if !same {
+		os.Remove(tmp)
+		return fmt.Errorf("the saved rollback copy of %s doesn't match %s", filepath.Base(from), filepath.Base(dst))
+	}
+	return nil
+}
+
+type rollbackStage struct {
+	dst    string
+	remove bool // remove dst instead of replacing it
+}
+
+// rollbackRename swaps rollback files; replaceable in tests to simulate rename failure.
+var rollbackRename = os.Rename
+
+// applyRollbackStages swaps every staged file into place after all copies were
+// verified. It keeps a backup of each existing file and restores the previous
+// state if any rename fails, so the geo pair is never left mixed.
+func applyRollbackStages(staged []rollbackStage) error {
+	type appliedStage struct {
+		dst       string
+		bak       string
+		hadBak    bool
+		newPlaced bool
+	}
+	var applied []appliedStage
+	restore := func() {
+		for i := len(applied) - 1; i >= 0; i-- {
+			a := applied[i]
+			if a.newPlaced {
+				_ = os.Remove(a.dst)
+			}
+			if a.hadBak {
+				_ = rollbackRename(a.bak, a.dst)
+			}
+		}
+	}
+	for _, s := range staged {
+		bak := s.dst + ".rollback-old"
+		os.Remove(bak)
+		_, statErr := os.Lstat(s.dst)
+		hadBak := statErr == nil
+		if statErr != nil && !os.IsNotExist(statErr) {
+			restore()
+			return statErr
+		}
+		if hadBak {
+			if err := rollbackRename(s.dst, bak); err != nil {
+				restore()
+				return err
+			}
+			if s.remove {
+				applied = append(applied, appliedStage{dst: s.dst, bak: bak, hadBak: true})
+				continue
+			}
+			if err := rollbackRename(s.dst+".rollback", s.dst); err != nil {
+				_ = rollbackRename(bak, s.dst)
+				restore()
+				return err
+			}
+			applied = append(applied, appliedStage{dst: s.dst, bak: bak, hadBak: true, newPlaced: true})
+			continue
+		}
+		if s.remove {
+			continue
+		}
+		if err := rollbackRename(s.dst+".rollback", s.dst); err != nil {
+			restore()
+			return err
+		}
+		applied = append(applied, appliedStage{dst: s.dst, newPlaced: true})
+	}
+	for _, a := range applied {
+		if a.hadBak {
+			_ = os.Remove(a.bak)
+		}
+	}
+	return nil
+}
+
+// rollbackServiceBinary restores the service binary and, when saved, its geo pair.
+// On Windows the running service is stopped first; on failure after stopping it is
+// started again so a failed rollback doesn't also leave the service down.
+func rollbackServiceBinary(bin string, stop func() (bool, error), restart func() error, label func(string) error) error {
+	assets := filepath.Dir(bin)
+	prev := bin + ".previous"
+	if _, err := os.Stat(prev); err != nil {
+		return fail("there is no previous version to restore")
+	}
+	var staged []rollbackStage
+	cleanup := func() {
+		for _, s := range staged {
+			if !s.remove {
+				os.Remove(s.dst + ".rollback")
+			}
+		}
+	}
+	add := func(from, dst string, mode os.FileMode) error {
+		if err := stageRollbackFile(from, dst, mode); err != nil {
+			return err
+		}
+		staged = append(staged, rollbackStage{dst: dst})
+		return nil
+	}
+	stageErr := func() error {
+		if err := add(prev, bin, 0o755); err != nil {
+			return err
+		}
+		// Combined updates save the active geo pair beside the service binary. Older
+		// binary-only updates have no pair to restore.
+		ip := filepath.Join(assets, "geoip.dat")
+		site := filepath.Join(assets, "geosite.dat")
+		if _, err := os.Stat(ip + ".previous"); err == nil {
+			if _, err := os.Stat(site + ".previous"); err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			if err := add(ip+".previous", ip, 0o644); err != nil {
+				return err
+			}
+			if err := add(site+".previous", site, 0o644); err != nil {
+				return err
+			}
+			meta := filepath.Join(assets, geopack.InstalledName)
+			if _, err := os.Stat(meta + ".previous"); err == nil {
+				if err := add(meta+".previous", meta, 0o600); err != nil {
+					return err
+				}
+			} else if os.IsNotExist(err) {
+				staged = append(staged, rollbackStage{dst: meta, remove: true})
+			} else {
+				return err
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}()
+	if stageErr != nil {
+		cleanup()
+		return stageErr
+	}
+	stopped, err := stop()
+	if err != nil {
+		cleanup()
+		return fmt.Errorf("couldn't stop the masir service to roll back: %w", err)
+	}
+	failed := func(err error) error {
+		if stopped {
+			if rerr := restart(); rerr != nil {
+				return fmt.Errorf("%w (and the masir service didn't restart: %v)", err, message(rerr))
+			}
+		}
+		return err
+	}
+	if err := applyRollbackStages(staged); err != nil {
+		cleanup()
+		return failed(err)
+	}
+	applyFileIcon(bin, assets)
+	if err := label(bin); err != nil {
+		return failed(err)
+	}
+	if err := restart(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -188,6 +355,10 @@ func daemonRollback(args) error {
 // --user names the user the service serves, so root finds that user's settings; --ports
 // waits for the ports those settings ask for.
 func daemonDisable(a args) error {
+	if !serviceIsInstalled() {
+		ui.Info("No masir service is installed; nothing to remove.")
+		return nil
+	}
 	user := a.str("user")
 	if !elevated() {
 		if user == "" {
@@ -302,7 +473,7 @@ func daemonRun(a args) error {
 // An installed service is the supervisor, never a second daemon beside it: the app asks
 // the service manager for those, and the CLI must not undo that by spawning its own.
 func ensureDaemon(idle bool) error {
-	if service.Installed() {
+	if serviceIsInstalled() {
 		// The service is the supervisor. Starting anything here would race it for the
 		// socket, and a takeover stops its daemon cleanly — which the service manager
 		// does not restart (Restart=on-failure treats a clean exit as intended).
@@ -322,15 +493,20 @@ func ensureDaemon(idle bool) error {
 // SID on Windows). Run as the user, it re-runs itself with privileges: sudo asks for
 // the password, or Windows for permission.
 func enableService(user string, confirmed bool) error {
+	if user == "" {
+		user = installUser()
+	}
 	src, err := self()
 	if err != nil {
 		return err
 	}
 	if !elevated() {
+		if !serviceIsSupported() {
+			return errNoService
+		}
 		if err := preflightGeoForInstall(src); err != nil {
 			return err
 		}
-		user := installUser()
 		// Ask and stop here, as the person: after sudo the daemon is found by the uid it
 		// serves, not by this process's own sockets.
 		approved, err := stopBeforeInstall(user, confirmed)
@@ -346,7 +522,7 @@ func enableService(user string, confirmed bool) error {
 	if user == "" || user == "0" {
 		return advised("This needs your normal user, not root: masir asks for permission itself.", "Run it again without sudo:", "masir daemon enable")
 	}
-	if !service.Supported() {
+	if !serviceIsSupported() {
 		return errNoService
 	}
 	if err := preflightGeoForInstall(src); err != nil {
@@ -508,15 +684,15 @@ func ensurePrivileged() error {
 	if err != nil {
 		return err
 	}
-	err = startElevatedDaemon(currentUser(), logf)
+	err = startElevatedDaemonFn(currentUser(), logf)
 	logf.Close()
 	if err != nil {
 		return err
 	}
 
-	cachedClient = nil // the privileged daemon takes over the socket
+	resetCachedClient() // the privileged daemon takes over the socket
 	s := ui.Spin("Starting the daemon with " + privilegeName)
-	err = waitFor(func() bool {
+	err = privilegedWait(func() bool {
 		c, ok := runningDaemon()
 		if !ok {
 			return false
@@ -536,29 +712,67 @@ func ensurePrivileged() error {
 		err = errors.New(failure)
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ui.IsCancel(err) {
+			return err
+		}
+		if appCtx.Err() != nil {
+			return appCtx.Err()
+		}
 		s.Fail(err.Error())
 		return errReported
 	}
 	s.Stop("The daemon runs with " + privilegeName + ".")
-	if service.Supported() && !service.Installed() {
+	if serviceIsSupported() && !serviceIsInstalled() {
 		ui.Info(enableTip)
 	}
 	return nil
+}
+
+// ensureRootDir is paths.EnsureRootDir, replaceable in tests so install paths are
+// checked without needing root or touching the machine.
+var ensureRootDir = paths.EnsureRootDir
+
+// ensureInstallRoots protects the install path components before installation: /Library
+// and its helper directory on macOS, /usr/local/lib on Linux, and the service directory.
+func ensureInstallRoots(goos, dir string) error {
+	var roots []string
+	switch goos {
+	case "darwin":
+		roots = []string{"/Library", path.Dir(dir), dir}
+	case "linux":
+		roots = []string{path.Dir(dir), dir}
+	default:
+		return nil
+	}
+	for _, root := range roots {
+		if err := ensureRootDir(root, 0, 0o755); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// restartServiceAfterFailure starts a service that stopServiceForInstall stopped
+// before a failed replacement, so a failed install doesn't also leave it down.
+func restartServiceAfterFailure(stopped bool, cause error) error {
+	if !stopped {
+		return cause
+	}
+	if err := restartServiceFn(); err != nil {
+		return fmt.Errorf("%w (and the masir service didn't restart: %v)", cause, message(err))
+	}
+	return cause
 }
 
 // installBinary copies this executable and the geo data beside it into service.InstallDir(),
 // which only root or Administrators can change: the service must never run a binary
 // the user can modify. (On Windows the service writes the Wintun driver it embeds.)
 func installBinary(src string) (string, error) {
-	dir := service.InstallDir()
-	if runtime.GOOS == "darwin" {
-		for _, parent := range []string{"/Library", filepath.Dir(dir), dir} {
-			if err := paths.EnsureRootDir(parent, 0, 0755); err != nil {
-				return "", err
-			}
-		}
+	dir := serviceInstallDir()
+	if err := ensureInstallRoots(runtime.GOOS, dir); err != nil {
+		return "", err
 	}
-	if err := geopack.EnsureInstalledDirectory(dir); err != nil {
+	if err := ensureInstalledDirectory(dir); err != nil {
 		return "", err
 	}
 	managedGeo, err := geopack.Managed(dir)
@@ -581,15 +795,21 @@ func installBinary(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	stopServiceForInstall()
-	name := filepath.Base(service.BinaryPath())
+	stopped, err := stopServiceForInstallFn()
+	if err != nil {
+		return "", fmt.Errorf("couldn't stop the masir service before replacing its binary: %w", err)
+	}
+	fail := func(err error) (string, error) {
+		return "", restartServiceAfterFailure(stopped, err)
+	}
+	name := filepath.Base(serviceBinaryPath())
 	bin := filepath.Join(dir, name)
 	// The service runs this copy as root. A short write or a swapped source must not
 	// become the daemon.
 	if ok, err := copyFileVerified(src, bin, 0o755); err != nil {
-		return "", err
+		return fail(err)
 	} else if !ok {
-		return "", errors.New("the service's copy of masir doesn't match the running binary")
+		return fail(errors.New("the service's copy of masir doesn't match the running binary"))
 	}
 	os.Remove(filepath.Join(dir, "masird")) // the separate daemon binary of earlier versions
 	if runtime.GOOS == "darwin" {
@@ -605,9 +825,9 @@ func installBinary(src string) (string, error) {
 		from := filepath.Join(assets, f)
 		to := filepath.Join(dir, f)
 		if ok, err := copyFileVerified(from, to, 0o644); err != nil {
-			return "", err
+			return fail(err)
 		} else if !ok {
-			return "", errors.New("the service's copy of " + f + " doesn't match the running data")
+			return fail(errors.New("the service's copy of " + f + " doesn't match the running data"))
 		}
 	}
 	if managedGeo {
@@ -615,7 +835,7 @@ func installBinary(src string) (string, error) {
 		_, siteErr := os.Stat(filepath.Join(dir, "geosite.dat"))
 		if ipErr == nil && siteErr == nil {
 			if err := geopack.Record(dir); err != nil {
-				return "", err
+				return fail(err)
 			}
 		}
 	}
@@ -633,7 +853,7 @@ func installBinary(src string) (string, error) {
 			}
 			if fi, err := os.Stat(from); err == nil && !fi.IsDir() {
 				if err := copyFile(from, to, 0o644); err != nil {
-					return "", err
+					return fail(err)
 				}
 				break
 			}
@@ -641,7 +861,7 @@ func installBinary(src string) (string, error) {
 	}
 	applyFileIcon(bin, dir)
 	if err := labelServiceBinary(bin); err != nil {
-		return "", err
+		return fail(err)
 	}
 	return bin, nil
 }
@@ -783,7 +1003,7 @@ func syncServiceUnitWith(user string, apply func(string, string) error) error {
 	if path == "" {
 		return nil // this OS keeps no definition file
 	}
-	if !service.Installed() {
+	if !serviceIsInstalled() {
 		return fail("no masir service is installed")
 	}
 	uid, err := strconv.Atoi(user)
@@ -817,7 +1037,7 @@ func syncServiceUnitWith(user string, apply func(string, string) error) error {
 // unit (capabilities, sandbox) must apply it, not leave it for the next reinstall.
 func reconcileServiceUnit() error {
 	path := serviceDefinitionPath()
-	if path == "" || !service.Installed() {
+	if path == "" || !serviceIsInstalled() {
 		return nil
 	}
 	bin := service.BinaryPath()

@@ -54,3 +54,61 @@ func TestInitialSystemDNSFailureStopsXray(t *testing.T) {
 		t.Fatal("DNS not cleaned up")
 	}
 }
+
+type beforeFailSystemDNS struct {
+	beforeErr               error
+	afterErr                error
+	beforeCalls, afterCalls int
+	closeCalls              int
+	afterProfile            *Profile
+}
+
+func (d *beforeFailSystemDNS) before(*Profile) error {
+	d.beforeCalls++
+	return d.beforeErr
+}
+func (d *beforeFailSystemDNS) after(_ context.Context, p *Profile) error {
+	d.afterCalls++
+	d.afterProfile = p
+	return d.afterErr
+}
+func (d *beforeFailSystemDNS) close() error { d.closeCalls++; return nil }
+
+func TestApplyBeforeErrorReinstatesRunningProfileDNS(t *testing.T) {
+	p := profile(t, "", baseOutbounds, "")
+	c := startCore(t, p)
+	d := &beforeFailSystemDNS{beforeErr: errors.New("restore failed after DNS cleared")}
+	c.systemDNS = d
+	q := profile(t, "", baseOutbounds, `{"ruleTag":"r","domain":["full:x.test"],"outboundTag":"block"}`)
+	if err := c.Apply(context.Background(), q); err == nil {
+		t.Fatal("expected before error")
+	}
+	if !c.Running() || c.cur != p {
+		t.Fatalf("running profile changed: running=%v curOld=%v", c.Running(), c.cur == p)
+	}
+	if d.afterCalls != 1 || d.afterProfile != p {
+		t.Fatalf("after calls=%d profileOld=%v", d.afterCalls, d.afterProfile == p)
+	}
+	if d.closeCalls != 0 {
+		t.Fatalf("close called %d times", d.closeCalls)
+	}
+}
+
+func TestApplyBeforeAndRecoveryErrorStopsXray(t *testing.T) {
+	p := profile(t, "", baseOutbounds, "")
+	c := startCore(t, p)
+	d := &beforeFailSystemDNS{
+		beforeErr: errors.New("before failed"),
+		afterErr:  errors.New("after failed"),
+	}
+	c.systemDNS = d
+	if err := c.Apply(context.Background(), p); err == nil {
+		t.Fatal("expected joined before/after error")
+	}
+	if c.Running() || c.inst != nil || c.cur != nil {
+		t.Fatal("Xray left running after DNS could not be reinstated")
+	}
+	if d.closeCalls == 0 {
+		t.Fatal("system DNS was not closed when stopping Xray")
+	}
+}

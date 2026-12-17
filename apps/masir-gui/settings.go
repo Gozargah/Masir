@@ -224,12 +224,19 @@ func (a *app) refreshLoginState() {
 		return
 	}
 	a.loginChecking = true
+	a.loginGen++
+	gen := a.loginGen
 	a.async(func() {
 		on := openAtLogin()
 		a.postUI(func() {
+			if gen != a.loginGen {
+				return
+			}
 			a.loginChecking = false
 			if on {
 				a.loginNeedsApproval = false
+			} else {
+				a.disableConnectOnLaunch()
 			}
 			if a.loginChecked && a.loginOn == on {
 				return
@@ -254,8 +261,13 @@ func (a *app) setLoginEnabled(on bool) {
 		a.fail("Couldn't change the login setting: ", err)
 		return
 	}
+	a.loginGen++
+	a.loginChecking = false
 	a.loginNeedsApproval = false
 	a.loginOn, a.loginChecked = on, true
+	if !on {
+		a.disableConnectOnLaunch()
+	}
 }
 
 // digitsOnly keeps the digits of s, capped at five: a port field that takes a number
@@ -303,6 +315,7 @@ func guiSettingsFile() string {
 type guiSettings struct {
 	UnitPending            bool     `json:"unit_pending,omitempty"`
 	DisconnectOnQuit       *bool    `json:"disconnect_on_quit,omitempty"`
+	ConnectOnLaunch        *bool    `json:"connect_on_launch,omitempty"`
 	UpdateChannel          string   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string `json:"collapsed_subscriptions,omitempty"`
 	CollapsedRuleSections  []string `json:"collapsed_rule_sections,omitempty"`
@@ -319,7 +332,7 @@ type guiSettings struct {
 }
 
 func (a *app) currentGUISettings() guiSettings {
-	val, done, step := a.disconnectQuit, a.onboardingDone, a.onboardingStep
+	val, connect, done, step := a.disconnectQuit, a.connectOnLaunch, a.onboardingDone, a.onboardingStep
 	if a.onboardingDemo {
 		done, step = a.onboardingSavedDone, a.onboardingSavedStep
 	}
@@ -344,6 +357,7 @@ func (a *app) currentGUISettings() guiSettings {
 	return guiSettings{
 		UnitPending:            a.updates.state.unitPending,
 		DisconnectOnQuit:       &val,
+		ConnectOnLaunch:        &connect,
 		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
 		CollapsedRuleSections:  collapsedRules,
@@ -377,6 +391,9 @@ func (a *app) loadGUISettings() {
 	a.updates.state.unitPending = s.UnitPending
 	if s.DisconnectOnQuit != nil {
 		a.disconnectQuit = *s.DisconnectOnQuit
+	}
+	if s.ConnectOnLaunch != nil {
+		a.connectOnLaunch = *s.ConnectOnLaunch
 	}
 	if s.UpdateChannel != "" {
 		ch := parseUpdateChannelString(s.UpdateChannel)
@@ -530,6 +547,40 @@ func (a *app) setDisconnectOnQuit(on bool) {
 		return
 	}
 	a.disconnectQuit = on
+	a.saveGUISettings()
+}
+
+func (a *app) connectOnLaunchEnabled() bool { return a.connectOnLaunch }
+
+// connectOnLaunchAvailable reports whether Connect on Launch can be offered: Open at
+// Login must be on and the background service installed, enabled and running.
+func (a *app) connectOnLaunchAvailable() bool {
+	st := a.status
+	return st != nil && a.loginOn &&
+		st.GetServiceInstalled() && st.GetServiceEnabled() && st.GetServiceRunning()
+}
+
+// setConnectOnLaunch saves the preference for future launches. Toggling it in a running
+// session never connects immediately, and a manual choice ends the launch decision.
+func (a *app) setConnectOnLaunch(on bool) {
+	a.launchConnectDone = true
+	a.launchConnectWaiting = false
+	if a.connectOnLaunch == on {
+		return
+	}
+	a.connectOnLaunch = on
+	a.saveGUISettings()
+}
+
+// disableConnectOnLaunch turns the saved setting off when a condition it depends on goes
+// away. It never turns it on: enabling it is always the person's choice.
+func (a *app) disableConnectOnLaunch() {
+	if !a.connectOnLaunch {
+		return
+	}
+	a.connectOnLaunch = false
+	a.launchConnectWaiting = false
+	a.launchConnectDone = true
 	a.saveGUISettings()
 }
 

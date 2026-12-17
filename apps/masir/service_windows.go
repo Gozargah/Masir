@@ -62,7 +62,9 @@ func installService(bin, user string) error {
 	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return err
 	}
-	stop(s)
+	if err := stop(s); err != nil {
+		return err
+	}
 	return s.Start()
 }
 
@@ -77,7 +79,9 @@ func uninstallService() error {
 		return nil // not installed
 	}
 	defer s.Close()
-	stop(s)
+	if err := stop(s); err != nil {
+		return err
+	}
 	return s.Delete()
 }
 
@@ -95,38 +99,66 @@ func restartService() error {
 		return err
 	}
 	defer s.Close()
-	stop(s)
+	if err := stop(s); err != nil {
+		return err
+	}
 	return s.Start()
 }
 
 // stopServiceForInstall stops a running service first: Windows can't replace the
-// executable of a running program.
-func stopServiceForInstall() {
+// executable of a running program. It reports whether it actually stopped a running
+// service so a caller that fails afterwards knows to start it again.
+func stopServiceForInstall() (bool, error) {
 	m, err := mgr.Connect()
 	if err != nil {
-		return
+		return false, err
 	}
 	defer m.Disconnect()
-	if s, err := m.OpenService(service.WindowsName); err == nil {
-		stop(s)
-		s.Close()
+	s, err := m.OpenService(service.WindowsName)
+	if err != nil {
+		return false, nil // not installed
 	}
+	defer s.Close()
+	st, err := s.Query()
+	if err != nil {
+		return false, err
+	}
+	if st.State == svc.Stopped {
+		return false, nil
+	}
+	if err := stop(s); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-// stop asks the service to stop and waits up to 30 seconds for it.
-func stop(s *mgr.Service) {
+// stop asks the service to stop and waits up to 30 seconds for the SCM to report it
+// stopped. The daemon answers the stop only after Xray's proxy and TUN are down, so
+// a stopped service has released its ports.
+func stop(s *mgr.Service) error {
 	st, err := s.Query()
-	if err != nil || st.State == svc.Stopped {
-		return
+	if err != nil {
+		return err
+	}
+	if st.State == svc.Stopped {
+		return nil
 	}
 	if _, err := s.Control(svc.Stop); err != nil {
-		return
+		if st2, qerr := s.Query(); qerr == nil && st2.State == svc.Stopped {
+			return nil
+		}
+		return err
 	}
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
-		if st, err := s.Query(); err != nil || st.State == svc.Stopped {
-			return
+		st, err := s.Query()
+		if err != nil {
+			return err
+		}
+		if st.State == svc.Stopped {
+			return nil
 		}
 	}
+	return errors.New("the masir service didn't stop")
 }
 
 func commandLine(bin string, args ...string) string {

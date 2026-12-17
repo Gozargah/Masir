@@ -21,10 +21,43 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// changeHooks lets a caller participate in the serialized state transition without
+// releasing s.mu between validation, apply, save and its own side effects.
+type changeHooks struct {
+	begin  func()            // under s.mu before the change is validated
+	abort  func()            // under s.mu when the change did not commit
+	commit func(store.State) // under s.mu once the new state is saved and installed
+}
+
 // change edits a copy of the state, applies it, and saves it only once it runs.
 func (s *Server) change(ctx context.Context, msg string, fn func(*store.State) error) error {
+	return s.changeWith(ctx, msg, fn, changeHooks{})
+}
+
+func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.State) error, hooks changeHooks) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if hooks.begin != nil {
+		hooks.begin()
+	}
+	committed := false
+	aborted := false
+	// abort reverses the begin hook once. A failed save calls it before rolling the
+	// runtime back, and the deferred cleanup must not undo it a second time.
+	abort := func() {
+		if !aborted {
+			aborted = true
+			if hooks.abort != nil {
+				hooks.abort()
+			}
+		}
+	}
+	defer func() {
+		if !committed {
+			abort()
+		}
+	}()
 
 	next := s.state.Clone()
 	if err := fn(&next); err != nil {
@@ -34,16 +67,45 @@ func (s *Server) change(ctx context.Context, msg string, fn func(*store.State) e
 		return err
 	}
 	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
+		// Restore pre-transaction settings such as idle before rolling the runtime
+		// back. Otherwise rollback applies the old state with idle still cleared and
+		// can leave Xray running while the abort hook marks the daemon idle again.
+		abort()
 		if restoreErr := s.applyLocked(context.WithoutCancel(ctx), s.state, false); restoreErr != nil {
-			s.diagnostic(ctx, "error", "Restore previous configuration", restoreErr)
+			// The runtime still differs from the saved state. Report it and wake the
+			// retry loop so it reconciles back to the saved state instead of carrying
+			// an unreported divergence until restart.
+			s.recordApplyFailureLocked(ctx, "Restore previous configuration", restoreErr)
 		}
 		return status.Error(codes.Internal, "save state: "+err.Error())
 	}
 	s.state = next
+	if hooks.commit != nil {
+		hooks.commit(next)
+	}
+	committed = true
 	if msg != "" {
 		s.Log("info", msg)
 	}
 	return nil
+}
+
+// recordApplyFailureLocked records a divergence between what runs and the saved state
+// so status reports it and the background retry loop reconciles it.
+func (s *Server) recordApplyFailureLocked(ctx context.Context, action string, err error) {
+	if err == nil {
+		return
+	}
+	s.lastErr = status.Convert(err).Message()
+	s.diagnostic(ctx, "error", action, err)
+	s.changes.notify()
+}
+
+// xrayApplyUnexpected classifies expected transport/port/TUN failures apart from
+// unexpected core errors for telemetry. Expected failures remain operational events
+// without a scrubbed error message or an exception.
+func xrayApplyUnexpected(err error) bool {
+	return !expectedApplyError(err)
 }
 
 // applyLocked composes st with the current selection and brings Xray to it:
@@ -68,12 +130,13 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	if err != nil {
 		return err
 	}
+	logDir := s.logDir()
 	in := compose.Input{
 		Skip:                 skip,
 		State:                st,
 		Proxy:                runs,
 		Tun:                  tun,
-		LogDir:               s.logDir(),
+		LogDir:               logDir,
 		Active:               active.Outbound,
 		ActiveProfile:        active.Profile,
 		ActiveID:             active.ConfigID,
@@ -87,14 +150,18 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	if err != nil {
 		return status.Error(codes.Internal, "compose: "+err.Error())
 	}
+	managedLog := ""
+	if logDir != "" {
+		managedLog = filepath.Join(logDir, "xray-error.log")
+	}
 	if s.id.Privileged {
 		// Root runs configs it didn't write (a subscription's servers, custom inbounds):
 		// none may point Xray at a file.
-		if err := xray.CheckNoLocalFiles(out.Config); err != nil {
+		if err := xray.CheckNoLocalFiles(out.Config, managedLog); err != nil {
 			return status.Error(codes.FailedPrecondition, err.Error())
 		}
 	}
-	p, err := xray.ParseProfile(out.Config)
+	p, err := xray.ParseProfile(out.Config, managedLog)
 	if err != nil {
 		return status.Error(codes.Internal, "compose: "+err.Error())
 	}
@@ -113,7 +180,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 			if tun {
 				mode = "tun"
 			}
-			s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": mode}), true)
+			s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": mode}), xrayApplyUnexpected(err))
 			return status.Error(codes.Internal, err.Error())
 		}
 	}
@@ -123,11 +190,11 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 			if tun {
 				mode = "tun"
 			}
-			s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": mode}), true)
+			s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": mode}), xrayApplyUnexpected(err))
 			return status.Error(codes.Internal, err.Error())
 		}
 	} else if err := s.xray.Close(); err != nil {
-		s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": "off"}), true)
+		s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": "off"}), xrayApplyUnexpected(err))
 		return status.Error(codes.Internal, err.Error())
 	}
 	s.routingGeneration++
@@ -241,8 +308,8 @@ func (s *Server) logDir() string {
 		return s.dir
 	}
 	dir := paths.PrivilegedLogDir(s.id.UID)
-	if dir == "" { // Windows keeps it with the daemon's other files
-		return s.dir
+	if dir == "" { // no protected privileged log directory: never use the user's path
+		return ""
 	}
 	// The run directory is shared with the socket, which the user must reach: 0755.
 	if paths.EnsureRootDir(paths.PrivilegedRunDir, 0, 0o755) != nil || paths.EnsureRootDir(dir, 0, 0o700) != nil {

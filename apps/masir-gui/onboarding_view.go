@@ -1,8 +1,6 @@
 package main
 
 import (
-	"runtime"
-
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -121,11 +119,7 @@ func (a *app) hasOnboardingServers() bool {
 func (a *app) welcomeSlide(p palette) {
 	ui.Column().Style(style.Padding(4, 0, 8), style.Gap(6)).Children(func() {
 		label("Welcome!", 24, 29, 600, p.text)
-		location := "system tray"
-		if runtime.GOOS == "darwin" {
-			location = "menu bar"
-		}
-		label("Closing this panel keeps you connected. Click Masir in the "+location+" to reopen it. Quitting disconnects you by default.", sizeSubhead, 17, 400, p.muted)
+		label("Closing this panel keeps you connected. Click Masir in the "+trayLocation()+" to reopen it. Quitting disconnects you by default.", sizeSubhead, 17, 400, p.muted)
 	})
 
 	cardBox(p, func() {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -14,6 +15,10 @@ import (
 )
 
 func (a *app) setPower(on bool) {
+	// A manual choice, including the tray and the switch, ends any pending launch
+	// decision: Connect on Launch must never act on top of it.
+	a.launchConnectDone = true
+	a.launchConnectWaiting = false
 	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
 		return
 	}
@@ -40,12 +45,53 @@ func (a *app) setPower(on bool) {
 	})
 }
 
+// maybeConnectOnLaunch makes the one-shot decision for this process: when the person
+// chose Connect on Launch, Open at Login is on, the background service is installed, the
+// lists have loaded, and the action isn't busy, reconnect to the daemon's remembered
+// server. A busy action defers the decision; every other outcome ends it for this launch.
+func (a *app) maybeConnectOnLaunch() {
+	if a.launchConnectDone {
+		return
+	}
+	st := a.status
+	if st == nil || !a.reachable {
+		return
+	}
+	if !a.onboardingDone || a.onboardingDemo {
+		a.launchConnectDone = true
+		return
+	}
+	if !a.listsLoaded || a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting || a.updates.state.attaching {
+		a.launchConnectWaiting = true
+		return
+	}
+	// Open at Login is checked off the main thread and can enable Connect on Launch
+	// when the service is installed; wait for that answer before deciding.
+	if st.GetServiceInstalled() && !a.loginChecked {
+		a.launchConnectWaiting = true
+		return
+	}
+	a.launchConnectWaiting = false
+	a.launchConnectDone = true
+	if !a.connectOnLaunch || a.wantsOn() {
+		return
+	}
+	if !a.connectOnLaunchAvailable() {
+		return
+	}
+	if st.GetActiveConfigId() == "" || len(a.subscriptions.servers) == 0 {
+		return
+	}
+	a.setPower(true)
+}
+
 // The socket check and the permission-prompting commands, replaceable in tests so they
 // never touch the machine they run on.
 var (
-	daemonAlive     = client.Alive
-	startRootDaemon = elevateDaemon
-	startServiceNow = startService
+	daemonAlive       = client.Alive
+	startDaemonClient = client.Start
+	startRootDaemon   = elevateDaemon
+	startServiceNow   = startService
 )
 
 func (a *app) power(on bool) error {
@@ -117,24 +163,53 @@ func (a *app) startDaemon() error {
 		// Ask the service manager rather than trust its cached state: the service may
 		// have stopped a moment ago, and a kickstart is harmless when it is up.
 		if !daemonAlive() {
-			if err := a.runServiceAction(); err != nil {
-				return err
-			}
+			return a.runServiceAction()
 		}
-		return a.waitForRoot("the background service didn't start with root permission")
+		return a.runServiceWait()
 	}
 	return a.becomePrivileged()
 }
 
-// runServiceAction starts the installed service, keeping the daemon watch from starting
-// one of its own while the service comes up.
+// runServiceAction starts the installed service and waits for its privileged daemon,
+// keeping the watch from starting one of its own and updates from touching the service
+// until the whole action has settled.
 func (a *app) runServiceAction() error {
-	a.postUI(func() { a.serviceBusy = true })
-	err := startServiceNow(a.daemonPath())
+	return a.withServiceBusy(func() error {
+		if err := startServiceNow(a.daemonPath()); err != nil {
+			return err
+		}
+		return a.waitForRoot("the background service didn't start with root permission")
+	})
+}
+
+// runServiceWait waits for an already-running service to answer as root, holding the
+// same busy guard for the wait as runServiceAction holds across a start.
+func (a *app) runServiceWait() error {
+	return a.withServiceBusy(func() error {
+		return a.waitForRoot("the background service didn't start with root permission")
+	})
+}
+
+// withServiceBusy runs a service start/wait with serviceBusy set synchronously on the
+// main thread before fn begins and cleared only after the wait and service refresh. An
+// update or another lifecycle action owns the state in the meantime.
+func (a *app) withServiceBusy(fn func() error) error {
+	var acquired bool
 	a.postUI(func() {
-		a.serviceBusy = false
+		if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting || a.daemonStartInProgress() {
+			return
+		}
+		a.serviceBusy = true
+		acquired = true
+	})
+	if !acquired {
+		return errors.New("another Masir action is already in progress")
+	}
+	err := fn()
+	a.postUI(func() {
 		a.serviceChecked = time.Time{}
 		a.refreshServiceState()
+		a.serviceBusy = false
 	})
 	return err
 }
@@ -158,6 +233,86 @@ func (a *app) waitForRoot(failure string) error {
 	}, 30*time.Second, failure)
 }
 
+// ---- daemon lifecycle ownership ----
+//
+// The daemon watch asks the main thread for permission to start a daemon before it
+// calls client.Start. The permission stays held until that call returns, and every
+// main-thread lifecycle transition (service install/start/remove, update start/restart)
+// either observes the busy state before asking for permission or defers behind an
+// active start. This makes the guard check and the spawn one serialized step with
+// respect to lifecycle changes without blocking the UI thread inside client.Start.
+
+type daemonLifecycle struct {
+	starting bool
+	pending  []func()
+}
+
+var (
+	daemonLifecycleMu sync.Mutex
+	daemonLifecycles  sync.Map // map[*app]*daemonLifecycle
+)
+
+func lifecycleFor(a *app) *daemonLifecycle {
+	if v, ok := daemonLifecycles.Load(a); ok {
+		return v.(*daemonLifecycle)
+	}
+	st := &daemonLifecycle{}
+	actual, _ := daemonLifecycles.LoadOrStore(a, st)
+	return actual.(*daemonLifecycle)
+}
+
+// daemonStartInProgress reports whether the watch holds permission to start a daemon.
+// The permission covers the whole client.Start call, including its wait for the daemon
+// to answer.
+func (a *app) daemonStartInProgress() bool {
+	daemonLifecycleMu.Lock()
+	defer daemonLifecycleMu.Unlock()
+	return lifecycleFor(a).starting
+}
+
+// tryAcquireDaemonStart is called on the main thread. It atomically checks the update
+// and service guards and marks the watch's start as in flight.
+func (a *app) tryAcquireDaemonStart() bool {
+	daemonLifecycleMu.Lock()
+	defer daemonLifecycleMu.Unlock()
+	st := lifecycleFor(a)
+	if st.starting || a.busyUpdate() || a.updates.state.restarting || a.serviceBusy {
+		return false
+	}
+	st.starting = true
+	return true
+}
+
+// finishDaemonStart releases the watch's start permission and runs lifecycle actions
+// that arrived meanwhile, in click order.
+func (a *app) finishDaemonStart() {
+	daemonLifecycleMu.Lock()
+	st := lifecycleFor(a)
+	st.starting = false
+	pending := st.pending
+	st.pending = nil
+	daemonLifecycleMu.Unlock()
+	for _, fn := range pending {
+		fn()
+	}
+}
+
+// readyForLifecycle gates a main-thread lifecycle transition. If the watch is starting
+// a daemon, retry is deferred until that start settles and false is returned; otherwise
+// the caller may perform its transition now.
+func (a *app) readyForLifecycle(retry func()) bool {
+	daemonLifecycleMu.Lock()
+	defer daemonLifecycleMu.Unlock()
+	st := lifecycleFor(a)
+	if st.starting {
+		if retry != nil {
+			st.pending = append(st.pending, retry)
+		}
+		return false
+	}
+	return true
+}
+
 // ---- the daemon's lifecycle ----
 
 // daemonStep is what the daemon watch does when nothing answers.
@@ -179,7 +334,9 @@ const (
 // service definition is read where it stands, so no OS query runs in a frame.
 func (a *app) daemonStep() daemonStep {
 	var busy bool
-	a.post(func() { busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy })
+	a.post(func() {
+		busy = a.busyUpdate() || a.updates.state.restarting || a.serviceBusy || a.daemonStartInProgress()
+	})
 	switch {
 	case busy:
 		return daemonWait
@@ -187,6 +344,57 @@ func (a *app) daemonStep() daemonStep {
 		return daemonLeaveToService
 	}
 	return daemonStart
+}
+
+// daemonStartOutcome is what one guarded watch attempt produced.
+type daemonStartOutcome struct {
+	step     daemonStep
+	noBinary bool
+	err      error
+}
+
+// startDaemonIfIdle performs the watch's guard check, service-definition check and
+// client.Start as one lifecycle-owned operation. Once permission is acquired on the
+// main thread, lifecycle transitions defer until client.Start has returned, so no
+// service action or update can begin between the guard being sampled and the daemon
+// being started.
+func (a *app) startDaemonIfIdle(ctx context.Context) daemonStartOutcome {
+	if serviceDefined() {
+		return daemonStartOutcome{step: daemonLeaveToService}
+	}
+	var acquired bool
+	a.post(func() { acquired = a.tryAcquireDaemonStart() })
+	if !acquired {
+		return daemonStartOutcome{step: daemonWait}
+	}
+	defer a.post(a.finishDaemonStart)
+
+	// Reading the definition again while the permission is held closes the race with
+	// a service that was installed between the first check and the permission request.
+	if serviceDefined() {
+		return daemonStartOutcome{step: daemonLeaveToService}
+	}
+	var bin string
+	var busy bool
+	a.post(func() {
+		if a.busyUpdate() || a.updates.state.restarting || a.serviceBusy {
+			busy = true
+			return
+		}
+		bin = a.binary
+	})
+	if busy {
+		return daemonStartOutcome{step: daemonWait}
+	}
+	if bin == "" {
+		return daemonStartOutcome{noBinary: true}
+	}
+	// Normal mode, not idle: the daemon honors the saved power and tunnel
+	// settings, so an app restart doesn't silently turn masir off.
+	if err := startDaemonClient(ctx, bin, false); err != nil {
+		return daemonStartOutcome{err: err}
+	}
+	return daemonStartOutcome{step: daemonStart}
 }
 
 // watch keeps a status stream open for as long as ctx lives: it starts the daemon when
@@ -201,28 +409,26 @@ func (a *app) watch(ctx context.Context) {
 	for ctx.Err() == nil {
 		if !client.Alive() {
 			a.post(a.setUnreachable)
-			switch a.daemonStep() {
-			case daemonWait:
+			out := a.startDaemonIfIdle(ctx)
+			if out.err == nil && !out.noBinary && out.step == daemonWait {
 				// An update or a service action is restarting the daemon. Starting
 				// another one here would race it for the socket, and an idle start
 				// would look like the person turned masir off.
 				sleep(ctx, time.Second)
 				continue
-			case daemonLeaveToService:
+			}
+			if out.err == nil && out.step == daemonLeaveToService {
 				// A service exists: it is the supervisor, not this app. Starting a
 				// second, unsupervised daemon would fight it for the socket.
 				sleep(ctx, 3*time.Second)
 				continue
 			}
-			bin := a.daemonPath()
-			if bin == "" {
+			if out.noBinary {
 				warn("Couldn't start the masir daemon: the app ships no masir executable")
 				sleep(ctx, 5*time.Second)
 				continue
 			}
-			// Normal mode, not idle: the daemon honors the saved power and tunnel
-			// settings, so an app restart doesn't silently turn masir off.
-			if err := client.Start(ctx, bin, false); err != nil {
+			if err := out.err; err != nil {
 				if dir, e := paths.ConfigDir(); e == nil {
 					coreanalytics.StartupFailure(dir, version, "gui", "daemon_start", err)
 				}

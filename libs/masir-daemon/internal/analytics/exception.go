@@ -57,6 +57,9 @@ func (c *Client) trackExceptionAt(event string, err error, props map[string]any,
 	for k, v := range coreanalytics.Properties(props) {
 		p.Set(k, v)
 	}
+	if tz, _ := props["$timezone"].(string); tz != "" {
+		p.Set("$timezone", coreanalytics.SanitizeMessage(tz))
+	}
 	p.Set("$process_person_profile", false)
 	p.Set("schema_version", coreanalytics.SchemaVersion)
 	p.Set("component", "daemon")

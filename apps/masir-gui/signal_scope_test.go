@@ -1,7 +1,6 @@
 package main
 
 import (
-	"runtime"
 	"testing"
 	"time"
 
@@ -84,12 +83,9 @@ func TestTrafficSampleKeepsTheLatencyTooltip(t *testing.T) {
 	}
 }
 
-// macOS uses the touchpad swipe for row actions; the fallback "..." button
-// must not be built there.
-func TestRuleRowsHaveNoActionButtonOnDarwin(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the fallback button belongs to other systems")
-	}
+// Rule rows have no "..." action button on any platform; actions come from the
+// context menu and, on macOS, the touchpad swipe.
+func TestRuleRowsHaveNoActionButton(t *testing.T) {
 	f := ukServers()
 	f.rules = manyRules(5)
 	a := newTestApp(f)
@@ -97,7 +93,7 @@ func TestRuleRowsHaveNoActionButtonOnDarwin(t *testing.T) {
 	tt := tester(a)
 	tt.Advance(500 * time.Millisecond)
 	if _, ok := tt.Find("Rule actions"); ok {
-		t.Fatal("rule rows show the fallback action button on macOS")
+		t.Fatal("rule rows show an action button")
 	}
 }
 

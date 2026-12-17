@@ -15,7 +15,39 @@ import (
 // unloads it. A supervisor's own stop (bootout, disable --now) answers while the daemon
 // it stopped still holds the proxy port, and the app starts the bundle daemon the moment
 // the removal returns: that ordering is the bug the sequence exists to prevent.
+func stubServiceInstalled(t *testing.T) {
+	t.Helper()
+	old := serviceIsInstalled
+	serviceIsInstalled = func() bool { return true }
+	t.Cleanup(func() { serviceIsInstalled = old })
+}
+
+// With no service installed, disable is a no-op: it doesn't prompt, delete the
+// install directory, or wait for ports a background daemon may still hold.
+func TestRemovingWithoutAnInstalledServiceDoesNothing(t *testing.T) {
+	oldElevated, oldElevate := elevated, elevate
+	oldStop, oldUninstall, oldWait, oldRemove := stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
+	oldInstalled := serviceIsInstalled
+	t.Cleanup(func() {
+		elevated, elevate = oldElevated, oldElevate
+		stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldStop, oldUninstall, oldWait, oldRemove
+		serviceIsInstalled = oldInstalled
+	})
+	serviceIsInstalled = func() bool { return false }
+	elevate = func(...string) error { t.Fatal("disable elevated with no service installed"); return nil }
+	stopTheDaemon = func(string) error { t.Fatal("stopped a daemon with no service installed"); return nil }
+	removeServiceFn = func() error { t.Fatal("removed a service that wasn't installed"); return nil }
+	removeInstallDir = func() error { t.Fatal("removed the install directory with no service installed"); return nil }
+	waitPortsFree = func(string, time.Duration) error { t.Fatal("waited for ports with no service installed"); return nil }
+
+	out := updateOutput(t, func() error { return daemonDisable(args{}) })
+	if !strings.Contains(out, "No masir service") {
+		t.Fatalf("output = %q, want a no-service message", out)
+	}
+}
+
 func TestRemovingTheServiceStopsItsDaemonFirst(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -57,6 +89,7 @@ func TestRemovingTheServiceStopsItsDaemonFirst(t *testing.T) {
 // A port that stays taken is reported, because the daemon that replaces this one would
 // otherwise start without the proxy the person was using.
 func TestRemovingTheServiceReportsPortsItCouldNotFree(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -88,6 +121,7 @@ func TestRemovingTheServiceReportsPortsItCouldNotFree(t *testing.T) {
 
 // --ports=false is the escape a script uses when it knows the ports are nobody's business.
 func TestRemovingTheServiceCanSkipThePortWait(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -114,6 +148,7 @@ func TestRemovingTheServiceCanSkipThePortWait(t *testing.T) {
 // --stopped is what the app uses when it already asked the daemon to stop over the socket:
 // asking twice would wait out the timeout the first stop's answer had already covered.
 func TestRemovingTheServiceCanSkipTheSocketStop(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -142,6 +177,7 @@ func TestRemovingTheServiceCanSkipTheSocketStop(t *testing.T) {
 // Naming root made the port wait refuse ("the daemon serves a regular user, not root")
 // after the service was already gone, which is how CI caught it.
 func TestRemovingTheServiceServesTheUserBehindSudo(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -171,6 +207,7 @@ func TestRemovingTheServiceServesTheUserBehindSudo(t *testing.T) {
 // Without --user and without sudo there is no user to name, and the removal says so
 // instead of waiting on root's ports.
 func TestRemovingTheServiceWithoutAUserSaysWhichOne(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
 		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
@@ -206,6 +243,7 @@ func TestRemovingTheServiceWithoutAUserSaysWhichOne(t *testing.T) {
 // The elevated copy is a new process, so the skip options have to be forwarded with it:
 // a `--ports=false` typed at the prompt must not become a port wait after sudo.
 func TestRemovingTheServiceForwardsTheSkipOptionsWhenElevating(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldElevate := elevated, elevate
 	t.Cleanup(func() { elevated, elevate = oldElevated, oldElevate })
 
@@ -234,6 +272,7 @@ func TestRemovingTheServiceForwardsTheSkipOptionsWhenElevating(t *testing.T) {
 // The defaults are not forwarded: the elevated copy waits for ports and stops the daemon,
 // which is what an unqualified removal means.
 func TestRemovingTheServiceDoesNotForwardDefaults(t *testing.T) {
+	stubServiceInstalled(t)
 	oldElevated, oldElevate := elevated, elevate
 	t.Cleanup(func() { elevated, elevate = oldElevated, oldElevate })
 

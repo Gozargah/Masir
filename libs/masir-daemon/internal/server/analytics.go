@@ -46,7 +46,8 @@ var measuredRPCs = map[string]bool{
 // trackLocked records an event while s.mu is held. It only reads st and immutable
 // server fields, and analytics never takes s.mu itself.
 func (s *Server) trackLocked(st store.State, event string, props map[string]any) {
-	if s.analytics == nil {
+	if s.analytics == nil || event == "analytics_disabled" {
+		// An explicit opt-out must not queue telemetry after the person opted out.
 		return
 	}
 	if props == nil {
@@ -73,7 +74,7 @@ func (s *Server) trackAt(event string, props map[string]any, ts time.Time) {
 	s.mu.Lock()
 	st := s.state
 	s.mu.Unlock()
-	if s.analytics == nil {
+	if s.analytics == nil || event == "analytics_disabled" {
 		return
 	}
 	if props == nil {
@@ -98,7 +99,7 @@ func (s *Server) trackError(event string, err error, props map[string]any, unexp
 	for k, v := range props {
 		base[k] = v
 	}
-	s.analytics.TrackError(event, err, base, unexpected)
+	s.analytics.TrackErrorWithOptions(event, err, base, analytics.ErrorOptions{UnexpectedMessage: unexpected, Exception: unexpected})
 }
 
 func (s *Server) trackErrorLocked(st store.State, event string, err error, props map[string]any, unexpected bool) {
@@ -109,7 +110,34 @@ func (s *Server) trackErrorLocked(st store.State, event string, err error, props
 	for k, v := range props {
 		base[k] = v
 	}
-	s.analytics.TrackError(event, err, base, unexpected)
+	s.analytics.TrackErrorWithOptions(event, err, base, analytics.ErrorOptions{UnexpectedMessage: unexpected, Exception: unexpected})
+}
+
+// expectedApplyError classifies operational apply failures (port, transport and TUN
+// conditions) that callers report as expected events without an exception/message.
+func expectedApplyError(err error) bool {
+	switch analytics.ErrorKind(err) {
+	case "port_in_use", "tun_route_conflict", "tun_driver", "permission_denied",
+		"timeout", "connection_refused", "dns", "cancelled", "precondition",
+		"invalid", "xray_config", "read_only", "disk_full", "file_busy":
+		return true
+	}
+	return false
+}
+
+// applyAnalyticsSetting applies a settings analytics change in the required order:
+// opt-out disables and purges first and never emits an analytics_disabled event;
+// opt-in enables and then records analytics_enabled.
+func (s *Server) applyAnalyticsSetting(on bool) {
+	if s.analytics == nil {
+		return
+	}
+	if !on {
+		s.analytics.SetEnabled(false)
+		return
+	}
+	s.analytics.SetEnabled(true)
+	s.track("analytics_enabled", map[string]any{"source": "settings"})
 }
 
 // TrackPanic records a recovered panic with a scrubbed message and stack fingerprint.
@@ -121,7 +149,7 @@ func (s *Server) TrackPanic(value any, stack []byte) {
 	err := fmt.Errorf("panic: %v", value)
 	s.analytics.TrackError("daemon_panic", err, map[string]any{
 		"app_version":       Version,
-		"stack_fingerprint": coreanalytics.Fingerprint(string(stack)),
+		"stack_fingerprint": coreanalytics.StackFingerprint(stack),
 	}, true)
 }
 
@@ -216,7 +244,7 @@ func (s *Server) CaptureEvent(_ context.Context, req *pb.CaptureEventRequest) (*
 	}
 	props := map[string]any{}
 	if req.PropertiesJson != "" {
-		if err := json.Unmarshal([]byte(req.PropertiesJson), &props); err != nil {
+		if err := json.Unmarshal([]byte(req.PropertiesJson), &props); err != nil || props == nil {
 			return nil, status.Error(codes.InvalidArgument, "properties must be a JSON object")
 		}
 	}

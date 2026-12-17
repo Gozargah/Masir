@@ -119,12 +119,14 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 }
 func (a *app) newRule() {
 	a.rulePage = decodeRule(nil)
+	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
 	a.openPage(ruleEditPath)
 }
 func (a *app) editRule(r *pb.RoutingRule) {
 	a.rulePage = decodeRule(r)
+	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
 	a.openPage(ruleEditPath)
@@ -290,6 +292,8 @@ func (a *app) saveRule() {
 		return
 	}
 	original, target := st.original, st.target
+	reviewOriginal := a.ruleReview.original
+	nav := a.navRev
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -301,9 +305,14 @@ func (a *app) saveRule() {
 			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target})
 		}
 		a.postUI(func() {
-			st.busy = false
-			if err != nil {
-				st.err = reportError("Save rule", err, "check the rule conditions and try again")
+			current := a.navRev == nav
+			if current {
+				st.busy = false
+				if err != nil {
+					st.err = reportError("Save rule", err, "check the rule conditions and try again")
+					return
+				}
+			} else if err != nil {
 				return
 			}
 			disabled := false
@@ -326,8 +335,15 @@ func (a *app) saveRule() {
 				}
 			}
 			a.indexRules()
+			if original != "" && (reviewOriginal == original || (a.path == ruleDetailsPath && current)) {
+				a.ruleReview = decodeRule(updated)
+				a.ruleReview.more = true
+			}
 			a.prefetchAppIcons()
 			a.prefetchFavicons()
+			if !current {
+				return
+			}
 			a.goBack()
 			if a.path == ruleDetailsPath {
 				a.rulePage = decodeRule(updated)
@@ -343,15 +359,21 @@ func (a *app) deleteSelectedRule() {
 		return
 	}
 	tag := st.original
+	nav := a.navRev
 	st.busy = true
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
-			st.busy = false
-			if err != nil {
-				st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
+			current := a.navRev == nav
+			if current {
+				st.busy = false
+				if err != nil {
+					st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
+					return
+				}
+			} else if err != nil {
 				return
 			}
 			for i, r := range a.rules.rules {
@@ -362,6 +384,9 @@ func (a *app) deleteSelectedRule() {
 			}
 			a.indexRules()
 			delete(a.swipes, tag)
+			if !current {
+				return
+			}
 			a.goBack()
 			// Editing may have been opened from this rule's details.
 			if a.path == ruleDetailsPath {
@@ -382,6 +407,16 @@ func (st *rulePageState) conditionSummary(key string) string {
 func summarizeEntries(key string, entries []string) string {
 	if len(entries) == 0 {
 		return "Any"
+	}
+	if key == "network" && len(entries) == 2 {
+		hasTCP, hasUDP := false, false
+		for _, e := range entries {
+			hasTCP = hasTCP || e == "tcp"
+			hasUDP = hasUDP || e == "udp"
+		}
+		if hasTCP && hasUDP {
+			return "Any"
+		}
 	}
 	first := entries[0]
 	if key == "domain" {
@@ -571,9 +606,12 @@ func (a *app) ruleEditView(p palette) {
 					if st.more {
 						moreTitle = "- less conditions"
 					}
-					more := ui.ButtonBase().Key("more-conditions").Label(moreTitle).Style(style.AlignSelf(style.Start), style.Padding(3, 0), style.Cursor(style.CursorPointer)).Disabled(st.busy)
+					more := ui.ButtonBase().Key("more-conditions").Label(moreTitle).Style(style.AlignSelf(style.Start), style.Padding(3, 0), style.Cursor(style.CursorPointer)).Disabled(binding(a, func() bool { return st.busy }))
 					more.Children(func() { label(moreTitle, sizeCaption, 16, 400, p.muted) })
 					more.OnClick(func() {
+						if st.busy {
+							return
+						}
 						defer a.refreshUI()
 						st.more = !st.more
 						if !st.more && (st.expanded == "protocol" || st.expanded == "source" || st.expanded == "sourcePort") {
@@ -592,7 +630,8 @@ func (a *app) ruleEditView(p palette) {
 		})
 
 		ui.Column().Ref(&layout.footer).Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(8), style.NoShrink(true)).Children(func() {
-			field(p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil, a)
+			nameIn := field(p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil, a)
+			nameIn.Disabled(binding(a, func() bool { return st.busy }))
 			ui.Dynamic(func() {
 				a.uiRevision.Get()
 				if st.err != "" {
@@ -674,6 +713,7 @@ func (a *app) ruleEditView(p palette) {
 type ruleDetailsKey struct {
 	tag      string
 	rules    uint64
+	pending  uint64
 	busy     bool
 	err      string
 	removing bool
@@ -685,6 +725,7 @@ func (a *app) ruleDetailsKey() ruleDetailsKey {
 	return ruleDetailsKey{
 		tag:      a.rulePage.original,
 		rules:    a.rulesRev,
+		pending:  a.rulePendingRev,
 		busy:     a.rulePage.busy,
 		err:      a.rulePage.err,
 		removing: a.rulePage.removing,
@@ -733,7 +774,8 @@ func (a *app) ruleDetailsBody(p palette) {
 					nativeSwitch("rule-enabled", "Enable rule", enabled, switchSubdued, false, st.busy, p, func(next bool) {
 						defer a.refreshUI()
 						a.setRuleEnabled(r.RuleTag, next)
-					}, func() bool {
+					}, binding(a, func() bool {
+						a.uiRules.Get()
 						on := !r.Disabled
 						if pending := a.pend.ruleEnabled[r.RuleTag]; pending != nil {
 							if v, ok := pending.get(); ok {
@@ -741,7 +783,7 @@ func (a *app) ruleDetailsBody(p palette) {
 							}
 						}
 						return on
-					})
+					}))
 				})
 				if r.DisabledReason != "" {
 					label(r.DisabledReason, sizeCaption, 15, 400, p.errorC)

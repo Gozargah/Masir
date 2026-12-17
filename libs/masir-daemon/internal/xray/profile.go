@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/infra/conf"
@@ -43,11 +44,12 @@ type fallback struct {
 	target   string
 }
 
-func ParseProfile(raw []byte) (*Profile, error) {
+func ParseProfile(raw []byte, managedLogPaths ...string) (*Profile, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &top); err != nil {
 		return nil, fmt.Errorf("config is not valid JSON (strip comments first): %w", err)
 	}
+	sanitizeProfileGlobals(top, managedLogPaths...)
 	p := &Profile{base: top}
 
 	if v, ok := top["inbounds"]; ok {
@@ -150,6 +152,54 @@ func parseFallback(raw json.RawMessage) fallback {
 		}
 	}
 	return fallback{}
+}
+
+// sanitizeProfileGlobals strips process and file settings a provider could use to
+// run code or touch files as the daemon user, even if a raw config bypasses compose.
+func sanitizeProfileGlobals(top map[string]json.RawMessage, managedLogPaths ...string) {
+	for key, value := range top {
+		switch strings.ToLower(key) {
+		case "env", "geodata":
+			delete(top, key)
+		case "log":
+			sanitized, ok := sanitizeProfileLog(value, managedLogPaths...)
+			if ok {
+				top[key] = sanitized
+			}
+		}
+	}
+}
+
+func sanitizeProfileLog(raw json.RawMessage, managedLogPaths ...string) (json.RawMessage, bool) {
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
+		return raw, false
+	}
+	changed := false
+	for key, value := range entries {
+		switch strings.ToLower(key) {
+		case "access":
+			var path string
+			if json.Unmarshal(value, &path) == nil && path != "" && path != "none" {
+				entries[key] = json.RawMessage(`"none"`)
+				changed = true
+			}
+		case "error":
+			var path string
+			if json.Unmarshal(value, &path) == nil && path != "" && path != "none" && !managedLogPath(path, managedLogPaths...) {
+				entries[key] = json.RawMessage(`"none"`)
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	out, err := json.Marshal(entries)
+	if err != nil {
+		return raw, false
+	}
+	return out, true
 }
 
 // parseItems decodes a JSON array of objects and makes sure each has a unique tag.

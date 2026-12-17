@@ -36,17 +36,8 @@ func OfflineDesktopUpdate(ctx context.Context, source, expected, config string, 
 		return err
 	}
 	defer control.close()
-	stopped := false
-	defer func() {
-		if stopped {
-			// Never restart an unsafe legacy directory after a failed stop.
-			if e := control.publish(); e != nil {
-				err = errors.Join(err, e)
-				return
-			}
-			err = errors.Join(err, resume())
-		}
-	}()
+	cleanup := &offlineCleanup{control: control, resume: resume}
+	defer func() { err = cleanup.finish(err) }()
 	installedVersion := func() (string, error) { return control.version(ctx) }
 	current, err := installedVersion()
 	if err != nil {
@@ -77,12 +68,14 @@ func OfflineDesktopUpdate(ctx context.Context, source, expected, config string, 
 		if err := s.checkWithNewVersionAndGeo(ctx, bin, assets); err != nil {
 			return err
 		}
-		if !stopped {
+		if !cleanup.stopped {
 			if err := legacyServiceUpdatesIdle(ctx, id); err != nil {
 				return err
 			}
-			stopped = true
-			if err := stop(); err != nil {
+			// Only mark the service stopped after stop() returned nil: a failed stop
+			// must not publish a legacy directory or try to resume a service whose
+			// state wasn't confirmed.
+			if err := cleanup.stop(stop); err != nil {
 				return err
 			}
 			if err := control.publish(); err != nil {
@@ -133,6 +126,33 @@ func OfflineDesktopUpdate(ctx context.Context, source, expected, config string, 
 		return fmt.Errorf("offline desktop update: %w", err)
 	}
 	return nil
+}
+
+// offlineCleanup owns the deferred publish-and-resume of an offline update. The
+// service is marked stopped only once stop() succeeds, so a failed stop never
+// publishes a legacy directory or restarts a service whose state wasn't confirmed.
+type offlineCleanup struct {
+	control offlineServiceControl
+	resume  func() error
+	stopped bool
+}
+
+func (c *offlineCleanup) stop(stop func() error) error {
+	if err := stop(); err != nil {
+		return err
+	}
+	c.stopped = true
+	return nil
+}
+
+func (c *offlineCleanup) finish(err error) error {
+	if !c.stopped {
+		return err
+	}
+	if e := c.control.publish(); e != nil {
+		return errors.Join(err, e)
+	}
+	return errors.Join(err, c.resume())
 }
 
 // Windows legacy directories may be writable through old UAC-owned objects. A

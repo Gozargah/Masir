@@ -402,16 +402,19 @@ func emojiCode(flag string) string {
 }
 
 // flagCode is the code to draw a flag by: the one its emoji stands for, or itself when it
-// is already a two-letter code.
+// is already a two-letter code. UK is normalized to GB, whose drawing is bundled.
 func flagCode(flag string) string {
-	if code := emojiCode(flag); code != "" {
-		return code
-	}
-	if len(flag) == 2 && isASCIILetter(flag[0]) && isASCIILetter(flag[1]) {
+	code := ""
+	if c := emojiCode(flag); c != "" {
+		code = c
+	} else if len(flag) == 2 && isASCIILetter(flag[0]) && isASCIILetter(flag[1]) {
 		buf := [2]byte{asciiUpperByte(flag[0]), asciiUpperByte(flag[1])}
-		return string(buf[:])
+		code = string(buf[:])
 	}
-	return ""
+	if code == "UK" {
+		return "GB"
+	}
+	return code
 }
 
 func isASCIILetter(b byte) bool {

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,6 +52,20 @@ func TestParseDeeplink_Valid(t *testing.T) {
 			wantURL:      "https://example.com/sub",
 			wantName:     "",
 			wantInterval: 15,
+		},
+		{
+			name:         "negative refresh clamped to minimum 15",
+			raw:          "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&refresh=-4294967311",
+			wantURL:      "https://example.com/sub",
+			wantName:     "",
+			wantInterval: 15,
+		},
+		{
+			name:         "refresh maximum uint32",
+			raw:          "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&refresh=4294967295",
+			wantURL:      "https://example.com/sub",
+			wantName:     "",
+			wantInterval: 4294967295,
 		},
 		{
 			name:         "refresh exactly 15",
@@ -126,6 +141,11 @@ func TestParseDeeplink_Invalid(t *testing.T) {
 		{"missing url param", "masir://import?name=my-sub"},
 		{"empty url param", "masir://import?url="},
 		{"invalid refresh param", "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&refresh=notanumber"},
+		{"refresh overflows uint32", "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&refresh=4294967311"},
+		{"refresh overflows int64", "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&refresh=999999999999999999999999"},
+		{"deeplink too long", "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&name=" + strings.Repeat("a", maxDeeplinkRaw)},
+		{"name too long", "masir://import?url=https%3A%2F%2Fexample.com%2Fsub&name=" + strings.Repeat("a", maxDeeplinkName+1)},
+		{"url too long", "masir://import?url=" + url.QueryEscape("https://example.com/"+strings.Repeat("a", maxDeeplinkURL))},
 	}
 
 	for _, tc := range tests {

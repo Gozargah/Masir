@@ -7,7 +7,11 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -145,11 +149,20 @@ func startAround(t *testing.T, socks ...string) string {
 }
 
 // script writes a shell script that stands in for masir, and returns its path.
+// A freshly created executable can spend a noticeable moment in host malware
+// scanning before its first run; warm it behind a guard so Start sees its real
+// behavior immediately.
 func script(t *testing.T, body string) string {
 	t.Helper()
 	path := t.TempDir() + "/masir"
-	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+	guard := "if [ \"${MASIR_TEST_WARM_SCRIPT:-}\" = 1 ]; then exit 0; fi\n"
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+guard+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
+	}
+	warm := exec.Command(path)
+	warm.Env = append(os.Environ(), "MASIR_TEST_WARM_SCRIPT=1")
+	if err := warm.Run(); err != nil {
+		t.Fatalf("warm test script: %v", err)
 	}
 	return path
 }
@@ -245,4 +258,103 @@ func TestStartAcceptsADaemonThatAnswersElsewhere(t *testing.T) {
 		t.Fatalf("Start took %s", took)
 	}
 	<-ready
+}
+
+func waitPidFile(t *testing.T, path string) int {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		b, err := os.ReadFile(path)
+		if err == nil && strings.TrimSpace(string(b)) != "" {
+			pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return pid
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid file not written: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A daemon that starts answering just as the timeout fires is a successful start,
+// not a timeout error that prompts callers to spawn a duplicate daemon.
+func TestStartTimeoutSucceedsWhenADaemonAnswers(t *testing.T) {
+	dir := startAround(t)
+	live := filepath.Join(dir, "live.sock")
+	l, err := net.Listen("unix", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	// The initial Alive and loop-top Alive see nothing; the timeout recheck sees
+	// the live socket, like a daemon that appeared at the boundary.
+	calls := 0
+	oldSockets := sockets
+	sockets = func() ([]string, error) {
+		calls++
+		if calls >= 3 {
+			return []string{live}, nil
+		}
+		return nil, nil
+	}
+	t.Cleanup(func() { sockets = oldSockets })
+	startTimeout = 80 * time.Millisecond // < startPoll: no tick fires
+
+	pidFile := filepath.Join(dir, "pid")
+	err = Start(context.Background(), script(t, "echo $$ > "+pidFile+"\nexec sleep 5"), true)
+	if pid, e := os.ReadFile(pidFile); e == nil {
+		if p, e := strconv.Atoi(strings.TrimSpace(string(pid))); e == nil {
+			t.Cleanup(func() { _ = syscall.Kill(p, syscall.SIGKILL) })
+		}
+	}
+	if err != nil {
+		t.Fatalf("Start = %v, want success while %s accepts connections", err, live)
+	}
+}
+
+// A spawned daemon that never answers must not outlive the failed Start.
+func TestStartTimeoutStopsSpawnedChild(t *testing.T) {
+	dir := startAround(t)
+	startTimeout = 300 * time.Millisecond
+	pidFile := filepath.Join(dir, "pid")
+	err := Start(context.Background(), script(t, "echo $$ > "+pidFile+"\nexec sleep 5"), true)
+	var se *StartError
+	if !errors.As(err, &se) || se.Timeout == 0 {
+		t.Fatalf("err = %v, want a timeout *StartError", err)
+	}
+	pid := waitPidFile(t, pidFile)
+	if killErr := syscall.Kill(pid, 0); !errors.Is(killErr, syscall.ESRCH) {
+		t.Fatalf("spawned child %d is still alive after timeout: %v", pid, killErr)
+	}
+}
+
+func TestStartCancellationStopsSpawnedChild(t *testing.T) {
+	dir := startAround(t)
+	startTimeout = 5 * time.Second
+	pidFile := filepath.Join(dir, "pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(pidFile); err == nil && strings.TrimSpace(string(b)) != "" {
+				cancel()
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	err := Start(ctx, script(t, "echo $$ > "+pidFile+"\nexec sleep 5"), true)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	pid := waitPidFile(t, pidFile)
+	if killErr := syscall.Kill(pid, 0); !errors.Is(killErr, syscall.ESRCH) {
+		t.Fatalf("spawned child %d is still alive after cancellation: %v", pid, killErr)
+	}
 }

@@ -50,7 +50,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 	tt := openSettings(t, a)
 	for _, want := range []string{
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
-		"Disconnect on Quit", "Refresh Subscriptions",
+		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
 		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"PRIVACY", "Anonymous Analytics",
@@ -486,6 +486,44 @@ func TestLoginApprovalAppearsWithoutReopeningSettings(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("Open Login Items"); !ok {
 		t.Fatalf("login-items remedy did not appear: %v", tt.Texts())
+	}
+}
+
+// The Open at Login hint names the platform's tray area, not macOS's menu bar everywhere.
+func TestSettingsLoginHintNamesThePlatformTray(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := openSettings(t, a)
+	want := "Start Masir in the " + trayLocation() + " when you sign in."
+	if !tt.HasText(want) {
+		t.Fatalf("missing Open at Login hint %q: %v", want, tt.Texts())
+	}
+}
+
+// A disabled service mentions Login Items only on macOS; on other systems that is a
+// macOS-only concept and no Open Login Items button exists there.
+func TestServiceDisabledWarningNamesPlatformRemedy(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.status.ServiceInstalled = true
+	a.refreshUI()
+	a.status.ServiceRunning = false
+	a.refreshUI()
+	a.status.ServiceEnabled = false
+	a.serviceChecked = time.Now() // keep the synthetic service state when Settings opens
+	a.refreshUI()
+	tt := openSettings(t, a)
+	want := "The system has it turned off, so it won't start at boot."
+	if runtime.GOOS == "darwin" {
+		want = "The system has it turned off. Allow Masir in Login Items, or start it here."
+	}
+	if !tt.HasText(want) {
+		t.Fatalf("missing service disabled warning %q: %v", want, tt.Texts())
+	}
+	if runtime.GOOS != "darwin" {
+		for _, s := range tt.Texts() {
+			if strings.Contains(s, "Login Items") {
+				t.Fatalf("macOS Login Items text shown on %s: %q", runtime.GOOS, s)
+			}
+		}
 	}
 }
 

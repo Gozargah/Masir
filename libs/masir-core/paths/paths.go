@@ -8,11 +8,10 @@ import (
 
 // ConfigDir is the current user's masir directory, created if missing.
 func ConfigDir() (string, error) {
-	base, err := os.UserConfigDir() // ~/Library/Application Support on macOS
+	dir, err := ConfigDirNoCreate()
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Join(base, "masir")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
@@ -23,7 +22,17 @@ func ConfigDir() (string, error) {
 // configuration lives without creating the directory, so a diagnostic command
 // never leaves an empty one behind.
 func ConfigDirNoCreate() (string, error) {
-	base, err := os.UserConfigDir()
+	// macOS and Windows keep os.UserConfigDir. Linux/Unix resolve the same
+	// env-independent path as ConfigDirOf so the user's CLI and a root daemon
+	// serving that user cannot choose different trees.
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return ConfigDirOf(home), nil
+	}
+	base, err := os.UserConfigDir() // ~/Library/Application Support on macOS, %AppData% on Windows
 	if err != nil {
 		return "", err
 	}
@@ -31,7 +40,9 @@ func ConfigDirNoCreate() (string, error) {
 }
 
 // ConfigDirOf is where ConfigDir points for the user whose home is home, so a root
-// daemon and that user's CLI agree. On Linux it assumes the default XDG location.
+// daemon and that user's CLI agree. On Linux it always uses ~/.config/masir rather
+// than honoring XDG_CONFIG_HOME: a root service cannot see the served user's shell
+// environment, so an XDG-dependent CLI path would split the configuration in two.
 func ConfigDirOf(home string) string {
 	switch runtime.GOOS {
 	case "darwin":

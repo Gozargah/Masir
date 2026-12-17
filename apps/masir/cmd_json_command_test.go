@@ -120,6 +120,36 @@ func TestJSONInputKeepsHumanUsageReporting(t *testing.T) {
 		})
 	}
 }
+func TestReportJSONPreservesCodedExit(t *testing.T) {
+	oldVerbose := verboseErrors
+	verboseErrors = false
+	t.Cleanup(func() { verboseErrors = oldVerbose })
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldErr := os.Stderr
+	os.Stderr = w
+	code := reportJSON(coded(exitInstallerBusy, errors.New("another installer is running")))
+	w.Close()
+	os.Stderr = oldErr
+	raw, _ := io.ReadAll(r)
+	r.Close()
+	if code != exitInstallerBusy {
+		t.Fatalf("reportJSON exit = %d, want %d", code, exitInstallerBusy)
+	}
+	var doc struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("invalid JSON %q: %v", raw, err)
+	}
+	if doc.Code != "installer_busy" || !strings.Contains(doc.Error, "another installer") {
+		t.Fatalf("doc = %+v", doc)
+	}
+}
+
 func TestJSONOutputRequiresBooleanFlag(t *testing.T) {
 	for _, tt := range []struct {
 		argv []string

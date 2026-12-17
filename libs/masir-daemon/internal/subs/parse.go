@@ -278,7 +278,9 @@ func newConfig(n namedOutbound) (Config, error) {
 		name = str(o["tag"])
 	}
 	delete(o, "tag")
-	stripDialerProxy(o)
+	if err := stripDialerProxy(o); err != nil {
+		return Config{}, err
+	}
 
 	outbound, err := json.Marshal(o)
 	if err != nil {
@@ -325,25 +327,28 @@ func newConfig(n namedOutbound) (Config, error) {
 	return c, nil
 }
 
-func stripDialerProxy(o map[string]json.RawMessage) {
-	rawStream := o["streamSettings"]
-	if len(rawStream) == 0 || !containsFoldASCII(rawStream, "dialerproxy") {
-		return
+func stripDialerProxy(o map[string]json.RawMessage) error {
+	var streamKey string
+	for key := range o {
+		if !strings.EqualFold(key, "streamSettings") {
+			continue
+		}
+		if streamKey != "" {
+			return fmt.Errorf("subscription repeats streamSettings")
+		}
+		streamKey = key
 	}
-	var stream map[string]json.RawMessage
-	if json.Unmarshal(rawStream, &stream) != nil {
-		return
+	if streamKey == "" {
+		return nil
 	}
-	var sockopt map[string]json.RawMessage
-	if json.Unmarshal(stream["sockopt"], &sockopt) != nil {
-		return
+	stripped, changed, err := stripDialers(o[streamKey])
+	if err != nil {
+		return err
 	}
-	if _, ok := sockopt["dialerProxy"]; !ok {
-		return
+	if changed {
+		o[streamKey] = stripped
 	}
-	delete(sockopt, "dialerProxy")
-	stream["sockopt"], _ = json.Marshal(sockopt)
-	o["streamSettings"], _ = json.Marshal(stream)
+	return nil
 }
 
 // configID hashes the canonical outbound, so it survives refreshes and renames

@@ -138,6 +138,9 @@ func ruleInfo(r *pb.RoutingRule) info {
 
 // flagFor is the flag emoji of a two-letter country code.
 func flagFor(code string) string {
+	if strings.EqualFold(code, "uk") {
+		code = "gb"
+	}
 	buf := [2]rune{
 		rune(asciiUpperByte(code[0])-'A') + 0x1F1E6,
 		rune(asciiUpperByte(code[1])-'A') + 0x1F1E6,
@@ -147,11 +150,16 @@ func flagFor(code string) string {
 
 // ruleMeta is what a rule shows, parsed once per rule instead of on every frame: the
 // info its row draws, the section it groups into, and the lowercased text the search
-// matches. json remembers the rule it was made from.
+// matches. tag, target and json remember the rule it was made from.
 type ruleMeta struct {
-	json   string
-	info   info
-	search string
+	tag, target string
+	json        string
+	info        info
+	search      string
+}
+
+func (m ruleMeta) matches(r *pb.RoutingRule) bool {
+	return m.tag == r.RuleTag && m.target == r.Target && m.json == r.RuleJson
 }
 
 // ruleListItem is one row of the rules list: a section header, or a rule.
@@ -181,6 +189,8 @@ func (a *app) groupRules(rules []*pb.RoutingRule) []ruleSection {
 func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
 	inf := ruleInfo(r)
 	return ruleMeta{
+		tag:    r.RuleTag,
+		target: r.Target,
 		json:   r.RuleJson,
 		info:   inf,
 		search: strings.ToLower(r.RuleTag + " " + r.Target + " " + r.RuleJson + " " + inf.title),
@@ -191,7 +201,7 @@ func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
 // same. The rules list calls it for every rule in a frame; parsing there was the cost of
 // the first open.
 func (a *app) metaFor(r *pb.RoutingRule) ruleMeta {
-	if m, ok := a.rulesMetas[r.RuleTag]; ok && m.json == r.RuleJson {
+	if m, ok := a.rulesMetas[r.RuleTag]; ok && m.matches(r) {
 		return m
 	}
 	m := buildRuleMeta(r)
@@ -208,7 +218,7 @@ func (a *app) indexRules() {
 	}
 	keep := make(map[string]ruleMeta, len(a.rules.rules))
 	for _, r := range a.rules.rules {
-		if m, ok := a.rulesMetas[r.RuleTag]; ok && m.json == r.RuleJson {
+		if m, ok := a.rulesMetas[r.RuleTag]; ok && m.matches(r) {
 			keep[r.RuleTag] = m
 		} else {
 			keep[r.RuleTag] = buildRuleMeta(r)

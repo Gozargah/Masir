@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/service"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc"
 )
 
 // A broken daemon makes the watch retry for as long as the app runs, so the backoff
@@ -26,5 +31,225 @@ func TestDaemonRetryDelayStaysBounded(t *testing.T) {
 		if got != 30*time.Second {
 			t.Errorf("retryDelay(%d) = %v, want the 30s cap", failed, got)
 		}
+	}
+}
+
+// A service action or update starting after the guard sample must not be followed by
+// the watch starting its own daemon. The guard check, service-definition check and
+// spawn belong to one lifecycle-owned step.
+func TestDaemonStartGuardAndSpawnAreAtomic(t *testing.T) {
+	oldStart := startDaemonClient
+	t.Cleanup(func() { startDaemonClient = oldStart })
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.binary = "/opt/masir/masir"
+	starts := 0
+	startDaemonClient = func(context.Context, string, bool) error {
+		starts++
+		return nil
+	}
+	defined := 0
+	serviceDefined = func() bool {
+		defined++
+		if defined == 1 {
+			// A main-thread lifecycle transition begins after a busy sample would
+			// have been taken, while the service definition is read.
+			a.post(func() { a.serviceBusy = true })
+		}
+		return false
+	}
+	out := a.startDaemonIfIdle(context.Background())
+	if starts != 0 {
+		t.Fatalf("started a daemon beside a lifecycle transition: %d starts", starts)
+	}
+	if out.step != daemonWait || out.err != nil || out.noBinary {
+		t.Fatalf("outcome = %+v, want daemonWait", out)
+	}
+	if a.daemonStartInProgress() {
+		t.Fatal("start permission was not released after the wait")
+	}
+	a.serviceBusy = false
+}
+
+// While the watch owns the start permission, lifecycle actions defer until client.Start
+// returns instead of racing it.
+func TestDaemonStartPermissionDefersLifecycleActions(t *testing.T) {
+	oldInstall := installServiceFn
+	t.Cleanup(func() { installServiceFn = oldInstall })
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.binary = "/opt/masir/masir"
+	installs := 0
+	installServiceFn = func(string) error { installs++; return nil }
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+
+	if !a.tryAcquireDaemonStart() {
+		t.Fatal("could not acquire an idle daemon start")
+	}
+	a.installDaemonService()
+	a.updates.state.rel = releaseInfo("0.1.0", "v0.2.0")
+	a.updates.state.phase = updateAvailable
+	a.startUpdate()
+	if a.serviceBusy || len(work) != 0 || installs != 0 {
+		t.Fatalf("lifecycle action ran during daemon start: busy=%v work=%d installs=%d", a.serviceBusy, len(work), installs)
+	}
+	if a.updates.state.phase != updateAvailable {
+		t.Fatalf("update started during daemon start: phase=%v", a.updates.state.phase)
+	}
+	a.finishDaemonStart()
+	if !a.serviceBusy || len(work) != 1 || installs != 0 {
+		t.Fatalf("deferred service action did not start: busy=%v work=%d installs=%d", a.serviceBusy, len(work), installs)
+	}
+	work[0]()
+	if installs != 1 || a.serviceBusy {
+		t.Fatalf("service action did not finish: installs=%d busy=%v", installs, a.serviceBusy)
+	}
+	if a.updates.state.phase != updateAvailable {
+		t.Fatalf("update displaced the service action: phase=%v", a.updates.state.phase)
+	}
+}
+
+// The permission remains effective for the whole client.Start call, including its wait
+// for the daemon to answer, not just the decision to call it.
+func TestDaemonStartPermissionCoversClientStartOutcome(t *testing.T) {
+	oldStart, oldInstall := startDaemonClient, installServiceFn
+	t.Cleanup(func() { startDaemonClient, installServiceFn = oldStart, oldInstall })
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.binary = "/opt/masir/masir"
+	installs := 0
+	installServiceFn = func(string) error { installs++; return nil }
+	serviceDefined = func() bool { return false }
+	started, release := make(chan struct{}), make(chan struct{})
+	startDaemonClient = func(context.Context, string, bool) error {
+		close(started)
+		<-release
+		return nil
+	}
+	done := make(chan daemonStartOutcome, 1)
+	go func() { done <- a.startDaemonIfIdle(context.Background()) }()
+	<-started
+	if !a.daemonStartInProgress() {
+		t.Fatal("start permission was not held during client.Start")
+	}
+	a.installDaemonService()
+	if a.serviceBusy || installs != 0 {
+		t.Fatalf("service action ran during client.Start: busy=%v installs=%d", a.serviceBusy, installs)
+	}
+	close(release)
+	if out := <-done; out.step != daemonStart || out.err != nil {
+		t.Fatalf("outcome = %+v, want started", out)
+	}
+	if installs != 1 || a.serviceBusy {
+		t.Fatalf("deferred service action after start: installs=%d busy=%v", installs, a.serviceBusy)
+	}
+	if a.daemonStartInProgress() {
+		t.Fatal("start permission was not released after outcome")
+	}
+}
+
+// A service start keeps serviceBusy set before the off-main start work begins and
+// through waitForRoot and its refresh.
+func TestRunServiceActionHoldsBusyThroughWait(t *testing.T) {
+	oldAlive, oldStart, oldRead := daemonAlive, startServiceNow, readService
+	t.Cleanup(func() {
+		daemonAlive, startServiceNow, readService = oldAlive, oldStart, oldRead
+	})
+
+	f := ukServers()
+	a := newTestApp(f)
+	a.binary = "/opt/masir/masir"
+	readService = func() service.Info { return service.Info{Installed: true, Running: false, Enabled: true} }
+	daemonAlive = func() bool { return false }
+	startedBusy := false
+	startServiceNow = func(string) error {
+		startedBusy = a.serviceBusy
+		return nil
+	}
+	waitBusy := false
+	a.d = &serviceWaitProbe{fakeDaemon: f, a: a, busy: &waitBusy}
+	if err := a.startDaemon(); err != nil {
+		t.Fatal(err)
+	}
+	if !startedBusy {
+		t.Fatal("serviceBusy was not set before startServiceNow")
+	}
+	if !waitBusy {
+		t.Fatal("serviceBusy was cleared before waitForRoot finished")
+	}
+	if a.serviceBusy {
+		t.Fatal("serviceBusy stayed set after the service action finished")
+	}
+}
+
+type serviceWaitProbe struct {
+	*fakeDaemon
+	a    *app
+	busy *bool
+}
+
+func (d *serviceWaitProbe) GetStatus(ctx context.Context, req *pb.GetStatusRequest, opts ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	*d.busy = d.a.serviceBusy
+	return d.fakeDaemon.GetStatus(ctx, req, opts...)
+}
+
+// A service start does not overlap an update or restart.
+func TestRunServiceActionWaitsForUpdates(t *testing.T) {
+	oldAlive, oldStart, oldRead := daemonAlive, startServiceNow, readService
+	t.Cleanup(func() { daemonAlive, startServiceNow, readService = oldAlive, oldStart, oldRead })
+
+	for name, setup := range map[string]func(*app){
+		"update busy": func(a *app) { a.updates.state.phase = updateDownloading },
+		"restarting":  func(a *app) { a.updates.state.restarting = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			a.binary = "/opt/masir/masir"
+			readService = func() service.Info { return service.Info{Installed: true, Running: false, Enabled: true} }
+			daemonAlive = func() bool { return false }
+			calls := 0
+			startServiceNow = func(string) error { calls++; return nil }
+			setup(a)
+			if err := a.startDaemon(); err == nil {
+				t.Fatal("service action ran while an update was active")
+			}
+			if calls != 0 || a.serviceBusy {
+				t.Fatalf("calls=%d busy=%v", calls, a.serviceBusy)
+			}
+		})
+	}
+}
+
+// Settings' service actions are blocked while an update or restart is active.
+func TestServiceActionsRespectUpdateLifecycle(t *testing.T) {
+	oldInstall, oldRemove, oldWait := installServiceFn, removeServiceFn, daemonPortWait
+	t.Cleanup(func() { installServiceFn, removeServiceFn, daemonPortWait = oldInstall, oldRemove, oldWait })
+	for name, setup := range map[string]func(*app){
+		"update busy": func(a *app) { a.updates.state.phase = updateDownloading },
+		"restarting":  func(a *app) { a.updates.state.restarting = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			a.binary = "/opt/masir/masir"
+			var work []func()
+			a.async = func(fn func()) { work = append(work, fn) }
+			installs, removes, waits := 0, 0, 0
+			installServiceFn = func(string) error { installs++; return nil }
+			removeServiceFn = func(string) error { removes++; return nil }
+			daemonPortWait = func() error { waits++; return nil }
+			setup(a)
+			a.installDaemonService()
+			a.startDaemonService()
+			a.removeDaemonService()
+			if len(work) != 0 || installs+removes+waits != 0 || a.serviceBusy {
+				t.Fatalf("service actions ran during %s: work=%d installs=%d removes=%d waits=%d busy=%v", name, len(work), installs, removes, waits, a.serviceBusy)
+			}
+		})
 	}
 }

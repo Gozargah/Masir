@@ -4,9 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	appdns "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/common"
@@ -19,8 +20,29 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
+var (
+	errLiveDNSClosed = errors.New("live DNS is closed")
+	closeDNSClient   = func(client *appdns.DNS) error {
+		if client == nil {
+			return nil
+		}
+		return client.Close()
+	}
+)
+
+// liveDNS owns the currently published DNS client. Lookups hold a read lock so a
+// swapped-out client is closed only after every in-flight lookup has left it.
 type liveDNS struct {
-	current atomic.Pointer[appdns.DNS]
+	mu      sync.RWMutex
+	current *appdns.DNS
+}
+
+func (d *liveDNS) swap(next *appdns.DNS) *appdns.DNS {
+	d.mu.Lock()
+	old := d.current
+	d.current = next
+	d.mu.Unlock()
+	return old
 }
 
 var registerLiveDNS = sync.OnceFunc(func() {
@@ -33,19 +55,54 @@ var registerLiveDNS = sync.OnceFunc(func() {
 		if err != nil {
 			return nil, err
 		}
-		slot := new(liveDNS)
-		slot.current.Store(client)
-		return slot, nil
+		return &liveDNS{current: client}, nil
 	}))
 })
 
-func (*liveDNS) Type() interface{}                    { return dns.ClientType() }
-func (d *liveDNS) Start() error                       { return d.current.Load().Start() }
-func (d *liveDNS) Close() error                       { return d.current.Load().Close() }
-func (d *liveDNS) IsOwnLink(ctx context.Context) bool { return d.current.Load().IsOwnLink(ctx) }
-func (d *liveDNS) MayUseSystemResolver() bool         { return d.current.Load().MayUseSystemResolver() }
+func (*liveDNS) Type() interface{} { return dns.ClientType() }
+
+func (d *liveDNS) Start() error {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current == nil {
+		return nil
+	}
+	return d.current.Start()
+}
+
+func (d *liveDNS) Close() error {
+	d.mu.Lock()
+	client := d.current
+	d.current = nil
+	d.mu.Unlock()
+	return closeDNSClient(client)
+}
+
+func (d *liveDNS) IsOwnLink(ctx context.Context) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current == nil {
+		return false
+	}
+	return d.current.IsOwnLink(ctx)
+}
+
+func (d *liveDNS) MayUseSystemResolver() bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current == nil {
+		return false
+	}
+	return d.current.MayUseSystemResolver()
+}
+
 func (d *liveDNS) LookupIP(host string, option dns.IPOption) ([]xnet.IP, uint32, error) {
-	return d.current.Load().LookupIP(host, option)
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current == nil {
+		return nil, 0, errLiveDNSClosed
+	}
+	return d.current.LookupIP(host, option)
 }
 
 func installLiveDNS(cfg *core.Config) {
@@ -73,7 +130,11 @@ func prepareDNS(inst *core.Instance, raw json.RawMessage) (*appdns.DNS, error) {
 		return nil, err
 	}
 	client := obj.(*appdns.DNS)
-	return client, client.Start()
+	if err := client.Start(); err != nil {
+		_ = closeDNSClient(client)
+		return nil, err
+	}
+	return client, nil
 }
 
 // dnsPolicy excludes only the exact endpoint names Masir generated. All
@@ -150,7 +211,10 @@ func (c *Core) refreshBootstrapDNS(profile *Profile, leaving []item) error {
 		return err
 	}
 	slot := c.inst.GetFeature(dns.ClientType()).(*liveDNS)
-	slot.current.Store(client)
+	old := slot.swap(client)
 	c.liveDNSConfig = raw
+	if err := closeDNSClient(old); err != nil {
+		log.Printf("live DNS: close superseded client: %v", err)
+	}
 	return nil
 }

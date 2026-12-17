@@ -3,8 +3,10 @@ package diagnostics
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"regexp"
 	"strings"
@@ -58,8 +60,9 @@ func Redact(detail string) string {
 var fileMu sync.Mutex
 
 const (
-	maxRecordBytes = 1 << 20
-	truncatedMark  = "\n…[truncated]"
+	maxRecordBytes       = 1 << 20
+	maxLogBytes    int64 = 1 << 20
+	truncatedMark        = "\n…[truncated]"
 )
 
 func truncatedPrefix(s string, limit int) (string, bool) {
@@ -112,6 +115,17 @@ func marshalRecord(e Entry) ([]byte, error) {
 	}
 }
 
+func requireRegularFile(f *os.File) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return errors.New("diagnostic log must be a regular file")
+	}
+	return nil
+}
+
 func Append(path string, e Entry) error {
 	e.Detail = Redact(e.Detail)
 	e.Source = Redact(e.Source)
@@ -121,7 +135,7 @@ func Append(path string, e Entry) error {
 	}
 	fileMu.Lock()
 	defer fileMu.Unlock()
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := openDiagnosticLock(path + ".lock")
 	if err != nil {
 		return err
 	}
@@ -130,24 +144,109 @@ func Append(path string, e Entry) error {
 		return err
 	}
 	defer unlockFile(lock)
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("diagnostic log must be a regular file")
-		}
-		if info.Size()+int64(len(b))+1 > 1<<20 && info.Size() > 0 {
-			if err := os.Rename(path, path+".1"); err != nil {
-				return err
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	return appendLocked(path, b)
+}
+
+// appendLocked repairs a torn final line and appends one complete record while the
+// caller holds the cross-process lock. Without the repair, the next record would be
+// glued to an interrupted crash/disk-full line and swallowed by Recent.
+func appendLocked(path string, record []byte) (err error) {
+	f, err := openDiagnosticAppend(path)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(b, '\n'))
-	return errors.Join(err, f.Close())
+	defer func() {
+		if f != nil {
+			err = errors.Join(err, f.Close())
+		}
+	}()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("diagnostic log must be a regular file")
+	}
+	if info.Size()+int64(len(record))+1 > maxLogBytes && info.Size() > 0 {
+		if e := f.Close(); e != nil {
+			f = nil
+			return e
+		}
+		f = nil
+		if li, e := os.Lstat(path); e != nil {
+			return e
+		} else if !li.Mode().IsRegular() {
+			return errors.New("diagnostic log must be a regular file")
+		}
+		if e := os.Rename(path, path+".1"); e != nil {
+			return e
+		}
+		f, err = openDiagnosticAppend(path)
+		if err != nil {
+			return err
+		}
+		if info, err = f.Stat(); err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return errors.New("diagnostic log must be a regular file")
+		}
+	}
+	if err := repairTail(f, info.Size()); err != nil {
+		return err
+	}
+	if _, err := f.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
+	line := make([]byte, 0, len(record)+1)
+	line = append(line, record...)
+	line = append(line, '\n')
+	n, werr := f.Write(line)
+	if werr == nil && n != len(line) {
+		werr = io.ErrShortWrite
+	}
+	return werr
+}
+
+// repairTail truncates an incomplete final line (no trailing newline) so the next
+// record starts on a fresh line. A complete file is left untouched.
+func repairTail(f *os.File, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	var last [1]byte
+	if _, err := f.ReadAt(last[:], size-1); err != nil {
+		return err
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+	cut := int64(0)
+	buf := make([]byte, 32<<10)
+	for end := size; end > 0; {
+		start := end - int64(len(buf))
+		if start < 0 {
+			start = 0
+		}
+		n := int(end - start)
+		read, err := f.ReadAt(buf[:n], start)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if read == 0 {
+			break
+		}
+		if i := bytes.LastIndexByte(buf[:read], '\n'); i >= 0 {
+			cut = start + int64(i) + 1
+			break
+		}
+		end = start
+	}
+	if err := f.Truncate(cut); err != nil {
+		return err
+	}
+	_, err := f.Seek(0, io.SeekEnd)
+	return err
 }
 
 // Recent reads only our structured records. Ignore legacy text and incomplete
@@ -155,19 +254,21 @@ func Append(path string, e Entry) error {
 func Recent(path string, limit int) ([]Entry, error) {
 	var entries []Entry
 	for _, name := range []string{path + ".1", path} {
-		info, err := os.Lstat(name)
+		f, err := openDiagnosticRead(name)
 		if os.IsNotExist(err) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() {
-			return nil, errors.New("diagnostic log must be a regular file")
-		}
-		f, err := os.Open(name)
+		info, err := f.Stat()
 		if err != nil {
+			f.Close()
 			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.New("diagnostic log must be a regular file")
 		}
 		if info.Size() > 2<<20 {
 			_, err = f.Seek(info.Size()-(2<<20), 0)

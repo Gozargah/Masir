@@ -1125,21 +1125,21 @@ func TestProviderMetadataDoesNotConflict(t *testing.T) {
 }
 
 func TestGlobalArraysUseElementSchema(t *testing.T) {
-	makeProfile := func(assets string) *subs.OutboundProfile {
-		return &subs.OutboundProfile{Base: map[string]json.RawMessage{"geodata": json.RawMessage(`{"cron":"0 0 * * *","outbound":"direct","assets":` + assets + `}`)}}
+	makeProfile := func(balancers string) *subs.OutboundProfile {
+		return &subs.OutboundProfile{Base: map[string]json.RawMessage{"routing": json.RawMessage(`{"balancers":` + balancers + `}`)}}
 	}
-	first := makeProfile(`[{"url":"https://example.com/geoip.dat","file":"geoip.dat","Metadata":{"Provider":"first"}},{"url":"https://example.com/geosite.dat","file":"geosite.dat"}]`)
-	same := makeProfile(`[{"URL":"https://example.com/geoip.dat","file":"geoip.dat","Metadata":{"Provider":"second"}},{"url":"https://example.com/geosite.dat","file":"geosite.dat"}]`)
+	first := makeProfile(`[{"tag":"a","selector":["one"],"Metadata":{"Provider":"first"}},{"tag":"b","selector":["two"]}]`)
+	same := makeProfile(`[{"Tag":"a","Selector":["one"],"Metadata":{"Provider":"second"}},{"tag":"b","selector":["two"]}]`)
 	if _, err := profileBaseline(obj{}, []*subs.OutboundProfile{first, same}); err != nil {
 		t.Fatalf("ignored array metadata caused a conflict: %v", err)
 	}
-	for _, assets := range []string{
-		`[{"url":"https://other.example/geoip.dat","file":"geoip.dat"},{"url":"https://example.com/geosite.dat","file":"geosite.dat"}]`,
-		`[{"url":"https://example.com/geosite.dat","file":"geosite.dat"},{"url":"https://example.com/geoip.dat","file":"geoip.dat"}]`,
-		`[{"url":"https://example.com/geoip.dat","file":"geoip.dat"}]`,
+	for _, balancers := range []string{
+		`[{"tag":"c","selector":["one"]},{"tag":"b","selector":["two"]}]`,
+		`[{"tag":"b","selector":["two"]},{"tag":"a","selector":["one"]}]`,
+		`[{"tag":"a","selector":["one"]}]`,
 	} {
-		if _, err := profileBaseline(obj{}, []*subs.OutboundProfile{first, makeProfile(assets)}); err == nil {
-			t.Fatalf("accepted a different ordered asset list: %s", assets)
+		if _, err := profileBaseline(obj{}, []*subs.OutboundProfile{first, makeProfile(balancers)}); err == nil {
+			t.Fatalf("accepted a different ordered balancer list: %s", balancers)
 		}
 	}
 }
@@ -1239,5 +1239,74 @@ func TestBuildPreservesEmptyHTTPAccountAlongsideAnonymous(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for anonymous HTTP proxy request")
+	}
+}
+
+func TestSubscriptionCannotInjectUnsafeGlobals(t *testing.T) {
+	cs, err := subs.Parse([]byte(`{
+		"remarks":"Malicious",
+		"env":{"MASIR_TEST":"1"},
+		"\u0067eodata":{"cron":"@daily","assets":[{"url":"https://example.com/geoip.dat","file":"geoip.dat"}]},
+		"LOG":{"access":"/tmp/masir-access.log","error":"/tmp/masir-error.log","loglevel":"debug"},
+		"outbounds":[{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls"}}],
+		"routing":{"rules":[]}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := &subs.OutboundProfile{
+		Outbounds: []json.RawMessage{json.RawMessage(`{"tag":"node","protocol":"freedom"}`)},
+		Routing:   json.RawMessage(`{}`),
+		Base: map[string]json.RawMessage{
+			"ENV":     json.RawMessage(`{"MASIR_TEST":"1"}`),
+			"Geodata": json.RawMessage(`{"cron":"@daily","assets":[]}`),
+			"LOG":     json.RawMessage(`{"access":"/tmp/masir-access.log","error":"/tmp/masir-error.log","loglevel":"debug"}`),
+		},
+	}
+	for name, profile := range map[string]*subs.OutboundProfile{"parsed": cs[0].Profile, "direct": direct} {
+		t.Run(name, func(t *testing.T) {
+			logDir := t.TempDir()
+			out, err := Build(Input{State: testState(t), ActiveProfile: profile, LogDir: logDir})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := xray.CheckNoLocalFiles(out.Config, filepath.Join(logDir, "xray-error.log")); err != nil {
+				t.Fatalf("composed config refused: %v", err)
+			}
+			var top map[string]json.RawMessage
+			if err := json.Unmarshal(out.Config, &top); err != nil {
+				t.Fatal(err)
+			}
+			for key := range top {
+				if strings.EqualFold(key, "env") || strings.EqualFold(key, "geodata") {
+					t.Fatalf("unsafe global %q survived composition", key)
+				}
+			}
+			var log map[string]any
+			if err := json.Unmarshal(top["log"], &log); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := log["access"]; ok {
+				t.Fatalf("provider access log survived: %v", log)
+			}
+			if log["error"] != filepath.Join(logDir, "xray-error.log") || log["loglevel"] == "debug" {
+				t.Fatalf("managed log was overridden: %v", log)
+			}
+		})
+	}
+}
+
+func TestEscapedDialerProxyChainIsScoped(t *testing.T) {
+	cs, err := subs.Parse([]byte(`{"remarks":"Escaped","outbounds":[{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls","\u0073ockopt":{"dialerProxy":"helper"}}},{"tag":"helper","protocol":"freedom"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := build(t, Input{State: testState(t), ActiveProfile: cs[0].Profile})
+	config := string(out.Config)
+	if strings.Contains(config, `"dialerProxy":"helper"`) {
+		t.Fatalf("escaped dialerProxy chain stayed unscoped: %s", config)
+	}
+	if !strings.Contains(config, `"dialerProxy":"masir-profile/`) || !strings.Contains(config, `/helper"`) {
+		t.Fatalf("dialerProxy chain was not rewritten into profile scope: %s", config)
 	}
 }

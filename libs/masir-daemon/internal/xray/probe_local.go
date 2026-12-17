@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	applog "github.com/xtls/xray-core/app/log"
@@ -50,11 +51,44 @@ var essentialApps = map[string]bool{
 	"xray.app.log.Config":              true,
 }
 
+// sanitizeProbeConfig strips process and file settings before a probe helper builds
+// a config. The helper may run with the daemon's rights, and its config came from an
+// RPC caller, so it must not mutate the helper's environment, touch log/geo files, or
+// open arbitrary local paths.
+func sanitizeProbeConfig(raw []byte) ([]byte, error) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return nil, fmt.Errorf("config is not valid JSON: %w", err)
+	}
+	if top == nil {
+		return nil, errors.New("config is not a JSON object")
+	}
+	for key := range top {
+		switch strings.ToLower(key) {
+		case "env", "geodata", "log":
+			delete(top, key)
+		}
+	}
+	top["log"] = json.RawMessage(`{"loglevel":"none"}`)
+	clean, err := json.Marshal(top)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckNoLocalFiles(clean); err != nil {
+		return nil, err
+	}
+	return clean, nil
+}
+
 // measureDelayLocal starts a temporary Xray instance from cfgJSON, sends requests
 // through its first outbound, and returns the fastest round trip.
 // Cancelling ctx aborts the test; the instance is always closed.
 func measureDelayLocal(ctx context.Context, cfgJSON []byte, opt LatencyOptions) (time.Duration, error) {
 	opt = opt.withDefaults()
+	cfgJSON, err := sanitizeProbeConfig(cfgJSON)
+	if err != nil {
+		return 0, err
+	}
 
 	if opt.BalancedProfile {
 		p, err := ParseProfile(cfgJSON)

@@ -9,6 +9,9 @@ func (a *app) refreshUI() {
 		sig.Set(*value)
 	}
 	a.uiRevision.Update(func(v uint64) uint64 { return v + 1 })
+	if a.launchConnectWaiting {
+		a.maybeConnectOnLaunch()
+	}
 	if a.frameLive && a.frameLoop != nil && a.willMove() {
 		a.frameLoop.Start()
 	}
