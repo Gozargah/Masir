@@ -1,6 +1,7 @@
 package main
 
 import (
+	"runtime"
 	"strings"
 	"time"
 
@@ -9,6 +10,15 @@ import (
 )
 
 // ---- building blocks ----
+
+// trayLocation names where the app's tray icon lives: the menu bar on macOS, the
+// system tray elsewhere.
+func trayLocation() string {
+	if runtime.GOOS == "darwin" {
+		return "menu bar"
+	}
+	return "system tray"
+}
 
 // cardBox is the surface settings rows sit on.
 func cardBox(p palette, fn func()) {

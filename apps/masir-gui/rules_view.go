@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"runtime"
 	"slices"
 	"strings"
 
@@ -351,31 +350,15 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 			}
 			return took
 		})
-		handled := false
 		row.Children(func() {
 			a.ruleContent(p, r)
-			// A touchpad swipe is macOS's gesture; elsewhere the row's actions have a
-			// button of their own.
-			if runtime.GOOS != "darwin" {
-				iconButton("more-"+r.RuleTag, iconMore, "Rule actions", p, iconXS, variantGhost, 12).OnClick(func() {
-					handled = true
-					b := row.Bounds()
-					a.showMenu(ruleMenu{tag: r.RuleTag, x: b.X + b.W - menuWidth - tw(2), y: b.Y + b.H})
-					if sw != nil {
-						sw.close(c.Now())
-						loop.Start()
-					}
-				})
-			}
 		})
 		row.OnClick(func() {
 			defer a.refreshUI()
-			if !handled {
-				if sw.open {
-					sw.close(c.Now())
-				} else {
-					a.openRule(r)
-				}
+			if sw.open {
+				sw.close(c.Now())
+			} else {
+				a.openRule(r)
 			}
 		})
 		row.OnPointer(func(ev ui.PointerEvent) {

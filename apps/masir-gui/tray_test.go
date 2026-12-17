@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"image/png"
-	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo"
@@ -27,34 +26,32 @@ func TestTrayIcon(t *testing.T) {
 			t.Errorf("trayIcon(%v): got size %dx%d, want 32x32", on, bounds.Dx(), bounds.Dy())
 		}
 
-		var hasColor, hasAlpha bool
+		var visible, inked bool
 		for y := range 32 {
 			for x := range 32 {
-				c := img.At(x, y)
-				_, _, _, a := c.RGBA()
-				if a > 0 {
-					hasAlpha = true
+				r, g, bl, a := img.At(x, y).RGBA()
+				if a == 0 {
+					continue
 				}
+				visible = true
 				if on {
-					r, g, bl, _ := c.RGBA()
-					// Check for non-zero green component corresponding to trayGreen
+					// trayGreen: green exceeds both red and blue.
 					if g > r && g > bl {
-						hasColor = true
+						inked = true
 					}
-				} else if runtime.GOOS != "darwin" {
-					r, g, bl, _ := c.RGBA()
-					if bl > r && bl > g {
-						hasColor = true
-					}
+				} else if r == 0 && g == 0 && bl == 0 {
+					// A black template: the system draws it white on a dark bar and
+					// leaves it black on a light one.
+					inked = true
 				} else {
-					hasColor = true
+					t.Errorf("trayIcon(false): opaque pixel at %d,%d is not black: r=%d g=%d b=%d", x, y, r, g, bl)
 				}
 			}
 		}
-		if !hasAlpha {
+		if !visible {
 			t.Errorf("trayIcon(%v): icon is completely transparent", on)
 		}
-		if !hasColor {
+		if !inked {
 			t.Errorf("trayIcon(%v): icon does not contain expected color", on)
 		}
 	}

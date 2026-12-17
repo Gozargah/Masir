@@ -86,7 +86,7 @@ func (a *app) advancedSection(p palette) {
 			})
 			cardDivider(p)
 			login := a.loginEnabled()
-			a.settingToggle(p, "login", "Open at Login", "Start Masir in the menu bar when you sign in.", login, func(on bool) {
+			a.settingToggle(p, "login", "Open at Login", "Start Masir in the "+trayLocation()+" when you sign in.", login, func(on bool) {
 				a.setLoginEnabled(on)
 			}, func() string {
 				if a.loginNeedsApproval {
@@ -549,7 +549,11 @@ func (a *app) systemSectionBody(p palette) {
 				})
 				label("Starts the daemon at boot, so connecting in tunnel mode never asks for permission again.", sizeCaption, 14.85, 400, p.muted)
 				if st.GetServiceInstalled() && !st.GetServiceEnabled() {
-					label("The system has it turned off. Allow Masir in Login Items, or start it here.", sizeCaption, 14.85, 400, p.degraded)
+					text := "The system has it turned off, so it won't start at boot."
+					if runtime.GOOS == "darwin" {
+						text = "The system has it turned off. Allow Masir in Login Items, or start it here."
+					}
+					label(text, sizeCaption, 14.85, 400, p.degraded)
 				}
 				ui.Column().Style(style.Gap(tw(1))).Style(style.Margin(4, 0, 0)).Children(func() {
 					if st.GetServiceInstalled() {
