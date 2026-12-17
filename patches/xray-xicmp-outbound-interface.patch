@@ -2,7 +2,7 @@ diff --git a/proxy/tun/bind_socket_darwin.go b/proxy/tun/bind_socket_darwin.go
 new file mode 100644
 --- /dev/null
 +++ b/proxy/tun/bind_socket_darwin.go
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,46 @@
 +//go:build darwin
 +
 +package tun
@@ -48,14 +48,6 @@ new file mode 100644
 +
 +func darwinPeerIsLocal(iface *net.Interface, fixedName string, peer netip.Addr) bool {
 +	return iface != nil && fixedName == "" && peer.IsValid() && iface.Flags&net.FlagLoopback != 0
-+}
-+
-+// SetExcludedTunIndex identifies the TUN owned by a separate process, such as
-+// the daemon that launched a latency probe.
-+func (updater *InterfaceUpdater) SetExcludedTunIndex(index int) {
-+	updater.Lock()
-+	defer updater.Unlock()
-+	updater.tunIndex = index
 +}
 diff --git a/proxy/tun/bind_socket_darwin_test.go b/proxy/tun/bind_socket_darwin_test.go
 new file mode 100644
@@ -393,7 +385,7 @@ diff --git a/proxy/tun/config.go b/proxy/tun/config.go
  
  	"github.com/google/uuid"
  	"github.com/xtls/xray-core/common/errors"
-@@ -65,3 +68,28 @@ func ParseGUID(s string) ([16]byte, error) {
+@@ -65,3 +68,36 @@ func ParseGUID(s string) ([16]byte, error) {
  	}
  	return id, nil
  }
@@ -421,6 +413,14 @@ diff --git a/proxy/tun/config.go b/proxy/tun/config.go
 +		return errors.New("failed to bind outbound interface").Base(sockErr)
 +	}
 +	return err
++}
++
++// SetExcludedTunIndex identifies the TUN owned by a separate process, such as
++// the daemon that launched a latency probe.
++func (updater *InterfaceUpdater) SetExcludedTunIndex(index int) {
++	updater.Lock()
++	defer updater.Unlock()
++	updater.tunIndex = index
 +}
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
 --- a/proxy/tun/handler.go
