@@ -43,14 +43,15 @@ func TestLogSinkSurvivesLatencyTests(t *testing.T) {
 				mu.Unlock()
 			})
 			t.Cleanup(func() { SetLogSink(nil) })
+			logPath := filepath.Join(t.TempDir(), "xray-error.log")
 			raw, err := json.Marshal(map[string]any{
-				"log":       map[string]any{"loglevel": "info", "error": filepath.Join(t.TempDir(), "xray-error.log")},
+				"log":       map[string]any{"loglevel": "info", "error": logPath},
 				"outbounds": []any{map[string]any{"tag": "direct", "protocol": "freedom"}},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := ParseProfile(raw)
+			p, err := ParseProfile(raw, logPath)
 			if err != nil {
 				t.Fatal(err)
 			}

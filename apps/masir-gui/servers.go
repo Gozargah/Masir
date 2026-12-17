@@ -279,6 +279,7 @@ func (a *app) addSubscription() {
 	if url == "" || a.subBusy {
 		return
 	}
+	nav := a.navRev
 	a.subBusy, a.subError = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -290,8 +291,11 @@ func (a *app) addSubscription() {
 		})
 		a.postUI(func() {
 			a.subBusy = false
+			same := a.navRev == nav && a.path == addSubscriptionPath
 			if err != nil {
-				a.subError = reportError("Add subscription", err, "check the subscription link and try again")
+				if same {
+					a.subError = reportError("Add subscription", err, "check the subscription link and try again")
+				}
 				return
 			}
 			msg := "Subscription added"
@@ -303,6 +307,10 @@ func (a *app) addSubscription() {
 				}
 			}
 			a.notifySuccess(msg)
+			if !same {
+				a.refreshLists()
+				return
+			}
 			a.subURL, a.subName, a.subCustomInterval = "", "", 0
 			a.query = ""
 			a.open = sectionServers

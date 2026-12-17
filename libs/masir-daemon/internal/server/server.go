@@ -14,6 +14,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/rulecheck"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -43,8 +44,10 @@ type Server struct {
 	ruleProblems []rulecheck.Problem
 	suspended    map[string]bool
 
-	testMu sync.Mutex
-	tests  map[string]context.CancelFunc // test ID -> its cancel function
+	testMu    sync.Mutex
+	tests     map[string]context.CancelFunc // named test ID -> its cancel function
+	probes    map[uint64]context.CancelFunc // every latency probe, named or not
+	nextProbe uint64
 
 	analytics    *analytics.Client
 	connectivity connectivityMetrics
@@ -72,6 +75,18 @@ type Server struct {
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
 
+	shutdownCtx    context.Context
+	shutdownCancel context.CancelFunc
+	shutdownOnce   sync.Once
+	shutdownDone   chan struct{}
+
+	// activeCommits tracks a desktop install that has entered its commit phase.
+	// Shutdown refuses new commits and waits for active ones instead of exiting
+	// in the middle of replacing the service.
+	commitMu      sync.Mutex
+	activeCommits int
+	commitIdle    chan struct{}
+
 	stopOnce sync.Once
 	stopped  chan struct{}
 
@@ -97,6 +112,7 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 	if xc == nil {
 		panic("server.New: xray core is nil")
 	}
+	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
 	s := &Server{
 		xray:               xc,
 		id:                 id,
@@ -105,6 +121,10 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 		logs:               newHub(),
 		changes:            newSignal(),
 		tests:              map[string]context.CancelFunc{},
+		probes:             map[uint64]context.CancelFunc{},
+		shutdownCtx:        shutdownCtx,
+		shutdownCancel:     shutdownCancel,
+		shutdownDone:       make(chan struct{}),
 		stopped:            make(chan struct{}),
 		geoCache:           map[string]geoCacheEntry{},
 		cumulativeOutbound: map[string]xray.Traffic{},
@@ -162,6 +182,11 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		Enabled: st.Settings.Analytics,
 		Proxy:   s.xray,
 	})
+	// Finish or roll back an interrupted geo update before Xray reads the files.
+	// Recovery failure is recorded but must not keep the daemon from booting.
+	if err := update.RecoverGeo(s.xray.AssetDir()); err != nil {
+		s.diagnostic(ctx, "warn", "Recover geo data", err)
+	}
 	if err := s.reconcileLocked(ctx); err != nil {
 		log.Printf("start xray: %v", err)
 	}
@@ -216,10 +241,30 @@ func (s *Server) Shutdown(ctx context.Context, _ *pb.ShutdownRequest) (*pb.Shutd
 // nobody is waiting for a reply there and an open stream would hold the process — and
 // the service manager waiting for it — until it's killed. It is safe to call twice.
 func (s *Server) BeginShutdown() {
+	s.shutdownOnce.Do(func() {
+		if s.shutdownDone == nil {
+			s.shutdownDone = make(chan struct{})
+		}
+		defer close(s.shutdownDone)
+		s.beginShutdown()
+	})
+	if s.shutdownDone != nil {
+		<-s.shutdownDone
+	}
+}
+
+func (s *Server) beginShutdown() {
 	// Set before anything that can wait on s.mu: an apply holding mu may be waiting for a
 	// port or building a config, and it must not start Xray once this closes it. An apply
 	// that already passed the check holds xrayMu, so the final Close waits for it.
 	s.shuttingDown.Store(true)
+	// Long calls derive from the shared shutdown context so they observe shutdown
+	// even without a TestId or a stream select. A desktop install already past its
+	// commit gate is waited for rather than cancelled mid-replace.
+	if s.shutdownCancel != nil {
+		s.shutdownCancel()
+	}
+	s.cancelLatencyTests()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	done := make(chan struct{})
@@ -238,14 +283,94 @@ func (s *Server) BeginShutdown() {
 	s.heldPorts.Store(false)
 	_ = s.xray.Close()
 	s.xrayMu.Unlock()
-	// A latency test is a call with nothing to watch `stopped`: cancel it, or the
-	// graceful stop waits for a probe that can take a while.
-	s.testMu.Lock()
-	for _, cancel := range s.tests {
+	// Service/geo replacement must finish (or roll back in-process) before the
+	// process exits; uploads and authentication were cancelled above.
+	s.waitCommits()
+	s.stopOnce.Do(func() { close(s.stopped) })
+}
+
+// stoppingContext derives a context canceled when ctx is canceled or the daemon
+// begins shutting down / stops. Long calls use it so a graceful stop doesn't wait
+// for them.
+func (s *Server) stoppingContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	var stops []func() bool
+	if s.shutdownCtx != nil {
+		if s.shutdownCtx.Err() != nil {
+			cancel()
+			return ctx, cancel
+		}
+		stops = append(stops, context.AfterFunc(s.shutdownCtx, cancel))
+	}
+	if s.stopped != nil {
+		select {
+		case <-s.stopped:
+			cancel()
+			for _, stop := range stops {
+				stop()
+			}
+			return ctx, cancel
+		default:
+			go func() {
+				select {
+				case <-s.stopped:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		}
+	}
+	return ctx, func() {
+		for _, stop := range stops {
+			stop()
+		}
 		cancel()
 	}
-	s.testMu.Unlock()
-	s.stopOnce.Do(func() { close(s.stopped) })
+}
+
+// beginCommit registers a desktop commit, refusing it if shutdown has begun.
+func (s *Server) beginCommit() bool {
+	s.commitMu.Lock()
+	defer s.commitMu.Unlock()
+	if s.shuttingDown.Load() {
+		return false
+	}
+	if s.stopped != nil {
+		select {
+		case <-s.stopped:
+			return false
+		default:
+		}
+	}
+	if s.activeCommits == 0 {
+		s.commitIdle = make(chan struct{})
+	}
+	s.activeCommits++
+	return true
+}
+
+func (s *Server) endCommit() {
+	s.commitMu.Lock()
+	if s.activeCommits > 0 {
+		s.activeCommits--
+	}
+	if s.activeCommits == 0 && s.commitIdle != nil {
+		close(s.commitIdle)
+	}
+	s.commitMu.Unlock()
+}
+
+func (s *Server) waitCommits() {
+	for {
+		s.commitMu.Lock()
+		if s.activeCommits == 0 {
+			s.commitMu.Unlock()
+			return
+		}
+		ch := s.commitIdle
+		s.commitMu.Unlock()
+		<-ch
+	}
 }
 
 func (s *Server) retryFailed(ctx context.Context) {

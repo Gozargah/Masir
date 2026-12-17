@@ -61,6 +61,24 @@ func TestCombinedLogOrderingAndLimits(t *testing.T) {
 	if len(got) != 2 || got[0].TimestampMs != 2 || got[1].TimestampMs != 3 {
 		t.Fatal(got)
 	}
+	all := []*pb.LogEntry{{TimestampMs: 1}, {TimestampMs: 2}}
+	if got := recentLogs(all, 0); len(got) != 0 {
+		t.Fatalf("recentLogs(n=0) = %d entries, want none", len(got))
+	}
+	if got := recentLogs(all, -1); len(got) != 2 {
+		t.Fatalf("recentLogs(n=-1) = %d entries, want all", len(got))
+	}
+	for raw, want := range map[string]int{"": 200, "0": 0, "5": 5} {
+		got, err := logLines(raw)
+		if err != nil || got != want {
+			t.Fatalf("logLines(%q) = %d, %v; want %d", raw, got, err, want)
+		}
+	}
+	for _, raw := range []string{"-1", "x"} {
+		if _, err := logLines(raw); err == nil {
+			t.Fatalf("logLines(%q) accepted invalid input", raw)
+		}
+	}
 }
 
 func TestDaemonWindowCountsAndBounds(t *testing.T) {

@@ -410,3 +410,85 @@ func TestPhysicalInterfaceClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedStopAfterRestoreCommitKeepsJournalAndRetries(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
+	m := testManager(t, b)
+	start(t, m)
+	m.mu.Lock()
+	m.saveHook = func(records map[string]record) error {
+		if len(records) == 0 {
+			return errors.New("journal write failed")
+		}
+		return nil
+	}
+	m.mu.Unlock()
+	if err := m.Stop(); err == nil {
+		t.Fatal("expected journal save failure")
+	}
+	// The OS preferences were restored before clearing the journal failed.
+	if b.services[0].Servers != nil {
+		t.Fatalf("DNS override was not reverted: %v", b.services[0].Servers)
+	}
+	m.mu.Lock()
+	if m.unlock == nil || len(m.records) == 0 {
+		m.mu.Unlock()
+		t.Fatalf("retry state lost: unlock=%v records=%d", m.unlock != nil, len(m.records))
+	}
+	m.saveHook = nil
+	m.mu.Unlock()
+	raw, err := os.ReadFile(filepath.Join(m.dir, "recovery.json"))
+	if err != nil || string(raw) == "{}" || len(raw) == 0 {
+		t.Fatalf("recovery journal cleared despite save failure: %q, %v", raw, err)
+	}
+	// Start (used by Core.Apply's recovery path for the still-running profile)
+	// retries the retained restore and reinstalls DNS.
+	if err := m.Start(context.Background(), "utun10", captureDNS); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.services[0].Servers, captureDNS) {
+		t.Fatalf("DNS not reapplied after failed stop: %v", b.services[0].Servers)
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if b.services[0].Servers != nil {
+		t.Fatalf("original DNS not restored: %v", b.services[0].Servers)
+	}
+	raw, err = os.ReadFile(filepath.Join(m.dir, "recovery.json"))
+	if err != nil || string(raw) != "{}" {
+		t.Fatalf("recovery journal = %q, %v; want cleared", raw, err)
+	}
+}
+
+func TestFailedStopRetainsRecoveryAndRetries(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
+	m := testManager(t, b)
+	start(t, m)
+	b.failCommit = true
+	if err := m.Stop(); err == nil {
+		t.Fatal("expected restore failure")
+	}
+	raw, err := os.ReadFile(filepath.Join(m.dir, "recovery.json"))
+	if err != nil || string(raw) == "{}" {
+		t.Fatalf("recovery journal was cleared after failed stop: %q, %v", raw, err)
+	}
+	if !slices.Equal(b.services[0].Servers, captureDNS) {
+		t.Fatalf("DNS override unexpectedly changed: %v", b.services[0].Servers)
+	}
+	// Also cover a released lock with a retained in-memory/journal record.
+	m.mu.Lock()
+	m.release()
+	m.mu.Unlock()
+	b.failCommit = false
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if b.services[0].Servers != nil {
+		t.Fatalf("original DNS not restored on retry: %v", b.services[0].Servers)
+	}
+	raw, err = os.ReadFile(filepath.Join(m.dir, "recovery.json"))
+	if err != nil || string(raw) != "{}" {
+		t.Fatalf("recovery journal = %q, %v; want cleared", raw, err)
+	}
+}

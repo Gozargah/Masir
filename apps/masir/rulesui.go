@@ -91,9 +91,13 @@ func ofYourRules(n int) string { return fmt.Sprintf("%d of your rules", n) }
 // brokenRulesAdvice is what to do about rules that can't run, with their names filled in
 // so the command can be run as it is.
 func brokenRulesAdvice(problems []*pb.RuleProblem) advice {
+	quoted := make([]string, len(problems))
+	for i, p := range problems {
+		quoted[i] = quoteArg(p.RuleTag)
+	}
 	return advice{
 		text: "To go on, turn them off, or look at them first:",
-		cmds: []string{"masir rules disable " + strings.Join(problemTags(problems), " "), "masir rules check"},
+		cmds: []string{"masir rules disable " + strings.Join(quoted, " "), "masir rules check"},
 	}
 }
 

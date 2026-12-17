@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -53,19 +54,31 @@ func serviceDefinition(bin string, uid int) string { return servicePlist(bin, ui
 // applyServiceDefinition writes text to the plist and reloads launchd, so a changed
 // definition applies now instead of at the next login. It must run as root.
 func applyServiceDefinition(path, text string, _ bool) error {
-	old, _ := os.ReadFile(path)
-	if string(old) == text {
+	old, oldErr := os.ReadFile(path)
+	hadOld := oldErr == nil
+	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
+		return oldErr
+	}
+	if hadOld && string(old) == text {
 		return nil
 	}
+	priorRunning := hadOld && darwinServiceRunning()
 	if err := writeFileAtomicDarwin(path, []byte(text), 0o644); err != nil {
 		return err
 	}
 	// A provenance xattr makes launchd refuse the job; see installService.
-	_ = exec.Command("xattr", "-c", path).Run()
+	darwinClearXattr(path)
 	// bootout waits for launchd to release the label and bootstrap retries error 5:
 	// launchctl returns while the old daemon is still exiting.
-	bootout()
-	return bootstrap()
+	darwinBootout()
+	if err := darwinBootstrap(); err != nil {
+		restoreErr := restoreDarwinServiceDefinition(path, old, hadOld, priorRunning)
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restoring the previous service failed: %v)", err, restoreErr)
+		}
+		return err
+	}
+	return nil
 }
 
 func writeFileAtomicDarwin(path string, data []byte, perm os.FileMode) error {
@@ -82,19 +95,82 @@ func writeFileAtomicDarwin(path string, data []byte, perm os.FileMode) error {
 
 func serviceDefinitionPath() string { return service.DefinitionPath() }
 
+// Definition file and launchctl calls, replaceable in tests so failures don't
+// touch the host's launchd service.
+var (
+	darwinDefinitionPath   = service.DefinitionPath
+	defaultDarwinBootstrap = bootstrap
+	darwinBootstrap        = defaultDarwinBootstrap
+	darwinBootout          = bootout
+	darwinClearXattr       = func(path string) { _ = exec.Command("xattr", "-c", path).Run() }
+	darwinServiceRunning   = func() bool {
+		out, err := exec.Command("launchctl", "print", "system/"+service.Label).Output()
+		return err == nil && strings.Contains(string(out), "state = running")
+	}
+	// Rollback must not depend on the canceled app context that ended the install.
+	// Tests that replace darwinBootstrap still intercept both attempts.
+	darwinRestoreBootstrap = func() error {
+		if reflect.ValueOf(darwinBootstrap).Pointer() != reflect.ValueOf(defaultDarwinBootstrap).Pointer() {
+			return darwinBootstrap()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return bootstrapWith(ctx)
+	}
+)
+
+// restoreDarwinServiceDefinition removes a failed new plist or restores the previous
+// one. When bootOld is set it reloads the old service with a fresh bootstrap context.
+func restoreDarwinServiceDefinition(path string, old []byte, hadOld, bootOld bool) error {
+	darwinBootout()
+	if !hadOld {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove the failed service definition: %w", err)
+		}
+		return nil
+	}
+	if err := writeFileAtomicDarwin(path, old, 0o644); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("restore the previous service definition: %w", err)
+	}
+	darwinClearXattr(path)
+	if bootOld {
+		if err := darwinRestoreBootstrap(); err != nil {
+			return fmt.Errorf("reload the previous service: %w", err)
+		}
+	}
+	return nil
+}
+
 func installService(bin, user string) error {
 	uid, err := strconv.Atoi(user)
 	if err != nil {
 		return fail("the service's user must be a uid, not %q", user)
 	}
-	bootout() // replace an earlier install
-	if err := writeFileAtomicDarwin(service.DefinitionPath(), []byte(servicePlist(bin, uid)), 0o644); err != nil {
+	path := darwinDefinitionPath()
+	old, oldErr := os.ReadFile(path)
+	hadOld := oldErr == nil
+	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
+		return oldErr
+	}
+	if err := writeFileAtomicDarwin(path, []byte(servicePlist(bin, uid)), 0o644); err != nil {
 		return err
 	}
 	// A provenance xattr on a file written from a sandboxed or copied context makes
 	// launchd refuse the job with "Bootstrap failed: 5: Input/output error".
-	_ = exec.Command("xattr", "-c", service.DefinitionPath()).Run()
-	return bootstrap()
+	darwinClearXattr(path)
+	darwinBootout() // replace an earlier install
+	if err := darwinBootstrap(); err != nil {
+		// An installed-but-unloaded plist would make service.Installed() true and
+		// `daemon start` try to kickstart a job launchd doesn't know. Restore the
+		// previous definition, or remove the new one.
+		restoreErr := restoreDarwinServiceDefinition(path, old, hadOld, hadOld)
+		if restoreErr != nil {
+			return fmt.Errorf("%w (restoring the previous service failed: %v)", err, restoreErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // bootout unloads the service and waits until launchd has really let go of it:
@@ -124,23 +200,25 @@ func bootout() {
 
 // bootstrap loads the service, retrying briefly on error 5, which launchd also returns
 // for a moment after an unload.
-func bootstrap() error {
+func bootstrap() error { return bootstrapWith(appCtx) }
+
+func bootstrapWith(ctx context.Context) error {
 	var out []byte
 	var err error
 	for i := 0; i < 20; i++ {
-		if appCtx.Err() != nil {
-			return appCtx.Err()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		out, err = exec.Command("launchctl", "bootstrap", "system", service.DefinitionPath()).CombinedOutput()
+		out, err = exec.Command("launchctl", "bootstrap", "system", darwinDefinitionPath()).CombinedOutput()
 		var exit *exec.ExitError
 		if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 5 {
 			break
 		}
 		t := time.NewTimer(500 * time.Millisecond)
 		select {
-		case <-appCtx.Done():
+		case <-ctx.Done():
 			t.Stop()
-			return appCtx.Err()
+			return ctx.Err()
 		case <-t.C:
 		}
 	}

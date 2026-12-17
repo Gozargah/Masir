@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -142,6 +143,97 @@ func TestRestartingUpdateIsNotFinishedSuccessfully(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("missing pending-restart event")
+	}
+}
+
+func TestCaptureEventRejectsNonObjectProperties(t *testing.T) {
+	s := analyticsServer(t)
+	ctx := context.Background()
+	for _, raw := range []string{"null", "[]", `"text"`, "1", "true", "{"} {
+		_, err := s.CaptureEvent(ctx, &pb.CaptureEventRequest{Event: "cli_panic", PropertiesJson: raw})
+		if status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("PropertiesJson %q: got %v, want InvalidArgument", raw, err)
+		}
+	}
+	if _, err := s.CaptureEvent(ctx, &pb.CaptureEventRequest{Event: "cli_panic", PropertiesJson: `{"command":"status"}`}); err != nil {
+		t.Fatalf("valid object rejected: %v", err)
+	}
+}
+
+func TestPanicStackFingerprintIgnoresGoroutineAndArgs(t *testing.T) {
+	a := []byte("goroutine 1 [running]:\nmain.foo(0xc0000100, 0x1)\n\t/Volumes/a/repo/libs/x.go:12 +0x1d\ngithub.com/Gozargah/Masir/libs/y.(*S).M(0xc0002)\n\t/Volumes/a/repo/apps/y.go:99 +0x2\n")
+	b := []byte("goroutine 99 [running]:\nmain.foo(0xc0009999, 0x2)\n\t/Users/other/repo/libs/x.go:12 +0x2\ngithub.com/Gozargah/Masir/libs/y.(*S).M(0x123)\n\t/Users/other/repo/apps/y.go:99 +0x9\n")
+	if coreanalytics.StackFingerprint(a) != coreanalytics.StackFingerprint(b) {
+		t.Fatal("goroutine id, args or build root changed panic fingerprint")
+	}
+	c := []byte("goroutine 1 [running]:\nmain.foo(0xc0000100)\n\t/Volumes/a/repo/libs/x.go:13 +0x1d\n")
+	if coreanalytics.StackFingerprint(a) == coreanalytics.StackFingerprint(c) {
+		t.Fatal("different code location shared panic fingerprint")
+	}
+}
+
+func TestDaemonPanicUsesStableStackFingerprint(t *testing.T) {
+	s := analyticsServer(t)
+	stack := func(id int) []byte {
+		return []byte("goroutine " + fmt.Sprint(id) + " [running]:\nmain.foo(" + fmt.Sprintf("0x%x", id) + ")\n\t/Volumes/a/repo/libs/x.go:12 +0x1d\n")
+	}
+	s.TrackPanic("boom", stack(1))
+	s.TrackPanic("boom", stack(2))
+	events := recordedEvents(t, s)
+	var fingerprints []any
+	for _, e := range events {
+		if e.Event == "daemon_panic" {
+			fingerprints = append(fingerprints, e.Properties["stack_fingerprint"])
+		}
+	}
+	if len(fingerprints) != 2 || fingerprints[0] == nil || fingerprints[0] != fingerprints[1] {
+		t.Fatalf("stack fingerprints = %v", fingerprints)
+	}
+}
+
+func TestApplyAnalyticsSettingOptOutPurgesWithoutEvent(t *testing.T) {
+	s := analyticsServer(t)
+	s.track("daemon_started", nil)
+	s.applyAnalyticsSetting(false)
+	if s.analytics.Enabled() {
+		t.Fatal("analytics still enabled after opt-out")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "analytics", "outbox")); !os.IsNotExist(err) {
+		t.Fatal("outbox survived opt-out")
+	}
+}
+
+func TestUpdateSettingsAnalyticsPathPurgesOnOptOutAndRecordsOptIn(t *testing.T) {
+	s := analyticsServer(t)
+	s.track("daemon_started", nil)
+	off := false
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{Analytics: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if s.analytics.Enabled() {
+		t.Fatal("analytics still enabled after UpdateSettings opt-out")
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "analytics", "outbox")); !os.IsNotExist(err) {
+		t.Fatal("outbox survived UpdateSettings opt-out")
+	}
+	on := true
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{Analytics: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.analytics.Enabled() {
+		t.Fatal("analytics not enabled after UpdateSettings opt-in")
+	}
+	found := false
+	for _, e := range recordedEvents(t, s) {
+		if e.Event == "analytics_disabled" {
+			t.Fatal("UpdateSettings opt-out queued analytics_disabled")
+		}
+		if e.Event == "analytics_enabled" && e.Properties["source"] == "settings" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("missing analytics_enabled event from UpdateSettings opt-in")
 	}
 }
 

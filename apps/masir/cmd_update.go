@@ -306,6 +306,12 @@ func watchStatusTarget(t pb.UpdateTarget) error {
 	}
 	res, err := stream.Recv()
 	if err != nil {
+		if appCtx.Err() != nil {
+			return appCtx.Err()
+		}
+		if errors.Is(err, io.EOF) {
+			return errors.New("the daemon closed the update stream without reporting the job")
+		}
 		return err
 	}
 	switch res.Job.State {
@@ -490,26 +496,54 @@ func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpd
 		warnIfRulesSuspended()
 		return nil
 	default:
-		pr.Stop("Update finished.")
+		// The stream ended with the job still in a non-terminal state (checking,
+		// downloading, verifying, installing or unspecified): the daemon went
+		// away without finishing the update, which must not look like success.
+		pr.Fail("Lost the daemon during the update.")
+		return errReported
 	}
 	return nil
 }
 
 // awaitDaemon waits for the daemon to come back running version: launchd or systemd starts
 // the service again, and a background daemon restarts itself.
+var (
+	awaitDaemonTimeout = time.Minute
+	awaitDaemonPoll    = 500 * time.Millisecond
+	awaitStartedWait   = 10 * time.Second
+	awaitRunningDaemon = runningDaemon
+	awaitStartDaemon   = daemon
+)
+
 func awaitDaemon(version string) error {
-	cachedClient = nil
-	ctx, cancel := context.WithTimeout(appCtx, time.Minute)
+	resetCachedClient()
+	ctx, cancel := context.WithTimeout(appCtx, awaitDaemonTimeout)
 	defer cancel()
-	tick := time.NewTicker(500 * time.Millisecond)
+	tick := time.NewTicker(awaitDaemonPoll)
 	defer tick.Stop()
 	want := strings.TrimPrefix(version, "v")
+	check := func(c pb.DaemonServiceClient) error {
+		gctx, gcancel := context.WithTimeout(appCtx, 2*time.Second)
+		defer gcancel()
+		res, err := c.GetStatus(gctx, &pb.GetStatusRequest{})
+		if err != nil {
+			return fmt.Errorf("the daemon didn't answer after the update: %v", message(err))
+		}
+		got := strings.TrimPrefix(res.GetStatus().GetVersion(), "v")
+		if got != want {
+			if got == "" {
+				got = "unknown"
+			}
+			return fmt.Errorf("the daemon is running version %q, not the updated %s", got, want)
+		}
+		return nil
+	}
 	for {
-		if c, ok := runningDaemon(); ok {
-			gctx, gcancel := context.WithTimeout(ctx, 2*time.Second)
+		if c, ok := awaitRunningDaemon(); ok {
+			gctx, gcancel := context.WithTimeout(appCtx, 2*time.Second)
 			res, err := c.GetStatus(gctx, &pb.GetStatusRequest{})
 			gcancel()
-			if err == nil && strings.TrimPrefix(res.Status.Version, "v") == want {
+			if err == nil && strings.TrimPrefix(res.GetStatus().GetVersion(), "v") == want {
 				return nil
 			}
 		}
@@ -517,10 +551,55 @@ func awaitDaemon(version string) error {
 		case <-appCtx.Done():
 			return appCtx.Err()
 		case <-ctx.Done():
-			if _, err := daemon(); err != nil { // a background daemon that didn't come back: start it
+			// Recheck an answering daemon rather than assuming the version changed:
+			// accepting the old daemon here made `masir update` report success while
+			// the old version still served.
+			if c, ok := awaitRunningDaemon(); ok {
+				return check(c)
+			}
+			// A daemon that answered earlier in the wait may have exited since.
+			// Drop its cached client so the fallback start can't reuse a dead one.
+			resetCachedClient()
+			c, err := awaitStartDaemon() // a background daemon that didn't come back: start it
+			if err != nil {
 				return fmt.Errorf("the daemon didn't come back after the update: %v", message(err))
 			}
-			return nil
+			return awaitDaemonVersion(c, want)
+		case <-tick.C:
+		}
+	}
+}
+
+// awaitDaemonVersion waits for a freshly started fallback daemon to report want.
+func awaitDaemonVersion(c pb.DaemonServiceClient, want string) error {
+	ctx, cancel := context.WithTimeout(appCtx, awaitStartedWait)
+	defer cancel()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	var lastErr error
+	for {
+		gctx, gcancel := context.WithTimeout(ctx, 2*time.Second)
+		res, err := c.GetStatus(gctx, &pb.GetStatusRequest{})
+		gcancel()
+		if err == nil {
+			got := strings.TrimPrefix(res.GetStatus().GetVersion(), "v")
+			if got == want {
+				return nil
+			}
+			if got == "" {
+				got = "unknown"
+			}
+			return fmt.Errorf("the daemon is running version %q, not the updated %s", got, want)
+		}
+		lastErr = err
+		select {
+		case <-appCtx.Done():
+			return appCtx.Err()
+		case <-ctx.Done():
+			if appCtx.Err() != nil {
+				return appCtx.Err()
+			}
+			return fmt.Errorf("the updated daemon didn't answer: %v", message(lastErr))
 		case <-tick.C:
 		}
 	}
@@ -861,7 +940,7 @@ func syncService(src, user string) error {
 	if _, err := os.Stat(src); err != nil {
 		return err
 	}
-	dst := service.BinaryPath()
+	dst := serviceBinaryPath()
 	if runtime.GOOS == "linux" {
 		if same, _ := sameContent(src, dst); same {
 			if err := service.EnsureBinaryReady(dst); err != nil {
@@ -873,37 +952,60 @@ func syncService(src, user string) error {
 			return syncServiceUnit(user)
 		}
 	}
-	stopServiceForInstall() // Windows can't replace a running executable
+	stopped, err := stopServiceForInstallFn()
+	if err != nil { // Windows can't replace a running executable
+		return fmt.Errorf("couldn't stop the masir service before replacing its binary: %w", err)
+	}
+	fail := func(err error) error {
+		return restartServiceAfterFailure(stopped, err)
+	}
 	ok, err := copyFileVerified(src, dst, 0o755)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	if !ok {
-		return fail("the service's copy of masir doesn't match the verified download")
+		return fail(fmt.Errorf("the service's copy of masir doesn't match the verified download"))
 	}
 	applyFileIcon(dst, filepath.Dir(dst))
 	if err := labelServiceBinary(dst); err != nil {
-		return err
+		return fail(err)
 	}
 	if user == "" {
 		return nil
 	}
-	return syncServiceUnit(user)
+	if err := syncServiceUnit(user); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
+var renameFile = os.Rename
+
 func replaceSelf(src, dst string) error {
+	return replaceSelfFor(runtime.GOOS, src, dst, renameFile)
+}
+
+func replaceSelfFor(goos, src, dst string, rename func(string, string) error) error {
 	tmp := dst + ".new"
 	if err := copyFile(src, tmp, 0o755); err != nil {
 		return err
 	}
-	if runtime.GOOS == "windows" { // a running .exe can be renamed but not overwritten
+	if goos == "windows" { // a running .exe can be renamed but not overwritten
 		os.Remove(dst + ".old")
-		if err := os.Rename(dst, dst+".old"); err != nil {
+		if err := rename(dst, dst+".old"); err != nil {
 			os.Remove(tmp)
 			return err
 		}
+		if err := rename(tmp, dst); err != nil {
+			os.Remove(tmp)
+			if rerr := rename(dst+".old", dst); rerr != nil {
+				return fmt.Errorf("%w (and couldn't restore %s: %v)", err, dst, rerr)
+			}
+			return err
+		}
+		return nil
 	}
-	if err := os.Rename(tmp, dst); err != nil {
+	if err := rename(tmp, dst); err != nil {
 		os.Remove(tmp)
 		return err
 	}

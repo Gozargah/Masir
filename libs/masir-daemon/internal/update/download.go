@@ -34,14 +34,46 @@ func (c Clients) userAgent() string {
 // do runs fn with the direct client, then with the proxy client if that failed and
 // ctx is still live.
 func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
-	err := fn(c.Direct)
+	err := fn(SecureHTTPClient(c.Direct))
 	if err == nil || c.Proxy == nil || ctx.Err() != nil {
 		return err
 	}
-	if perr := fn(c.Proxy); perr != nil {
+	if perr := fn(SecureHTTPClient(c.Proxy)); perr != nil {
 		return fmt.Errorf("%w (through the proxy: %w)", err, perr)
 	}
 	return nil
+}
+
+// CheckSecureRedirect enforces the HTTPS update policy on every redirect hop. Tests on
+// loopback may still use plain HTTP through secureURL's exception.
+func CheckSecureRedirect(req *http.Request, via []*http.Request) error {
+	if err := secureURL(req.URL.String()); err != nil {
+		return err
+	}
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	return nil
+}
+
+// SecureHTTPClient returns a shallow copy of c whose redirect policy rejects any hop to
+// a non-HTTPS URL. The original client and its transport are left untouched.
+func SecureHTTPClient(c *http.Client) *http.Client {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	previous := c.CheckRedirect
+	clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := CheckSecureRedirect(req, via); err != nil {
+			return err
+		}
+		if previous != nil {
+			return previous(req, via)
+		}
+		return nil
+	}
+	return &clone
 }
 
 // secureURL keeps updates on HTTPS. A test server on the loopback interface is the only

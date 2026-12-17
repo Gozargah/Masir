@@ -237,8 +237,17 @@ func (a *app) installCommandLine() {
 	})
 }
 
+// serviceActionBlocked reports whether starting, installing or removing the service
+// would overlap an update, a restart, or another service action.
+func (a *app) serviceActionBlocked() bool {
+	return a.serviceBusy || a.busyUpdate() || a.updates.state.restarting
+}
+
 func (a *app) installDaemonService() {
-	if a.serviceBusy {
+	if a.serviceActionBlocked() {
+		return
+	}
+	if !a.readyForLifecycle(a.installDaemonService) {
 		return
 	}
 	if a.binary == "" {
@@ -250,7 +259,7 @@ func (a *app) installDaemonService() {
 	a.async(func() {
 		err := installServiceFn(bin)
 		a.postUI(func() {
-			a.serviceBusy = false
+			defer func() { a.serviceBusy = false }()
 			if err != nil {
 				a.fail("Couldn't install the background service: ", err)
 				return
@@ -268,7 +277,10 @@ func (a *app) installDaemonService() {
 }
 
 func (a *app) startDaemonService() {
-	if a.serviceBusy {
+	if a.serviceActionBlocked() {
+		return
+	}
+	if !a.readyForLifecycle(a.startDaemonService) {
 		return
 	}
 	bin := a.binary
@@ -280,7 +292,7 @@ func (a *app) startDaemonService() {
 	a.async(func() {
 		err := startService(bin)
 		a.postUI(func() {
-			a.serviceBusy = false
+			defer func() { a.serviceBusy = false }()
 			if err != nil {
 				a.fail("Couldn't start the background service: ", err)
 				return
@@ -293,7 +305,10 @@ func (a *app) startDaemonService() {
 }
 
 func (a *app) removeDaemonService() {
-	if a.serviceBusy {
+	if a.serviceActionBlocked() {
+		return
+	}
+	if !a.readyForLifecycle(a.removeDaemonService) {
 		return
 	}
 	if a.binary == "" {
@@ -313,10 +328,10 @@ func (a *app) removeDaemonService() {
 			err = daemonPortWait()
 		}
 		a.postUI(func() {
+			defer func() { a.serviceBusy = false }()
 			if removed {
 				a.disableConnectOnLaunch()
 			}
-			a.serviceBusy = false
 			if err != nil {
 				a.fail("Couldn't remove the background service: ", err)
 				return

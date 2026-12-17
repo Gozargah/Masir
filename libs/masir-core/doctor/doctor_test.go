@@ -226,13 +226,30 @@ func TestRouting(t *testing.T) {
 		t.Fatalf("valid file = %+v, want OK", r)
 	}
 	// Valid JSON that the daemon's loader would still reject.
-	for _, broken := range []string{`{"rules":42}`, `{"rules":[1]}`, `{"rules":"x"}`} {
+	for _, broken := range []string{
+		`{"rules":42}`,
+		`{"rules":[1]}`,
+		`{"rules":"x"}`,
+		`{"rules":[null]}`,
+		`{"rules":[{"tag":123}]}`,
+		`{"rules":[{"target":5}]}`,
+		`{"rules":[{"disabled":"yes"}]}`,
+		`{"rules":[{"target":{"kind":5}}]}`,
+		`{"rules":[{"target":{"subscriptionId":7}}]}`,
+	} {
 		if err := os.WriteFile(filepath.Join(dir, "routing.json"), []byte(broken), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if r := checkRouting(context.Background(), Env{}); r.State != Fail {
 			t.Errorf("%s = %+v, want Fail", broken, r)
 		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "routing.json"), []byte(
+		`{"rules":[{"tag":"direct-web","match":{"domain":["example.com"]},"target":{"kind":"direct"},"disabled":false}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := checkRouting(context.Background(), Env{}); r.State != OK {
+		t.Fatalf("valid typed rule = %+v, want OK", r)
 	}
 }
 

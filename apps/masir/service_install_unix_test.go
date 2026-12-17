@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -92,6 +93,54 @@ func TestInstallPreflightRunsBeforeStoppingDaemon(t *testing.T) {
 	}
 	if prompts != 0 || stops != 0 {
 		t.Fatalf("prompts=%d stops=%d, want 0 when preflight fails", prompts, stops)
+	}
+}
+
+func TestInstallHonorsRequestedUserWhenElevating(t *testing.T) {
+	oldElevated, oldElevate := elevated, elevate
+	oldPreflight, oldUser, oldSocket := preflightGeoForInstall, installUser, liveDaemonSocket
+	oldSupported := serviceIsSupported
+	t.Cleanup(func() {
+		elevated, elevate = oldElevated, oldElevate
+		preflightGeoForInstall, installUser, liveDaemonSocket = oldPreflight, oldUser, oldSocket
+		serviceIsSupported = oldSupported
+	})
+	elevated = func() bool { return false }
+	serviceIsSupported = func() bool { return true }
+	preflightGeoForInstall = func(string) error { return nil }
+	installUser = func() string { return "999" }
+	liveDaemonSocket = func() (string, bool) { return "", false }
+	var argv []string
+	elevate = func(args ...string) error {
+		argv = append([]string(nil), args...)
+		return nil
+	}
+	if err := daemonEnable(args{flags: map[string][]string{"user": {"501"}}}); err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(argv, " ")
+	if !strings.Contains(joined, "--user 501") || strings.Contains(joined, "999") {
+		t.Fatalf("argv = %v, want the requested uid 501", argv)
+	}
+}
+
+func TestUnsupportedServiceFailsBeforeStoppingOrElevating(t *testing.T) {
+	oldElevated, oldElevate := elevated, elevate
+	oldPreflight, oldSocket, oldStop := preflightGeoForInstall, liveDaemonSocket, stopTheDaemon
+	oldSupported := serviceIsSupported
+	t.Cleanup(func() {
+		elevated, elevate = oldElevated, oldElevate
+		preflightGeoForInstall, liveDaemonSocket, stopTheDaemon = oldPreflight, oldSocket, oldStop
+		serviceIsSupported = oldSupported
+	})
+	elevated = func() bool { return false }
+	serviceIsSupported = func() bool { return false }
+	preflightGeoForInstall = func(string) error { t.Fatal("preflight ran on an unsupported OS"); return nil }
+	liveDaemonSocket = func() (string, bool) { t.Fatal("looked for daemons on an unsupported OS"); return "", false }
+	stopTheDaemon = func(string) error { t.Fatal("stopped a daemon on an unsupported OS"); return nil }
+	elevate = func(...string) error { t.Fatal("elevated on an unsupported OS"); return nil }
+	if err := enableService("501", false); !errors.Is(err, errNoService) {
+		t.Fatalf("err = %v, want errNoService", err)
 	}
 }
 

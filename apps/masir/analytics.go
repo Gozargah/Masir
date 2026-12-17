@@ -3,9 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -17,6 +14,13 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+// Hooks for tests; production uses the real UI and marker writer.
+var (
+	analyticsNote       = ui.Note
+	markAnalyticsNotice = analytics.MarkNoticeShown
+	eventRunningDaemon  = runningDaemon
+)
+
 // maybeAnalyticsNotice shows the anonymous analytics notice once per install on the
 // first interactive command. It is skipped when analytics is off. The daemon sends
 // nothing until this has been shown, so this is what switches analytics on.
@@ -24,23 +28,28 @@ func maybeAnalyticsNotice() {
 	if !ui.Interactive() {
 		return
 	}
+	showAnalyticsNotice()
+}
+
+func showAnalyticsNotice() {
 	dir, err := paths.ConfigDirNoCreate()
 	if err != nil || analytics.NoticeShown(dir) {
 		return
 	}
-	if !analyticsEnabledCLI() {
+	if !analytics.ConsentAllowed(dir, version) {
 		return
 	}
 	dir, err = paths.ConfigDir()
 	if err != nil || analytics.NoticeShown(dir) {
 		return
 	}
-	if analytics.MarkNoticeShown(dir) != nil {
-		return // better silent than tracked without having told the user
-	}
-	ui.Note("masir sends anonymous usage and error data to improve it.\n"+
+	// Render the notice first: if writing the marker fails, showing it again on the
+	// next command is safe, while marking before rendering could enable telemetry
+	// the person never saw.
+	analyticsNote("masir sends anonymous usage and error data to improve it.\n"+
 		"Turn it off with `masir settings set analytics off`.",
 		ui.Yellow("▲ Anonymous analytics"))
+	_ = markAnalyticsNotice(dir)
 }
 
 // captureEvent sends an event through a running daemon, or spools it for later.
@@ -57,7 +66,7 @@ func captureEvent(name string, props map[string]any) {
 	if err != nil {
 		return
 	}
-	if c, ok := runningDaemon(); ok {
+	if c, ok := eventRunningDaemon(); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		_, callErr := c.CaptureEvent(ctx, &pb.CaptureEventRequest{
 			Event:          name,
@@ -100,41 +109,23 @@ func errorKind(err error) string {
 	return analytics.ErrorKind(err)
 }
 
-// analyticsAllowedCLI is a local gate for spooling: analytics is on and the user has been
-// told. The daemon checks both again.
+// analyticsAllowedCLI is the offline spooling gate: analytics is allowed by settings
+// and environment, the notice was shown, and an explicit well-formed settings.json
+// exists. Missing or malformed offline settings fail closed.
 func analyticsAllowedCLI() bool {
-	if !analyticsEnabledCLI() {
+	dir, err := paths.ConfigDirNoCreate()
+	if err != nil {
 		return false
 	}
-	dir, err := paths.ConfigDirNoCreate()
-	return err == nil && analytics.NoticeShown(dir)
+	return analytics.AllowedStrict(dir, version)
 }
 
-// analyticsEnabledCLI reports whether the setting and environment allow analytics.
+// analyticsEnabledCLI reports whether the consent policy allows analytics without
+// checking the notice marker, failing closed on missing or malformed settings.
 func analyticsEnabledCLI() bool {
-	if v := os.Getenv("DO_NOT_TRACK"); v != "" && v != "0" {
+	dir, err := paths.ConfigDirNoCreate()
+	if err != nil {
 		return false
 	}
-	// Read the user's setting first: an explicit opt-out always wins.
-	setting := true
-	if dir, err := paths.ConfigDirNoCreate(); err == nil {
-		if raw, err := os.ReadFile(filepath.Join(dir, "settings.json")); err == nil {
-			var s struct {
-				Analytics *bool `json:"analytics"`
-			}
-			if json.Unmarshal(raw, &s) == nil && s.Analytics != nil {
-				setting = *s.Analytics
-			}
-		}
-	}
-	if !setting {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("MASIR_ANALYTICS"))) {
-	case "off", "0", "false", "no":
-		return false
-	case "on", "1", "true", "yes":
-		return true
-	}
-	return version != "dev"
+	return analytics.ConsentAllowedStrict(dir, version)
 }

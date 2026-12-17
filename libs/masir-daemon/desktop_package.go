@@ -38,7 +38,7 @@ func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, 
 		}
 	}
 	c := update.Clients{
-		Direct:    &http.Client{Transport: transport(nil)},
+		Direct:    update.SecureHTTPClient(&http.Client{Transport: transport(nil)}),
 		UserAgent: "masir/" + server.Version,
 	}
 	if proxyURL != "" {
@@ -49,7 +49,7 @@ func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, 
 		if ip := net.ParseIP(u.Hostname()); u.Scheme != "http" || ip == nil || !ip.IsLoopback() {
 			return "", "", "", fmt.Errorf("refusing proxy %s: it must be http on the loopback address", proxyURL)
 		}
-		c.Proxy = &http.Client{Transport: transport(http.ProxyURL(u))}
+		c.Proxy = update.SecureHTTPClient(&http.Client{Transport: transport(http.ProxyURL(u))})
 	}
 	f, err := update.FetchDesktopPackage(ctx, update.PackageRequest{
 		Base: base, Version: version, Format: format, Arch: arch, Dir: dir, Clients: c,

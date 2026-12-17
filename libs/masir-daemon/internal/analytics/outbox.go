@@ -3,6 +3,8 @@ package analytics
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -40,17 +42,55 @@ func apiMessageID(m posthog.APIMessage) string {
 	}
 	return ""
 }
-func (c *Client) Success(m posthog.APIMessage) {
+
+func (c *Client) trackDelivery(id string, ack bool) bool {
+	if id == "" {
+		return false
+	}
 	c.deliveryMu.Lock()
+	defer c.deliveryMu.Unlock()
 	if c.deliveries == nil {
 		c.deliveries = map[string]bool{}
 	}
-	if id := apiMessageID(m); id != "" {
-		if _, exists := c.deliveries[id]; exists {
-			c.deliveries[id] = true
+	if _, exists := c.deliveries[id]; !exists && len(c.deliveries) >= maxOutboxEvents {
+		for k, wasAcked := range c.deliveries {
+			if wasAcked {
+				delete(c.deliveries, k)
+			}
 		}
 	}
+	if _, exists := c.deliveries[id]; !exists && len(c.deliveries) >= maxOutboxEvents {
+		return false
+	}
+	c.deliveries[id] = ack
+	return true
+}
+
+func (c *Client) deleteDelivery(id string) {
+	if id == "" {
+		return
+	}
+	c.deliveryMu.Lock()
+	delete(c.deliveries, id)
 	c.deliveryMu.Unlock()
+}
+
+// Success removes the durable outbox record as soon as the delivery is confirmed
+// (or queues an acknowledgement if removal is temporarily impossible).
+func (c *Client) Success(m posthog.APIMessage) {
+	id := apiMessageID(m)
+	if id == "" {
+		return
+	}
+	if c.dir != "" && validEventID(id) {
+		path := filepath.Join(c.dir, outboxDir, id+".json")
+		if err := userfs.Remove(path); err == nil || errors.Is(err, fs.ErrNotExist) {
+			c.deleteDelivery(id)
+			c.outboxDirty.Store(true)
+			return
+		}
+	}
+	c.trackDelivery(id, true)
 }
 func (c *Client) Failure(m posthog.APIMessage, _ error) {
 	c.deliveryMu.Lock()
@@ -89,15 +129,19 @@ func (c *Client) enqueue(m posthog.Message) bool {
 				c.pruneOutbox(dir, len(raw))
 				name := id + ".json"
 				if userfs.Write(filepath.Join(dir, name), raw) == nil {
-					persisted = true
-					if c.outboxIndexed {
-						c.outboxItems = append(c.outboxItems, outboxItem{
-							name: name,
-							id:   id,
-							size: int64(len(raw)),
-							at:   time.Now(),
-						})
-						c.outboxTotalBytes += int64(len(raw))
+					if c.trackDelivery(id, false) {
+						persisted = true
+						if c.outboxIndexed {
+							c.outboxItems = append(c.outboxItems, outboxItem{
+								name: name,
+								id:   id,
+								size: int64(len(raw)),
+								at:   time.Now(),
+							})
+							c.outboxTotalBytes += int64(len(raw))
+						}
+					} else {
+						_ = userfs.Remove(filepath.Join(dir, name))
 					}
 				}
 			}
@@ -107,24 +151,23 @@ func (c *Client) enqueue(m posthog.Message) bool {
 	if c.dir != "" && !persisted {
 		c.queueDrops++
 	}
-	if c.deliveries == nil {
-		c.deliveries = map[string]bool{}
-	}
-	if len(c.deliveries) >= maxOutboxEvents {
-		for k, ack := range c.deliveries {
-			if ack {
-				delete(c.deliveries, k)
-			}
-		}
-	}
-	if len(c.deliveries) < maxOutboxEvents {
-		c.deliveries[id] = false
-	}
 	c.deliveryMu.Unlock()
 	if err := c.api.Enqueue(m); err != nil {
 		c.Failure(m.APIfy(), err)
 	}
 	return persisted
+}
+
+// replayProperties re-applies the flat property allowlist to a stored event while
+// preserving the daemon-generated $timezone and person-profile flags explicitly.
+func replayProperties(in posthog.Properties) posthog.Properties {
+	tz, _ := in["$timezone"].(string)
+	out := posthog.Properties(coreanalytics.Properties(map[string]any(in)))
+	if tz != "" {
+		out["$timezone"] = coreanalytics.SanitizeMessage(tz)
+	}
+	out["$process_person_profile"] = false
+	return out
 }
 
 // DrainOutbox replays at the existing analytics cadence. SDK retries keep the
@@ -154,9 +197,7 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 		c.deliveryMu.Unlock()
 		if ack {
 			_ = userfs.Remove(path)
-			c.deliveryMu.Lock()
-			delete(c.deliveries, id)
-			c.deliveryMu.Unlock()
+			c.deleteDelivery(id)
 			continue
 		}
 		if active {
@@ -165,6 +206,7 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 		info, err := e.Info()
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxSpoolEventBytes || time.Since(info.ModTime()) > maxSpoolAge {
 			_ = userfs.Remove(path)
+			c.deleteDelivery(id)
 			continue
 		}
 		raw, err := userfs.ReadFile(path)
@@ -174,6 +216,7 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 		var q queuedEvent
 		if json.Unmarshal(raw, &q) != nil {
 			_ = userfs.Remove(path)
+			c.deleteDelivery(id)
 			continue
 		}
 		var m posthog.Message
@@ -181,20 +224,20 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 			e := *q.Capture
 			if !knownEvent(e.Event) || e.Timestamp.IsZero() || time.Since(e.Timestamp) > maxSpoolAge || time.Until(e.Timestamp) > time.Minute {
 				_ = userfs.Remove(path)
+				c.deleteDelivery(id)
 				continue
 			}
-			e.Properties = posthog.Properties(coreanalytics.Properties(map[string]any(e.Properties)))
-			e.Properties["$process_person_profile"] = false
+			e.Properties = replayProperties(e.Properties)
 			e = posthog.Capture{Uuid: e.Uuid, DistinctId: e.DistinctId, Timestamp: e.Timestamp, Event: e.Event, Properties: e.Properties}
 			m = e
 		} else if q.Exception != nil {
 			e := *q.Exception
 			if len(e.ExceptionList) != 1 || !knownEvent(e.ExceptionList[0].Type) || e.Timestamp.IsZero() || time.Since(e.Timestamp) > maxSpoolAge || time.Until(e.Timestamp) > time.Minute {
 				_ = userfs.Remove(path)
+				c.deleteDelivery(id)
 				continue
 			}
-			e.Properties = posthog.Properties(coreanalytics.Properties(map[string]any(e.Properties)))
-			e.Properties["$process_person_profile"] = false
+			e.Properties = replayProperties(e.Properties)
 			e.DebugImages = nil
 			e.ExceptionList[0].Value = coreanalytics.SanitizeMessage(e.ExceptionList[0].Value)
 			e.ExceptionList[0].Stacktrace = cleanStack(e.ExceptionList[0].Stacktrace)
@@ -204,25 +247,27 @@ func (c *Client) DrainOutbox(ctx context.Context) {
 		}
 		if m == nil || messageID(m) != id || !validEventID(id) {
 			_ = userfs.Remove(path)
+			c.deleteDelivery(id)
 			continue
 		}
 		// Only replay this install's events. Opt-out must never resurrect an old ID.
 		sameID := q.Capture != nil && q.Capture.DistinctId == c.installID || q.Exception != nil && q.Exception.DistinctId == c.installID
 		if !sameID {
 			_ = userfs.Remove(path)
+			c.deleteDelivery(id)
 			continue
 		}
-		c.deliveryMu.Lock()
-		if c.deliveries == nil {
-			c.deliveries = map[string]bool{}
+		if !c.trackDelivery(id, false) {
+			_ = userfs.Remove(path)
+			continue
 		}
-		c.deliveries[id] = false
-		c.deliveryMu.Unlock()
 		if err := c.api.Enqueue(m); err != nil {
 			c.Failure(m.APIfy(), err)
 		}
 	}
 	c.outboxIndexed = false // DrainOutbox may have deleted acknowledged/corrupt files
+	c.outboxItems = nil
+	c.outboxTotalBytes = 0
 }
 func (c *Client) loadOutboxIndex(dir string) {
 	entries, _ := userfs.ReadDir(dir)
@@ -249,7 +294,7 @@ func (c *Client) loadOutboxIndex(dir string) {
 }
 
 func (c *Client) pruneOutbox(dir string, adding int) {
-	if !c.outboxIndexed {
+	if !c.outboxIndexed || c.outboxDirty.Swap(false) {
 		c.loadOutboxIndex(dir)
 	}
 	var acked []string

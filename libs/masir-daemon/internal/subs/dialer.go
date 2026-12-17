@@ -9,51 +9,10 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
-// containsFoldASCII reports whether data contains lowerNeedle (which must be
-// lowercase ASCII) ignoring ASCII case, with zero allocations.
-func containsFoldASCII(data []byte, lowerNeedle string) bool {
-	n := len(lowerNeedle)
-	if n == 0 {
-		return true
-	}
-	if len(data) < n {
-		return false
-	}
-	limit := len(data) - n
-	first := lowerNeedle[0]
-	for i := 0; i <= limit; i++ {
-		c := data[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != first {
-			continue
-		}
-		matched := true
-		for j := 1; j < n; j++ {
-			b := data[i+j]
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if b != lowerNeedle[j] {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return true
-		}
-	}
-	return false
-}
-
+// walkDialers decodes the stream settings so escaped and non-canonical keys are
+// seen exactly as Xray will decode them. It canonicalizes sockopt/dialerProxy
+// names and rewrites each chain reference through rewrite.
 func walkDialers(raw json.RawMessage, rewrite func(string) (string, error), mutate bool) (json.RawMessage, error) {
-	if !containsFoldASCII(raw, "sockopt") {
-		if !mutate {
-			return nil, nil
-		}
-		return raw, nil
-	}
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
 		return nil, err
@@ -65,38 +24,29 @@ func walkDialers(raw json.RawMessage, rewrite func(string) (string, error), muta
 			if err := canonicalDialerField(node, "sockopt"); err != nil {
 				return err
 			}
-			for key, child := range node {
-				if strings.EqualFold(key, "sockopt") {
-					if socket, ok := child.(map[string]any); ok {
-						if err := canonicalDialerField(socket, "dialerProxy"); err != nil {
-							return err
+			if child, ok := node["sockopt"]; ok {
+				if socket, ok := child.(map[string]any); ok {
+					if err := canonicalDialerField(socket, "dialerProxy"); err != nil {
+						return err
+					}
+					if target, exists := socket["dialerProxy"]; exists {
+						tag, ok := target.(string)
+						if !ok {
+							return fmt.Errorf("subscription dialerProxy must be a string")
 						}
-						found := false
-						for field, target := range socket {
-							if !strings.EqualFold(field, "dialerProxy") {
-								continue
-							}
-							if found {
-								return fmt.Errorf("subscription repeats dialerProxy")
-							}
-							found = true
-							tag, ok := target.(string)
-							if !ok {
-								return fmt.Errorf("subscription dialerProxy must be a string")
-							}
-							if tag == "" {
-								continue
-							}
+						if tag != "" {
 							next, err := rewrite(tag)
 							if err != nil {
 								return err
 							}
 							if mutate {
-								socket[field] = next
+								socket["dialerProxy"] = next
 							}
 						}
 					}
 				}
+			}
+			for _, child := range node {
 				if err := visit(child); err != nil {
 					return err
 				}
@@ -122,6 +72,60 @@ func walkDialers(raw json.RawMessage, rewrite func(string) (string, error), muta
 // RewriteDialers visits socket dialers, including nested XHTTP download streams.
 func RewriteDialers(raw json.RawMessage, rewrite func(string) (string, error)) (json.RawMessage, error) {
 	return walkDialers(raw, rewrite, true)
+}
+
+// stripDialers removes dialerProxy references from a bare config outbound after
+// they have been captured in its profile graph. It walks decoded maps so escaped,
+// mixed-case and nested download settings are all stripped consistently.
+func stripDialers(raw json.RawMessage) (json.RawMessage, bool, error) {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	var visit func(any) error
+	visit = func(v any) error {
+		switch node := v.(type) {
+		case map[string]any:
+			if err := canonicalDialerField(node, "sockopt"); err != nil {
+				return err
+			}
+			if child, ok := node["sockopt"]; ok {
+				if socket, ok := child.(map[string]any); ok {
+					if err := canonicalDialerField(socket, "dialerProxy"); err != nil {
+						return err
+					}
+					if _, exists := socket["dialerProxy"]; exists {
+						delete(socket, "dialerProxy")
+						changed = true
+					}
+				}
+			}
+			for _, child := range node {
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		case []any:
+			for _, child := range node {
+				if err := visit(child); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := visit(value); err != nil {
+		return nil, false, err
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := json.Marshal(value)
+	if err != nil {
+		return nil, false, err
+	}
+	return out, true, nil
 }
 
 func dialerTargets(o map[string]json.RawMessage) ([]string, error) {

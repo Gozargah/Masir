@@ -29,6 +29,9 @@ var (
 // flagData returns the SVG source of a country's flag, by its two-letter code.
 func flagData(code string) string {
 	flagOnce.Do(loadFlagFiles)
+	if strings.EqualFold(code, "uk") {
+		code = "gb"
+	}
 	return flagSrc[strings.ToLower(code)]
 }
 
@@ -39,6 +42,7 @@ func loadFlagFiles() {
 	if err != nil {
 		return
 	}
+	defer r.Close()
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return
@@ -51,7 +55,10 @@ func init() { flagOnce.Do(loadFlagFiles) }
 // flagDrawing returns the flag of a two-letter code, parsed once, or nil when the app has
 // no drawing for it.
 func flagDrawing(code string) *ui.SVG {
-	code = strings.ToUpper(code)
+	code = flagCode(code)
+	if code == "" {
+		return nil
+	}
 	if v, ok := flagSVG.Load(code); ok {
 		svg, _ := v.(*ui.SVG)
 		return svg

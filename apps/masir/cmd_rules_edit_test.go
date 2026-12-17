@@ -1,0 +1,321 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+)
+
+type editRulesDaemon struct {
+	pb.DaemonServiceClient
+	rules    []*pb.RoutingRule
+	alterErr error
+	alters   []*pb.AlterRoutingRequest
+	moves    []*pb.MoveRoutingRequest
+	onMove   func(*editRulesDaemon)
+	onAlter  func(*editRulesDaemon)
+}
+
+func editRule(tag string, disabled bool) *pb.RoutingRule {
+	return &pb.RoutingRule{RuleTag: tag, RuleJson: `{"domain":["example.com"]}`, Target: "proxy", Disabled: disabled}
+}
+
+func editRules(tags ...string) []*pb.RoutingRule {
+	out := make([]*pb.RoutingRule, len(tags))
+	for i, tag := range tags {
+		out[i] = editRule(tag, false)
+	}
+	return out
+}
+
+func (f *editRulesDaemon) find(tag string) int {
+	for i, r := range f.rules {
+		if r.RuleTag == tag {
+			return i
+		}
+	}
+	return -1
+}
+
+func (f *editRulesDaemon) tags() []string {
+	out := make([]string, len(f.rules))
+	for i, r := range f.rules {
+		out[i] = r.RuleTag
+	}
+	return out
+}
+
+func (f *editRulesDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	return &pb.GetStatusResponse{Status: &pb.Status{}}, nil
+}
+
+func (f *editRulesDaemon) ListRoutingRules(context.Context, *pb.ListRoutingRulesRequest, ...grpc.CallOption) (*pb.ListRoutingRulesResponse, error) {
+	out := make([]*pb.RoutingRule, len(f.rules))
+	for i, r := range f.rules {
+		out[i] = proto.Clone(r).(*pb.RoutingRule)
+	}
+	return &pb.ListRoutingRulesResponse{Rules: out}, nil
+}
+
+func (f *editRulesDaemon) AlterRouting(_ context.Context, req *pb.AlterRoutingRequest, _ ...grpc.CallOption) (*pb.AlterRoutingResponse, error) {
+	f.alters = append(f.alters, req)
+	if f.alterErr != nil {
+		return nil, f.alterErr
+	}
+	i := f.find(req.RuleTag)
+	if i < 0 {
+		return nil, errors.New("rule not found")
+	}
+	r := proto.Clone(f.rules[i]).(*pb.RoutingRule)
+	if req.RuleJson != nil {
+		r.RuleJson = *req.RuleJson
+	}
+	if req.Target != nil {
+		r.Target = *req.Target
+	}
+	if req.NewRuleTag != nil {
+		r.RuleTag = *req.NewRuleTag
+	}
+	f.rules[i] = r
+	if f.onAlter != nil {
+		cb := f.onAlter
+		f.onAlter = nil
+		cb(f)
+	}
+	return &pb.AlterRoutingResponse{}, nil
+}
+
+func (f *editRulesDaemon) MoveRouting(_ context.Context, req *pb.MoveRoutingRequest, _ ...grpc.CallOption) (*pb.MoveRoutingResponse, error) {
+	f.moves = append(f.moves, req)
+	if f.onMove != nil {
+		cb := f.onMove
+		f.onMove = nil
+		cb(f)
+	}
+	i := f.find(req.RuleTag)
+	if i < 0 {
+		return nil, errors.New("rule not found")
+	}
+	r := f.rules[i]
+	f.rules = slices.Delete(f.rules, i, i+1)
+	idx := int(req.Index)
+	if idx > len(f.rules) {
+		idx = len(f.rules)
+	}
+	f.rules = slices.Insert(f.rules, idx, r)
+	return &pb.MoveRoutingResponse{}, nil
+}
+
+func useEditRulesDaemon(t *testing.T, f *editRulesDaemon) {
+	t.Helper()
+	t.Setenv("CI", "true")
+	t.Setenv("TERM", "dumb")
+	old := cachedClient
+	cachedClient = f
+	t.Cleanup(func() { cachedClient = old })
+}
+
+func TestPositionOnlyMoveSkipsAlterRouting(t *testing.T) {
+	f := &editRulesDaemon{
+		rules:    []*pb.RoutingRule{editRule("broken", true), editRule("other", false)},
+		alterErr: errors.New("broken rule can't be altered"),
+	}
+	useEditRulesDaemon(t, f)
+	snapshot := []*pb.RoutingRule{editRule("broken", true), editRule("other", false)}
+	orig := ruleDraft{name: "broken", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.index = 1 // position only
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err != nil {
+		t.Fatalf("saveRule = %v, output %q", err, out)
+	}
+	if len(f.alters) != 0 {
+		t.Fatalf("position-only move sent %d AlterRouting calls", len(f.alters))
+	}
+	if len(f.moves) != 1 || f.moves[0].RuleTag != "broken" || f.moves[0].Index != 1 {
+		t.Fatalf("moves = %+v, want one move of broken to the end", f.moves)
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"other", "broken"}) {
+		t.Fatalf("order = %v, want [other broken]", got)
+	}
+}
+
+func TestStaleSnapshotMoveFollowsNeighborAnchor(t *testing.T) {
+	// The editor listed [a b c] and chose "Last" for a; another client appended d.
+	f := &editRulesDaemon{rules: editRules("a", "b", "c", "d")}
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.index = 2
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err != nil {
+		t.Fatalf("saveRule = %v, output %q", err, out)
+	}
+	if len(f.alters) != 0 {
+		t.Fatalf("move-only edit sent AlterRouting: %+v", f.alters)
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"b", "c", "d", "a"}) {
+		t.Fatalf("order = %v, want [b c d a]: stale index moved a before d", got)
+	}
+}
+
+func TestConcurrentMoveRaceRetriesAndPlacesRuleLast(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c")}
+	// Simulate another rule being appended after our listing but before MoveRouting.
+	f.onMove = func(f *editRulesDaemon) {
+		f.rules = append(f.rules, editRule("d", false))
+	}
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.index = 2
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err != nil {
+		t.Fatalf("saveRule = %v, output %q", err, out)
+	}
+	if len(f.moves) < 2 {
+		t.Fatalf("moves = %+v, want a retry after the concurrent append", f.moves)
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"b", "c", "d", "a"}) {
+		t.Fatalf("order = %v, want a last after the concurrent append", got)
+	}
+}
+
+func TestMoveWithRemovedAnchorAbortsBeforeAlter(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b")} // c was removed concurrently
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.target = "direct"
+	draft.index = 1 // before c in the snapshot
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err == nil {
+		t.Fatalf("saveRule succeeded with its position anchor gone; output %q", out)
+	}
+	if len(f.alters) != 0 || len(f.moves) != 0 {
+		t.Fatalf("partial edit: alters=%d moves=%d", len(f.alters), len(f.moves))
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("order changed: %v", got)
+	}
+}
+
+func TestCombinedEditMoveRollsBackWhenAnchorDisappearsAfterAlter(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c")}
+	f.onAlter = func(f *editRulesDaemon) {
+		if i := f.find("c"); i >= 0 {
+			f.rules = slices.Delete(f.rules, i, i+1)
+		}
+	}
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.target = "direct"
+	draft.index = 1 // before c in the snapshot; c disappears right after AlterRouting
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err == nil {
+		t.Fatalf("saveRule succeeded despite failed move; output %q", out)
+	}
+	if len(f.alters) != 2 {
+		t.Fatalf("alters = %d, want the change and its rollback", len(f.alters))
+	}
+	i := f.find("a")
+	if i < 0 || f.rules[i].Target != "proxy" {
+		t.Fatalf("rule was not restored: %+v", f.rules)
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("order = %v, want [a b]", got)
+	}
+	if strings.Contains(out, "Rule updated") {
+		t.Fatalf("failed move claimed success: %q", out)
+	}
+	if !strings.Contains(out, "undone") {
+		t.Fatalf("output = %q, want the undone change reported", out)
+	}
+}
+
+func TestCombinedEditMoveReportsPartialWhenRollbackFails(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c")}
+	f.onAlter = func(f *editRulesDaemon) {
+		if i := f.find("c"); i >= 0 {
+			f.rules = slices.Delete(f.rules, i, i+1)
+		}
+		f.alterErr = errors.New("rollback rejected")
+	}
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.target = "direct"
+	draft.index = 1
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err == nil {
+		t.Fatalf("saveRule succeeded despite failed move; output %q", out)
+	}
+	if len(f.alters) != 2 {
+		t.Fatalf("alters = %d, want the change and attempted rollback", len(f.alters))
+	}
+	if i := f.find("a"); i < 0 || f.rules[i].Target != "direct" {
+		t.Fatalf("expected the partial change to remain: %+v", f.rules)
+	}
+	if !strings.Contains(strings.ToLower(out), "partially updated") || !strings.Contains(out, "rollback rejected") {
+		t.Fatalf("output = %q, want an explicit partial-update error with rollback failure", out)
+	}
+}
+
+func TestRulesListQuotesEnableCommand(t *testing.T) {
+	f := &editRulesDaemon{rules: []*pb.RoutingRule{{
+		RuleTag:        "my rule",
+		RuleJson:       `{"domain":["example.com"]}`,
+		Target:         "direct",
+		Disabled:       true,
+		DisabledReason: "geo data lacks something",
+	}}}
+	useEditRulesDaemon(t, f)
+	out, err := captureCommandOutput(t, func() error { return cmdRulesList(args{}) })
+	if err != nil {
+		t.Fatalf("cmdRulesList = %v, output %q", err, out)
+	}
+	want := "masir rules enable " + quoteArg("my rule")
+	if !strings.Contains(out, want) {
+		t.Fatalf("list output = %q, want %q", out, want)
+	}
+}
+
+func TestCombinedRenameTargetAndMove(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c")}
+	useEditRulesDaemon(t, f)
+	snapshot := editRules("a", "b", "c")
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	draft := orig
+	draft.name = "z"
+	draft.target = "direct"
+	draft.index = 2
+	out, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, snapshot, nil) })
+	if err != nil {
+		t.Fatalf("saveRule = %v, output %q", err, out)
+	}
+	if len(f.alters) != 1 || len(f.moves) != 1 {
+		t.Fatalf("alters=%d moves=%d, want one of each", len(f.alters), len(f.moves))
+	}
+	if got := f.tags(); !slices.Equal(got, []string{"b", "c", "z"}) {
+		t.Fatalf("order = %v, want [b c z]", got)
+	}
+	i := f.find("z")
+	if i < 0 || f.rules[i].Target != "direct" {
+		t.Fatalf("renamed rule = %+v", f.rules)
+	}
+	if f.alters[0].NewRuleTag == nil || *f.alters[0].NewRuleTag != "z" || f.alters[0].Target == nil || *f.alters[0].Target != "direct" {
+		t.Fatalf("alter request = %+v", f.alters[0])
+	}
+}

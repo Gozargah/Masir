@@ -77,8 +77,16 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 	}
 	prev := c.cur
 	if c.systemDNS != nil {
-		if err := c.systemDNS.before(p); err != nil {
-			return err
+		if beforeErr := c.systemDNS.before(p); beforeErr != nil {
+			// before() can have cleared DNS for the previous inbound before failing
+			// to restore it. Reinstate the still-running profile, or stop Xray if
+			// even that fails so no tunnel runs without its DNS.
+			if c.inst != nil {
+				if aerr := c.systemDNS.after(context.WithoutCancel(ctx), c.cur); aerr != nil {
+					return errors.Join(beforeErr, aerr, c.stopLocked())
+				}
+			}
+			return beforeErr
 		}
 	}
 	err := c.applyLocked(ctx, p)

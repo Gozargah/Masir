@@ -114,7 +114,7 @@ func currentUser() string { return strconv.Itoa(os.Getuid()) }
 func sudoUser() string { return os.Getenv("SUDO_UID") }
 
 // stopServiceForInstall is a no-op: on Unix, a running binary can be renamed over.
-func stopServiceForInstall() {}
+func stopServiceForInstall() (bool, error) { return false, nil }
 
 // asRootExe runs exe with args as root, attached to the terminal for the password prompt.
 // It is for a binary other than this one: after an update the CLI in hand may not be the

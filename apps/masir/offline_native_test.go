@@ -177,12 +177,12 @@ func TestOfflineNativeServiceLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []struct{ name, fault string }{
-		{"stop-and-resume-errors", "stop-and-resume-errors"},
+		{"stop-error", "stop-error"},
 		{"saved-state-after-stop", "saved-state-after-stop"},
 		{"version-race-after-stop", "version-race-after-stop"},
 		{"crash-lock", "crash-lock"},
 		// Deliberately repeat an import after the crash: this proves OS lock release.
-		{"lock-reacquired-after-crash", "stop-and-resume-errors"},
+		{"lock-reacquired-after-crash", "stop-error"},
 	}
 	if runtime.GOOS == "darwin" {
 		cases = append([]struct{ name, fault string }{{"legacy-unsupported", "legacy-unsupported"}}, cases...)
@@ -299,7 +299,7 @@ func TestOfflineNativeChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	helper := filepath.Join(payload, updatebundle.Names(runtime.GOOS)[0])
-	stopErr, resumeErr := errors.New("injected stop result"), errors.New("injected resume result")
+	stopErr := errors.New("injected stop result")
 	resumed := false
 	replaced := false
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -308,12 +308,13 @@ func TestOfflineNativeChild(t *testing.T) {
 		if which == "crash-lock" {
 			os.Exit(86)
 		}
+		if which == "stop-error" {
+			return stopErr
+		}
 		if e := stopOfflineService(); e != nil {
 			return e
 		}
 		switch which {
-		case "stop-and-resume-errors":
-			return stopErr
 		case "saved-state-after-stop":
 			return os.WriteFile(config, []byte(`{"rules":[{"tag":"fault","match":{"port":"not-a-port"},"target":{"kind":"direct"}}]}`), 0600)
 		case "version-race-after-stop":
@@ -353,22 +354,22 @@ func TestOfflineNativeChild(t *testing.T) {
 				return e
 			}
 		}
-		e = startOfflineService()
-		if which == "stop-and-resume-errors" {
-			return errors.Join(e, resumeErr)
-		}
-		return e
+		return startOfflineService()
 	})
-	if !resumed {
+	if which == "stop-error" {
+		if resumed {
+			t.Fatalf("failed stop attempted supervisor recovery: %v", err)
+		}
+	} else if !resumed {
 		t.Fatalf("failure did not attempt supervisor recovery: %v", err)
 	}
 	if err == nil {
 		t.Fatal("fault was accepted")
 	}
 	switch which {
-	case "stop-and-resume-errors":
-		if !errors.Is(err, stopErr) || !errors.Is(err, resumeErr) {
-			t.Fatalf("lost stop or recovery error: %v", err)
+	case "stop-error":
+		if !errors.Is(err, stopErr) {
+			t.Fatalf("lost stop error: %v", err)
 		}
 	case "saved-state-after-stop":
 		if !strings.Contains(err.Error(), "can't build") {

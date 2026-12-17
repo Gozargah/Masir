@@ -792,3 +792,78 @@ func TestRuleTargetGroupHeadersPinToTheListTop(t *testing.T) {
 		t.Fatalf("group header is %.1f..%.1f, list is %.1f..%.1f", header.X, header.X+header.W, list.X, list.X+list.W)
 	}
 }
+
+func TestRuleDestinationControlsIgnoredDuringSave(t *testing.T) {
+	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.newRule()
+	a.rulePage.name = "old"
+	a.rulePage.values["domain"] = "domain:a.test"
+	a.rulePage.expanded = "destination"
+	a.refreshUI()
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 620)
+	tt.Frame()
+	tt.Frame()
+	var pending []func()
+	a.async = func(fn func()) { pending = append(pending, fn) }
+	a.refreshUI()
+	if err := tt.Click("Save rule changes"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.rulePage.busy || len(pending) == 0 {
+		t.Fatalf("save did not start: busy=%v pending=%d", a.rulePage.busy, len(pending))
+	}
+	if err := tt.Click("Direct"); err == nil {
+		// A disabled segment may still be found; it must not change the target.
+		tt.Frame()
+	}
+	if a.rulePage.target != "proxy" {
+		t.Fatalf("destination segment changed during save: target=%q", a.rulePage.target)
+	}
+	s := a.subscriptions.servers[1]
+	_ = tt.Click("Pin " + s.subName + " " + s.cfg.Name)
+	tt.Frame()
+	if a.rulePage.target != "proxy" {
+		t.Fatalf("pinned server changed during save: target=%q", a.rulePage.target)
+	}
+	if err := tt.Click("Pin " + s.subName + " " + s.cfg.Name); err == nil {
+		// Rows on stale frames must remain inert as well.
+	}
+	pending[0]()
+	if f.add == nil || f.add.GetTarget() != "proxy" {
+		t.Fatalf("save request target = %+v, want proxy snapshot", f.add)
+	}
+}
+
+func TestRuleMoreConditionsDisabledDuringSave(t *testing.T) {
+	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.newRule()
+	a.rulePage.name = "old"
+	a.rulePage.values["domain"] = "domain:a.test"
+	a.refreshUI()
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 620)
+	tt.Frame()
+	tt.Frame()
+	var pending []func()
+	a.async = func(fn func()) { pending = append(pending, fn) }
+	a.refreshUI()
+	if err := tt.Click("Save rule changes"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.rulePage.busy || len(pending) == 0 {
+		t.Fatalf("save did not start: busy=%v pending=%d", a.rulePage.busy, len(pending))
+	}
+	_ = tt.Click("+ more conditions")
+	tt.Frame()
+	if a.rulePage.more {
+		t.Fatal("+ more conditions toggled during save")
+	}
+	pending[0]()
+}

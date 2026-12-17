@@ -247,7 +247,7 @@ func (a *app) ruleGeoRow(p palette, key string, v ruleGeoOption) {
 	catalog := geoCatalog(key)
 	st := a.geoState(key)
 	selected := ui.NewSignal(st.selected[v.code])
-	row := ui.ToggleBase(selected).Key(v.code).Label("Select "+strings.ToLower(catalog.title)+" "+v.code).Disabled(a.rulePage.busy).Style(style.Padding(6), style.Gap(8), style.Radius(6), style.Align(style.Center), style.BorderWidth(1), style.BorderColor(style.Transparent), style.Cursor(style.CursorPointer))
+	row := ui.ToggleBase(selected).Key(v.code).Label("Select "+strings.ToLower(catalog.title)+" "+v.code).Disabled(binding(a, func() bool { return a.rulePage.busy })).Style(style.Padding(6), style.Gap(8), style.Radius(6), style.Align(style.Center), style.BorderWidth(1), style.BorderColor(style.Transparent), style.Cursor(style.CursorPointer))
 	row.Style(style.Dynamic(func() style.Attr {
 		if selected.Get() {
 			return style.Of(style.Background(p.accentSurface), style.BorderWidth(1), style.BorderColor(p.borderFocus))
@@ -281,6 +281,10 @@ func (a *app) ruleGeoRow(p palette, key string, v ruleGeoOption) {
 	})
 	row.OnChange(func() {
 		defer a.refreshUI()
+		if a.rulePage.busy {
+			selected.Set(st.selected[v.code])
+			return
+		}
 		entries := ruleEntries(key, a.rulePage.values[key])
 		value := catalog.prefix + v.code
 		if selected.Get() {

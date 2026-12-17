@@ -22,6 +22,7 @@ type updateControlKey struct {
 	bundleOffer bool
 	bundleSync  bool
 	unitPending bool
+	serviceBusy bool
 	err         string
 	tip         string
 }
@@ -38,6 +39,7 @@ func (a *app) updateControlKey() updateControlKey {
 		bundleOffer: st.bundleOffer,
 		bundleSync:  st.bundleSync,
 		unitPending: st.unitPending,
+		serviceBusy: a.serviceBusy,
 		err:         st.err,
 		tip:         a.updateTooltip(),
 	}
@@ -64,6 +66,7 @@ func (a *app) updateControl(p palette, fill bool) {
 		r := tw(2)
 
 		main := ui.ButtonBase().Key("update").Style(s.Height(h), s.Radius(r), s.NoShrink(true), s.Cursor(s.CursorPointer), s.Overflow(s.Clip), s.Align(s.Center), s.Justify(s.SpaceBetween))
+		main.Disabled(a.serviceBusy).Style(s.Disabled(s.Opacity(0.5)))
 		if fill {
 			main.Style(s.Grow(1)).Style(s.Basis(0)).Style(s.MinWidth(0))
 		} else {

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,9 +22,9 @@ import (
 
 	coreanalytics "github.com/Gozargah/Masir/libs/masir-core/analytics"
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
-	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/rulecheck"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
@@ -103,25 +102,38 @@ func (s *Server) initUpdates(dir string) {
 // run directory is often a RAM disk mounted noexec, and the new version is run from here
 // to check it before it is installed). If that directory can't be made safely, the empty
 // name makes updates fail.
+// makePrivilegedUpdateDir creates the protected staging directory for a privileged
+// daemon serving uid. Tests replace it to verify the path is never the served user's
+// writable configuration directory.
+var makePrivilegedUpdateDir = platformPrivilegedUpdateDir
+
+// makePrivilegedUpdateDirFor receives the full identity because Windows has no numeric
+// uid and grants the served user's SID read/execute access to the staged release.
+var makePrivilegedUpdateDirFor = func(id identity.Identity, target string) (string, error) {
+	return makePrivilegedUpdateDir(id.UID, target)
+}
+
 func (s *Server) updateDir(configDir, target string) string {
-	if !s.id.Privileged || runtime.GOOS == "windows" { // Windows keeps it with the daemon's other files
-		// A user daemon writes here. Keep it in its own subdirectory: an older root
-		// daemon may have left configDir/updates/<target> owned by root.
-		dir := filepath.Join(configDir, "updates", "user", target)
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+	if filepath.Base(target) != target || target == "" || target == "." || target == ".." {
+		log.Printf("updates are off: invalid update target %q", target)
+		return ""
+	}
+	if s.id.Privileged {
+		dir, err := makePrivilegedUpdateDirFor(s.id, target)
+		if err != nil {
 			log.Printf("updates are off: %v", err)
 			return ""
 		}
 		return dir
 	}
-	dirs := privilegedUpdateDirs(s.id.UID, target)
-	for _, d := range dirs {
-		if err := paths.EnsureRootDir(d, 0, 0o755); err != nil {
-			log.Printf("updates are off: %v", err)
-			return ""
-		}
+	// A user daemon writes here. Keep it in its own subdirectory: an older root
+	// daemon may have left configDir/updates/<target> owned by root.
+	dir := filepath.Join(configDir, "updates", "user", target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		log.Printf("updates are off: %v", err)
+		return ""
 	}
-	return dirs[len(dirs)-1]
+	return dir
 }
 
 // privilegedUpdateDirs lists, outermost first, the directories a root daemon serving uid
@@ -140,6 +152,7 @@ var directUpdateClient = &http.Client{
 		ResponseHeaderTimeout: 30 * time.Second,
 		Proxy:                 nil,
 	},
+	CheckRedirect: update.CheckSecureRedirect,
 }
 
 func (s *Server) clients() (update.Clients, func()) {
@@ -158,7 +171,7 @@ func (s *Server) clients() (update.Clients, func()) {
 		ResponseHeaderTimeout: 30 * time.Second,
 		Proxy:                 nil,
 	}
-	c.Proxy = &http.Client{Transport: proxyTr}
+	c.Proxy = update.SecureHTTPClient(&http.Client{Transport: proxyTr})
 	return c, proxyTr.CloseIdleConnections
 }
 
@@ -259,21 +272,36 @@ func (s *Server) geoTask(force bool, trigger string, disableBroken bool) update.
 	clients, closeClients := s.clients()
 	return s.wrapUpdate("geo", force, trigger, func(ctx context.Context, r *update.Reporter) error {
 		defer closeClients()
-		return update.Geo{
-			Clients:       clients,
-			AssetDir:      s.xray.AssetDir(),
-			WorkDir:       s.updateDir(s.dir, "geo"),
-			Force:         force,
-			Preflight:     s.geoPreflight,
-			DisableBroken: disableBroken,
-			Disable:       s.disableForGeo,
-			Reload: func() error {
-				err := xray.ReloadGeodata()
-				s.recheckRules()
-				return err
-			},
-		}.Run(ctx, r)
+		err := s.geoUpdate(clients, force, disableBroken).Run(ctx, r)
+		// Refresh rule problems from the active pair after every run (including a
+		// rollback), outside the Xray guard so status never acquires s.mu under it.
+		s.recheckRules()
+		return err
 	})
+}
+
+// geoUpdate builds the geo refresh task. The swap and reload hold xrayMu so a
+// concurrent apply/restart cannot read a mixed pair or race Core.Apply.
+func (s *Server) geoUpdate(clients update.Clients, force, disableBroken bool) update.Geo {
+	return update.Geo{
+		Clients:       clients,
+		AssetDir:      s.xray.AssetDir(),
+		WorkDir:       s.updateDir(s.dir, "geo"),
+		Force:         force,
+		Preflight:     s.geoPreflight,
+		DisableBroken: disableBroken,
+		Disable:       s.disableForGeo,
+		Reload:        xray.ReloadGeodata,
+		LockXray:      s.withXrayLock,
+	}
+}
+
+// withXrayLock runs fn while Xray apply/restart/close is excluded. The callback must
+// not acquire s.mu: applyLocked holds s.mu before acquiring xrayMu.
+func (s *Server) withXrayLock(fn func() error) error {
+	s.xrayMu.Lock()
+	defer s.xrayMu.Unlock()
+	return fn()
 }
 
 // geoPreflight returns the enabled rules the staged geo files can't build.
@@ -780,7 +808,8 @@ func executable() string {
 func jobErr(err error) error {
 	switch {
 	case errors.Is(err, update.ErrBusy), errors.Is(err, update.ErrNotRunning),
-		errors.Is(err, update.ErrNotPaused), errors.Is(err, update.ErrCritical):
+		errors.Is(err, update.ErrNotPaused), errors.Is(err, update.ErrCritical),
+		errors.Is(err, update.ErrNotStopped):
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
 	return status.Error(codes.Internal, err.Error())

@@ -186,7 +186,7 @@ func (s *shell) ready() {
 	} else if t, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "masir",
 		Icon:           icon,
-		IconIsTemplate: runtime.GOOS == "darwin", // the menu bar tints its own; elsewhere the icon keeps its color
+		IconIsTemplate: true, // the system's bar tints the off icon: white on dark, black on light
 		ToolTip:        "Masir",
 	}); err != nil {
 		log.Print("tray: ", err)

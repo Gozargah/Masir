@@ -297,6 +297,25 @@ func checkDNS(ctx context.Context, env Env) Result {
 		Summary: fmt.Sprintf("%d ms", took.Milliseconds())}
 }
 
+// routingRule and routingTarget mirror the daemon store's portable routing schema
+// (store.Rule / store.Target) so doctor rejects wrong field types that Load would
+// reject, without importing the daemon package.
+type routingRule struct {
+	Tag            string          `json:"tag"`
+	Match          json.RawMessage `json:"match"`
+	Target         routingTarget   `json:"target"`
+	Disabled       bool            `json:"disabled,omitempty"`
+	DisabledReason string          `json:"disabledReason,omitempty"`
+}
+
+type routingTarget struct {
+	Kind           string `json:"kind"`
+	SubscriptionID string `json:"subscriptionId,omitempty"`
+	ConfigID       string `json:"configId,omitempty"`
+	Name           string `json:"name,omitempty"`
+	Tag            string `json:"tag,omitempty"`
+}
+
 func checkRouting(ctx context.Context, env Env) Result {
 	dir, err := configDir()
 	if err != nil {
@@ -325,6 +344,14 @@ func checkRouting(ctx context.Context, env Env) Result {
 				State:  Fail,
 				Detail: fmt.Sprintf("Routing rule %d is not an object, so the rule list cannot load.", i+1),
 				Fix:    "`masir rules list` reports the same error; re-add the rules or restore a backup.",
+			}
+		}
+		var rule routingRule
+		if err := json.Unmarshal(trimmed, &rule); err != nil {
+			return Result{
+				State:  Fail,
+				Detail: fmt.Sprintf("Routing rule %d cannot be read the way masir reads it: %v.", i+1, err),
+				Fix:    "`masir rules list` reports the same error; restore the file from a backup or re-add the rules.",
 			}
 		}
 	}

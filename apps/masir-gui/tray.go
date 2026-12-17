@@ -7,7 +7,6 @@ import (
 	"image/color"
 	"image/png"
 	"math"
-	"runtime"
 	"sync"
 
 	"github.com/egoist/mygo"
@@ -24,8 +23,9 @@ func (a *app) updateTray(t *mygo.Tray) {
 	if on != a.trayOn {
 		a.trayOn = on
 		if icon, err := trayIcon(on); err == nil {
-			// Off: black, which the menu bar tints. On: green, which it must leave as it is.
-			_ = t.SetIcon(icon, runtime.GOOS == "darwin" && !on)
+			// Off: a template the system draws white on a dark bar and black on a light
+			// one. On: green, which it must leave as it is.
+			_ = t.SetIcon(icon, !on)
 		}
 	}
 	tip := a.tooltip()
@@ -54,17 +54,13 @@ func (a *app) tooltip() string {
 // trayGreen is the logo while masir is on, the same green as the status dot.
 var trayGreen = color.NRGBA{R: 0, G: 214, B: 136, A: 255}
 
-// trayBlue is the logo while masir is off outside the macOS menu bar: the accent color,
-// which shows on the light and the dark taskbars alike.
-var trayBlue = color.NRGBA{R: 10, G: 132, B: 255, A: 255}
-
 var (
 	trayIconOffOnce = sync.OnceValues(func() ([]byte, error) { return renderTrayIcon(false) })
 	trayIconOnOnce  = sync.OnceValues(func() ([]byte, error) { return renderTrayIcon(true) })
 )
 
-// trayIcon returns the cached PNG bytes for the Masir menu-bar logo.
-// Off: black on transparent for macOS to tint, and accent blue on other systems.
+// trayIcon returns the cached PNG bytes for the Masir tray logo.
+// Off: black on transparent for the system to tint white on a dark bar and black on a light one.
 // On: green, matching the status dot.
 func trayIcon(on bool) ([]byte, error) {
 	if on {
@@ -117,11 +113,8 @@ func renderTrayIcon(on bool) ([]byte, error) {
 			}
 			if hits > 0 {
 				ink := color.NRGBA{A: 255}
-				switch {
-				case on:
+				if on {
 					ink = trayGreen
-				case runtime.GOOS != "darwin":
-					ink = trayBlue
 				}
 				ink.A = uint8(255 * hits / (ss * ss))
 				img.SetNRGBA(px, py, ink)

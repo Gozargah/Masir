@@ -182,13 +182,53 @@ func Start(ctx context.Context, bin string, idle bool) error {
 			return &StartError{Socket: sock, LogPath: logPath, Exited: true, Exit: err,
 				Tail: startTail(logPath, startTailLines)}
 		case <-timeout.C:
-			live, _ := LiveSocket()
-			return &StartError{Socket: sock, Live: live, LogPath: logPath, Timeout: startTimeout,
+			// Match WaitFor: a daemon that started just after the loop's last
+			// Alive check is a success, not a false timeout.
+			if _, ok := LiveSocket(); ok {
+				return nil
+			}
+			stopChild(cmd, exited)
+			return &StartError{Socket: sock, LogPath: logPath, Timeout: startTimeout,
 				Tail: startTail(logPath, startTailLines)}
 		case <-ctx.Done():
+			stopChild(cmd, exited)
 			return ctx.Err()
 		case <-tick.C:
 		}
+	}
+}
+
+const (
+	// stopGrace is how long a spawned child that has not answered gets to stop
+	// on a graceful signal before it is killed.
+	stopGrace = 500 * time.Millisecond
+	// killWait bounds waiting for a killed child to be reaped.
+	killWait = time.Second
+)
+
+// stopChild terminates the daemon this Start spawned on a failure or canceled start.
+// The success path leaves it detached; the wait goroutine keeps reaping it there.
+func stopChild(cmd *exec.Cmd, exited <-chan error) {
+	if cmd.Process == nil {
+		return
+	}
+	select {
+	case <-exited:
+		return
+	default:
+	}
+	_ = terminateProcess(cmd.Process)
+	timer := time.NewTimer(stopGrace)
+	defer timer.Stop()
+	select {
+	case <-exited:
+		return
+	case <-timer.C:
+	}
+	_ = killProcess(cmd.Process)
+	select {
+	case <-exited:
+	case <-time.After(killWait):
 	}
 }
 

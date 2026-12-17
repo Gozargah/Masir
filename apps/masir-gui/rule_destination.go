@@ -17,7 +17,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 		acc.Root.Label("Rule destination").Style(style.Radius(cardRadius)).Style(style.Background(p.card)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault)).Style(style.Overflow(style.Clip)).Style(style.Shrink(0)).Children(func() {
 			item := a.ruleAccordion(acc, "destination")
 			item.container = wrap
-			row := item.Trigger.Label("Choose destination").Disabled(st.busy).Style(style.Height(40)).Style(style.Padding(0, 10)).Style(style.Gap(8)).Style(style.Align(style.Center)).Style(style.Cursor(style.CursorPointer))
+			row := item.Trigger.Label("Choose destination").Disabled(binding(a, func() bool { return st.busy })).Style(style.Height(40)).Style(style.Padding(0, 10)).Style(style.Gap(8)).Style(style.Align(style.Center)).Style(style.Cursor(style.CursorPointer))
 			row.Style(style.Hover(style.Background(p.cardHover)))
 			row.Children(func() {
 				label("Target", sizeSubhead, 16, 500, p.text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
@@ -41,12 +41,25 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 					var proxySegment ui.Element
 					ui.Column().Style(style.Padding(8), style.Gap(6)).Children(func() {
 						ruleSegmentsWith("destination-kind", &index, p, func(i int, seg ui.Element, selected *ui.Signal[int]) {
+							seg = seg.Disabled(binding(a, func() bool { return st.busy }))
 							if i == 0 {
 								seg.Label("Use Proxy for rule")
 								proxySegment = seg
-								seg.OnClick(func() { selected.Set(0); index = 0; st.target = "proxy"; st.triggerReveal(); a.refreshUI() })
+								seg.OnClick(func() {
+									if st.busy {
+										return
+									}
+									selected.Set(0)
+									index = 0
+									st.target = "proxy"
+									st.triggerReveal()
+									a.refreshUI()
+								})
 							}
 						}, "Proxy", "Direct", "Block").OnChange(func() {
+							if st.busy {
+								return
+							}
 							st.target = []string{"proxy", "direct", "block"}[index]
 							if index == 0 {
 								st.triggerReveal()
@@ -54,7 +67,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							a.refreshUI()
 						})
 						proxySegment.OnPointer(func(ev ui.PointerEvent) {
-							if ev.Kind != ui.PointerRelease {
+							if ev.Kind != ui.PointerRelease || st.busy {
 								return
 							}
 							if strings.HasPrefix(st.target, "config:") {
@@ -177,7 +190,12 @@ func (a *app) ruleDestinationServer(p palette, s server) {
 	if pinned {
 		action = "Unpin "
 	}
-	a.serverListRow(p, s, action+s.subName+" "+s.cfg.Name, pinned, true, a.rulePage.busy).OnClick(func() {
+	row := a.serverListRow(p, s, action+s.subName+" "+s.cfg.Name, pinned, true, false)
+	row.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+	row.OnClick(func() {
+		if a.rulePage.busy {
+			return
+		}
 		defer a.refreshUI()
 		if a.rulePage.target == target {
 			a.rulePage.target = "proxy"

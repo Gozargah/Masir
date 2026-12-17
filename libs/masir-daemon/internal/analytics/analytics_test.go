@@ -29,9 +29,10 @@ func TestErrorKind(t *testing.T) {
 	for err, want := range map[string]string{
 		"open /x: permission denied":               "permission_denied",
 		"listen tcp :7890: address already in use": "port_in_use",
-		"dial tcp: i/o timeout":                    "timeout",
-		"lookup x: no such host":                   "dns",
-		"something ordinary":                       "other",
+		"listen tcp 127.0.0.1:7890: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.": "port_in_use",
+		"dial tcp: i/o timeout":  "timeout",
+		"lookup x: no such host": "dns",
+		"something ordinary":     "other",
 	} {
 		if got := ErrorKind(errString(err)); got != want {
 			t.Errorf("ErrorKind(%q) = %q, want %q", err, got, want)

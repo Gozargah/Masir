@@ -82,9 +82,11 @@ func filterLogs(rows []*pb.LogEntry, level string) []*pb.LogEntry {
 	return out
 }
 
+// recentLogs sorts rows and returns the last n entries. n == 0 returns none
+// (`--lines 0`); a negative n means no limit (new entries while following).
 func recentLogs(rows []*pb.LogEntry, n int) []*pb.LogEntry {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].TimestampMs < rows[j].TimestampMs })
-	if n > 0 && len(rows) > n {
+	if n >= 0 && len(rows) > n {
 		return rows[len(rows)-n:]
 	}
 	return rows
@@ -261,7 +263,7 @@ func cmdLogs(a args) error {
 		if len(fresh) == 0 {
 			return nil
 		}
-		return flush(fresh, 0)
+		return flush(fresh, -1)
 	}
 
 	startStream := func(stream pb.DaemonService_StreamLogsClient, scancel context.CancelFunc) {
@@ -407,7 +409,7 @@ func cmdLogs(a args) error {
 		case <-ctx.Done():
 			return nil
 		case <-tick:
-			if err := flush(readLocal(), 0); err != nil {
+			if err := flush(readLocal(), -1); err != nil {
 				return err
 			}
 			if follow && !attached {

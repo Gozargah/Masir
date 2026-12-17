@@ -205,6 +205,9 @@ func (st *ruleAppState) checkSelectionPaths(paths ...string) bool {
 
 func (a *app) addPickedRuleApps(paths []string, directory bool) {
 	st := &a.ruleApps
+	if a.rulePage.busy {
+		return
+	}
 	if !st.checkSelectionPaths(paths...) {
 		return
 	}
@@ -266,7 +269,9 @@ func (a *app) ruleAppsEditor(p palette) {
 	ui.Column().Style(s.NoShrink(true)).Children(func() {
 		ui.Row().Style(s.Padding(6, 8), s.NoShrink(true)).Children(func() {
 			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-				ruleSegments("app-scope", &st.tab, p, "Apps", "Manual").OnChange(func() {
+				scope := ruleSegments("app-scope", &st.tab, p, "Apps", "Manual")
+				scope.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+				scope.OnChange(func() {
 					defer a.refreshUI()
 					a.rulePage.triggerReveal()
 				})
@@ -281,13 +286,17 @@ func (a *app) ruleAppsEditor(p palette) {
 				}
 			}, func() {
 				ui.Row().Style(s.Gap(2)).Children(func() {
-					iconButton("pick-executable", iconApp, "Choose application", p, iconMD, variantSubtle, 12).OnClick(func() {
+					pick := iconButton("pick-executable", iconApp, "Choose application", p, iconMD, variantSubtle, 12)
+					pick.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+					pick.OnClick(func() {
 						defer a.refreshUI()
 						if !st.picking {
 							a.pickRuleApp(false)
 						}
 					})
-					iconButton("pick-directory", iconFolder, "Choose folder", p, iconMD, variantSubtle, 12).OnClick(func() {
+					pickDir := iconButton("pick-directory", iconFolder, "Choose folder", p, iconMD, variantSubtle, 12)
+					pickDir.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+					pickDir.OnClick(func() {
 						defer a.refreshUI()
 						if !st.picking {
 							a.pickRuleApp(true)
@@ -299,7 +308,9 @@ func (a *app) ruleAppsEditor(p palette) {
 				ui.Column().Style(s.Padding(8), s.Gap(6)).Children(func() {
 					label("One executable name or full path per line. End a folder path with / to include its applications.", sizeMicro, 15, 400, p.muted)
 					value := a.rulePage.values["process"]
-					labeledInput(p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil, a).AutoFocus().OnChange(func() { a.rulePage.values["process"] = value; a.syncRuleAppSelection(); a.refreshUI() })
+					paths := labeledInput(p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil, a).AutoFocus()
+					paths.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+					paths.OnChange(func() { a.rulePage.values["process"] = value; a.syncRuleAppSelection(); a.refreshUI() })
 				})
 			} else {
 				ui.Dynamic(func() {
@@ -362,7 +373,7 @@ func (a *app) ruleAppsEditor(p palette) {
 func (a *app) ruleAppRow(p palette, v ruleApp) {
 	st := &a.ruleApps
 	selected := ui.NewSignal(st.selected[v.Path])
-	row := ui.ToggleBase(selected).Key(v.Path).Label("Select "+v.Name).Disabled(a.rulePage.busy).Style(s.Padding(6), s.Gap(8), s.Radius(6), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Cursor(s.CursorPointer))
+	row := ui.ToggleBase(selected).Key(v.Path).Label("Select "+v.Name).Disabled(binding(a, func() bool { return a.rulePage.busy })).Style(s.Padding(6), s.Gap(8), s.Radius(6), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Cursor(s.CursorPointer))
 	row.Style(s.Dynamic(func() s.Attr {
 		if selected.Get() {
 			return s.Of(s.Background(p.accentSurface), s.BorderWidth(1), s.BorderColor(p.borderFocus))
@@ -389,10 +400,16 @@ func (a *app) ruleAppRow(p palette, v ruleApp) {
 	})
 	row.OnChange(func() {
 		defer a.refreshUI()
-		if !selected.Peek() || st.checkSelectionPaths(v.Path) {
-			st.selected[v.Path] = selected.Peek()
-			a.applyRuleApps()
+		if a.rulePage.busy {
+			selected.Set(st.selected[v.Path])
+			return
 		}
+		if selected.Peek() && !st.checkSelectionPaths(v.Path) {
+			selected.Set(false)
+			return
+		}
+		st.selected[v.Path] = selected.Peek()
+		a.applyRuleApps()
 	})
 }
 

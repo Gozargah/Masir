@@ -46,7 +46,9 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 		case "udp":
 			index = 2
 		}
-		ruleSegments("network", &index, p, "Any", "TCP", "UDP").OnChange(func() {
+		networkSeg := ruleSegments("network", &index, p, "Any", "TCP", "UDP")
+		networkSeg.Disabled(binding(a, func() bool { return st.busy }))
+		networkSeg.OnChange(func() {
 			defer a.refreshUI()
 			st.values[d.key] = networkChoices[index]
 		})
@@ -63,10 +65,14 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 				if value == "bittorrent" {
 					title = "BitTorrent"
 				}
-				button := ui.ToggleBase(selected).Key(value).Label(title).Disabled(st.busy)
+				button := ui.ToggleBase(selected).Key(value).Label(title).Disabled(binding(a, func() bool { return st.busy }))
 				ruleSegmentStyle(button, func() bool { return selected.Get() }, p, t).Children(func() { ui.Text(title).Style(s.SingleLine(true), s.TextAlign(s.Center)) })
 				button.OnChange(func() {
 					defer a.refreshUI()
+					if st.busy {
+						selected.Set(slices.Contains(st.entriesFor(d.key), value))
+						return
+					}
 					if !selected.Peek() {
 						var next []string
 						for _, v := range entries {
@@ -84,7 +90,9 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 		})
 	case "port", "sourcePort":
 		value := st.values[d.key]
-		labeledInput(p, "ports", "Ports or ranges", &value, "80, 443, 1000-2000", iconHash, p.muted, inputHeight, nil, a).AutoFocus().OnChange(func() { st.values[d.key] = value; a.refreshUI() })
+		portIn := labeledInput(p, "ports", "Ports or ranges", &value, "80, 443, 1000-2000", iconHash, p.muted, inputHeight, nil, a).AutoFocus()
+		portIn.Disabled(binding(a, func() bool { return st.busy }))
+		portIn.OnChange(func() { st.values[d.key] = value; a.refreshUI() })
 		label("Separate ports and ranges with commas.", sizeMicro, 15, 400, p.muted)
 	case "process":
 		a.ruleAppsEditor(p)
@@ -93,7 +101,9 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 		ui.Column().Style(s.NoShrink(true)).Children(func() {
 			ui.Row().Style(s.Padding(6, 8), s.NoShrink(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-					ruleSegments("domain-mode", &st.domainMode, p, "Category", "Domain").OnChange(func() {
+					domainSeg := ruleSegments("domain-mode", &st.domainMode, p, "Category", "Domain")
+					domainSeg.Disabled(binding(a, func() bool { return st.busy }))
+					domainSeg.OnChange(func() {
 						defer a.refreshUI()
 						st.triggerReveal()
 					})
@@ -121,7 +131,9 @@ func (a *app) ruleConditionEditorBody(p palette, d ruleCondition) {
 		ui.Column().Style(s.NoShrink(true)).Children(func() {
 			ui.Row().Style(s.Padding(6, 8), s.NoShrink(true)).Children(func() {
 				ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-					ruleSegments("ip-mode", &st.ipMode, p, "GeoIP", "Manual").OnChange(func() {
+					ipSeg := ruleSegments("ip-mode", &st.ipMode, p, "GeoIP", "Manual")
+					ipSeg.Disabled(binding(a, func() bool { return st.busy }))
+					ipSeg.OnChange(func() {
 						defer a.refreshUI()
 						st.triggerReveal()
 					})
@@ -187,6 +199,7 @@ func ruleSelectionStatusRow(p palette, rowLabel, resetKey, resetLabel, emptyText
 func (a *app) resetRuleCondition(key string) {
 	st := &a.rulePage
 	st.values[key] = ""
+	st.entry = ""
 	st.err = ""
 	if rev := st.conditionRevs[key]; rev != nil {
 		rev.Update(func(v uint64) uint64 { return v + 1 })
@@ -214,13 +227,16 @@ func (a *app) ruleIPInput(p palette, d ruleCondition) {
 		}
 	}
 	value := strings.Join(manual, ", ")
-	labeledInput(p, d.key+"-ranges", "IP addresses or ranges", &value, "1.1.1.1, 10.0.0.0/8", d.icon, p.muted, inputHeight, nil, a).AutoFocus().OnChange(func() { a.rulePage.values[d.key] = strings.Join(append(categories, value), "\n"); a.refreshUI() })
+	ipIn := labeledInput(p, d.key+"-ranges", "IP addresses or ranges", &value, "1.1.1.1, 10.0.0.0/8", d.icon, p.muted, inputHeight, nil, a).AutoFocus()
+	ipIn.Disabled(binding(a, func() bool { return a.rulePage.busy }))
+	ipIn.OnChange(func() { a.rulePage.values[d.key] = strings.Join(append(categories, value), "\n"); a.refreshUI() })
 	label("Separate addresses and CIDR ranges with commas.", sizeMicro, 15, 400, p.muted)
 }
 
 func (a *app) ruleEntryEditor(p palette, d ruleCondition, title, placeholder string) {
 	st := &a.rulePage
 	in := labeledInput(p, "condition-entry", title, &st.entry, placeholder, d.icon, p.muted, inputHeight, nil, a).AutoFocus()
+	in.Disabled(binding(a, func() bool { return st.busy }))
 	add := func() { a.addRuleConditionEntry(d.key); a.refreshUI() }
 	in.OnSubmit(add)
 	rulePanelButton(ui.Button("Add").Key("add-entry").Disabled(binding(a, func() bool { return st.busy || strings.TrimSpace(st.entry) == "" })).OnClick(add))
@@ -274,7 +290,9 @@ func (a *app) ruleConditionEntries(p palette, d ruleCondition) {
 		value := entries[i]
 		ui.Row().Key(value).Style(s.Padding(5, 6), s.Gap(5), s.Align(s.Center)).Children(func() {
 			label(value, sizeCaption, 16, 400, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
-			rulePanelButton(ui.Button("Remove").Key("remove-entry").Label("Remove " + value)).OnClick(func() {
+			remove := ui.Button("Remove").Key("remove-entry").Label("Remove " + value)
+			remove.Disabled(binding(a, func() bool { return st.busy }))
+			rulePanelButton(remove).OnClick(func() {
 				defer a.refreshUI()
 				var next []string
 				for _, v := range st.entriesFor(d.key) {

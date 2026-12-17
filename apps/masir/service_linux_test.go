@@ -97,3 +97,280 @@ func TestRetryServiceDefinitionReloadsAnUnchangedUnit(t *testing.T) {
 		t.Fatalf("systemctl commands = %q, err=%v", got, err)
 	}
 }
+
+func fakeSystemctl(t *testing.T, failCommand string) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "systemctl.log")
+	t.Setenv("PATH", dir)
+	t.Setenv("SYSTEMCTL_LOG", logPath)
+	t.Setenv("FAIL_SYSTEMCTL", failCommand)
+	script := "#!/bin/sh\n" +
+		"printf '%s\\n' \"$*\" >> \"$SYSTEMCTL_LOG\"\n" +
+		"if [ \"$1\" = \"$FAIL_SYSTEMCTL\" ]; then exit 1; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return logPath
+}
+
+func TestFailedLinuxInstallRemovesDefinitionAndDisables(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		fail      string
+		wantLines string
+	}{
+		{
+			name: "enable fails",
+			fail: "enable",
+			wantLines: "daemon-reload\n" +
+				"enable masird.service\n",
+		},
+		{
+			name: "restart fails",
+			fail: "restart",
+			wantLines: "daemon-reload\n" +
+				"enable masird.service\n" +
+				"restart masird.service\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logPath := fakeSystemctl(t, tc.fail)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "masird.service")
+			if err := installLinuxService(path, "new unit"); err == nil {
+				t.Fatal("installLinuxService succeeded despite failure")
+			}
+			if _, err := os.Stat(path); !os.IsNotExist(err) {
+				t.Fatalf("failed install left %s installed: %v", path, err)
+			}
+			out, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(out)
+			if !strings.HasPrefix(got, tc.wantLines) ||
+				!strings.Contains(got, "disable masird.service") ||
+				!strings.HasSuffix(got, "daemon-reload\n") {
+				t.Fatalf("systemctl log =\n%s\nwant prefix %q and cleanup disable/reload", got, tc.wantLines)
+			}
+		})
+	}
+}
+
+func TestFailedLinuxInstallRestoresPreviousDefinition(t *testing.T) {
+	fakeSystemctl(t, "restart")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "masird.service")
+	const previous = "previous unit"
+	if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installLinuxService(path, "new unit"); err == nil {
+		t.Fatal("installLinuxService succeeded despite failure")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != previous {
+		t.Fatalf("unit = %q, %v; want previous restored", got, err)
+	}
+}
+
+// statefulSystemctl fakes systemctl with configurable prior active/enabled state
+// and failure injection, logging every command to a temp file.
+func statefulSystemctl(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "systemctl.log")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SYSTEMCTL_LOG", logPath)
+	t.Setenv("SYSTEMCTL_RESTARTS", filepath.Join(dir, "restarts"))
+	t.Setenv("SYSTEMCTL_FAILED_RELOAD", filepath.Join(dir, "reload-failed"))
+	t.Setenv("ACTIVE_EXIT", "1")
+	t.Setenv("ENABLED_EXIT", "1")
+	t.Setenv("FAIL_RESTART_CALL", "")
+	t.Setenv("FAIL_RESTART_ALL", "")
+	t.Setenv("FAIL_RELOAD_ONCE", "")
+	t.Setenv("FAIL_ENABLE", "")
+	t.Setenv("FAIL_DISABLE", "")
+	script := `#!/bin/sh
+printf '%s\n' "$*" >> "$SYSTEMCTL_LOG"
+case "$1" in
+  is-active) exit "${ACTIVE_EXIT:-1}" ;;
+  is-enabled) exit "${ENABLED_EXIT:-1}" ;;
+  daemon-reload)
+    if [ -n "${FAIL_RELOAD_ONCE:-}" ] && [ ! -f "$SYSTEMCTL_FAILED_RELOAD" ]; then
+      touch "$SYSTEMCTL_FAILED_RELOAD"
+      exit 1
+    fi
+    exit 0 ;;
+  enable)
+    if [ -n "${FAIL_ENABLE:-}" ]; then exit 1; fi
+    exit 0 ;;
+  disable)
+    if [ -n "${FAIL_DISABLE:-}" ]; then exit 1; fi
+    exit 0 ;;
+  restart)
+    n=$(cat "$SYSTEMCTL_RESTARTS" 2>/dev/null || echo 0)
+    n=$((n+1))
+    echo "$n" > "$SYSTEMCTL_RESTARTS"
+    if [ -n "${FAIL_RESTART_ALL:-}" ]; then exit 1; fi
+    if [ -n "${FAIL_RESTART_CALL:-}" ] && [ "$n" -eq "$FAIL_RESTART_CALL" ]; then exit 1; fi
+    exit 0 ;;
+esac
+exit 0
+`
+	if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return logPath
+}
+
+func readFileString(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestFailedLinuxInstallRestoresRunningServiceAndEnabledState(t *testing.T) {
+	logPath := statefulSystemctl(t)
+	t.Setenv("ACTIVE_EXIT", "0")
+	t.Setenv("ENABLED_EXIT", "0")
+	t.Setenv("FAIL_RESTART_CALL", "1")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "masird.service")
+	const previous = "previous unit"
+	if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := installLinuxService(path, "new unit")
+	if err == nil {
+		t.Fatal("installLinuxService succeeded despite restart failure")
+	}
+	if got, _ := os.ReadFile(path); string(got) != previous {
+		t.Fatalf("unit = %q, want previous restored", got)
+	}
+	if restarts := readFileString(t, os.Getenv("SYSTEMCTL_RESTARTS")); restarts != "2\n" {
+		t.Fatalf("restart calls = %q, want the failed restart and the rollback restart", restarts)
+	}
+	log := readFileString(t, logPath)
+	wantPrefix := "is-active --quiet masird.service\n" +
+		"is-enabled --quiet masird.service\n" +
+		"daemon-reload\n" +
+		"enable masird.service\n" +
+		"restart masird.service\n" +
+		"daemon-reload\n" +
+		"enable masird.service\n" +
+		"restart masird.service\n"
+	if log != wantPrefix {
+		t.Fatalf("systemctl log =\n%s\nwant\n%s", log, wantPrefix)
+	}
+}
+
+func TestFailedLinuxInstallRestoresDisabledState(t *testing.T) {
+	logPath := statefulSystemctl(t)
+	t.Setenv("ACTIVE_EXIT", "0")
+	t.Setenv("ENABLED_EXIT", "1")
+	t.Setenv("FAIL_RESTART_CALL", "1")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "masird.service")
+	const previous = "previous unit"
+	if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := installLinuxService(path, "new unit"); err == nil {
+		t.Fatal("installLinuxService succeeded despite restart failure")
+	}
+	log := readFileString(t, logPath)
+	if !strings.Contains(log, "daemon-reload\nenable masird.service\nrestart masird.service\ndaemon-reload\ndisable masird.service\nrestart masird.service\n") {
+		t.Fatalf("rollback did not restore disabled state and running service:\n%s", log)
+	}
+}
+
+func TestFailedLinuxInstallReportsRollbackFailure(t *testing.T) {
+	statefulSystemctl(t)
+	t.Setenv("ACTIVE_EXIT", "0")
+	t.Setenv("ENABLED_EXIT", "0")
+	t.Setenv("FAIL_RESTART_ALL", "1")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "masird.service")
+	const previous = "previous unit"
+	if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := installLinuxService(path, "new unit")
+	if err == nil {
+		t.Fatal("installLinuxService succeeded despite restart failure")
+	}
+	if !strings.Contains(err.Error(), "rolling back") || !strings.Contains(err.Error(), "restart") {
+		t.Fatalf("err = %v, want the rollback restart failure surfaced", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != previous {
+		t.Fatalf("unit = %q, want previous restored", got)
+	}
+}
+
+func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testing.T) {
+	t.Run("restart failure restores old unit and running service", func(t *testing.T) {
+		logPath := statefulSystemctl(t)
+		t.Setenv("ACTIVE_EXIT", "0")
+		t.Setenv("ENABLED_EXIT", "0")
+		t.Setenv("FAIL_RESTART_CALL", "1")
+		dir := t.TempDir()
+		path := filepath.Join(dir, "masird.service")
+		const previous = "previous unit"
+		if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		restarted, err := applyLinuxServiceDefinition(path, "new unit", false)
+		if err == nil || restarted {
+			t.Fatalf("applyLinuxServiceDefinition = %v, %v; want failure", restarted, err)
+		}
+		if got, _ := os.ReadFile(path); string(got) != previous {
+			t.Fatalf("unit = %q, want previous restored", got)
+		}
+		want := "is-active --quiet masird.service\n" +
+			"daemon-reload\n" +
+			"restart masird.service\n" +
+			"daemon-reload\n" +
+			"restart masird.service\n"
+		if got := readFileString(t, logPath); got != want {
+			t.Fatalf("systemctl log =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("reload failure restores old unit", func(t *testing.T) {
+		logPath := statefulSystemctl(t)
+		t.Setenv("ACTIVE_EXIT", "1")
+		t.Setenv("FAIL_RELOAD_ONCE", "1")
+		dir := t.TempDir()
+		path := filepath.Join(dir, "masird.service")
+		const previous = "previous unit"
+		if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil {
+			t.Fatal("applyLinuxServiceDefinition succeeded despite reload failure")
+		}
+		if got, _ := os.ReadFile(path); string(got) != previous {
+			t.Fatalf("unit = %q, want previous restored", got)
+		}
+		want := "is-active --quiet masird.service\ndaemon-reload\ndaemon-reload\n"
+		if got := readFileString(t, logPath); got != want {
+			t.Fatalf("systemctl log =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("failure with no previous unit removes new file", func(t *testing.T) {
+		statefulSystemctl(t)
+		t.Setenv("FAIL_RELOAD_ONCE", "1")
+		path := filepath.Join(t.TempDir(), "masird.service")
+		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil {
+			t.Fatal("applyLinuxServiceDefinition succeeded despite reload failure")
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("failed sync left %s installed: %v", path, err)
+		}
+	})
+}

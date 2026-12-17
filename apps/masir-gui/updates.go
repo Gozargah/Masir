@@ -9,9 +9,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Gozargah/Masir/libs/masir-core/service"
@@ -177,21 +180,19 @@ func (a *app) observeUpdates(st *pb.Status) {
 			a.onUpdateChannelChanged(a.rememberedChannel, false)
 		}
 	}
+	// A new daemon: its ignored version is gone, and its release cache with it.
+	// While an update is busy its restart verification still owns the cached state,
+	// so leave the restart token unconsumed until that work has settled instead of
+	// recording lastStart while skipping the invalidation.
 	start := st.GetStartedAtMs()
-	if start != 0 && a.updates.state.lastStart != 0 && start != a.updates.state.lastStart && !a.busyUpdate() {
-		// A new daemon: its ignored version is gone, and its release cache with it.
-		a.updates.state.rel = nil
-		a.updates.state.app = nil
-		a.updates.state.appCheckedVersion = ""
-		a.updates.state.appCheckedAt = time.Time{}
-		a.updates.state.lastAttempt = time.Time{}
-		a.updates.state.attached = false
-		if !a.updates.state.bundleSync && (a.updates.state.phase == updateAvailable || a.updates.state.phase == updateFailed) {
-			a.updates.state.phase = updateIdle
-		}
-	}
 	if start != 0 {
-		a.updates.state.lastStart = start
+		switch {
+		case a.updates.state.lastStart == 0:
+			a.updates.state.lastStart = start
+		case start != a.updates.state.lastStart && !a.busyUpdate():
+			a.resetDaemonReleaseCache()
+			a.updates.state.lastStart = start
+		}
 	}
 	if rel := st.GetLatestRelease(); rel != nil {
 		a.applyRelease(rel)
@@ -204,12 +205,70 @@ func (a *app) observeUpdates(st *pb.Status) {
 	}
 	a.noteVersionGap(st)
 	a.maybeCheckUpdates()
-	if !a.updates.state.attached {
-		// A job started by the CLI or a previous GUI is still the one to show.
-		a.updates.state.attached = true
-		a.updates.state.attaching = true
-		a.watchDaemonUpdate()
+	a.ensureUpdateWatch(false)
+}
+
+// resetDaemonReleaseCache forgets everything the previous daemon process's release
+// answer left behind. The phase is only returned to idle when it is an offer, never
+// while an update is in progress.
+func (a *app) resetDaemonReleaseCache() {
+	st := &a.updates.state
+	st.rel = nil
+	st.app = nil
+	st.appCheckedVersion = ""
+	st.appCheckedAt = time.Time{}
+	st.lastAttempt = time.Time{}
+	st.attached = false
+	a.setUpdateWatchUnsupported(false)
+	updateWatchRevision.Delete(a)
+	if !st.bundleSync && (st.phase == updateAvailable || st.phase == updateFailed) {
+		st.phase = updateIdle
 	}
+}
+
+// updateWatchUnsupported remembers that this daemon doesn't implement WatchUpdate, so
+// status revisions don't retry the RPC in a loop. Opening the panel or a daemon restart
+// clears it and tries once more. updateWatchRevision remembers the status revision last
+// attached for, so an identical status doesn't reopen an idle stream.
+var (
+	updateWatchUnsupported sync.Map // map[*app]bool
+	updateWatchRevision    sync.Map // map[*app]uint64
+)
+
+func (a *app) setUpdateWatchUnsupported(v bool) {
+	if v {
+		updateWatchUnsupported.Store(a, true)
+		return
+	}
+	updateWatchUnsupported.Delete(a)
+}
+
+func (a *app) updateWatchIsUnsupported() bool {
+	_, ok := updateWatchUnsupported.Load(a)
+	return ok
+}
+
+// ensureUpdateWatch attaches to the daemon's update job stream when none is attached.
+// Idle streams (and attach errors) clear attached so the next status revision or panel
+// open can try again; an unsupported RPC waits for an explicit foreground open or daemon
+// restart. An identical status does not reopen an idle stream.
+func (a *app) ensureUpdateWatch(force bool) {
+	st := &a.updates.state
+	if force {
+		a.setUpdateWatchUnsupported(false)
+	}
+	if st.attached || st.bundleSync || st.pkgSync || st.appSync || a.updateWatchIsUnsupported() {
+		return
+	}
+	rev := a.status.GetRevision()
+	if !force {
+		if last, ok := updateWatchRevision.Load(a); ok && last.(uint64) == rev {
+			return
+		}
+	}
+	updateWatchRevision.Store(a, rev)
+	st.attached = true
+	a.watchDaemonUpdateFor(true)
 }
 
 // onUpdateChannelChanged keeps the app updater's prereleases flag synced with ch and
@@ -354,6 +413,10 @@ func (a *app) maybeCheckUpdates() {
 // It is cheap when nothing changed: the daemon answers a conditional check with a 304
 // that carries no body.
 func (a *app) checkForUpdateOnForeground() {
+	// Opening the panel or focusing the window is a chance to pick up a CLI/external
+	// update job whose start never passed through the GUI, and to retry a watch stream
+	// that previously reported itself unsupported.
+	a.ensureUpdateWatch(true)
 	if !a.updates.state.lastForeground.IsZero() && time.Since(a.updates.state.lastForeground) < updateForegroundEvery {
 		return
 	}
@@ -796,6 +859,12 @@ func (a *app) startUpdate() {
 	if a.updates.state.phase != updateAvailable && a.updates.state.phase != updateFailed {
 		return
 	}
+	if a.serviceBusy || a.updates.state.restarting {
+		return
+	}
+	if !a.readyForLifecycle(a.startUpdate) {
+		return
+	}
 	if a.updates.state.bundleOffer {
 		a.startBundledDaemonUpdate()
 		return
@@ -846,6 +915,12 @@ func (a *app) startUpdate() {
 }
 
 func (a *app) startDaemonUpdate() {
+	if a.serviceBusy || a.updates.state.restarting {
+		return
+	}
+	if !a.readyForLifecycle(a.startDaemonUpdate) {
+		return
+	}
 	a.updates.state.installGen++
 	a.updates.state.phase = updateStarting
 	a.updates.state.tunWasOn = a.status != nil && a.status.GetTunRunning()
@@ -886,14 +961,22 @@ func (a *app) startDaemonUpdate() {
 }
 
 // watchDaemonUpdate follows the daemon's job until it ends or the daemon restarts.
-func (a *app) watchDaemonUpdate() {
-	if a.updates.state.watchCancel != nil {
-		a.updates.state.watchCancel()
+// A GUI-initiated watch owns the control; attach-only watches never turn an idle or
+// failed stream into an update failure.
+func (a *app) watchDaemonUpdate() { a.watchDaemonUpdateFor(false) }
+
+func (a *app) watchDaemonUpdateFor(attach bool) {
+	st := &a.updates.state
+	if st.watchCancel != nil {
+		st.watchCancel()
 	}
-	a.updates.state.watchGen++
-	gen := a.updates.state.watchGen
+	st.watchGen++
+	gen := st.watchGen
+	st.attached = true
+	st.attaching = attach
+	st.sawJob = false
 	ctx, cancel := context.WithCancel(context.Background())
-	a.updates.state.watchCancel = cancel
+	st.watchCancel = cancel
 	a.async(func() {
 		stream, err := a.d.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
 		if err != nil {
@@ -905,6 +988,11 @@ func (a *app) watchDaemonUpdate() {
 				a.updates.state.watchCancel = nil
 				attaching := a.updates.state.attaching
 				a.updates.state.attaching = false
+				a.updates.state.sawJob = false
+				a.updates.state.attached = false
+				if status.Code(err) == codes.Unimplemented {
+					a.setUpdateWatchUnsupported(true)
+				}
 				if a.updates.state.bundleSync || a.updates.state.pkgSync || a.updates.state.appSync {
 					return
 				}
@@ -918,9 +1006,11 @@ func (a *app) watchDaemonUpdate() {
 			})
 			return
 		}
+		var recvErr error
 		for {
 			res, err := stream.Recv()
 			if err != nil {
+				recvErr = err
 				break
 			}
 			job := res.GetJob()
@@ -943,6 +1033,11 @@ func (a *app) watchDaemonUpdate() {
 				return
 			}
 			a.updates.state.watchCancel = nil
+			if status.Code(recvErr) == codes.Unimplemented {
+				// An older server-streaming daemon reports the missing method on
+				// the first Recv, after WatchUpdate itself returned a stream.
+				a.setUpdateWatchUnsupported(true)
+			}
 			a.daemonWatchEnded()
 		})
 	})
@@ -1019,15 +1114,15 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 }
 
 // daemonWatchEnded handles a watch stream that ended, including the daemon going away
-// to restart into the new version. A stream that saw a real job leaves the attach flag
-// clear, so the next job (for example one started by the CLI) is followed too.
+// to restart into the new version. A stream that ends without a job to keep following
+// clears the attach flag, so the next status, panel open or focus reattaches for a
+// later job started by the CLI.
 func (a *app) daemonWatchEnded() {
-	a.updates.state.attaching = false
-	if a.updates.state.sawJob {
-		a.updates.state.sawJob = false
-		a.updates.state.attached = false
-	}
-	if a.updates.state.pkgSync || a.updates.state.appSync {
+	st := &a.updates.state
+	st.attaching = false
+	st.sawJob = false
+	st.attached = false
+	if st.pkgSync || st.appSync {
 		return // the desktop update owns the control and follows the restart itself
 	}
 	if a.offerBundledDaemonUpdate(a.status) {
@@ -1180,11 +1275,17 @@ func (a *app) daemonFinished() {
 // pause cancels the download; a resume starts it again.
 func (a *app) startAppUpdate() {
 	u := a.updates.state.app
-	shared := a.canShareDesktopUpdate()
-	legacy := shared && !a.updates.state.rel.GetDesktopImportSupported()
 	if u == nil {
 		return
 	}
+	if a.serviceBusy || a.updates.state.restarting {
+		return
+	}
+	if !a.readyForLifecycle(a.startAppUpdate) {
+		return
+	}
+	shared := a.canShareDesktopUpdate()
+	legacy := shared && !a.updates.state.rel.GetDesktopImportSupported()
 	if shared || a.appUpdateCoversDaemon() {
 		// A stopped tunnel during installation must not erase the requirement
 		// to restore the tunnel that was running before this attempt.
@@ -1309,7 +1410,7 @@ func (a *app) startAppUpdate() {
 // confirmInstall commits the payload held by the desktop or package updater.
 func (a *app) confirmInstall() {
 	st := &a.updates.state
-	if st.phase != updateReady || st.installReady == nil {
+	if st.phase != updateReady || st.installReady == nil || a.serviceBusy || st.restarting {
 		return
 	}
 	install := st.installReady
@@ -1347,6 +1448,9 @@ func (a *app) pauseUpdate() {
 
 // resumeUpdate continues a paused daemon download, or starts the app download again.
 func (a *app) resumeUpdate() {
+	if a.serviceBusy || a.updates.state.restarting {
+		return
+	}
 	switch a.updates.state.phase {
 	case updatePaused:
 		a.async(func() {
@@ -1426,6 +1530,12 @@ func (a *app) retryUpdate() {
 		return
 	}
 	if a.updates.state.phase != updateFailed {
+		return
+	}
+	if a.serviceBusy || a.updates.state.restarting {
+		return
+	}
+	if !a.readyForLifecycle(a.retryUpdate) {
 		return
 	}
 	if a.updates.state.bundleSync {
@@ -1632,7 +1742,10 @@ func (a *app) restartDaemon(version string) { a.followDaemonRestart(version, tru
 // Legacy imports restart through the supervisor while elevated; follow their
 // result without requesting a second restart or another permission prompt.
 func (a *app) followDaemonRestart(version string, request bool) {
-	if a.updates.state.restarting {
+	if a.updates.state.restarting || a.serviceBusy {
+		return
+	}
+	if !a.readyForLifecycle(func() { a.followDaemonRestart(version, request) }) {
 		return
 	}
 	a.updates.state.restarting = true
@@ -1682,13 +1795,11 @@ func (a *app) followDaemonRestart(version string, request bool) {
 		}
 		a.postUI(func() {
 			a.updates.state.restarting = false
-			if a.updates.state.bundleSync {
-				// The old service's cached release still calls its version outdated.
-				// Let the new service answer afresh rather than offer that update again.
-				a.updates.state.rel = nil
-				a.updates.state.lastAttempt = time.Time{}
-				a.updates.state.gapSeen = ""
-			}
+			// The old daemon's cached release still calls its version outdated.
+			// Let the new daemon answer afresh rather than offer that update again.
+			a.updates.state.rel = nil
+			a.updates.state.lastAttempt = time.Time{}
+			a.updates.state.gapSeen = ""
 			a.updates.state.bundleSync = false
 			a.updates.state.pkgSync = false
 			a.updates.state.relaunchAfterRestart = false

@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -85,6 +87,7 @@ type faviconStore struct {
 	known         map[string]*faviconEntry
 	queue         []string
 	queued        map[string]bool
+	waiters       map[string][]func()
 	loading       bool
 	cacheDir      string
 	ttl           time.Duration
@@ -97,10 +100,127 @@ func newFaviconStore() *faviconStore {
 	return &faviconStore{
 		known:         map[string]*faviconEntry{},
 		queued:        map[string]bool{},
+		waiters:       map[string][]func(){},
 		ttl:           faviconTTL,
 		retryInterval: faviconRetryInterval,
 		size:          faviconSize,
 	}
+}
+
+func (s *faviconStore) addWaiterLocked(domain string, done func()) {
+	if done == nil {
+		return
+	}
+	if s.waiters == nil {
+		s.waiters = map[string][]func(){}
+	}
+	s.waiters[domain] = append(s.waiters[domain], done)
+}
+
+func (s *faviconStore) takeWaitersLocked(domain string) []func() {
+	waiters := s.waiters[domain]
+	delete(s.waiters, domain)
+	return waiters
+}
+
+func notifyWaiters(waiters []func()) {
+	for _, done := range waiters {
+		done()
+	}
+}
+
+// fallbackFaviconDir is a private per-user directory when both app and user cache
+// directories are unavailable. It fails closed on platforms without a real uid rather
+// than sharing a predictable temp root.
+func fallbackFaviconDir() (string, bool) {
+	if runtime.GOOS == "windows" {
+		return "", false
+	}
+	uid := os.Getuid()
+	if uid < 0 {
+		return "", false
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("masir-favicons-%d", uid)), true
+}
+
+// fileOwnerUID reads the Unix owner uid from FileInfo.Sys without a platform-specific
+// build file; Windows FileInfo has no owner uid and returns false.
+func fileOwnerUID(fi os.FileInfo) (uint32, bool) {
+	v := reflect.ValueOf(fi.Sys())
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			return 0, false
+		}
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return 0, false
+	}
+	f := v.FieldByName("Uid")
+	if !f.IsValid() {
+		return 0, false
+	}
+	switch f.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return uint32(f.Uint()), true
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		return uint32(f.Int()), true
+	}
+	return 0, false
+}
+
+func privateFaviconDirOK(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return false
+	}
+	uid, ok := fileOwnerUID(fi)
+	return ok && uid == uint32(os.Getuid())
+}
+
+func ensurePrivateFaviconDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return privateFaviconDirOK(dir)
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Lstat(dir); err == nil && fi.IsDir() && fi.Mode().Perm() != 0o700 {
+			if uid, ok := fileOwnerUID(fi); ok && uid == uint32(os.Getuid()) && fi.Mode().Perm()&0o077 != 0 {
+				_ = os.Chmod(dir, 0o700)
+			}
+		}
+	}
+	return privateFaviconDirOK(dir)
+}
+
+func privateFaviconFileOK(fi os.FileInfo) bool {
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return true
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return false
+	}
+	uid, ok := fileOwnerUID(fi)
+	return ok && uid == uint32(os.Getuid())
 }
 
 // dirLocked resolves and caches the favicon directory. Expects s.mu held.
@@ -118,8 +238,12 @@ func (s *faviconStore) dirLocked() string {
 		s.cacheDir = filepath.Join(dir, "masir", "favicons")
 		return s.cacheDir
 	}
-	s.cacheDir = filepath.Join(os.TempDir(), "masir-favicons")
-	return s.cacheDir
+	if dir, ok := fallbackFaviconDir(); ok {
+		s.cacheDir = dir
+		return s.cacheDir
+	}
+	s.cacheDir = ""
+	return ""
 }
 
 func (s *faviconStore) dir() string {
@@ -138,8 +262,11 @@ func (s *faviconStore) diskPath(domain string) string {
 }
 
 func readFaviconDisk(path string) (*ui.Bitmap, time.Time, bool) {
-	fi, err := os.Stat(path)
-	if err != nil {
+	if !privateFaviconDirOK(filepath.Dir(path)) {
+		return nil, time.Time{}, false
+	}
+	fi, err := os.Lstat(path)
+	if err != nil || !privateFaviconFileOK(fi) {
 		return nil, time.Time{}, false
 	}
 	data, err := os.ReadFile(path)
@@ -154,10 +281,42 @@ func readFaviconDisk(path string) (*ui.Bitmap, time.Time, bool) {
 }
 
 func saveFaviconDisk(dir, path string, data []byte) {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if !ensurePrivateFaviconDir(dir) {
 		return
 	}
-	_ = os.WriteFile(path, data, 0o644)
+	if fi, err := os.Lstat(path); err == nil {
+		if !privateFaviconFileOK(fi) {
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".favicon-*.tmp")
+	if err != nil {
+		return
+	}
+	name := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Chmod(0o600); err != nil && runtime.GOOS != "windows" {
+		_ = tmp.Close()
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(name, path); err != nil {
+		return
+	}
+	cleanup = false
 }
 
 var faviconHTTPClient = &http.Client{
@@ -211,9 +370,12 @@ func (s *faviconStore) lookup(domain string, async func(func()), done func()) *u
 	}
 
 	needsReval := entry.shouldRevalidate(s.ttl, s.retryInterval, now)
-	if needsReval && !s.queued[domain] {
-		s.queued[domain] = true
-		s.queue = append(s.queue, domain)
+	if needsReval {
+		s.addWaiterLocked(domain, done)
+		if !s.queued[domain] {
+			s.queued[domain] = true
+			s.queue = append(s.queue, domain)
+		}
 	}
 
 	start := !s.loading && len(s.queue) > 0
@@ -224,7 +386,7 @@ func (s *faviconStore) lookup(domain string, async func(func()), done func()) *u
 	s.mu.Unlock()
 
 	if start {
-		s.work(async, done)
+		s.work(async)
 		if bmp == nil {
 			// Picks up synchronous updates when async executes inline (unit tests).
 			s.mu.Lock()
@@ -239,7 +401,7 @@ func (s *faviconStore) lookup(domain string, async func(func()), done func()) *u
 
 // work processes queued favicon lookups in the background, keeping disk/network I/O and
 // image decoding outside s.mu.
-func (s *faviconStore) work(async func(func()), done func()) {
+func (s *faviconStore) work(async func(func())) {
 	async(func() {
 		for {
 			s.mu.Lock()
@@ -255,15 +417,21 @@ func (s *faviconStore) work(async func(func()), done func()) {
 			if len(s.queue) == 0 {
 				s.queue = s.queue[:0]
 			}
-			delete(s.queued, domain)
+			// Keep queued[domain] set until the fetch finishes so a lookup
+			// during the network call joins the waiter list instead of
+			// queuing a duplicate fetch.
 			dir := s.dirLocked()
 			ttl, retry := s.ttl, s.retryInterval
 			e := s.known[domain]
 			hasInMem := e != nil && e.bitmap != nil
 			s.mu.Unlock()
 
-			diskPath := diskPathFor(dir, domain)
-			if !hasInMem {
+			diskOK := ensurePrivateFaviconDir(dir)
+			diskPath := ""
+			if diskOK {
+				diskPath = diskPathFor(dir, domain)
+			}
+			if !hasInMem && diskOK {
 				if diskBmp, modTime, ok := readFaviconDisk(diskPath); ok {
 					now := time.Now()
 					s.mu.Lock()
@@ -277,11 +445,14 @@ func (s *faviconStore) work(async func(func()), done func()) {
 						entry.cachedAt = modTime
 					}
 					needsFetch := entry.shouldRevalidate(ttl, retry, now)
+					var waiters []func()
+					if !needsFetch {
+						delete(s.queued, domain)
+						waiters = s.takeWaitersLocked(domain)
+					}
 					s.mu.Unlock()
 					if !needsFetch {
-						if done != nil {
-							done()
-						}
+						notifyWaiters(waiters)
 						continue
 					}
 				}
@@ -292,14 +463,14 @@ func (s *faviconStore) work(async func(func()), done func()) {
 			if err == nil {
 				bmp, err = ui.DecodeBitmap(data)
 			}
-			if err == nil && bmp != nil {
+			if err == nil && bmp != nil && diskOK {
 				saveFaviconDisk(dir, diskPath, data)
 			}
 
 			var diskFallback *ui.Bitmap
 			var diskMod time.Time
 			var hasFallback bool
-			if err != nil || bmp == nil {
+			if (err != nil || bmp == nil) && diskOK {
 				diskFallback, diskMod, hasFallback = readFaviconDisk(diskPath)
 			}
 
@@ -325,10 +496,12 @@ func (s *faviconStore) work(async func(func()), done func()) {
 				}
 				entry.failedAt = now
 			}
+			delete(s.queued, domain)
+			waiters := s.takeWaitersLocked(domain)
 			s.mu.Unlock()
 
-			if updated && done != nil {
-				done()
+			if updated {
+				notifyWaiters(waiters)
 			}
 		}
 	})
