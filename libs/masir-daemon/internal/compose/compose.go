@@ -361,9 +361,11 @@ func Build(in Input) (Output, error) {
 // goos is runtime.GOOS; tests set it to build another system's config.
 var goos = runtime.GOOS
 
-// TunName returns a free utunN on macOS, the only names it allows; elsewhere Xray picks.
+// TunName returns a free utunN on macOS (the only names it allows) and Linux
+// (so the daemon knows the interface to exclude from latency probes); elsewhere
+// Xray picks its own name.
 func TunName() string {
-	if runtime.GOOS != "darwin" {
+	if goos != "darwin" && goos != "linux" {
 		return ""
 	}
 	used := map[string]bool{}

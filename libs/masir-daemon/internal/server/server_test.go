@@ -361,10 +361,13 @@ func TestTunNameIsKeptWhileTheTunRuns(t *testing.T) {
 	if got := s.tunName(); got != "utun42" {
 		t.Errorf("tunName while running = %q, want the one already in use", got)
 	}
+	if got := s.probeTunName(); got != "utun42" {
+		t.Errorf("probeTunName while running = %q, want the TUN to exclude from probes", got)
+	}
 
 	s.running = running{}
 	got := s.tunName()
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		if got != "" {
 			t.Errorf("tunName = %q, want an interface picked by Xray", got)
 		}
@@ -372,6 +375,9 @@ func TestTunNameIsKeptWhileTheTunRuns(t *testing.T) {
 	}
 	if !regexp.MustCompile(`^utun\d+$`).MatchString(got) {
 		t.Errorf("tunName = %q, want a free utunN", got)
+	}
+	if s.probeTunName() != "" {
+		t.Errorf("probeTunName with no running TUN = %q, want empty", s.probeTunName())
 	}
 }
 
