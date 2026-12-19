@@ -27,6 +27,7 @@ type palette struct {
 	// Destinations and accent.
 	direct, directSurface s.Color
 	pinned, pinnedSurface s.Color
+	favourite             s.Color
 	accent, accentHover   s.Color
 	accentSurface         s.Color
 	// Scroll bar thumb.
@@ -48,7 +49,8 @@ var (
 		neutral: s.Hex("#8e8e93"), neutralSurface: s.RGBA(255, 255, 255, 0.08),
 		direct: s.Hex("#94a3b8"), directSurface: s.RGBA(148, 163, 184, 0.15),
 		pinned: s.Hex("#a9d4ff"), pinnedSurface: s.RGBA(20, 53, 84, 0.88),
-		accent: s.Hex("#0a84ff"), accentHover: s.Hex("#0066d6"), accentSurface: s.RGBA(10, 132, 255, 0.15),
+		favourite: s.Hex("#ffd60a"),
+		accent:    s.Hex("#0a84ff"), accentHover: s.Hex("#0066d6"), accentSurface: s.RGBA(10, 132, 255, 0.15),
 		scrollbar: s.RGBA(255, 255, 255, 0.28), scrollbarHover: s.RGBA(255, 255, 255, 0.45),
 	}
 	lightPalette = palette{
@@ -63,7 +65,8 @@ var (
 		neutral: s.Hex("#68707c"), neutralSurface: s.RGBA(20, 24, 32, 0.065),
 		direct: s.Hex("#475569"), directSurface: s.RGBA(100, 116, 139, 0.10),
 		pinned: s.Hex("#005fc7"), pinnedSurface: s.RGBA(0, 100, 210, 0.10),
-		accent: s.Hex("#0066d6"), accentHover: s.Hex("#0059bd"), accentSurface: s.RGBA(0, 100, 210, 0.12),
+		favourite: s.Hex("#d99a00"),
+		accent:    s.Hex("#0066d6"), accentHover: s.Hex("#0059bd"), accentSurface: s.RGBA(0, 100, 210, 0.12),
 		scrollbar: s.RGBA(20, 24, 32, 0.32), scrollbarHover: s.RGBA(20, 24, 32, 0.48),
 	}
 )

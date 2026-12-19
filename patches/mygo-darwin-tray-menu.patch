@@ -1,0 +1,1160 @@
+--- a/internal/darwin/menu.go
++++ b/internal/darwin/menu.go
+@@ -77,6 +77,9 @@
+ 			if n.owner == owner {
+ 				if view := send(n.item, "view"); view != 0 {
+ 					delete(keepOpenBadges, view)
++					delete(keepOpenKinds, view)
++					delete(keepOpenHover, view)
++					delete(keepOpenFooters, view)
+ 				}
+ 				delete(menuBadges, n.item)
+ 				release(n.item)
+@@ -114,9 +117,14 @@
+ 			keepOpenClick(self)
+ 		}),
+ 		method("mouseEntered:", func(self id, _ objc.SEL, _ id) {
+-			setMenuViewHighlighted(self, true)
++			item := send(self, "enclosingMenuItem")
++			if item == 0 || sendBool(item, "isEnabled") {
++				keepOpenHover[self] = true
++				setMenuViewHighlighted(self, true)
++			}
+ 		}),
+ 		method("mouseExited:", func(self id, _ objc.SEL, _ id) {
++			delete(keepOpenHover, self)
+ 			setMenuViewHighlighted(self, false)
+ 		}),
+ 		method("acceptsFirstResponder", func(self id, _ objc.SEL) bool { return true }),
+@@ -164,6 +172,10 @@
+ 	classDef("MyGoMenuBadge", "NSTextField", nil, []objc.MethodDef{
+ 		method("hitTest:", func(self id, _ objc.SEL, _ NSPoint) id { return 0 }),
+ 	})
++	// The footer's status dot is a small layer; it must not take the click.
++	classDef("MyGoMenuDotView", "NSImageView", nil, []objc.MethodDef{
++		method("hitTest:", func(self id, _ objc.SEL, _ NSPoint) id { return 0 }),
++	})
+ 	// NSMenu keeps key events in its tracking loop: it highlights the item
+ 	// itself, so the view follows the highlight from the menu's delegate
+ 	// whether the mouse or the keyboard moved it.
+@@ -181,6 +193,11 @@
+ 			highlightKeepOpenViews(menu, item)
+ 		}),
+ 		method("menuDidClose:", func(self id, _ objc.SEL, menu id) {
++			for _, x := range arrayItems(send(menu, "itemArray")) {
++				if view := send(x, "view"); view != 0 {
++					delete(keepOpenHover, view)
++				}
++			}
+ 			highlightKeepOpenViews(menu, 0)
+ 			if t := trayMenus[menu]; t != nil {
+ 				// AppKit sends the chosen item's action after this.
+@@ -201,7 +218,11 @@
+ func highlightKeepOpenViews(menu, item id) {
+ 	for _, x := range arrayItems(send(menu, "itemArray")) {
+ 		if view := send(x, "view"); view != 0 {
+-			setMenuViewHighlighted(view, x == item)
++			on := x == item
++			if !on && item == 0 && keepOpenHover[view] {
++				on = true
++			}
++			setMenuViewHighlighted(view, on)
+ 		}
+ 	}
+ }
+@@ -490,8 +511,12 @@
+ 	return strings.ReplaceAll(label, "\t", " ")
+ }
+ 
+-// itemBadge is the text of the badge of it.
++// itemBadge is the text of the badge of it. A KeepOpen footer's badge field
++// carries its status dot's state marker instead of a badge.
+ func itemBadge(it *platform.MenuItem) string {
++	if keepOpenKindOf(it) == keepOpenFooter {
++		return ""
++	}
+ 	return strings.ReplaceAll(it.Badge, "\t", " ")
+ }
+ 
+@@ -762,11 +787,12 @@
+ // them.
+ const (
+ 	menuKeepOpenHeight     = 22
+-	menuKeepOpenCheckX     = 6
+-	menuKeepOpenIconX      = 24
++	menuKeepOpenCheckX     = 15
++	menuKeepOpenIconX      = 38 // native menu labels start here
+ 	menuKeepOpenIconSize   = 16
+-	menuKeepOpenLabelX     = 26
+-	menuKeepOpenIconLabelX = menuKeepOpenLabelX + 20
++	menuKeepOpenLabelX     = 34
++	menuKeepOpenIconLabelX = 58 // after the row's flag/icon
++	menuKeepOpenFooterX    = 34
+ 	menuKeepOpenRight      = 8
+ 	menuKeepOpenMinRoom    = 120
+ 	menuViewBackdrop       = 1
+@@ -774,10 +800,168 @@
+ 	menuViewLabel          = 3
+ 	menuViewIcon           = 4
+ 	menuViewBadge          = 5
++	menuViewSubtitle       = 6
++	menuViewFooterValue1   = 7
++	menuViewFooterValue2   = 8
++	menuViewDot            = 9
+ 	menuBadgePadX          = 6
+ 	menuBadgeHeight        = 16
++
++	// Two-line rows keep their subtitle under the label; the footer is one small
++	// line with no check column. KeepOpen rows of either kind share the check
++	// reserve so moving a right-aligned badge never changes the menu's width.
++	menuKeepOpenTwoLineHeight   = 46
++	menuKeepOpenSingleCheck     = 28
++	menuKeepOpenFooterHeight    = 32
++	menuKeepOpenFooterSingle    = 20
++	menuKeepOpenFooterTopY      = 16
++	menuKeepOpenFooterBottomY   = 2
++	menuKeepOpenFooterLineH     = 14
++	menuKeepOpenCheckGap        = 8
++	menuKeepOpenCheckBox        = 14
++	menuKeepOpenLeftCheckX      = 15
++	menuKeepOpenHeadingX        = 15
++	menuKeepOpenMaxContent      = 220
++	menuKeepOpenTitleY          = 22
++	menuKeepOpenSubtitleY       = 6
++	menuKeepOpenTitleH          = 18
++	menuKeepOpenSubtitleH       = 14
++	menuKeepOpenFooterFontSize  = 11
++	menuKeepOpenFooterColumnGap = 16
++	menuKeepOpenDotSize         = 8
++	menuKeepOpenDotGap          = 8
+ )
+ 
++// KeepOpen row kinds.
++const (
++	keepOpenOneLine uint8 = iota
++	keepOpenTwoLine
++	keepOpenSingleCheck
++	keepOpenFooter
++)
++
++// keepOpenKinds holds the kind of each KeepOpen view.
++var keepOpenKinds = map[id]uint8{}
++
++// keepOpenHover remembers KeepOpen views the pointer is over, so a stale
++// NSMenu highlight clear right after choosing an item does not hide the row's
++// selection background while the pointer is still on it.
++var keepOpenHover = map[id]bool{}
++
++// keepOpenFooters holds the parsed text of each KeepOpen footer view: a small
++// heading or the two-column status footer.
++var keepOpenFooters = map[id]keepOpenFooterColumns{}
++
++// keepOpenKindOf reads the row shape out of the existing menu item fields:
++// a KeepOpen item with a label and subtitle is a two-line row; one with only a
++// subtitle is the small one-line footer; anything else is the stock one-line view.
++func keepOpenKindOf(it *platform.MenuItem) uint8 {
++	if it.KeepOpen && it.Submenu == nil && it.Type != platform.MenuItemSeparator {
++		if it.Label == "" && it.Subtitle != "" {
++			return keepOpenFooter
++		}
++		if it.Label != "" && it.Subtitle != "" && it.BadgeAlign == platform.BadgeAlignRight {
++			return keepOpenTwoLine
++		}
++		if it.Label != "" && it.Subtitle == "" && it.BadgeAlign == platform.BadgeAlignRight && it.BadgeShape == "" {
++			return keepOpenSingleCheck
++		}
++	}
++	return keepOpenOneLine
++}
++
++func keepOpenRowHeight(kind uint8) float64 {
++	switch kind {
++	case keepOpenTwoLine:
++		return menuKeepOpenTwoLineHeight
++	case keepOpenSingleCheck:
++		return menuKeepOpenSingleCheck
++	case keepOpenFooter:
++		return menuKeepOpenFooterHeight
++	default:
++		return menuKeepOpenHeight
++	}
++}
++
++func keepOpenSubtitleFont() id {
++	return msgFloatID(class("NSFont"), sel("menuFontOfSize:"), 11)
++}
++
++func keepOpenFooterFont() id {
++	return msgFloatID(class("NSFont"), sel("menuFontOfSize:"), menuKeepOpenFooterFontSize)
++}
++
++// keepOpenFooterValueFont is the monospaced-digit font of a structured footer's
++// right column, so proxies and versions keep their width as digits change.
++func keepOpenFooterValueFont() id {
++	return msgFloat2ID(class("NSFont"), sel("monospacedDigitSystemFontOfSize:weight:"), menuKeepOpenFooterFontSize, 0)
++}
++
++func cleanKeepOpenText(s string) string {
++	return strings.ReplaceAll(s, "\t", " ")
++}
++
++// keepOpenFooterColumns is the text of a small footer: a heading's single
++// left-aligned line, or two lines of left and right columns (separated by tabs
++// and newlines in the item's subtitle) for the two-column status footer.
++type keepOpenFooterColumns struct {
++	left1, right1 string
++	left2, right2 string
++	structured    bool
++}
++
++// parseKeepOpenFooter splits a footer's subtitle into its two lines and, when
++// it has columns (a tab), each line's left and right text.
++func parseKeepOpenFooter(subtitle string) keepOpenFooterColumns {
++	var f keepOpenFooterColumns
++	f.structured = strings.Contains(subtitle, "\t")
++	lines := strings.SplitN(subtitle, "\n", 2)
++	split := func(line string) (string, string) {
++		if i := strings.IndexByte(line, '\t'); i >= 0 {
++			return line[:i], line[i+1:]
++		}
++		return line, ""
++	}
++	f.left1, f.right1 = split(lines[0])
++	if len(lines) > 1 {
++		f.left2, f.right2 = split(lines[1])
++	}
++	return f
++}
++
++// single reports whether a footer has one line (a section heading).
++func (f keepOpenFooterColumns) single() bool {
++	return f.left2 == "" && f.right2 == ""
++}
++
++// contentWidth is the width a structured footer's columns need with the least
++// gap between them, or the widest line of a single-column footer.
++func (f keepOpenFooterColumns) contentWidth() float64 {
++	leftFont := keepOpenFooterFont()
++	left1 := min(textWidth(f.left1, leftFont), menuKeepOpenMaxContent)
++	left2 := min(textWidth(f.left2, leftFont), menuKeepOpenMaxContent)
++	if !f.structured {
++		return max(left1, left2)
++	}
++	rightFont := keepOpenFooterValueFont()
++	right1 := min(textWidth(f.right1, rightFont), menuKeepOpenMaxContent)
++	right2 := min(textWidth(f.right2, rightFont), menuKeepOpenMaxContent)
++	return max(left1+menuKeepOpenFooterColumnGap+right1, left2+menuKeepOpenFooterColumnGap+right2)
++}
++
++// keepOpenFooterDotColor is the status dot color of a structured footer for
++// its state marker.
++func keepOpenFooterDotColor(state string) id {
++	switch state {
++	case "healthy":
++		return send(class("NSColor"), "systemGreenColor")
++	case "degraded":
++		return send(class("NSColor"), "systemOrangeColor")
++	default:
++		return send(class("NSColor"), "secondaryLabelColor")
++	}
++}
++
+ // menuBadgePad is the space a system badge's background adds on each side.
+ const menuBadgePad = "\u2002"
+ 
+@@ -821,6 +1005,7 @@
+ type keepOpenBadgeStyle struct {
+ 	shape platform.BadgeShape
+ 	align platform.BadgeAlignment
++	state string
+ 	bg    platform.Color
+ 	fg    platform.Color
+ 	hasBG bool
+@@ -834,6 +1019,9 @@
+ // setKeepOpenBadge records the badge style of it for view.
+ func setKeepOpenBadge(view id, it *platform.MenuItem) keepOpenBadgeStyle {
+ 	s := keepOpenBadgeStyle{shape: it.BadgeShape, align: it.BadgeAlign}
++	if keepOpenKinds[view] == keepOpenFooter {
++		s.state = it.Badge
++	}
+ 	if it.BadgeColor != nil {
+ 		s.bg, s.hasBG = *it.BadgeColor, true
+ 	}
+@@ -868,9 +1056,53 @@
+ 	}
+ }
+ 
+-// keepOpenItemTitle is the text of the view of it. The view has one line,
+-// so the subtitle follows the label.
++// configureKeepOpenTextTruncation makes a row field single-line and end long
++// text with an ellipsis rather than widening the menu; older AppKit cells carry
++// the modes on the cell instead of the field.
++func configureKeepOpenTextTruncation(field id) {
++	if field == 0 {
++		return
++	}
++	setLineBreak := func(obj id) bool {
++		if obj != 0 && respondsTo(obj, "setLineBreakMode:") {
++			send(obj, "setLineBreakMode:", 4) // NSLineBreakByTruncatingTail
++			return true
++		}
++		return false
++	}
++	if !setLineBreak(field) {
++		if cell := send(field, "cell"); cell != 0 {
++			setLineBreak(cell)
++		}
++	}
++	if respondsTo(field, "setUsesSingleLineMode:") {
++		send(field, "setUsesSingleLineMode:", 1)
++	} else if cell := send(field, "cell"); cell != 0 && respondsTo(cell, "setUsesSingleLineMode:") {
++		send(cell, "setUsesSingleLineMode:", 1)
++	}
++}
++
++// keepOpenItemTitle is the item's title: the label for a two-line row, the
++// subtitle for the small footer, and the stock label+subtitle for a one-line row.
+ func keepOpenItemTitle(it *platform.MenuItem) string {
++	switch keepOpenKindOf(it) {
++	case keepOpenTwoLine:
++		return cleanKeepOpenText(it.Label)
++	case keepOpenFooter:
++		f := parseKeepOpenFooter(it.Subtitle)
++		if f.structured {
++			// The two-column footer's right column reaches the menu's trailing
++			// edge; a long joined title would widen the menu past its rows.
++			return strings.TrimSpace(f.left1 + " " + f.left2)
++		}
++		var parts []string
++		for _, part := range []string{f.left1, f.right1, f.left2, f.right2} {
++			if part != "" {
++				parts = append(parts, part)
++			}
++		}
++		return strings.Join(parts, " ")
++	}
+ 	return strings.ReplaceAll(it.LabelWithSubtitle(), "\t", " ")
+ }
+ 
+@@ -902,6 +1134,32 @@
+ 		if !it.Visible || !it.KeepOpen || it.Submenu != nil || it.Type == platform.MenuItemSeparator {
+ 			continue
+ 		}
++		switch keepOpenKindOf(it) {
++		case keepOpenFooter:
++			w := parseKeepOpenFooter(it.Subtitle).contentWidth()
++			if it.Icon == nil {
++				// A footer without an icon starts at the icon column's left edge,
++				// not under the labels, so it needs less room than labelX implies.
++				w = max(w-(labelX-menuKeepOpenFooterX), 0)
++			}
++			content = max(content, w)
++			continue
++		case keepOpenTwoLine:
++			title := cleanKeepOpenText(it.Label)
++			subtitle := cleanKeepOpenText(it.Subtitle)
++			// The check sits on the title line at the menu's right edge, so it only
++			// asks for width when the title itself is the widest content: a wider
++			// subtitle fills that space below it and rows keep no empty right column.
++			// Both lines are capped so a long subscription or remark ends with an
++			// ellipsis instead of widening the menu.
++			titleW := min(textWidth(title, labelFont), menuKeepOpenMaxContent)
++			subtitleW := min(textWidth(subtitle, keepOpenSubtitleFont()), menuKeepOpenMaxContent)
++			content = max(content, max(subtitleW, titleW))
++			continue
++		case keepOpenSingleCheck:
++			content = max(content, min(textWidth(cleanKeepOpenText(it.Label), labelFont), menuKeepOpenMaxContent))
++			continue
++		}
+ 		w := textWidth(keepOpenItemTitle(it), labelFont)
+ 		maxLabel = max(maxLabel, w)
+ 		if it.Badge != "" {
+@@ -950,6 +1208,50 @@
+ 	return max(labelX+menuKeepOpenMinRoom, labelX+content+menuKeepOpenRight)
+ }
+ 
++// keepOpenFieldText returns the text of a text field in a KeepOpen view.
++func keepOpenFieldText(view id, tag int) string {
++	field := send(view, "viewWithTag:", uintptr(tag))
++	if field == 0 {
++		return ""
++	}
++	if v := send(field, "attributedStringValue"); v != 0 {
++		return goString(send(v, "string"))
++	}
++	return goString(send(field, "stringValue"))
++}
++
++// keepOpenBadgeViewText returns the badge text shown in a KeepOpen view. A
++// two-line row's badge is the native check icon on its right, so its value is
++// present while that check is shown.
++func keepOpenBadgeViewText(view id) string {
++	if kind := keepOpenKinds[view]; kind == keepOpenTwoLine || kind == keepOpenSingleCheck {
++		check := send(view, "viewWithTag:", menuViewCheck)
++		if check != 0 && !sendBool(check, "isHidden") {
++			return "✓"
++		}
++		return ""
++	}
++	field := send(view, "viewWithTag:", menuViewBadge)
++	if field == 0 || sendBool(field, "isHidden") {
++		return ""
++	}
++	return goString(send(field, "stringValue"))
++}
++
++// keepOpenUpdateIcon follows the item's icon in the view.
++func keepOpenUpdateIcon(view id, it *platform.MenuItem) {
++	icon := send(view, "viewWithTag:", menuViewIcon)
++	if icon == 0 {
++		return
++	}
++	var image id
++	if it.Icon != nil && menuImage != nil {
++		image = menuImage(it.Icon)
++	}
++	send(icon, "setImage:", uintptr(image))
++	send(icon, "setHidden:", boolArg(image == 0))
++}
++
+ // retabKeepOpenMenu lays the views of the KeepOpen items of the menu that
+ // item is in out again, as the labels and badges of its items are now.
+ func retabKeepOpenMenu(item id, label, badge string, align platform.BadgeAlignment) {
+@@ -958,11 +1260,13 @@
+ 		return
+ 	}
+ 	type row struct {
+-		view  id
+-		label string
+-		badge string
+-		align platform.BadgeAlignment
+-		style keepOpenBadgeStyle
++		view     id
++		kind     uint8
++		title    string
++		subtitle string
++		badge    string
++		align    platform.BadgeAlignment
++		style    keepOpenBadgeStyle
+ 	}
+ 	var rows []row
+ 	labelFont := menuFont()
+@@ -979,30 +1283,63 @@
+ 			labelX = menuKeepOpenIconLabelX
+ 		}
+ 		style := keepOpenBadges[view]
+-		l, b, a := label, badge, align
+-		if x != item {
+-			l, b, _ = keepOpenTitle(view)
+-			a = style.align
+-		}
+-		if a == "" {
+-			a = style.align
+-		}
+-		if l == "" && b == "" {
+-			continue
+-		}
+-		rows = append(rows, row{view, l, b, a, style})
+-		w := textWidth(l, labelFont)
+-		maxLabel = max(maxLabel, w)
+-		if b != "" {
+-			hasBadge = true
+-			bw := keepOpenBadgeWidth(b, style.shape)
+-			maxBadge = max(maxBadge, bw)
+-			if style.shape == "" || (a != platform.BadgeAlignRight && a != "") {
+-				shared = true
++		kind := keepOpenKinds[view]
++		switch kind {
++		case keepOpenFooter:
++			title := keepOpenFieldText(view, menuViewLabel)
++			subtitle := keepOpenFieldText(view, menuViewSubtitle)
++			footer := keepOpenFooters[view]
++			footer.left1, footer.left2 = title, subtitle
++			if footer.structured {
++				footer.right1 = keepOpenFieldText(view, menuViewFooterValue1)
++				footer.right2 = keepOpenFieldText(view, menuViewFooterValue2)
+ 			}
+-			w += keepOpenRowGap(style.shape) + bw
++			keepOpenFooters[view] = footer
++			rows = append(rows, row{view: view, kind: kind, title: title, subtitle: subtitle, align: align, style: style})
++			w := footer.contentWidth()
++			if !keepOpenIconShown(view) {
++				w = max(w-(labelX-menuKeepOpenFooterX), 0)
++			}
++			content = max(content, w)
++		case keepOpenTwoLine:
++			title := keepOpenFieldText(view, menuViewLabel)
++			subtitle := keepOpenFieldText(view, menuViewSubtitle)
++			b := keepOpenBadgeViewText(view)
++			rows = append(rows, row{view: view, kind: kind, title: title, subtitle: subtitle, badge: b, align: style.align, style: style})
++			titleW := min(textWidth(title, labelFont), menuKeepOpenMaxContent)
++			subtitleW := min(textWidth(subtitle, keepOpenSubtitleFont()), menuKeepOpenMaxContent)
++			content = max(content, max(subtitleW, titleW))
++		case keepOpenSingleCheck:
++			title := keepOpenFieldText(view, menuViewLabel)
++			b := keepOpenBadgeViewText(view)
++			rows = append(rows, row{view: view, kind: kind, title: title, badge: b, align: style.align, style: style})
++			content = max(content, min(textWidth(title, labelFont), menuKeepOpenMaxContent))
++		default:
++			l, b, a := label, badge, align
++			if x != item {
++				l, b, _ = keepOpenTitle(view)
++				a = style.align
++			}
++			if a == "" {
++				a = style.align
++			}
++			if l == "" && b == "" {
++				continue
++			}
++			rows = append(rows, row{view: view, kind: kind, title: l, badge: b, align: a, style: style})
++			w := textWidth(l, labelFont)
++			maxLabel = max(maxLabel, w)
++			if b != "" {
++				hasBadge = true
++				bw := keepOpenBadgeWidth(b, style.shape)
++				maxBadge = max(maxBadge, bw)
++				if style.shape == "" || (a != platform.BadgeAlignRight && a != "") {
++					shared = true
++				}
++				w += keepOpenRowGap(style.shape) + bw
++			}
++			content = max(content, w)
+ 		}
+-		content = max(content, w)
+ 	}
+ 	start := maxLabel
+ 	if hasBadge {
+@@ -1014,7 +1351,7 @@
+ 	width := keepOpenViewWidth(labelX, content)
+ 	msgSetFloat(menu, sel("setMinimumWidth:"), width)
+ 	for _, r := range rows {
+-		layoutKeepOpenView(r.view, r.label, r.badge, start, maxBadge, width, labelX, r.align, r.style)
++		layoutKeepOpenView(r.view, r.kind, r.title, r.subtitle, r.badge, start, maxBadge, width, labelX, r.align, r.style)
+ 	}
+ }
+ 
+@@ -1023,17 +1360,27 @@
+ // so NSMenu does not end its tracking when the item is clicked.
+ func buildKeepOpenView(it *platform.MenuItem, metrics menuMetrics) id {
+ 	width := metrics.keepOpenView
++	kind := keepOpenKindOf(it)
++	height := keepOpenRowHeight(kind)
++	footerSingle := false
++	if kind == keepOpenFooter {
++		footerSingle = parseKeepOpenFooter(it.Subtitle).single()
++		if footerSingle {
++			height = menuKeepOpenFooterSingle
++		}
++	}
+ 	view := autorelease(msgInitRect(send(class("MyGoMenuKeepOpenView"), "alloc"),
+-		sel("initWithFrame:"), NSRect{Size: NSSize{width, menuKeepOpenHeight}}))
++		sel("initWithFrame:"), NSRect{Size: NSSize{width, height}}))
+ 	send(view, "setIdentifier:", uintptr(nsString(strconv.Itoa(it.ID))))
+ 	send(view, "setWantsLayer:", 1)
+ 	send(view, "setAutoresizingMask:", 2) // NSViewWidthSizable
++	keepOpenKinds[view] = kind
+ 	layer := send(view, "layer")
+ 	if layer != 0 {
+ 		backdrop := autorelease(send(send(class("CALayer"), "alloc"), "init"))
+ 		msgSetRect(backdrop, sel("setFrame:"), NSRect{
+ 			Origin: NSPoint{X: 4, Y: 1},
+-			Size:   NSSize{Width: width - 8, Height: menuKeepOpenHeight - 2},
++			Size:   NSSize{Width: width - 8, Height: height - 2},
+ 		})
+ 		msgSetFloat(backdrop, sel("setCornerRadius:"), 4)
+ 		send(backdrop, "setAutoresizingMask:", 2) // kCALayerWidthSizable
+@@ -1042,13 +1389,25 @@
+ 	}
+ 
+ 	check := autorelease(msgInitRect(send(class("NSImageView"), "alloc"), sel("initWithFrame:"),
+-		NSRect{Origin: NSPoint{X: menuKeepOpenCheckX, Y: (menuKeepOpenHeight - 14) / 2}, Size: NSSize{Width: 14, Height: 14}}))
++		NSRect{Origin: NSPoint{X: menuKeepOpenCheckX, Y: (height - menuKeepOpenCheckBox) / 2},
++			Size: NSSize{Width: menuKeepOpenCheckBox, Height: menuKeepOpenCheckBox}}))
+ 	send(check, "setImage:", uintptr(send(class("NSImage"), "imageNamed:", uintptr(nsString("NSMenuOnStateTemplate")))))
+ 	send(check, "setTag:", menuViewCheck)
+ 	send(view, "addSubview:", uintptr(check))
+ 
++	iconY := (height - menuKeepOpenIconSize) / 2
++	switch kind {
++	case keepOpenTwoLine:
++		iconY = menuKeepOpenTitleY + (menuKeepOpenTitleH-menuKeepOpenIconSize)/2
++	case keepOpenFooter:
++		if footerSingle {
++			iconY = (height - menuKeepOpenIconSize) / 2
++		} else {
++			iconY = menuKeepOpenFooterTopY + (menuKeepOpenFooterLineH-menuKeepOpenIconSize)/2
++		}
++	}
+ 	icon := autorelease(msgInitRect(send(class("NSImageView"), "alloc"), sel("initWithFrame:"),
+-		NSRect{Origin: NSPoint{X: menuKeepOpenIconX, Y: (menuKeepOpenHeight - menuKeepOpenIconSize) / 2},
++		NSRect{Origin: NSPoint{X: menuKeepOpenIconX, Y: iconY},
+ 			Size: NSSize{Width: menuKeepOpenIconSize, Height: menuKeepOpenIconSize}}))
+ 	send(icon, "setImageScaling:", 2) // NSImageScaleProportionallyDown
+ 	send(icon, "setTag:", menuViewIcon)
+@@ -1057,26 +1416,86 @@
+ 
+ 	label := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"),
+ 		NSRect{Origin: NSPoint{X: metrics.keepOpenLabelX, Y: 2},
+-			Size: NSSize{Width: width - metrics.keepOpenLabelX - 4, Height: menuKeepOpenHeight - 4}}))
++			Size: NSSize{Width: width - metrics.keepOpenLabelX - 4, Height: height - 4}}))
+ 	send(label, "setBezeled:", 0)
+ 	send(label, "setEditable:", 0)
+ 	send(label, "setSelectable:", 0)
+ 	send(label, "setDrawsBackground:", 0)
+ 	send(label, "setAlignment:", 0)
+-	send(label, "setFont:", uintptr(menuFont()))
++	if kind == keepOpenFooter {
++		send(label, "setFont:", uintptr(keepOpenFooterFont()))
++	} else {
++		send(label, "setFont:", uintptr(menuFont()))
++	}
+ 	send(label, "setTag:", menuViewLabel)
++	if kind == keepOpenTwoLine || kind == keepOpenSingleCheck || kind == keepOpenFooter {
++		configureKeepOpenTextTruncation(label)
++	}
+ 	// Not width-sizable: the badge column sits to its right, and a wider
+ 	// menu must not run the label under it.
+ 	send(label, "setAutoresizingMask:", 0)
+ 	send(view, "addSubview:", uintptr(label))
++
++	if kind == keepOpenTwoLine || kind == keepOpenFooter {
++		subtitle := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"),
++			NSRect{Origin: NSPoint{X: metrics.keepOpenLabelX, Y: menuKeepOpenSubtitleY},
++				Size: NSSize{Width: width - metrics.keepOpenLabelX - 4, Height: menuKeepOpenSubtitleH}}))
++		send(subtitle, "setBezeled:", 0)
++		send(subtitle, "setEditable:", 0)
++		send(subtitle, "setSelectable:", 0)
++		send(subtitle, "setDrawsBackground:", 0)
++		send(subtitle, "setAlignment:", 0)
++		if kind == keepOpenTwoLine {
++			send(subtitle, "setFont:", uintptr(keepOpenSubtitleFont()))
++		} else {
++			send(subtitle, "setFont:", uintptr(keepOpenFooterFont()))
++		}
++		send(subtitle, "setTag:", menuViewSubtitle)
++		configureKeepOpenTextTruncation(subtitle)
++		send(subtitle, "setAutoresizingMask:", 0)
++		send(view, "addSubview:", uintptr(subtitle))
++	}
+ 
++	if kind == keepOpenFooter {
++		for _, tag := range []int{menuViewFooterValue1, menuViewFooterValue2} {
++			value := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"), NSRect{}))
++			send(value, "setBezeled:", 0)
++			send(value, "setEditable:", 0)
++			send(value, "setSelectable:", 0)
++			send(value, "setDrawsBackground:", 0)
++			send(value, "setAlignment:", uintptr(nsTextAlignmentRight))
++			send(value, "setFont:", uintptr(keepOpenFooterValueFont()))
++			send(value, "setTag:", uintptr(tag))
++			configureKeepOpenTextTruncation(value)
++			// Keep the right column on the view's trailing edge: AppKit widens the
++			// view to the menu's full width after measuring its rows.
++			send(value, "setAutoresizingMask:", 1) // NSViewMinXMargin
++			send(value, "setHidden:", 1)
++			send(view, "addSubview:", uintptr(value))
++		}
++		dot := autorelease(msgInitRect(send(class("MyGoMenuDotView"), "alloc"), sel("initWithFrame:"),
++			NSRect{Origin: NSPoint{X: 0, Y: menuKeepOpenFooterTopY + (menuKeepOpenFooterLineH-menuKeepOpenDotSize)/2},
++				Size: NSSize{Width: menuKeepOpenDotSize, Height: menuKeepOpenDotSize}}))
++		send(dot, "setTag:", menuViewDot)
++		send(dot, "setWantsLayer:", 1)
++		if layer := send(dot, "layer"); layer != 0 {
++			msgSetFloat(layer, sel("setCornerRadius:"), menuKeepOpenDotSize/2)
++		}
++		send(dot, "setHidden:", 1)
++		send(view, "addSubview:", uintptr(dot))
++	}
++
+ 	badge := autorelease(msgInitRect(send(class("MyGoMenuBadge"), "alloc"), sel("initWithFrame:"), NSRect{}))
+ 	send(badge, "setBezeled:", 0)
+ 	send(badge, "setEditable:", 0)
+ 	send(badge, "setSelectable:", 0)
+ 	send(badge, "setDrawsBackground:", 0)
+ 	send(badge, "setAlignment:", uintptr(nsTextAlignmentCenter))
+-	send(badge, "setFont:", uintptr(menuBadgeFont()))
++	if kind == keepOpenTwoLine {
++		send(badge, "setFont:", uintptr(menuFont()))
++	} else {
++		send(badge, "setFont:", uintptr(menuBadgeFont()))
++	}
+ 	send(badge, "setTag:", menuViewBadge)
+ 	send(badge, "setRefusesFirstResponder:", 1)
+ 	send(badge, "setAutoresizingMask:", 1) // NSViewMinXMargin: keep to the right edge
+@@ -1084,6 +1503,10 @@
+ 	send(badge, "setWantsLayer:", 1)
+ 	if layer := send(badge, "layer"); layer != 0 {
+ 		send(layer, "setMasksToBounds:", 1)
++		if kind == keepOpenTwoLine {
++			color := send(send(class("NSColor"), "clearColor"), "CGColor")
++			send(layer, "setBackgroundColor:", uintptr(color))
++		}
+ 	}
+ 	send(badge, "setHidden:", 1)
+ 	send(view, "addSubview:", uintptr(badge))
+@@ -1094,7 +1517,20 @@
+ 	send(view, "addTrackingArea:", uintptr(tracking))
+ 	release(tracking)
+ 	style := setKeepOpenBadge(view, it)
+-	layoutKeepOpenView(view, keepOpenItemTitle(it), itemBadge(it),
++	title, subtitle := "", ""
++	switch kind {
++	case keepOpenTwoLine:
++		title, subtitle = cleanKeepOpenText(it.Label), cleanKeepOpenText(it.Subtitle)
++	case keepOpenSingleCheck:
++		title = cleanKeepOpenText(it.Label)
++	case keepOpenFooter:
++		footer := parseKeepOpenFooter(it.Subtitle)
++		keepOpenFooters[view] = footer
++		title, subtitle = footer.left1, footer.left2
++	default:
++		title = keepOpenItemTitle(it)
++	}
++	layoutKeepOpenView(view, kind, title, subtitle, itemBadge(it),
+ 		metrics.keepOpenStart, metrics.keepOpenWidth, width, metrics.keepOpenLabelX, it.BadgeAlign, style)
+ 	return view
+ }
+@@ -1111,13 +1547,88 @@
+ // alignment or badge style — changed: a check mark or an enabled state does
+ // not need the menu laid out again, and that layout is what an update costs.
+ func updateKeepOpenView(view id, it *platform.MenuItem, tab float64) (relayout bool) {
+-	wantLabel, wantBadge := keepOpenItemTitle(it), itemBadge(it)
+-	oldLabel, oldBadge, _ := keepOpenTitle(view)
+-	oldStyle := keepOpenBadges[view]
++	kind := keepOpenKindOf(it)
++	oldKind := keepOpenKinds[view]
++	keepOpenKinds[view] = kind
+ 	send(view, "setIdentifier:", uintptr(nsString(strconv.Itoa(it.ID))))
++	oldStyle := keepOpenBadges[view]
+ 	style := setKeepOpenBadge(view, it)
+-	// The style holds the alignment, so a changed alignment shows up here too.
+-	relayout = oldLabel != wantLabel || oldBadge != wantBadge || oldStyle != style
++	if kind == keepOpenTwoLine || kind == keepOpenSingleCheck || kind == keepOpenFooter {
++		title, subtitle, badge := "", "", ""
++		var footer keepOpenFooterColumns
++		switch kind {
++		case keepOpenTwoLine:
++			title, subtitle, badge = cleanKeepOpenText(it.Label), cleanKeepOpenText(it.Subtitle), itemBadge(it)
++		case keepOpenSingleCheck:
++			title, badge = cleanKeepOpenText(it.Label), itemBadge(it)
++		default:
++			footer = parseKeepOpenFooter(it.Subtitle)
++			title, subtitle = footer.left1, footer.left2
++		}
++		oldTitle := keepOpenFieldText(view, menuViewLabel)
++		oldSubtitle := keepOpenFieldText(view, menuViewSubtitle)
++		oldBadge := keepOpenBadgeViewText(view)
++		oldFooter := keepOpenFooters[view]
++		oldValue1 := keepOpenFieldText(view, menuViewFooterValue1)
++		oldValue2 := keepOpenFieldText(view, menuViewFooterValue2)
++		newValue1, newValue2 := "", ""
++		if footer.structured {
++			newValue1, newValue2 = footer.right1, footer.right2
++		}
++		relayout = oldKind != kind || oldTitle != title || oldSubtitle != subtitle || oldBadge != badge || oldStyle != style ||
++			oldFooter.structured != footer.structured || oldValue1 != newValue1 || oldValue2 != newValue2
++		if kind == keepOpenFooter {
++			keepOpenFooters[view] = footer
++		} else {
++			delete(keepOpenFooters, view)
++		}
++		if label := send(view, "viewWithTag:", menuViewLabel); label != 0 {
++			send(label, "setStringValue:", uintptr(nsString(title)))
++		}
++		if subtitleField := send(view, "viewWithTag:", menuViewSubtitle); subtitleField != 0 {
++			send(subtitleField, "setStringValue:", uintptr(nsString(subtitle)))
++			send(subtitleField, "setHidden:", boolArg(subtitle == ""))
++		}
++		for i, tag := range []int{menuViewFooterValue1, menuViewFooterValue2} {
++			value := newValue1
++			if i == 1 {
++				value = newValue2
++			}
++			if field := send(view, "viewWithTag:", uintptr(tag)); field != 0 {
++				send(field, "setStringValue:", uintptr(nsString(value)))
++				send(field, "setHidden:", boolArg(!footer.structured || value == ""))
++			}
++		}
++		if dot := send(view, "viewWithTag:", menuViewDot); dot != 0 {
++			send(dot, "setHidden:", boolArg(!footer.structured))
++		}
++		keepOpenUpdateIcon(view, it)
++		if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
++			switch kind {
++			case keepOpenTwoLine, keepOpenSingleCheck:
++				// Update the check before retab reads every view's state, so the
++				// mark moves off the previous row and onto the new one in one pass.
++				send(check, "setHidden:", boolArg(badge == ""))
++			case keepOpenFooter:
++				send(check, "setHidden:", 1)
++			}
++		}
++		if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString("")))
++			send(field, "setHidden:", 1)
++		}
++		alpha := 1.0
++		if !it.Enabled && kind != keepOpenFooter {
++			alpha = 0.45
++		}
++		msgSetFloat(view, sel("setAlphaValue:"), alpha)
++		setMenuViewColors(view)
++		return relayout
++	}
++
++	wantLabel, wantBadge := keepOpenItemTitle(it), itemBadge(it)
++	oldLabel, oldBadge, _ := keepOpenTitle(view)
++	relayout = oldKind != kind || oldLabel != wantLabel || oldBadge != wantBadge || oldStyle != style
+ 	if label := send(view, "viewWithTag:", menuViewLabel); label != 0 && relayout {
+ 		if style.shape != "" && itemBadge(it) != "" {
+ 			send(label, "setAttributedStringValue:", uintptr(menuTitle(keepOpenItemTitle(it), "", 0, it.BadgeAlign)))
+@@ -1127,14 +1638,7 @@
+ 			send(label, "setAttributedStringValue:", uintptr(text))
+ 		}
+ 	}
+-	if icon := send(view, "viewWithTag:", menuViewIcon); icon != 0 {
+-		var image id
+-		if it.Icon != nil && menuImage != nil {
+-			image = menuImage(it.Icon)
+-		}
+-		send(icon, "setImage:", uintptr(image))
+-		send(icon, "setHidden:", boolArg(image == 0))
+-	}
++	keepOpenUpdateIcon(view, it)
+ 	if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
+ 		checked := it.Checked && (it.Type == platform.MenuItemCheckbox || it.Type == platform.MenuItemRadio)
+ 		send(check, "setHidden:", boolArg(!checked))
+@@ -1150,7 +1654,7 @@
+ 
+ // layoutKeepOpenView places the label and badge of view in their columns
+ // and makes room for width, the width the menu's views share.
+-func layoutKeepOpenView(view id, label, badge string, start, badgeWidth, width, labelX float64, align platform.BadgeAlignment, style keepOpenBadgeStyle) {
++func layoutKeepOpenView(view id, kind uint8, label, subtitle, badge string, start, badgeWidth, width, labelX float64, align platform.BadgeAlignment, style keepOpenBadgeStyle) {
+ 	if align == "" {
+ 		// The zero value is the documented default, right: the tab stops and
+ 		// the badge box already treat it so through their switch defaults.
+@@ -1163,6 +1667,210 @@
+ 	if f := msgRect(view, sel("frame")); f.Size.Width > width {
+ 		width = f.Size.Width
+ 	}
++	footer, hasFooter := keepOpenFooters[view]
++	height := keepOpenRowHeight(kind)
++	if kind == keepOpenFooter {
++		if hasFooter {
++			if footer.single() {
++				height = menuKeepOpenFooterSingle
++			}
++		} else if subtitle == "" {
++			height = menuKeepOpenFooterSingle
++		}
++	}
++	growWidth := func() {
++		frame := msgRect(view, sel("frame"))
++		if frame.Size.Width < width {
++			frame.Size.Width = width
++			msgSetRect(view, sel("setFrame:"), frame)
++		}
++	}
++	growBackdrop := func() {
++		if backdrop := menuBackdrop(view); backdrop != 0 {
++			msgSetRect(backdrop, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: 4, Y: 1},
++				Size:   NSSize{Width: width - 8, Height: height - 2},
++			})
++		}
++	}
++	if kind == keepOpenTwoLine {
++		titleWidth := max(width-labelX-menuKeepOpenRight-2, 0)
++		subtitleX := labelX
++		if labelX == menuKeepOpenIconLabelX {
++			subtitleX = menuKeepOpenLabelX
++		}
++		subtitleWidth := max(width-subtitleX-2, 0)
++		if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString(label)))
++			msgSetRect(field, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: labelX, Y: menuKeepOpenTitleY},
++				Size:   NSSize{Width: titleWidth, Height: menuKeepOpenTitleH},
++			})
++		}
++		if field := send(view, "viewWithTag:", menuViewSubtitle); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString(subtitle)))
++			send(field, "setHidden:", boolArg(subtitle == ""))
++			msgSetRect(field, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: subtitleX, Y: menuKeepOpenSubtitleY},
++				Size:   NSSize{Width: subtitleWidth, Height: menuKeepOpenSubtitleH},
++			})
++		}
++		if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
++			msgSetRect(check, sel("setFrame:"), NSRect{
++				Origin: NSPoint{
++					X: menuKeepOpenLeftCheckX,
++					Y: menuKeepOpenTitleY + (menuKeepOpenTitleH-menuKeepOpenCheckBox)/2,
++				},
++				Size: NSSize{Width: menuKeepOpenCheckBox, Height: menuKeepOpenCheckBox},
++			})
++			send(check, "setHidden:", boolArg(badge == ""))
++		}
++		if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString("")))
++			send(field, "setHidden:", 1)
++		}
++		growWidth()
++		growBackdrop()
++		return
++	}
++	if kind == keepOpenSingleCheck {
++		titleWidth := max(width-labelX-menuKeepOpenRight-2, 0)
++		labelH := float64(menuKeepOpenHeight - 4)
++		if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString(label)))
++			msgSetRect(field, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: labelX, Y: (height - labelH) / 2},
++				Size:   NSSize{Width: titleWidth, Height: labelH},
++			})
++		}
++		if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
++			msgSetRect(check, sel("setFrame:"), NSRect{
++				Origin: NSPoint{
++					X: menuKeepOpenLeftCheckX,
++					Y: (height - menuKeepOpenCheckBox) / 2,
++				},
++				Size: NSSize{Width: menuKeepOpenCheckBox, Height: menuKeepOpenCheckBox},
++			})
++			send(check, "setHidden:", boolArg(badge == ""))
++		}
++		if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString("")))
++			send(field, "setHidden:", 1)
++		}
++		growWidth()
++		growBackdrop()
++		return
++	}
++	if kind == keepOpenFooter {
++		if hasFooter && footer.structured {
++			x := labelX
++			if icon := send(view, "viewWithTag:", menuViewIcon); icon == 0 || sendBool(icon, "isHidden") {
++				// A footer with no icon starts at the native title column.
++				x = menuKeepOpenFooterX
++			}
++			fieldWidth := max(width-x-menuKeepOpenRight, 0)
++			topY := float64(menuKeepOpenFooterTopY)
++			bottomY := float64(menuKeepOpenFooterBottomY)
++			lineH := float64(menuKeepOpenFooterLineH)
++			if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
++				send(field, "setStringValue:", uintptr(nsString(footer.left1)))
++				send(field, "setAlignment:", 0)
++				msgSetRect(field, sel("setFrame:"), NSRect{
++					Origin: NSPoint{X: x, Y: topY},
++					Size:   NSSize{Width: fieldWidth, Height: lineH},
++				})
++			}
++			if field := send(view, "viewWithTag:", menuViewSubtitle); field != 0 {
++				send(field, "setStringValue:", uintptr(nsString(footer.left2)))
++				send(field, "setHidden:", boolArg(footer.left2 == ""))
++				send(field, "setAlignment:", 0)
++				msgSetRect(field, sel("setFrame:"), NSRect{
++					Origin: NSPoint{X: x, Y: bottomY},
++					Size:   NSSize{Width: fieldWidth, Height: lineH},
++				})
++			}
++			for i, tag := range []int{menuViewFooterValue1, menuViewFooterValue2} {
++				value, y := footer.right1, topY
++				if i == 1 {
++					value, y = footer.right2, bottomY
++				}
++				if field := send(view, "viewWithTag:", uintptr(tag)); field != 0 {
++					send(field, "setStringValue:", uintptr(nsString(value)))
++					send(field, "setHidden:", boolArg(value == ""))
++					send(field, "setAlignment:", uintptr(nsTextAlignmentRight))
++					msgSetRect(field, sel("setFrame:"), NSRect{
++						Origin: NSPoint{X: x, Y: y},
++						Size:   NSSize{Width: fieldWidth, Height: lineH},
++					})
++				}
++			}
++			if dot := send(view, "viewWithTag:", menuViewDot); dot != 0 {
++				send(dot, "setHidden:", 0)
++				msgSetRect(dot, sel("setFrame:"), NSRect{
++					Origin: NSPoint{
++						X: max(x-menuKeepOpenDotSize-menuKeepOpenDotGap, 0),
++						Y: topY + (lineH-menuKeepOpenDotSize)/2,
++					},
++					Size: NSSize{Width: menuKeepOpenDotSize, Height: menuKeepOpenDotSize},
++				})
++				if layer := send(dot, "layer"); layer != 0 {
++					send(layer, "setBackgroundColor:", uintptr(send(keepOpenFooterDotColor(style.state), "CGColor")))
++				}
++			}
++			if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
++				send(field, "setStringValue:", uintptr(nsString("")))
++				send(field, "setHidden:", 1)
++			}
++			if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
++				send(check, "setHidden:", 1)
++			}
++			growWidth()
++			growBackdrop()
++			return
++		}
++		x := labelX
++		if icon := send(view, "viewWithTag:", menuViewIcon); icon == 0 || sendBool(icon, "isHidden") {
++			// A section heading with no icon starts at the icon column's left edge.
++			x = menuKeepOpenHeadingX
++		}
++		fieldWidth := max(width-x-2, 0)
++		if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString(label)))
++			send(field, "setAlignment:", 0)
++			y := float64(menuKeepOpenFooterTopY)
++			if subtitle == "" {
++				y = (height - menuKeepOpenFooterLineH) / 2
++			}
++			msgSetRect(field, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: x, Y: y},
++				Size:   NSSize{Width: fieldWidth, Height: menuKeepOpenFooterLineH},
++			})
++		}
++		if field := send(view, "viewWithTag:", menuViewSubtitle); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString(subtitle)))
++			send(field, "setHidden:", boolArg(subtitle == ""))
++			send(field, "setAlignment:", 0)
++			msgSetRect(field, sel("setFrame:"), NSRect{
++				Origin: NSPoint{X: x, Y: menuKeepOpenFooterBottomY},
++				Size:   NSSize{Width: fieldWidth, Height: menuKeepOpenFooterLineH},
++			})
++		}
++		for _, tag := range []int{menuViewFooterValue1, menuViewFooterValue2, menuViewDot} {
++			if field := send(view, "viewWithTag:", uintptr(tag)); field != 0 {
++				send(field, "setHidden:", 1)
++			}
++		}
++		if field := send(view, "viewWithTag:", menuViewBadge); field != 0 {
++			send(field, "setStringValue:", uintptr(nsString("")))
++			send(field, "setHidden:", 1)
++		}
++		if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
++			send(check, "setHidden:", 1)
++		}
++		growWidth()
++		growBackdrop()
++		return
++	}
+ 	if align == platform.BadgeAlignRight && badgeWidth > 0 {
+ 		// Anchor the column to the view's right edge rather than to the
+ 		// longest label: the room after the badge is then exactly
+@@ -1221,17 +1929,8 @@
+ 	// Only grow: AppKit sizes the view to the menu when it opens. Shrinking
+ 	// it while the menu stays open would cut the backdrop and pull the
+ 	// badges in as latencies change; the next open computes a fresh width.
+-	frame := msgRect(view, sel("frame"))
+-	if frame.Size.Width < width {
+-		frame.Size.Width = width
+-		msgSetRect(view, sel("setFrame:"), frame)
+-	}
+-	if backdrop := menuBackdrop(view); backdrop != 0 {
+-		msgSetRect(backdrop, sel("setFrame:"), NSRect{
+-			Origin: NSPoint{X: 4, Y: 1},
+-			Size:   NSSize{Width: width - 8, Height: menuKeepOpenHeight - 2},
+-		})
+-	}
++	growWidth()
++	growBackdrop()
+ }
+ 
+ // keepOpenBadgeOffset is where a badge box of box sits in a column of
+@@ -1319,6 +2018,11 @@
+ // setMenuViewHighlighted shows the selection of a KeepOpen view under the
+ // mouse or the keyboard, as NSMenu does for the items it draws itself.
+ func setMenuViewHighlighted(view id, on bool) {
++	if on {
++		if item := send(view, "enclosingMenuItem"); item != 0 && !sendBool(item, "isEnabled") {
++			on = false
++		}
++	}
+ 	if backdrop := menuBackdrop(view); backdrop != 0 {
+ 		if on {
+ 			color := send(class("NSColor"), "selectedContentBackgroundColor")
+@@ -1329,20 +2033,76 @@
+ 	setMenuViewColors(view)
+ }
+ 
+-// setMenuViewColors colors the label of a KeepOpen view for its state.
++// setMenuViewColors colors the text of a KeepOpen view for its state.
+ func setMenuViewColors(view id) {
+ 	label := send(view, "viewWithTag:", menuViewLabel)
+ 	if label == 0 {
+ 		return
+ 	}
+-	name := "labelColor"
++	kind := keepOpenKinds[view]
++	highlighted := false
+ 	if backdrop := menuBackdrop(view); backdrop != 0 && !sendBool(backdrop, "isHidden") {
++		highlighted = true
++	}
++	enabled := true
++	if item := send(view, "enclosingMenuItem"); item != 0 {
++		enabled = sendBool(item, "isEnabled")
++	}
++	name := "labelColor"
++	switch {
++	case highlighted:
+ 		name = "alternateSelectedControlTextColor"
+-	} else if item := send(view, "enclosingMenuItem"); item != 0 && !sendBool(item, "isEnabled") {
++	case kind == keepOpenFooter:
++		name = "secondaryLabelColor"
++	case !enabled:
+ 		name = "disabledControlTextColor"
+ 	}
+ 	send(label, "setTextColor:", uintptr(send(class("NSColor"), name)))
+-	setMenuBadgeColors(view)
++	if subtitle := send(view, "viewWithTag:", menuViewSubtitle); subtitle != 0 {
++		var color id
++		switch {
++		case highlighted:
++			color = msgColor(class("NSColor"), sel("colorWithSRGBRed:green:blue:alpha:"), 1, 1, 1, 0.82)
++		case kind == keepOpenFooter:
++			color = send(class("NSColor"), "secondaryLabelColor")
++		case !enabled:
++			color = send(class("NSColor"), "disabledControlTextColor")
++		default:
++			color = send(class("NSColor"), "secondaryLabelColor")
++		}
++		send(subtitle, "setTextColor:", uintptr(color))
++	}
++	if kind == keepOpenFooter {
++		vname := "labelColor"
++		if highlighted {
++			vname = "alternateSelectedControlTextColor"
++		}
++		for _, tag := range []int{menuViewFooterValue1, menuViewFooterValue2} {
++			if value := send(view, "viewWithTag:", uintptr(tag)); value != 0 {
++				send(value, "setTextColor:", uintptr(send(class("NSColor"), vname)))
++			}
++		}
++		if dot := send(view, "viewWithTag:", menuViewDot); dot != 0 {
++			if layer := send(dot, "layer"); layer != 0 {
++				state := keepOpenBadges[view].state
++				send(layer, "setBackgroundColor:", uintptr(send(keepOpenFooterDotColor(state), "CGColor")))
++			}
++		}
++	}
++	if kind == keepOpenOneLine {
++		setMenuBadgeColors(view)
++		return
++	}
++	if badge := send(view, "viewWithTag:", menuViewBadge); badge != 0 && kind == keepOpenTwoLine {
++		bname := "labelColor"
++		switch {
++		case highlighted:
++			bname = "alternateSelectedControlTextColor"
++		case !enabled:
++			bname = "disabledControlTextColor"
++		}
++		send(badge, "setTextColor:", uintptr(send(class("NSColor"), bname)))
++	}
+ }
+ 
+ // setMenuBadgeColors follows the appearance in the badge of a KeepOpen

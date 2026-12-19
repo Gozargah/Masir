@@ -32,6 +32,10 @@ type shell struct {
 	open     bool
 	quitting bool
 
+	// trayMenu is the tray's native menu: the Linux menu kept on the tray, or the
+	// right-click popup while it is open.
+	trayMenu *mygo.Menu
+
 	// The window's size, coalesced: a transition asks every frame while it moves, and the
 	// shell applies the latest ask after the frame.
 	wantHeight int
@@ -153,31 +157,6 @@ func (s *shell) checkForUpdates() {
 	s.a.checkForUpdatesManual()
 }
 
-func (s *shell) trayMenuItems() []*mygo.MenuItem {
-	github := &mygo.MenuItem{
-		Label: "Star Masir on GitHub",
-		Click: func(*mygo.MenuItem, *mygo.Window) { s.a.starOnGitHub() },
-	}
-	if s.a.starHistory.Starred {
-		github = &mygo.MenuItem{
-			Label: "Masir on GitHub",
-			Click: func(*mygo.MenuItem, *mygo.Window) { s.a.openGitHub() },
-		}
-	}
-	return []*mygo.MenuItem{
-		{Label: "Open Masir", Click: func(*mygo.MenuItem, *mygo.Window) { s.show() }},
-		{Label: "Check for Updates", Click: func(*mygo.MenuItem, *mygo.Window) { s.checkForUpdates() }},
-		mygo.Separator(),
-		github,
-		mygo.Separator(),
-		{Role: mygo.RoleQuit},
-	}
-}
-
-func (s *shell) buildTrayMenu() *mygo.Menu {
-	return mygo.NewMenu(s.trayMenuItems())
-}
-
 // ready puts the tray in place and hooks the app's life. A missing tray is not fatal:
 // without one (some Linux desktops), the window is still the way in.
 func (s *shell) ready() {
@@ -192,23 +171,34 @@ func (s *shell) ready() {
 		log.Print("tray: ", err)
 	} else {
 		s.tray = t
+		s.a.onTrayMenuChanged = func() {
+			if runtime.GOOS == "linux" {
+				if s.tray != nil {
+					s.trayMenu = s.buildTrayMenu()
+					s.tray.SetMenu(s.trayMenu)
+				}
+				return
+			}
+			s.refreshOpenTrayMenu()
+		}
 		if runtime.GOOS == "linux" {
 			// AppIndicator shows the menu on a click; panels that report activation
 			// (KDE's, GNOME's with an extension) call OnClick, which opens the window.
-			s.tray.SetMenu(s.buildTrayMenu())
-			s.a.onTrayMenuChanged = func() {
-				if s.tray != nil {
-					s.tray.SetMenu(s.buildTrayMenu())
-				}
-			}
+			s.trayMenu = s.buildTrayMenu()
+			s.tray.SetMenu(s.trayMenu)
 			s.tray.OnClick(s.toggle)
 		} else {
 			s.tray.OnClick(s.toggle)
 			s.tray.OnRightClick(func() {
 				s.beforeTrayMenu()
-				s.tray.SetMenu(s.buildTrayMenu()) // for this popup only, so clicks keep toggling the panel
-				defer s.tray.SetMenu(nil)
+				m := s.buildTrayMenu()
+				s.trayMenu = m
+				s.tray.SetMenu(m) // for this popup only, so clicks keep toggling the panel
 				s.tray.PopUpMenu()
+				s.tray.SetMenu(nil)
+				if s.trayMenu == m {
+					s.trayMenu = nil
+				}
 			})
 		}
 	}

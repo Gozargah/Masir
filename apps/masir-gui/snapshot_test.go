@@ -292,6 +292,18 @@ func TestSnapshots(t *testing.T) {
 			a.refreshUI()
 		}},
 		{"servers-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click(ltr("United Kingdom")) }},
+		{"servers-favourites-dark", true, func(a *app, tt *ui.Tester) {
+			a.toggleFavourite(serverKey{"s1", "c2"})
+			_ = tt.Click(ltr("United Kingdom"))
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+		}},
+		{"servers-favourites-light", false, func(a *app, tt *ui.Tester) {
+			a.toggleFavourite(serverKey{"s1", "c2"})
+			_ = tt.Click(ltr("United Kingdom"))
+			tt.Frame()
+			tt.Advance(50 * time.Millisecond)
+		}},
 		{"rules-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("RULES") }},
 		{"settings-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("Settings") }},
 		{"settings-middle", true, func(a *app, tt *ui.Tester) {

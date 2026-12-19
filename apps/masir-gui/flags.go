@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,9 +22,10 @@ import (
 var flagFiles []byte
 
 var (
-	flagOnce sync.Once
-	flagSrc  map[string]string
-	flagSVG  sync.Map // upper-case code -> *ui.SVG
+	flagOnce      sync.Once
+	flagSrc       map[string]string
+	flagSVG       sync.Map // upper-case code -> *ui.SVG
+	flagMenuIcons sync.Map // upper-case code, or "globe" -> *mygo.MenuIcon
 )
 
 // flagData returns the SVG source of a country's flag, by its two-letter code.
@@ -73,6 +75,33 @@ func flagDrawing(code string) *ui.SVG {
 	}
 	flagSVG.Store(code, svg)
 	return svg
+}
+
+// flagMenuIcon is the menu icon for a server's flag. The same icon is reused across menu
+// rebuilds so MyGo decodes each drawing once; a server without a flag gets the globe.
+func flagMenuIcon(flag string) *mygo.MenuIcon {
+	code := flagCode(flag)
+	key := code
+	if key == "" {
+		key = "globe"
+	}
+	if v, ok := flagMenuIcons.Load(key); ok {
+		return v.(*mygo.MenuIcon)
+	}
+	var icon *mygo.MenuIcon
+	if code != "" {
+		if svg := flagDrawing(code); svg != nil {
+			icon, _ = mygo.NewMenuIconSVG(svg, false)
+		}
+	}
+	if icon == nil {
+		icon, _ = mygo.NewMenuIconSVG(iconGlobe, true)
+	}
+	if icon == nil {
+		return nil
+	}
+	actual, _ := flagMenuIcons.LoadOrStore(key, icon)
+	return actual.(*mygo.MenuIcon)
 }
 
 // flagElement draws a flag as a square icon of side size, as the tiles and badges that
