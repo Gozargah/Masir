@@ -76,33 +76,46 @@
  	return strings.ReplaceAll(it.Badge, "\t", " ")
  }
  
-@@ -762,11 +787,12 @@
+@@ -761,23 +786,183 @@
+ // mark column, an icon column, the label and its badge, and room after
  // them.
  const (
- 	menuKeepOpenHeight     = 22
+-	menuKeepOpenHeight     = 22
 -	menuKeepOpenCheckX     = 6
 -	menuKeepOpenIconX      = 24
-+	menuKeepOpenCheckX     = 15
-+	menuKeepOpenIconX      = 38 // native menu labels start here
- 	menuKeepOpenIconSize   = 16
+-	menuKeepOpenIconSize   = 16
 -	menuKeepOpenLabelX     = 26
 -	menuKeepOpenIconLabelX = menuKeepOpenLabelX + 20
-+	menuKeepOpenLabelX     = 34
-+	menuKeepOpenIconLabelX = 58 // after the row's flag/icon
-+	menuKeepOpenFooterX    = 34
- 	menuKeepOpenRight      = 8
- 	menuKeepOpenMinRoom    = 120
- 	menuViewBackdrop       = 1
-@@ -774,10 +800,168 @@
- 	menuViewLabel          = 3
- 	menuViewIcon           = 4
- 	menuViewBadge          = 5
-+	menuViewSubtitle       = 6
-+	menuViewFooterValue1   = 7
-+	menuViewFooterValue2   = 8
-+	menuViewDot            = 9
- 	menuBadgePadX          = 6
- 	menuBadgeHeight        = 16
+-	menuKeepOpenRight      = 8
+-	menuKeepOpenMinRoom    = 120
+-	menuViewBackdrop       = 1
+-	menuViewCheck          = 2
+-	menuViewLabel          = 3
+-	menuViewIcon           = 4
+-	menuViewBadge          = 5
+-	menuBadgePadX          = 6
+-	menuBadgeHeight        = 16
++	menuKeepOpenHeight         = 22
++	menuKeepOpenCheckX         = 15
++	menuKeepOpenIconX          = 38 // native menu labels start here
++	menuKeepOpenIconSize       = 16
++	menuKeepOpenLabelX         = 34
++	menuKeepOpenCheckboxLabelX = 36 // checkbox labels without an icon column
++	menuKeepOpenIconLabelX     = 58 // after the row's flag/icon
++	menuKeepOpenFooterX        = 34
++	menuKeepOpenRight          = 8
++	menuKeepOpenMinRoom        = 120
++	menuViewBackdrop           = 1
++	menuViewCheck              = 2
++	menuViewLabel              = 3
++	menuViewIcon               = 4
++	menuViewBadge              = 5
++	menuViewSubtitle           = 6
++	menuViewFooterValue1       = 7
++	menuViewFooterValue2       = 8
++	menuViewDot                = 9
++	menuBadgePadX              = 6
++	menuBadgeHeight            = 16
 +
 +	// Two-line rows keep their subtitle under the label; the footer is one small
 +	// line with no check column. KeepOpen rows of either kind share the check
@@ -128,7 +141,7 @@
 +	menuKeepOpenDotSize         = 8
 +	menuKeepOpenDotGap          = 8
  )
- 
++
 +// KeepOpen row kinds.
 +const (
 +	keepOpenOneLine uint8 = iota
@@ -166,7 +179,7 @@
 +	}
 +	return keepOpenOneLine
 +}
-+
+ 
 +func keepOpenRowHeight(kind uint8) float64 {
 +	switch kind {
 +	case keepOpenTwoLine:
@@ -262,7 +275,7 @@
  // menuBadgePad is the space a system badge's background adds on each side.
  const menuBadgePad = "\u2002"
  
-@@ -821,6 +1005,7 @@
+@@ -821,6 +1006,7 @@
  type keepOpenBadgeStyle struct {
  	shape platform.BadgeShape
  	align platform.BadgeAlignment
@@ -270,7 +283,7 @@
  	bg    platform.Color
  	fg    platform.Color
  	hasBG bool
-@@ -834,6 +1019,9 @@
+@@ -834,6 +1020,9 @@
  // setKeepOpenBadge records the badge style of it for view.
  func setKeepOpenBadge(view id, it *platform.MenuItem) keepOpenBadgeStyle {
  	s := keepOpenBadgeStyle{shape: it.BadgeShape, align: it.BadgeAlign}
@@ -280,7 +293,7 @@
  	if it.BadgeColor != nil {
  		s.bg, s.hasBG = *it.BadgeColor, true
  	}
-@@ -868,9 +1056,53 @@
+@@ -868,9 +1057,53 @@
  	}
  }
  
@@ -336,7 +349,7 @@
  	return strings.ReplaceAll(it.LabelWithSubtitle(), "\t", " ")
  }
  
-@@ -902,6 +1134,32 @@
+@@ -902,6 +1135,32 @@
  		if !it.Visible || !it.KeepOpen || it.Submenu != nil || it.Type == platform.MenuItemSeparator {
  			continue
  		}
@@ -369,7 +382,7 @@
  		w := textWidth(keepOpenItemTitle(it), labelFont)
  		maxLabel = max(maxLabel, w)
  		if it.Badge != "" {
-@@ -950,6 +1208,50 @@
+@@ -950,6 +1209,50 @@
  	return max(labelX+menuKeepOpenMinRoom, labelX+content+menuKeepOpenRight)
  }
  
@@ -420,7 +433,7 @@
  // retabKeepOpenMenu lays the views of the KeepOpen items of the menu that
  // item is in out again, as the labels and badges of its items are now.
  func retabKeepOpenMenu(item id, label, badge string, align platform.BadgeAlignment) {
-@@ -958,11 +1260,13 @@
+@@ -958,11 +1261,13 @@
  		return
  	}
  	type row struct {
@@ -439,7 +452,7 @@
  	}
  	var rows []row
  	labelFont := menuFont()
-@@ -979,30 +1283,63 @@
+@@ -979,30 +1284,63 @@
  			labelX = menuKeepOpenIconLabelX
  		}
  		style := keepOpenBadges[view]
@@ -525,7 +538,7 @@
  	}
  	start := maxLabel
  	if hasBadge {
-@@ -1014,7 +1351,7 @@
+@@ -1014,7 +1352,7 @@
  	width := keepOpenViewWidth(labelX, content)
  	msgSetFloat(menu, sel("setMinimumWidth:"), width)
  	for _, r := range rows {
@@ -534,7 +547,7 @@
  	}
  }
  
-@@ -1023,17 +1360,27 @@
+@@ -1023,17 +1361,27 @@
  // so NSMenu does not end its tracking when the item is clicked.
  func buildKeepOpenView(it *platform.MenuItem, metrics menuMetrics) id {
  	width := metrics.keepOpenView
@@ -564,7 +577,7 @@
  		})
  		msgSetFloat(backdrop, sel("setCornerRadius:"), 4)
  		send(backdrop, "setAutoresizingMask:", 2) // kCALayerWidthSizable
-@@ -1042,13 +1389,25 @@
+@@ -1042,13 +1390,25 @@
  	}
  
  	check := autorelease(msgInitRect(send(class("NSImageView"), "alloc"), sel("initWithFrame:"),
@@ -592,7 +605,7 @@
  			Size: NSSize{Width: menuKeepOpenIconSize, Height: menuKeepOpenIconSize}}))
  	send(icon, "setImageScaling:", 2) // NSImageScaleProportionallyDown
  	send(icon, "setTag:", menuViewIcon)
-@@ -1057,26 +1416,86 @@
+@@ -1057,26 +1417,86 @@
  
  	label := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"),
  		NSRect{Origin: NSPoint{X: metrics.keepOpenLabelX, Y: 2},
@@ -617,7 +630,7 @@
  	// menu must not run the label under it.
  	send(label, "setAutoresizingMask:", 0)
  	send(view, "addSubview:", uintptr(label))
-+
+ 
 +	if kind == keepOpenTwoLine || kind == keepOpenFooter {
 +		subtitle := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"),
 +			NSRect{Origin: NSPoint{X: metrics.keepOpenLabelX, Y: menuKeepOpenSubtitleY},
@@ -637,7 +650,7 @@
 +		send(subtitle, "setAutoresizingMask:", 0)
 +		send(view, "addSubview:", uintptr(subtitle))
 +	}
- 
++
 +	if kind == keepOpenFooter {
 +		for _, tag := range []int{menuViewFooterValue1, menuViewFooterValue2} {
 +			value := autorelease(msgInitRect(send(class("NSTextField"), "alloc"), sel("initWithFrame:"), NSRect{}))
@@ -682,7 +695,7 @@
  	send(badge, "setTag:", menuViewBadge)
  	send(badge, "setRefusesFirstResponder:", 1)
  	send(badge, "setAutoresizingMask:", 1) // NSViewMinXMargin: keep to the right edge
-@@ -1084,6 +1503,10 @@
+@@ -1084,6 +1504,10 @@
  	send(badge, "setWantsLayer:", 1)
  	if layer := send(badge, "layer"); layer != 0 {
  		send(layer, "setMasksToBounds:", 1)
@@ -693,7 +706,7 @@
  	}
  	send(badge, "setHidden:", 1)
  	send(view, "addSubview:", uintptr(badge))
-@@ -1094,7 +1517,20 @@
+@@ -1094,7 +1518,23 @@
  	send(view, "addTrackingArea:", uintptr(tracking))
  	release(tracking)
  	style := setKeepOpenBadge(view, it)
@@ -711,11 +724,14 @@
 +	default:
 +		title = keepOpenItemTitle(it)
 +	}
++	// Show the icon before laying the row out: a single-check row keeps its
++	// label at the native label column only when it has no icon of its own.
++	keepOpenUpdateIcon(view, it)
 +	layoutKeepOpenView(view, kind, title, subtitle, itemBadge(it),
  		metrics.keepOpenStart, metrics.keepOpenWidth, width, metrics.keepOpenLabelX, it.BadgeAlign, style)
  	return view
  }
-@@ -1111,13 +1547,88 @@
+@@ -1111,13 +1551,88 @@
  // alignment or badge style — changed: a check mark or an enabled state does
  // not need the menu laid out again, and that layout is what an update costs.
  func updateKeepOpenView(view id, it *platform.MenuItem, tab float64) (relayout bool) {
@@ -809,7 +825,7 @@
  	if label := send(view, "viewWithTag:", menuViewLabel); label != 0 && relayout {
  		if style.shape != "" && itemBadge(it) != "" {
  			send(label, "setAttributedStringValue:", uintptr(menuTitle(keepOpenItemTitle(it), "", 0, it.BadgeAlign)))
-@@ -1127,14 +1638,7 @@
+@@ -1127,14 +1642,7 @@
  			send(label, "setAttributedStringValue:", uintptr(text))
  		}
  	}
@@ -825,7 +841,7 @@
  	if check := send(view, "viewWithTag:", menuViewCheck); check != 0 {
  		checked := it.Checked && (it.Type == platform.MenuItemCheckbox || it.Type == platform.MenuItemRadio)
  		send(check, "setHidden:", boolArg(!checked))
-@@ -1150,7 +1654,7 @@
+@@ -1150,7 +1658,7 @@
  
  // layoutKeepOpenView places the label and badge of view in their columns
  // and makes room for width, the width the menu's views share.
@@ -834,7 +850,7 @@
  	if align == "" {
  		// The zero value is the documented default, right: the tab stops and
  		// the badge box already treat it so through their switch defaults.
-@@ -1163,6 +1667,210 @@
+@@ -1163,6 +1671,216 @@
  	if f := msgRect(view, sel("frame")); f.Size.Width > width {
  		width = f.Size.Width
  	}
@@ -905,12 +921,18 @@
 +		return
 +	}
 +	if kind == keepOpenSingleCheck {
-+		titleWidth := max(width-labelX-menuKeepOpenRight-2, 0)
++		rowLabelX := labelX
++		if !keepOpenIconShown(view) {
++			// A checkbox row without an icon has no flag column; its label stays
++			// at the native option label column.
++			rowLabelX = menuKeepOpenCheckboxLabelX
++		}
++		titleWidth := max(width-rowLabelX-menuKeepOpenRight-2, 0)
 +		labelH := float64(menuKeepOpenHeight - 4)
 +		if field := send(view, "viewWithTag:", menuViewLabel); field != 0 {
 +			send(field, "setStringValue:", uintptr(nsString(label)))
 +			msgSetRect(field, sel("setFrame:"), NSRect{
-+				Origin: NSPoint{X: labelX, Y: (height - labelH) / 2},
++				Origin: NSPoint{X: rowLabelX, Y: (height - labelH) / 2},
 +				Size:   NSSize{Width: titleWidth, Height: labelH},
 +			})
 +		}
@@ -1045,7 +1067,7 @@
  	if align == platform.BadgeAlignRight && badgeWidth > 0 {
  		// Anchor the column to the view's right edge rather than to the
  		// longest label: the room after the badge is then exactly
-@@ -1221,17 +1929,8 @@
+@@ -1221,17 +1939,8 @@
  	// Only grow: AppKit sizes the view to the menu when it opens. Shrinking
  	// it while the menu stays open would cut the backdrop and pull the
  	// badges in as latencies change; the next open computes a fresh width.
@@ -1065,7 +1087,7 @@
  }
  
  // keepOpenBadgeOffset is where a badge box of box sits in a column of
-@@ -1319,6 +2018,11 @@
+@@ -1319,6 +2028,11 @@
  // setMenuViewHighlighted shows the selection of a KeepOpen view under the
  // mouse or the keyboard, as NSMenu does for the items it draws itself.
  func setMenuViewHighlighted(view id, on bool) {
@@ -1077,7 +1099,7 @@
  	if backdrop := menuBackdrop(view); backdrop != 0 {
  		if on {
  			color := send(class("NSColor"), "selectedContentBackgroundColor")
-@@ -1329,20 +2033,76 @@
+@@ -1329,20 +2043,76 @@
  	setMenuViewColors(view)
  }
  

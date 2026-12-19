@@ -3,10 +3,11 @@ package main
 import (
 	"bytes"
 	"image/png"
-	"testing"
-
+	"path/filepath"
 	"runtime"
 	"strings"
+	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -72,16 +73,38 @@ func TestTrayMenuItems(t *testing.T) {
 
 	s := &shell{a: a}
 	items := s.trayMenuItems()
-	if len(items) != 11 {
-		t.Fatalf("menu items = %d, want 11: %+v", len(items), items)
+	if len(items) != 15 {
+		t.Fatalf("menu items = %d, want 15: %+v", len(items), items)
 	}
 	if items[0].Label != "Open Masir" || items[0].Icon == nil {
 		t.Fatalf("item 0 = %+v, want Open Masir with an icon", items[0])
 	}
-	if items[1].Type != mygo.MenuItemSeparator {
+	connect := items[1]
+	if connect.Label != "Disconnected" || connect.Click == nil {
+		t.Fatalf("item 1 = %+v, want the Disconnected connect toggle", connect)
+	}
+	if runtime.GOOS == "darwin" {
+		if !connect.KeepOpen || connect.Badge != "" || connect.BadgeAlign != mygo.BadgeAlignRight {
+			t.Fatalf("connect toggle = %+v, want an unchecked KeepOpen row", connect)
+		}
+	} else if connect.Type != mygo.MenuItemCheckbox || connect.Checked {
+		t.Fatalf("connect toggle = %+v, want an unchecked checkbox", connect)
+	}
+	active := items[2]
+	if active.Label != "United Kingdom" || active.Subtitle != "marzban · England" || active.Icon == nil || active.Click == nil {
+		t.Fatalf("active server row = %+v, want the active server with its flag and labels", active)
+	}
+	if runtime.GOOS == "darwin" {
+		if !active.KeepOpen || active.Badge != "✓" || active.BadgeAlign != mygo.BadgeAlignRight {
+			t.Fatalf("active server row = %+v, want a KeepOpen checked row", active)
+		}
+	} else if active.Type != mygo.MenuItemCheckbox || !active.Checked {
+		t.Fatalf("active server row = %+v, want a checked checkbox", active)
+	}
+	if items[3].Type != mygo.MenuItemSeparator {
 		t.Fatal("menu is missing its first separator")
 	}
-	header := items[2]
+	header := items[4]
 	if !header.Disabled || header.Submenu != nil {
 		t.Fatalf("routing heading = %+v, want a flat disabled heading", header)
 	}
@@ -92,7 +115,7 @@ func TestTrayMenuItems(t *testing.T) {
 	} else if header.Label != "Routing Fallback" || header.KeepOpen {
 		t.Fatalf("routing heading = %+v, want a native heading", header)
 	}
-	tunnelItem, directItem := items[3], items[4]
+	tunnelItem, directItem := items[5], items[6]
 	if tunnelItem.Submenu != nil || directItem.Submenu != nil {
 		t.Fatal("routing options are still nested in a submenu")
 	}
@@ -114,24 +137,35 @@ func TestTrayMenuItems(t *testing.T) {
 	if tunnelItem.Icon == nil || directItem.Icon == nil {
 		t.Error("routing options are missing icons")
 	}
-	if items[5].Type != mygo.MenuItemSeparator {
+	if items[7].Type != mygo.MenuItemSeparator {
 		t.Fatal("menu is missing the separator after routing choices")
 	}
-	if items[6].Label != "Check for Updates" || items[6].Icon == nil {
-		t.Errorf("item 6 = %+v, want Check for Updates with an icon", items[6])
+	settings := items[8]
+	if settings.Label != "Settings" || settings.Icon == nil || settings.Accelerator != "CmdOrCtrl+," || settings.Click == nil {
+		t.Errorf("item 8 = %+v, want Settings with an icon, Cmd+, shortcut and click", settings)
 	}
-	if items[7].Label != "Star Masir on GitHub" || items[7].Icon == nil {
-		t.Errorf("item 7 = %+v, want GitHub item with an icon", items[7])
+	copyProxy := items[9]
+	if copyProxy.Label != "Copy Proxy Command" || copyProxy.Icon == nil || copyProxy.Click == nil || copyProxy.Disabled {
+		t.Errorf("item 9 = %+v, want an enabled Copy Proxy Command item with an icon", copyProxy)
 	}
-	if items[8].Role != mygo.RoleQuit || items[8].Icon == nil {
-		t.Errorf("item 8 = %+v, want RoleQuit with an icon", items[8])
+	if runtime.GOOS == "darwin" && !copyProxy.KeepOpen {
+		t.Errorf("Copy Proxy Command = %+v, want KeepOpen on macOS", copyProxy)
 	}
-	if items[9].Type != mygo.MenuItemSeparator {
-		t.Errorf("item 9 = %+v, want separator before the footer", items[9])
+	if items[10].Label != "Check for Updates" || items[10].Icon == nil {
+		t.Errorf("item 10 = %+v, want Check for Updates with an icon", items[10])
 	}
-	status := items[10]
-	if status.Disabled != true || status.Icon != nil {
-		t.Fatalf("status item = %+v, want a disabled footer with no icon", status)
+	if items[11].Label != "Star Masir on GitHub" || items[11].Icon == nil {
+		t.Errorf("item 11 = %+v, want GitHub item with an icon", items[11])
+	}
+	if items[12].Role != mygo.RoleQuit || items[12].Icon == nil {
+		t.Errorf("item 12 = %+v, want RoleQuit with an icon", items[12])
+	}
+	if items[13].Type != mygo.MenuItemSeparator {
+		t.Errorf("item 13 = %+v, want separator before the footer", items[13])
+	}
+	status := items[14]
+	if !status.Disabled || status.Icon != nil || status.Click != nil {
+		t.Fatalf("status item = %+v, want a disabled non-clickable footer with no icon", status)
 	}
 	if runtime.GOOS == "darwin" {
 		if !status.KeepOpen || status.Label != "" || status.Subtitle != "Disconnected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "neutral" {
@@ -147,22 +181,22 @@ func TestTrayMenuItems(t *testing.T) {
 	}
 
 	// Routing fallback switches in the root menu without a nested submenu.
-	items[4].Click(items[4], nil)
+	items[6].Click(items[6], nil)
 	if !f.called("fallback FALLBACK_DIRECT") {
 		t.Fatalf("Direct click did not set fallback: %v", f.calls)
 	}
 	items = s.trayMenuItems()
 	if runtime.GOOS == "darwin" {
-		if items[4].Badge != "✓" || items[3].Badge != "" {
-			t.Fatalf("routing menu did not move the check to Direct: %+v %+v", items[3], items[4])
+		if items[6].Badge != "✓" || items[5].Badge != "" {
+			t.Fatalf("routing menu did not move the check to Direct: %+v %+v", items[5], items[6])
 		}
-	} else if !items[4].Checked || items[3].Checked {
-		t.Fatalf("routing menu did not check Direct: %+v %+v", items[3], items[4])
+	} else if !items[6].Checked || items[5].Checked {
+		t.Fatalf("routing menu did not check Direct: %+v %+v", items[5], items[6])
 	}
-	if got := trayFooterText(items[10]); got != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(items[14]); got != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
 		t.Fatalf("footer after Direct = %q", got)
 	}
-	items[3].Click(items[3], nil)
+	items[5].Click(items[5], nil)
 	if !f.called("fallback FALLBACK_PROXY") {
 		t.Fatalf("Tunnel click did not set fallback: %v", f.calls)
 	}
@@ -186,14 +220,21 @@ func TestTrayMenuItems(t *testing.T) {
 	f.status.XrayRunning = true
 	a.applyStatus(f.status)
 	items = s.trayMenuItems()
-	if got := trayFooterText(items[10]); got != "Connected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(items[14]); got != "Connected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
 		t.Fatalf("footer = %q, want state, proxy and version", got)
 	}
-	if runtime.GOOS == "darwin" && items[10].Badge != "healthy" {
-		t.Fatalf("connected footer dot = %q, want healthy", items[10].Badge)
+	if runtime.GOOS == "darwin" && items[14].Badge != "healthy" {
+		t.Fatalf("connected footer dot = %q, want healthy", items[14].Badge)
+	}
+	if runtime.GOOS == "darwin" {
+		if items[1].Label != "Connected" || items[1].Badge != "✓" {
+			t.Fatalf("connect toggle = %+v, want connected with a check", items[1])
+		}
+	} else if items[1].Label != "Connected" || !items[1].Checked {
+		t.Fatalf("connect toggle = %+v, want connected checked", items[1])
 	}
 
-	items[7].Click(items[7], nil)
+	items[11].Click(items[11], nil)
 	if !a.starHistory.Starred {
 		t.Fatal("expected Star Masir on GitHub click to set starred = true")
 	}
@@ -201,10 +242,10 @@ func TestTrayMenuItems(t *testing.T) {
 		t.Fatalf("opened URLs = %v, want [%q]", opened, repoURL)
 	}
 	after := s.trayMenuItems()
-	if after[7].Label != "Masir on GitHub" || after[7].Icon == nil {
-		t.Fatalf("item 7 after starring = %+v, want Masir on GitHub with an icon", after[7])
+	if after[11].Label != "Masir on GitHub" || after[11].Icon == nil {
+		t.Fatalf("item 11 after starring = %+v, want Masir on GitHub with an icon", after[11])
 	}
-	after[7].Click(after[7], nil)
+	after[11].Click(after[11], nil)
 	if len(opened) != 2 || opened[1] != repoURL {
 		t.Fatalf("opened URLs after second click = %v, want 2 repoURL clicks", opened)
 	}
@@ -269,5 +310,140 @@ func TestTrayFooterTone(t *testing.T) {
 	a.busy = "Disconnecting…"
 	if got := a.trayFooterState().tone; got != "degraded" {
 		t.Fatalf("busy tone = %q, want degraded", got)
+	}
+}
+
+func TestProxyEnvCommand(t *testing.T) {
+	tests := []struct {
+		goos, endpoint, want string
+	}{
+		{"darwin", "127.0.0.1:7890", "export http_proxy=http://127.0.0.1:7890 https_proxy=http://127.0.0.1:7890"},
+		{"linux", "192.168.1.5:8080", "export http_proxy=http://192.168.1.5:8080 https_proxy=http://192.168.1.5:8080"},
+		{"windows", "127.0.0.1:7890", `$env:http_proxy="http://127.0.0.1:7890"; $env:https_proxy="http://127.0.0.1:7890"`},
+	}
+	for _, tt := range tests {
+		if got := proxyEnvCommand(tt.goos, tt.endpoint); got != tt.want {
+			t.Errorf("proxyEnvCommand(%q, %q) = %q, want %q", tt.goos, tt.endpoint, got, tt.want)
+		}
+	}
+}
+
+func TestTrayCopyProxyCommand(t *testing.T) {
+	a := newTestApp(ukServers())
+	oldWrite, oldAfter := writeClipboard, trayNoticeAfter
+	t.Cleanup(func() {
+		writeClipboard, trayNoticeAfter = oldWrite, oldAfter
+		if a.trayNoticeTimer != nil {
+			a.trayNoticeTimer.Stop()
+		}
+	})
+	var copied string
+	writeClipboard = func(text string) { copied = text }
+	var clear func()
+	trayNoticeAfter = func(d time.Duration, fn func()) *time.Timer {
+		if d != trayProxyNoticeDuration {
+			t.Errorf("notice delay = %v, want %v", d, trayProxyNoticeDuration)
+		}
+		clear = fn
+		return time.NewTimer(time.Hour)
+	}
+	s := &shell{a: a}
+	a.onTrayMenuChanged = func() { s.refreshOpenTrayMenu() }
+	s.trayMenu = s.buildTrayMenu()
+	copyProxy := s.trayMenu.ItemByID("tray-copy-proxy")
+	if copyProxy == nil || copyProxy.Click == nil {
+		t.Fatal("menu has no clickable Copy Proxy Command item")
+	}
+	copyProxy.Click(copyProxy, nil)
+	want := proxyEnvCommand(runtime.GOOS, "127.0.0.1:7890")
+	if copied != want {
+		t.Fatalf("clipboard = %q, want %q", copied, want)
+	}
+	if got := s.trayMenu.ItemByID("tray-copy-proxy").Label; got != trayProxyCopiedNotice {
+		t.Fatalf("copy item label = %q, want %q", got, trayProxyCopiedNotice)
+	}
+	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+		t.Fatalf("footer during copy notice = %q, want proxy endpoint unchanged", got)
+	}
+	if clear == nil {
+		t.Fatal("copy did not schedule clearing the confirmation")
+	}
+	clear()
+	if a.trayNotice != "" {
+		t.Fatalf("tray notice = %q after timeout, want cleared", a.trayNotice)
+	}
+	if got := s.trayMenu.ItemByID("tray-copy-proxy").Label; got != "Copy Proxy Command" {
+		t.Fatalf("copy item label after timeout = %q, want Copy Proxy Command", got)
+	}
+}
+
+func TestTrayConnectToggle(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	s := &shell{a: a}
+	items := s.trayMenuItems()
+	connect := items[1]
+	if connect.Label != "Disconnected" {
+		t.Fatalf("connect item = %+v, want Disconnected initially", connect)
+	}
+	connect.Click(connect, nil)
+	if !f.called("power on") {
+		t.Fatalf("connect click did not power on: %v", f.calls)
+	}
+	fc := a.trayConnected()
+	if !fc {
+		t.Fatal("connect click did not show Connected optimistically")
+	}
+	items = s.trayMenuItems()
+	if items[1].Label != "Connected" {
+		t.Fatalf("connect item = %+v after click, want Connected", items[1])
+	}
+	if runtime.GOOS == "darwin" {
+		if items[1].Badge != "✓" {
+			t.Fatalf("connected item = %+v, want check mark", items[1])
+		}
+	} else if !items[1].Checked {
+		t.Fatalf("connected item = %+v, want checked", items[1])
+	}
+	// Toggling again disconnects and removes the check immediately.
+	items[1].Click(items[1], nil)
+	if !f.called("power off") {
+		t.Fatalf("disconnect click did not power off: %v", f.calls)
+	}
+	if a.trayConnected() {
+		t.Fatal("disconnect click still shows Connected")
+	}
+	items = s.trayMenuItems()
+	if items[1].Label != "Disconnected" {
+		t.Fatalf("connect item = %+v after disconnect, want Disconnected", items[1])
+	}
+	if runtime.GOOS == "darwin" {
+		if items[1].Badge != "" {
+			t.Fatalf("disconnected item = %+v, want no check mark", items[1])
+		}
+	} else if items[1].Checked {
+		t.Fatalf("disconnected item = %+v, want unchecked", items[1])
+	}
+}
+
+func TestTrayActiveServerEvenWhenNotFavourited(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	// Favourite Germany while United Kingdom remains active.
+	a.toggleFavourite(serverKey{"s1", "c2"})
+	s := &shell{a: a}
+	s.trayMenu = s.buildTrayMenu()
+	active := s.trayMenu.ItemByID("tray-active-server")
+	if active == nil || !active.IsVisible() || active.Label != "United Kingdom" {
+		t.Fatalf("active server item = %+v, want visible United Kingdom row", active)
+	}
+	fav := s.trayMenu.ItemByID("favourite:" + favouriteID(serverKey{"s1", "c2"}))
+	if fav == nil {
+		t.Fatal("menu has no favourite row for Germany")
+	}
+	fav.Click(fav, nil)
+	if active := s.trayMenu.ItemByID("tray-active-server"); active.IsVisible() {
+		t.Fatalf("active server item = %+v, want hidden after selecting a displayed favourite", active)
 	}
 }

@@ -223,9 +223,11 @@ type app struct {
 	trafficCancel context.CancelFunc
 	since         time.Time // when masir last turned on, as far as this app saw
 
-	trayOn      bool // the tray shows the connected icon
-	lastTooltip string
-	trayMenuSig string // last state the tray menu showed
+	trayOn          bool // the tray shows the connected icon
+	lastTooltip     string
+	trayMenuSig     string // last state the tray menu showed
+	trayNotice      string // transient confirmation label for Copy Proxy Command
+	trayNoticeTimer *time.Timer
 
 	// Transitions and the window's height. The springs say how far each part is open; the
 	// view steps them from the frame's clock, and the window is resized every frame while

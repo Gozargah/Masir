@@ -64,6 +64,7 @@ func (o *opt[T]) caughtUp() {
 type pending struct {
 	fallback      opt[pb.Fallback]
 	rulesEnabled  opt[bool]
+	power         opt[bool]
 	active        opt[serverKey]
 	alwaysOn      opt[bool]
 	allowLAN      opt[bool]
@@ -94,6 +95,7 @@ func perRule(m map[string]*opt[bool], tag string) *opt[bool] {
 func (p *pending) caughtUp() {
 	p.fallback.caughtUp()
 	p.rulesEnabled.caughtUp()
+	p.power.caughtUp()
 	p.active.caughtUp()
 	p.alwaysOn.caughtUp()
 	p.allowLAN.caughtUp()
