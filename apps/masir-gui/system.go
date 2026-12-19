@@ -26,6 +26,7 @@ var (
 		}
 		return strings.TrimSpace(string(b))
 	}
+	writeClipboard = func(text string) { mygo.Clipboard.WriteText(text) }
 	openAtLogin    = func() bool { return mygo.App.OpenAtLogin() }
 	setOpenAtLogin = func(on bool) error { return mygo.App.SetOpenAtLogin(on) }
 	quit           = func() { mygo.App.Quit() }

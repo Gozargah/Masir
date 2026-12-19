@@ -64,6 +64,7 @@ func (o *opt[T]) caughtUp() {
 type pending struct {
 	fallback      opt[pb.Fallback]
 	rulesEnabled  opt[bool]
+	power         opt[bool]
 	active        opt[serverKey]
 	alwaysOn      opt[bool]
 	allowLAN      opt[bool]
@@ -94,6 +95,7 @@ func perRule(m map[string]*opt[bool], tag string) *opt[bool] {
 func (p *pending) caughtUp() {
 	p.fallback.caughtUp()
 	p.rulesEnabled.caughtUp()
+	p.power.caughtUp()
 	p.active.caughtUp()
 	p.alwaysOn.caughtUp()
 	p.allowLAN.caughtUp()
@@ -351,7 +353,12 @@ func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert 
 
 func (a *app) setFallback(f pb.Fallback) {
 	a.pend.fallback.set(f)
-	a.mutateWithRefresh("Couldn't change the mode: ", false, a.pend.fallback.done, a.pend.fallback.revert, func(ctx context.Context) error {
+	a.syncTrayMenu()
+	revert := func() {
+		a.pend.fallback.revert()
+		a.syncTrayMenu()
+	}
+	a.mutateWithRefresh("Couldn't change the mode: ", false, a.pend.fallback.done, revert, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
@@ -365,7 +372,12 @@ func (a *app) selectServer(s server) {
 	a.query = ""
 	a.requestHeight() // the list folds away, and the window with it
 	a.pend.active.set(s.key)
-	a.mutateWithRefresh("Couldn't select that server: ", false, a.pend.active.done, a.pend.active.revert, func(ctx context.Context) error {
+	a.syncTrayMenu()
+	revert := func() {
+		a.pend.active.revert()
+		a.syncTrayMenu()
+	}
+	a.mutateWithRefresh("Couldn't select that server: ", false, a.pend.active.done, revert, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})

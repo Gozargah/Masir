@@ -126,6 +126,7 @@ func (a *app) testConnection() {
 				hold = 5 * time.Second
 			}
 			a.connection = connectionState{resultUntil: time.Now().Add(hold), generation: generation, checked: true, internetOK: internetOK, proxyOK: proxyOK, proxyTested: proxyConfig != "", identity: identity}
+			a.syncTrayMenu()
 		})
 	})
 }

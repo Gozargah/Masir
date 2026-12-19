@@ -7,7 +7,11 @@ import (
 	"image/color"
 	"image/png"
 	"math"
+	"net"
+	"runtime"
+	"strconv"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 
@@ -33,6 +37,150 @@ func (a *app) updateTray(t *mygo.Tray) {
 		a.lastTooltip = tip
 		t.SetToolTip(tip)
 	}
+}
+
+// trayProxyCopiedNotice briefly replaces the Copy Proxy Command item's label.
+const trayProxyCopiedNotice = "Proxy command copied"
+
+// trayProxyNoticeDuration is how long the copy confirmation stays in the menu.
+const trayProxyNoticeDuration = 2 * time.Second
+
+// trayNoticeAfter schedules clearing a transient copy confirmation; tests replace it.
+var trayNoticeAfter = time.AfterFunc
+
+// trayFooter is the status at the bottom of the tray menu: the connection
+// state and its tone for the status dot, the local proxy endpoint and the
+// app version.
+type trayFooter struct {
+	state, tone, proxy, version string
+}
+
+// trayConnected is the connection state shown by the tray's Connected toggle:
+// while disconnecting it already shows Disconnected, and connecting waits until
+// the daemon reports the core running.
+func (a *app) trayConnected() bool {
+	if v, ok := a.pend.power.get(); ok {
+		return v
+	}
+	return a.connected() && a.busy != "Disconnecting…"
+}
+
+// trayFooterState reads what the footer shows now.
+func (a *app) trayFooterState() trayFooter {
+	state, tone := "Disconnected", "neutral"
+	switch {
+	case a.busy != "":
+		state, tone = a.busy, "degraded"
+	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():
+		state, tone = "Background service stopped", "neutral"
+	case !a.reachable:
+		state, tone = "Starting…", "degraded"
+	case a.connected():
+		state, tone = "Connected", "healthy"
+		if a.connection.checked && a.connection.identity == a.connectionIdentity() && !a.connection.testing {
+			if _, healthy := a.connectionMessage(); !healthy {
+				tone = "degraded"
+			}
+		}
+	case a.wantsOn():
+		state, tone = "Connecting...", "degraded"
+	}
+	return trayFooter{state: state, tone: tone, proxy: a.trayProxyEndpoint(), version: versionLabel(a.version)}
+}
+
+// line is the footer as one line for the native menus that draw one line.
+func (f trayFooter) line() string {
+	return fmt.Sprintf("%s · Proxy · %s · Masir · %s", f.state, f.proxy, f.version)
+}
+
+// macSubtitle is the macOS KeepOpen footer's two columns on two lines: the
+// left column aligns with the menu text and the right column to the menu's
+// right edge. Tabs separate the columns; the patched MyGo footer parses them.
+func (f trayFooter) macSubtitle() string {
+	return f.state + "\tProxy · " + f.proxy + "\nMasir\t" + f.version
+}
+
+// trayProxyEndpoint is the local proxy address the footer shows: the daemon's
+// listener when it has one, with wildcard binds normalized to loopback, and
+// the configured port otherwise.
+func (a *app) trayProxyEndpoint() string {
+	host, port := "127.0.0.1", "7890"
+	if st := a.status; st != nil {
+		if p := st.GetSettings().GetProxyPort(); p != 0 {
+			port = strconv.FormatUint(uint64(p), 10)
+		}
+		if h, p, err := net.SplitHostPort(st.GetProxyAddress()); err == nil {
+			if p != "" {
+				port = p
+			}
+			switch h {
+			case "", "0.0.0.0", "::":
+				h = "127.0.0.1"
+			}
+			if h != "" {
+				host = h
+			}
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// proxyEnvCommand returns the command that exports http_proxy and https_proxy to
+// the local proxy for goos, using PowerShell on Windows and POSIX shell elsewhere.
+func proxyEnvCommand(goos, endpoint string) string {
+	proxy := "http://" + endpoint
+	if goos == "windows" {
+		return fmt.Sprintf(`$env:http_proxy="%s"; $env:https_proxy="%s"`, proxy, proxy)
+	}
+	return fmt.Sprintf("export http_proxy=%s https_proxy=%s", proxy, proxy)
+}
+
+// copyProxyEnv copies the OS-appropriate proxy environment command and briefly
+// confirms it on the menu's Copy Proxy Command item.
+func (a *app) copyProxyEnv() {
+	writeClipboard(proxyEnvCommand(runtime.GOOS, a.trayProxyEndpoint()))
+	a.trayNotice = trayProxyCopiedNotice
+	if a.trayNoticeTimer != nil {
+		a.trayNoticeTimer.Stop()
+		a.trayNoticeTimer = nil
+	}
+	if a.onTrayMenuChanged != nil {
+		a.trayNoticeTimer = trayNoticeAfter(trayProxyNoticeDuration, func() {
+			a.post(func() {
+				a.trayNoticeTimer = nil
+				if a.trayNotice != trayProxyCopiedNotice {
+					return
+				}
+				a.trayNotice = ""
+				a.syncTrayMenu()
+			})
+		})
+	}
+	a.syncTrayMenu()
+}
+
+// trayMenuState captures what the tray menu shows, so a persistent tray menu
+// (Linux AppIndicator) is rebuilt only when something on it changed.
+func (a *app) trayMenuState() string {
+	active := ""
+	if k, ok := a.activeKey(); ok {
+		active = k.sub + "/" + k.cfg
+	}
+	f := a.trayFooterState()
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%d|%d|%d", active, f.line(), f.tone, a.trayNotice, a.starHistory.Starred, a.favouritesRev, a.serverRowsRev, a.fallback())
+}
+
+// syncTrayMenu refreshes the native menu on screen, or rebuilds the persistent Linux one.
+func (a *app) syncTrayMenu() {
+	if a.onTrayMenuChanged == nil {
+		return
+	}
+	state := a.trayMenuState()
+	if state == a.trayMenuSig {
+		return
+	}
+	a.trayMenuSig = state
+	a.onTrayMenuChanged()
 }
 
 func (a *app) tooltip() string {

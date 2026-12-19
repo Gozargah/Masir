@@ -364,6 +364,7 @@ func newTestApp(f *fakeDaemon) *app {
 	quit = func() {}
 	confirmPreparedUpdates = func() bool { return false } // confirmation tests opt in; other update mocks install immediately
 	readClipboard = func() string { return "" }
+	writeClipboard = func(string) {}
 	readService = func() service.Info { return service.Info{} }
 	serviceDefined = func() bool { return false }
 	daemonAlive = func() bool { return true }           // the fake daemon answers

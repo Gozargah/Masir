@@ -25,10 +25,18 @@ func (a *app) setPower(on bool) {
 	a.connection.checked = false
 	a.connection.generation++
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
+	a.pend.power.set(on)
+	a.syncTrayMenu()
 	a.async(func() {
 		err := a.power(on)
 		a.postUI(func() {
 			a.busy = ""
+			if err != nil {
+				a.pend.power.revert()
+			} else {
+				a.pend.power.done()
+			}
+			a.syncTrayMenu()
 			if err != nil {
 				title := "Couldn't connect"
 				if !on {

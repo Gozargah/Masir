@@ -205,9 +205,7 @@ func (a *app) starOnGitHub() {
 				if a.starSyncPending {
 					a.retryStarSync(5)
 				}
-				if a.onTrayMenuChanged != nil {
-					a.onTrayMenuChanged()
-				}
+				a.syncTrayMenu()
 			}
 			a.notifySuccess("Thank you for supporting Masir")
 		})
