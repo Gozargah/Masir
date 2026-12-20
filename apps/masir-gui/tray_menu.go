@@ -361,7 +361,9 @@ func (s *shell) trayMenuItems() []*mygo.MenuItem {
 	}
 	items = append(items, s.activeServerMenuItem(displayedFavourites))
 	if favs := s.favouriteMenuItems(trayFavouriteLimit); len(favs) > 0 {
-		items = append(items, mygo.Separator())
+		sep := mygo.Separator()
+		sep.ID = "tray-favourites-separator"
+		items = append(items, sep)
 		items = append(items, favs...)
 	}
 	items = append(items, mygo.Separator())
@@ -444,10 +446,10 @@ func (s *shell) refreshOpenTrayMenu() {
 	for _, srv := range favs {
 		displayedFavourites[srv.key] = true
 	}
-	if it := m.ItemByID("tray-favourites"); it != nil {
-		visible := len(favs) > 0
-		if it.IsVisible() != visible {
-			it.SetVisible(visible)
+	visibleFavourites := len(favs) > 0
+	for _, id := range []string{"tray-favourites-separator", "tray-favourites"} {
+		if it := m.ItemByID(id); it != nil && it.IsVisible() != visibleFavourites {
+			it.SetVisible(visibleFavourites)
 		}
 	}
 	for _, it := range m.Items() {

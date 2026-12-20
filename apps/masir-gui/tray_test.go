@@ -698,10 +698,16 @@ func TestTrayOpenMenuReconcilesFavouritesAndActiveRow(t *testing.T) {
 	}
 
 	// Removing a favourite while the menu is open hides its row instead of
-	// leaving it visible and checked.
+	// leaving it visible and checked, and hides the now-empty group's separator.
+	if sep := s.trayMenu.ItemByID("tray-favourites-separator"); sep == nil || !sep.IsVisible() {
+		t.Fatalf("favourites separator = %+v, want visible before the group empties", sep)
+	}
 	a.toggleFavourite(activeFav)
 	if fav := s.trayMenu.ItemByID("favourite:" + favouriteID(activeFav)); fav == nil || fav.IsVisible() {
 		t.Fatalf("removed favourite row = %+v, want hidden", fav)
+	}
+	if sep := s.trayMenu.ItemByID("tray-favourites-separator"); sep == nil || sep.IsVisible() {
+		t.Fatalf("favourites separator = %+v, want hidden after the last favourite is removed", sep)
 	}
 }
 
