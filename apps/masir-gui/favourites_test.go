@@ -375,8 +375,8 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 		if first.Badge != "✓" || first.BadgeAlign != mygo.BadgeAlignRight || !first.KeepOpen {
 			t.Fatalf("selected favourite = %+v, want a keep-open row with a right-aligned check", first)
 		}
-	} else if first.Type != mygo.MenuItemCheckbox || !first.Checked || first.KeepOpen {
-		t.Fatalf("selected favourite = %+v, want a native checked row", first)
+	} else if first.Type != mygo.MenuItemCheckbox || !first.Checked || first.KeepOpen != (runtime.GOOS == "windows") {
+		t.Fatalf("selected favourite = %+v, want a checked checkbox with Windows KeepOpen only", first)
 	}
 	if first.Icon == nil {
 		t.Fatal("favourite lost its flag icon")

@@ -1,8 +1,17 @@
 diff --git a/internal/windows/menu.go b/internal/windows/menu.go
-index d47f81d..5253a91 100644
+index d47f81d..9f7443f 100644
 --- a/internal/windows/menu.go
 +++ b/internal/windows/menu.go
-@@ -153,7 +153,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
+@@ -26,6 +26,8 @@ type menuEntry struct {
+ 	// disabled keeps the app's choice when enableEditItems changes the native
+ 	// item's state.
+ 	disabled bool
++	// keepOpen reopens the tray menu after this item runs.
++	keepOpen bool
+ 	// look is how MyGo draws the item, nil where Windows does.
+ 	look *menuLook
+ 	// icon is the item's icon, and bmp the bitmap Windows draws of it
+@@ -153,13 +155,15 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
  			sub := b.buildMenu(it.Submenu, false, owner, accels, dpi)
  			procAppendMenuW.Call(h, flags|mfPopup, sub, uintptr(unsafe.Pointer(u16(menuLabel(it)))))
  			bitmap(it, uint32(pos), true)
@@ -13,7 +22,14 @@ index d47f81d..5253a91 100644
  			continue
  		}
  		if it.Checked {
-@@ -181,7 +183,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
+ 			flags |= mfChecked
+ 		}
+-		e := &menuEntry{uid: it.ID, role: it.Role, owner: owner, menu: h, radio: it.Type == platform.MenuItemRadio, disabled: !it.Enabled, icon: it.Icon, native: it.Native}
++		e := &menuEntry{uid: it.ID, role: it.Role, owner: owner, menu: h, radio: it.Type == platform.MenuItemRadio, disabled: !it.Enabled, keepOpen: it.KeepOpen, icon: it.Icon, native: it.Native}
+ 		if !bar {
+ 			e.dpi = dpi
+ 		}
+@@ -181,7 +185,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
  		}
  		procAppendMenuW.Call(h, flags, uintptr(cmd), uintptr(unsafe.Pointer(u16(label))))
  		e.bmp = bitmap(it, uint32(cmd), false)
@@ -24,7 +40,7 @@ index d47f81d..5253a91 100644
  		if e.radio && e.look == nil {
  			setItemInfo(h, cmd, label, it.Enabled, it.Checked, true, false)
  		}
-@@ -393,7 +397,8 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
+@@ -393,7 +399,8 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
  			label += "\t" + e.accel
  		}
  		if e.look != nil {
@@ -34,7 +50,16 @@ index d47f81d..5253a91 100644
  			if it.Icon != nil && !e.look.icons {
  				b.menus.iconColumn(e.menu)
  			}
-@@ -692,10 +697,25 @@ func atoi(s string) int {
+@@ -405,7 +412,7 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
+ 			}
+ 			setItemBitmap(e.menu, uint32(cmd), false, e.bmp)
+ 		}
+-		e.icon, e.disabled = it.Icon, !it.Enabled
++		e.icon, e.disabled, e.keepOpen = it.Icon, !it.Enabled, it.KeepOpen
+ 		setItemInfo(e.menu, cmd, label, it.Enabled, it.Checked, e.radio, e.look != nil)
+ 	}
+ 	for _, w := range b.windows {
+@@ -692,10 +699,25 @@ func atoi(s string) int {
  
  // menuLabel is the text of an item's menu entry: its label, in which an
  // ampersand marks the mnemonic, and its subtitle and badge after it, in
@@ -62,7 +87,7 @@ index d47f81d..5253a91 100644
  		label += " — " + strings.ReplaceAll(it.Subtitle, "&", "&&")
  	}
  	if it.Badge != "" {
-@@ -703,3 +723,37 @@ func menuLabel(it *platform.MenuItem) string {
+@@ -703,3 +725,37 @@ func menuLabel(it *platform.MenuItem) string {
  	}
  	return label
  }
@@ -580,3 +605,63 @@ index c5d7f71..38c88f1 100644
  )
  
  // iconPixels is what an icon is decoded to, once (MenuIcon.Native), with
+diff --git a/internal/windows/tray.go b/internal/windows/tray.go
+index 087eb89..1adaead 100644
+--- a/internal/windows/tray.go
++++ b/internal/windows/tray.go
+@@ -274,17 +274,38 @@ func (t *tray) PopUpMenu(m *platform.Menu) {
+ 	if m == nil {
+ 		return
+ 	}
+-	id := t.b.menus.newOwner()
+-	defer t.b.menus.drop(id)
+ 	pt, flags, exclude, ok := t.menuPlacement()
+ 	if !ok {
+ 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+ 		flags, exclude = 0, nil
+ 	}
+-	menu := t.b.buildMenu(m, false, id, nil, monitorDPI(monitorAt(int(pt.X), int(pt.Y))))
+-	defer procDestroyMenu.Call(menu)
+-	if cmd := t.b.trackPopup(menu, t.b.appHwnd, pt, flags, exclude); cmd != 0 {
+-		t.b.menuCommand(cmd, nil)
++	dpi := monitorDPI(monitorAt(int(pt.X), int(pt.Y)))
++	for {
++		// A Win32 menu closes on every command. KeepOpen items rebuild and
++		// reopen it from the updated snapshot, so choosing a favourite or
++		// routing fallback shows its check change without another right-click.
++		current := m
++		if t.menu != nil {
++			current = t.menu
++		}
++		id := t.b.menus.newOwner()
++		menu := t.b.buildMenu(current, false, id, nil, dpi)
++		cmd := t.b.trackPopup(menu, t.b.appHwnd, pt, flags, exclude)
++		keepOpen := false
++		if cmd != 0 {
++			if e := t.b.menus.entries[cmd]; e != nil {
++				keepOpen = e.keepOpen && !e.disabled
++			}
++			t.b.menuCommand(cmd, nil)
++		}
++		procDestroyMenu.Call(menu)
++		t.b.menus.drop(id)
++		if cmd == 0 || !keepOpen {
++			return
++		}
++		// The first menu animated in; reopens are instant to keep the menu
++		// feeling in place while the selection changes.
++		flags |= tpmNoAnimation
+ 	}
+ }
+ 
+@@ -294,6 +315,10 @@ func (t *tray) PopUpMenu(m *platform.Menu) {
+ // Win32 menus open.
+ const trayMenuGap = 12
+ 
++// tpmNoAnimation is TPM_NOANIMATION, for menus reopened after a KeepOpen
++// item so the update does not animate a second entrance.
++const tpmNoAnimation = 0x1000
++
+ // appBarData is APPBARDATA.
+ type appBarData struct {
+ 	Size            uint32

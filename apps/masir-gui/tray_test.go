@@ -87,8 +87,8 @@ func TestTrayMenuItems(t *testing.T) {
 		if !connect.KeepOpen || connect.Badge != "" || connect.BadgeAlign != mygo.BadgeAlignRight {
 			t.Fatalf("connect toggle = %+v, want an unchecked KeepOpen row", connect)
 		}
-	} else if connect.Type != mygo.MenuItemCheckbox || connect.Checked {
-		t.Fatalf("connect toggle = %+v, want an unchecked checkbox", connect)
+	} else if connect.Type != mygo.MenuItemCheckbox || connect.Checked || connect.KeepOpen != (runtime.GOOS == "windows") {
+		t.Fatalf("connect toggle = %+v, want an unchecked checkbox with Windows KeepOpen only", connect)
 	}
 	active := items[2]
 	if active.Label != "United Kingdom" || active.Subtitle != "marzban · England" || active.Icon == nil || active.Click == nil {
@@ -98,8 +98,8 @@ func TestTrayMenuItems(t *testing.T) {
 		if !active.KeepOpen || active.Badge != "✓" || active.BadgeAlign != mygo.BadgeAlignRight {
 			t.Fatalf("active server row = %+v, want a KeepOpen checked row", active)
 		}
-	} else if active.Type != mygo.MenuItemCheckbox || !active.Checked {
-		t.Fatalf("active server row = %+v, want a checked checkbox", active)
+	} else if active.Type != mygo.MenuItemCheckbox || !active.Checked || active.KeepOpen != (runtime.GOOS == "windows") {
+		t.Fatalf("active server row = %+v, want a checked checkbox with Windows KeepOpen only", active)
 	}
 	if items[3].Type != mygo.MenuItemSeparator {
 		t.Fatal("menu is missing its first separator")
@@ -127,11 +127,11 @@ func TestTrayMenuItems(t *testing.T) {
 			t.Errorf("routing Direct = %+v, want keep-open row without check", directItem)
 		}
 	} else {
-		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox {
-			t.Errorf("routing Tunnel = %+v, want checked radio", tunnelItem)
+		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox || tunnelItem.KeepOpen != (runtime.GOOS == "windows") {
+			t.Errorf("routing Tunnel = %+v, want checked checkbox with Windows KeepOpen only", tunnelItem)
 		}
-		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox {
-			t.Errorf("routing Direct = %+v, want unchecked radio", directItem)
+		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox || directItem.KeepOpen != (runtime.GOOS == "windows") {
+			t.Errorf("routing Direct = %+v, want unchecked checkbox with Windows KeepOpen only", directItem)
 		}
 	}
 	if tunnelItem.Icon == nil || directItem.Icon == nil {

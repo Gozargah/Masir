@@ -126,6 +126,9 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = on
+		// Windows reopens its native menu after a KeepOpen item runs, so the
+		// toggle stays up while the connection state changes.
+		item.KeepOpen = runtime.GOOS == "windows"
 	}
 	return item
 }
@@ -162,6 +165,7 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = true
+		item.KeepOpen = runtime.GOOS == "windows"
 	}
 	return item
 }
@@ -246,6 +250,11 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		// mark for the selected fallback instead of a radio bullet.
 		tunnelItem.Type, tunnelItem.Checked = mygo.MenuItemCheckbox, tunnel
 		directItem.Type, directItem.Checked = mygo.MenuItemCheckbox, !tunnel
+		if runtime.GOOS == "windows" {
+			// Windows reopens its native menu after a KeepOpen item runs.
+			tunnelItem.KeepOpen = true
+			directItem.KeepOpen = true
+		}
 	}
 	return []*mygo.MenuItem{header, tunnelItem, directItem}
 }
@@ -287,10 +296,9 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 			Subtitle: subtitle,
 			Icon:     favouriteMenuIcon(flag),
 			// MyGo's patched macOS view keeps the native NSMenu open while a
-			// favourite is chosen and draws the native check icon in place.
-			// Native Win32 and DBus menus always close on selection and use a
-			// native checkbox mark, so there the menu closes as the platform does.
-			KeepOpen: runtime.GOOS == "darwin",
+			// favourite is chosen; on Windows the tray menu reopens from the
+			// updated snapshot after the command. Linux's panel menu closes.
+			KeepOpen: runtime.GOOS == "darwin" || runtime.GOOS == "windows",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				s.a.selectServer(srv)
 				s.sync()
