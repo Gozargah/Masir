@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -116,13 +117,13 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 		Label: label,
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			on := !s.a.trayConnected()
-			if s.a.setPower(on) {
+			s.a.setPowerThen(on, func() {
 				if on {
 					s.trayFeedback("Connected")
 				} else {
 					s.trayFeedback("Disconnected")
 				}
-			}
+			})
 			s.sync()
 			s.refreshOpenTrayMenu()
 		},
@@ -140,32 +141,11 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 	return item
 }
 
-// activeServerMenuItem shows the active server even when it is not a displayed
-// favourite. It is nil when no server is active or the active server is already
-// among the displayed favourites.
+// activeServerMenuItem is the active server row. It stays in the menu even
+// while hidden because a displayed favourite already represents the active
+// server, so an open menu can show it if the daemon later selects another server.
 func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuItem {
-	srv, ok := s.a.active()
-	if !ok || displayed[srv.key] {
-		return nil
-	}
-	flag, _, _ := serverDisplay(srv)
-	title, subtitle := serverMenuLabel(srv)
-	item := &mygo.MenuItem{
-		ID:       "tray-active-server",
-		Label:    title,
-		Subtitle: subtitle,
-		Icon:     favouriteMenuIcon(flag),
-		Click: func(*mygo.MenuItem, *mygo.Window) {
-			srv, ok := s.a.active()
-			if !ok {
-				return
-			}
-			s.a.selectServer(srv)
-			s.sync()
-			s.refreshOpenTrayMenu()
-			s.trayFeedback("Selected " + title)
-		},
-	}
+	item := &mygo.MenuItem{ID: "tray-active-server", Hidden: true}
 	if runtime.GOOS == "darwin" {
 		item.KeepOpen = true
 		item.BadgeAlign = mygo.BadgeAlignRight
@@ -173,6 +153,22 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = true
+	}
+	item.Click = func(*mygo.MenuItem, *mygo.Window) {
+		srv, ok := s.a.active()
+		if !ok {
+			return
+		}
+		title, _ := serverMenuLabel(srv)
+		s.a.selectServerThen(srv, func() { s.trayFeedback("Selected " + title) })
+		s.sync()
+		s.refreshOpenTrayMenu()
+	}
+	if srv, ok := s.a.active(); ok {
+		flag, _, _ := serverDisplay(srv)
+		title, subtitle := serverMenuLabel(srv)
+		item.Label, item.Subtitle, item.Icon = title, subtitle, favouriteMenuIcon(flag)
+		item.Hidden = displayed[srv.key]
 	}
 	return item
 }
@@ -226,10 +222,11 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		Label: "Tunnel",
 		Icon:  appMenuIcon("tunnel", iconShuffle),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
-			s.a.setFallback(pb.Fallback_FALLBACK_PROXY)
+			s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, func() {
+				s.trayFeedback("Routing fallback: Tunnel")
+			})
 			s.sync()
 			s.refreshOpenTrayMenu()
-			s.trayFeedback("Routing fallback: Tunnel")
 		},
 	}
 	directItem := &mygo.MenuItem{
@@ -237,10 +234,11 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		Label: "Direct",
 		Icon:  appMenuIcon("direct", iconDirect),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
-			s.a.setFallback(pb.Fallback_FALLBACK_DIRECT)
+			s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, func() {
+				s.trayFeedback("Routing fallback: Direct")
+			})
 			s.sync()
 			s.refreshOpenTrayMenu()
-			s.trayFeedback("Routing fallback: Direct")
 		},
 	}
 	if runtime.GOOS == "darwin" {
@@ -302,10 +300,9 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 			// favourite is chosen; Windows and Linux close their menu.
 			KeepOpen: runtime.GOOS == "darwin",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				s.a.selectServer(srv)
+				s.a.selectServerThen(srv, func() { s.trayFeedback("Selected " + title) })
 				s.sync()
 				s.refreshOpenTrayMenu()
-				s.trayFeedback("Selected " + title)
 			},
 		}
 		if runtime.GOOS == "darwin" {
@@ -351,9 +348,7 @@ func (s *shell) trayMenuItems() []*mygo.MenuItem {
 	for _, srv := range s.trayFavourites(trayFavouriteLimit) {
 		displayedFavourites[srv.key] = true
 	}
-	if active := s.activeServerMenuItem(displayedFavourites); active != nil {
-		items = append(items, active)
-	}
+	items = append(items, s.activeServerMenuItem(displayedFavourites))
 	if favs := s.favouriteMenuItems(trayFavouriteLimit); len(favs) > 0 {
 		items = append(items, mygo.Separator())
 		items = append(items, favs...)
@@ -438,6 +433,24 @@ func (s *shell) refreshOpenTrayMenu() {
 	for _, srv := range favs {
 		displayedFavourites[srv.key] = true
 	}
+	if it := m.ItemByID("tray-favourites"); it != nil {
+		visible := len(favs) > 0
+		if it.IsVisible() != visible {
+			it.SetVisible(visible)
+		}
+	}
+	for _, it := range m.Items() {
+		raw, ok := strings.CutPrefix(it.ID, "favourite:")
+		if !ok {
+			continue
+		}
+		key, ok := parseFavouriteID(raw)
+		if !ok || !displayedFavourites[key] {
+			if it.IsVisible() {
+				it.SetVisible(false)
+			}
+		}
+	}
 	if it := m.ItemByID("tray-active-server"); it != nil {
 		s.refreshActiveServerMenuItem(it, displayedFavourites)
 	}
@@ -445,6 +458,20 @@ func (s *shell) refreshOpenTrayMenu() {
 		it := m.ItemByID("favourite:" + favouriteID(srv.key))
 		if it == nil {
 			continue
+		}
+		flag, _, _ := serverDisplay(srv)
+		title, subtitle := serverMenuLabel(srv)
+		if it.Label != title {
+			it.SetLabel(title)
+		}
+		if it.Subtitle != subtitle {
+			it.SetSubtitle(subtitle)
+		}
+		if icon := favouriteMenuIcon(flag); it.Icon != icon {
+			it.SetIcon(icon)
+		}
+		if !it.IsVisible() {
+			it.SetVisible(true)
 		}
 		checked := hasSelected && selected == srv.key
 		if runtime.GOOS == "darwin" {

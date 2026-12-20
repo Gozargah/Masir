@@ -4718,8 +4718,11 @@ func (x *ListSubscriptionsRequest) GetIncludeConfigs() bool {
 type ListSubscriptionsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Subscriptions []*Subscription        `protobuf:"bytes,1,rep,name=subscriptions,proto3" json:"subscriptions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// Subscription files that could not be loaded and so are absent from
+	// subscriptions; callers must not treat their absence as a deletion.
+	FailedSubscriptionIds []string `protobuf:"bytes,2,rep,name=failed_subscription_ids,json=failedSubscriptionIds,proto3" json:"failed_subscription_ids,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *ListSubscriptionsResponse) Reset() {
@@ -4755,6 +4758,13 @@ func (*ListSubscriptionsResponse) Descriptor() ([]byte, []int) {
 func (x *ListSubscriptionsResponse) GetSubscriptions() []*Subscription {
 	if x != nil {
 		return x.Subscriptions
+	}
+	return nil
+}
+
+func (x *ListSubscriptionsResponse) GetFailedSubscriptionIds() []string {
+	if x != nil {
+		return x.FailedSubscriptionIds
 	}
 	return nil
 }
@@ -7161,9 +7171,10 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\ftested_at_ms\x18\x03 \x01(\x03R\n" +
 	"testedAtMs\"C\n" +
 	"\x18ListSubscriptionsRequest\x12'\n" +
-	"\x0finclude_configs\x18\x01 \x01(\bR\x0eincludeConfigs\"`\n" +
+	"\x0finclude_configs\x18\x01 \x01(\bR\x0eincludeConfigs\"\x98\x01\n" +
 	"\x19ListSubscriptionsResponse\x12C\n" +
-	"\rsubscriptions\x18\x01 \x03(\v2\x1d.masir.daemon.v1.SubscriptionR\rsubscriptions\"(\n" +
+	"\rsubscriptions\x18\x01 \x03(\v2\x1d.masir.daemon.v1.SubscriptionR\rsubscriptions\x126\n" +
+	"\x17failed_subscription_ids\x18\x02 \x03(\tR\x15failedSubscriptionIds\"(\n" +
 	"\x16GetSubscriptionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x9b\x01\n" +
 	"\x17GetSubscriptionResponse\x12A\n" +

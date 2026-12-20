@@ -31,11 +31,13 @@ type fakeDaemon struct {
 	mu                                   sync.Mutex
 	status                               *pb.Status
 	subs                                 []*pb.Subscription
+	failedSubs                           []string
 	configs                              map[string][]*pb.SubscriptionConfig
 	rules                                []*pb.RoutingRule
 	calls                                []string
 	failPow                              error
 	failFallback, failRemove, failEnable error
+	failSelect                           error
 	failAdd, failSettings                error
 	release                              *pb.ReleaseInfo
 	releaseErr, startUpdateErr           error
@@ -94,7 +96,7 @@ func (f *fakeDaemon) ListSubscriptions(_ context.Context, r *pb.ListSubscription
 		}
 		subs[i] = cp
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: subs}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: subs, FailedSubscriptionIds: f.failedSubs}, nil
 }
 func (f *fakeDaemon) GetSubscription(_ context.Context, r *pb.GetSubscriptionRequest, _ ...grpc.CallOption) (*pb.GetSubscriptionResponse, error) {
 	return &pb.GetSubscriptionResponse{Configs: f.configs[r.Id]}, nil
@@ -145,7 +147,7 @@ func (f *fakeDaemon) SetFallback(_ context.Context, r *pb.SetFallbackRequest, _ 
 }
 func (f *fakeDaemon) SelectConfig(_ context.Context, r *pb.SelectConfigRequest, _ ...grpc.CallOption) (*pb.SelectConfigResponse, error) {
 	f.log("select " + r.SubscriptionId + "/" + r.ConfigId)
-	return &pb.SelectConfigResponse{}, nil
+	return &pb.SelectConfigResponse{}, f.failSelect
 }
 func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsRequest, _ ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
 	f.mu.Lock()
@@ -365,6 +367,7 @@ func newTestApp(f *fakeDaemon) *app {
 	confirmPreparedUpdates = func() bool { return false } // confirmation tests opt in; other update mocks install immediately
 	readClipboard = func() string { return "" }
 	writeClipboard = func(string) {}
+	showTrayNotification = func(string) {} // tests never call the real main-loop notification API
 	readService = func() service.Info { return service.Info{} }
 	serviceDefined = func() bool { return false }
 	daemonAlive = func() bool { return true }           // the fake daemon answers

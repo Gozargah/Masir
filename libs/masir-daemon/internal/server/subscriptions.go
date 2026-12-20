@@ -12,7 +12,7 @@ import (
 
 func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscriptionsRequest) (*pb.ListSubscriptionsResponse, error) {
 	s.collectTraffic(ctx)
-	all, err := s.subs.List()
+	all, failed, err := s.subs.ListWithErrors()
 	if err != nil {
 		return nil, toStatus(err)
 	}
@@ -20,7 +20,7 @@ func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscription
 	for i := range all {
 		out[i] = s.toPBSubscription(&all[i], req.IncludeConfigs)
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: out}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed}, nil
 }
 
 func (s *Server) GetSubscription(ctx context.Context, req *pb.GetSubscriptionRequest) (*pb.GetSubscriptionResponse, error) {

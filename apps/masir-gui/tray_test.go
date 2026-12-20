@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"image/png"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 func TestTrayIcon(t *testing.T) {
@@ -206,7 +209,11 @@ func TestTrayMenuItems(t *testing.T) {
 	}
 
 	// Switching the fallback on the open menu updates its checks in place.
+	s.a.setFallback(pb.Fallback_FALLBACK_DIRECT)
 	s.trayMenu = s.buildTrayMenu()
+	if d := s.trayMenu.ItemByID("routing-direct"); d == nil || (runtime.GOOS == "darwin" && d.Badge != "✓") || (runtime.GOOS != "darwin" && !d.Checked) {
+		t.Fatalf("open menu did not start with Direct checked: %+v", d)
+	}
 	s.trayMenu.ItemByID("routing-tunnel").Click(s.trayMenu.ItemByID("routing-tunnel"), nil)
 	tRoute, dRoute := s.trayMenu.ItemByID("routing-tunnel"), s.trayMenu.ItemByID("routing-direct")
 	if runtime.GOOS == "darwin" {
@@ -353,12 +360,12 @@ func TestTrayCopyProxyCommand(t *testing.T) {
 	})
 	var copied string
 	writeClipboard = func(text string) { copied = text }
-	var clear func()
+	var clears []func()
 	trayNoticeAfter = func(d time.Duration, fn func()) *time.Timer {
 		if d != trayProxyNoticeDuration {
 			t.Errorf("notice delay = %v, want %v", d, trayProxyNoticeDuration)
 		}
-		clear = fn
+		clears = append(clears, fn)
 		return time.NewTimer(time.Hour)
 	}
 	s := &shell{a: a}
@@ -379,10 +386,23 @@ func TestTrayCopyProxyCommand(t *testing.T) {
 	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != wantTrayFooter("Disconnected") {
 		t.Fatalf("footer during copy notice = %q, want proxy endpoint unchanged", got)
 	}
-	if clear == nil {
+	if len(clears) == 0 {
 		t.Fatal("copy did not schedule clearing the confirmation")
 	}
-	clear()
+	// Copying again gives the renewed confirmation its full timeout: an earlier
+	// callback that already posted must not clear it.
+	copyProxy.Click(copyProxy, nil)
+	if len(clears) != 2 {
+		t.Fatalf("copy timers = %d, want 2", len(clears))
+	}
+	clears[0]()
+	if a.trayNotice != trayProxyCopiedNotice {
+		t.Fatalf("stale notice callback cleared renewed notice = %q", a.trayNotice)
+	}
+	if s.trayMenu.ItemByID("tray-copy-proxy").Label != trayProxyCopiedNotice {
+		t.Fatal("stale notice callback reset the renewed label")
+	}
+	clears[1]()
 	if a.trayNotice != "" {
 		t.Fatalf("tray notice = %q after timeout, want cleared", a.trayNotice)
 	}
@@ -524,5 +544,162 @@ func TestTrayWindowsFeedbackNotifications(t *testing.T) {
 	click("routing-direct")
 	if len(got) != before {
 		t.Fatalf("darwin tray feedback = %q, want none", got[before:])
+	}
+}
+
+func TestTrayWindowsFeedbackOnlyOnAcceptedActions(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.toggleFavourite(serverKey{"s1", "c2"})
+
+	oldOS, oldShow := trayFeedbackOS, showTrayNotification
+	t.Cleanup(func() {
+		trayFeedbackOS, showTrayNotification = oldOS, oldShow
+	})
+	trayFeedbackOS = "windows"
+	var got []string
+	showTrayNotification = func(body string) { got = append(got, body) }
+
+	s := &shell{a: a}
+	click := func(id string) {
+		t.Helper()
+		it := s.buildTrayMenu().ItemByID(id)
+		if it == nil || it.Click == nil {
+			t.Fatalf("menu has no clickable %q item", id)
+		}
+		it.Click(it, nil)
+	}
+
+	f.failFallback = errors.New("denied")
+	click("routing-direct")
+	if len(got) != 0 {
+		t.Fatalf("rejected fallback showed success feedback: %q", got)
+	}
+	f.failFallback = nil
+
+	f.failPow = errors.New("denied")
+	click("tray-connect")
+	if len(got) != 0 {
+		t.Fatalf("rejected power toggle showed success feedback: %q", got)
+	}
+	f.failPow = nil
+
+	f.failSelect = errors.New("denied")
+	click("favourite:" + favouriteID(serverKey{"s1", "c2"}))
+	if len(got) != 0 {
+		t.Fatalf("rejected server selection showed success feedback: %q", got)
+	}
+	f.failSelect = nil
+
+	click("routing-direct")
+	if len(got) != 1 || got[0] != "Routing fallback: Direct" {
+		t.Fatalf("accepted fallback feedback = %q, want [Routing fallback: Direct]", got)
+	}
+
+	// Success feedback waits for the daemon's reply instead of firing on click.
+	oldAsync := a.async
+	var queued []func()
+	a.async = func(fn func()) { queued = append(queued, fn) }
+	defer func() { a.async = oldAsync }()
+	click("routing-tunnel")
+	if len(got) != 1 {
+		t.Fatalf("feedback fired before the daemon accepted: %q", got)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("queued RPCs = %d, want 1", len(queued))
+	}
+	queued[0]()
+	if len(got) != 2 || got[1] != "Routing fallback: Tunnel" {
+		t.Fatalf("queued accepted feedback = %q, want Tunnel", got)
+	}
+}
+
+func TestTrayFallbackStaleFailureKeepsNewerChoice(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	oldAsync := a.async
+	var queued []func()
+	a.async = func(fn func()) { queued = append(queued, fn) }
+	t.Cleanup(func() { a.async = oldAsync })
+
+	s := &shell{a: a}
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil)
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil)
+	if len(queued) != 2 {
+		t.Fatalf("queued RPCs = %d, want 2", len(queued))
+	}
+	f.failFallback = errors.New("stale failure")
+	queued[0]()
+	if v, ok := a.pend.fallback.get(); !ok || v != pb.Fallback_FALLBACK_PROXY {
+		t.Fatalf("stale failure cleared newer fallback: %v, %v", v, ok)
+	}
+	f.failFallback = nil
+	queued[1]()
+	if v, ok := a.pend.fallback.get(); !ok || v != pb.Fallback_FALLBACK_PROXY {
+		t.Fatalf("newer fallback completion = %v, %v, want Tunnel", v, ok)
+	}
+}
+
+func TestPendingOptionOwnershipTokens(t *testing.T) {
+	var o opt[string]
+	first := o.set("a")
+	second := o.set("b")
+	if o.doneFor(first) {
+		t.Fatal("stale done settled a newer pending value")
+	}
+	if !o.inFlight() {
+		t.Fatal("stale done settled a newer in-flight request")
+	}
+	if o.revertFor(first) {
+		t.Fatal("stale revert rolled back a newer pending value")
+	}
+	if v, ok := o.get(); !ok || v != "b" {
+		t.Fatalf("pending value = %q, %v, want b", v, ok)
+	}
+	if !o.doneFor(second) {
+		t.Fatal("current done did not settle its request")
+	}
+	if o.inFlight() {
+		t.Fatal("current done left the request in flight")
+	}
+}
+
+func TestTrayOpenMenuReconcilesFavouritesAndActiveRow(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(1)...)
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	s := &shell{a: a}
+	a.onTrayMenuChanged = func() { s.refreshOpenTrayMenu() }
+
+	// United Kingdom is the active server and a displayed favourite: the
+	// active-server row exists hidden so a later status change can show it.
+	activeFav := serverKey{"s1", "c1"}
+	a.toggleFavourite(activeFav)
+	s.trayMenu = s.buildTrayMenu()
+	active := s.trayMenu.ItemByID("tray-active-server")
+	if active == nil || active.IsVisible() {
+		t.Fatalf("active server row = %+v, want hidden while a favourite represents it", active)
+	}
+	fav := s.trayMenu.ItemByID("favourite:" + favouriteID(activeFav))
+	if fav == nil || !fav.IsVisible() {
+		t.Fatalf("favourite row = %+v, want visible", fav)
+	}
+
+	// A daemon status selecting an undisplayed server reveals the existing
+	// active-server row without reopening the menu.
+	f.status.ActiveConfigId = "x0"
+	f.status.ActiveConfigName = "Node 0"
+	a.applyStatus(f.status)
+	if !active.IsVisible() || active.Label != "Node 0" {
+		t.Fatalf("active server row = %+v, want visible Node 0", active)
+	}
+
+	// Removing a favourite while the menu is open hides its row instead of
+	// leaving it visible and checked.
+	a.toggleFavourite(activeFav)
+	if fav := s.trayMenu.ItemByID("favourite:" + favouriteID(activeFav)); fav == nil || fav.IsVisible() {
+		t.Fatalf("removed favourite row = %+v, want hidden", fav)
 	}
 }

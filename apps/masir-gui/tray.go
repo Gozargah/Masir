@@ -166,6 +166,8 @@ func proxyEnvCommand(goos, endpoint string) string {
 // confirms it on the menu's Copy Proxy Command item.
 func (a *app) copyProxyEnv() {
 	writeClipboard(proxyEnvCommand(runtime.GOOS, a.trayProxyEndpoint()))
+	a.trayNoticeGen++
+	gen := a.trayNoticeGen
 	a.trayNotice = trayProxyCopiedNotice
 	if a.trayNoticeTimer != nil {
 		a.trayNoticeTimer.Stop()
@@ -174,6 +176,9 @@ func (a *app) copyProxyEnv() {
 	if a.onTrayMenuChanged != nil {
 		a.trayNoticeTimer = trayNoticeAfter(trayProxyNoticeDuration, func() {
 			a.post(func() {
+				if gen != a.trayNoticeGen {
+					return
+				}
 				a.trayNoticeTimer = nil
 				if a.trayNotice != trayProxyCopiedNotice {
 					return

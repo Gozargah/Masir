@@ -228,6 +228,7 @@ type app struct {
 	trayMenuSig     string // last state the tray menu showed
 	trayNotice      string // transient confirmation label for Copy Proxy Command
 	trayNoticeTimer *time.Timer
+	trayNoticeGen   uint64 // generation of the latest copy confirmation
 
 	// Transitions and the window's height. The springs say how far each part is open; the
 	// view steps them from the frame's clock, and the window is resized every frame while
@@ -492,6 +493,10 @@ func (a *app) refreshLists() {
 			return
 		}
 		subs := subsRes.GetSubscriptions()
+		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
+		for _, id := range subsRes.GetFailedSubscriptionIds() {
+			incompleteSubs[id] = true
+		}
 		totalServers := 0
 		subErrors := make(map[string]string)
 		for _, s := range subs {
@@ -542,7 +547,7 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
-			a.pruneFavourites(subs)
+			a.pruneFavourites(subs, incompleteSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {

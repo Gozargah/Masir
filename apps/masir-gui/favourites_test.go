@@ -340,6 +340,39 @@ func TestFavouritesPruneOnConfirmedRefreshAndKeepOnFailure(t *testing.T) {
 	}
 }
 
+func TestFavouritesPruneKeepsIncompleteSubscription(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	// A subscription file that failed to load is absent from the list but is
+	// named as incomplete: its favourite must survive.
+	savedSubs := f.subs
+	f.subs = nil
+	f.failedSubs = []string{"s1"}
+	a.refreshLists()
+	if !a.isFavourite(key) {
+		t.Fatal("incomplete subscription list pruned a favourite")
+	}
+
+	// Once the subscription loads again, its star is still there.
+	f.subs = savedSubs
+	f.failedSubs = nil
+	a.refreshLists()
+	if !a.isFavourite(key) {
+		t.Fatal("reloaded subscription lost its favourite")
+	}
+
+	// Absence from a complete list remains a confirmed removal.
+	f.subs = nil
+	a.refreshLists()
+	if a.isFavourite(key) {
+		t.Fatal("confirmed removal kept its favourite")
+	}
+}
+
 func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	f := ukServers()
 	f.configs["s1"] = append(f.configs["s1"], manyConfigs(10)...)
@@ -350,24 +383,26 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	}
 	s := &shell{a: a}
 	items := s.trayMenuItems()
-	// Open + Disconnected + sep + Favourites title + 5 favourites + sep + Routing heading + Tunnel + Direct + sep + Settings + Copy Proxy + Check + GitHub + Quit + sep + footer.
-	if len(items) != 21 {
-		t.Fatalf("tray menu has %d items, want 21: %+v", len(items), items)
+	// Open + Disconnected + hidden active server + sep + Favourites title + 5 favourites +
+	// sep + Routing heading + Tunnel + Direct + sep + Settings + Copy Proxy + Check +
+	// GitHub + Quit + sep + footer.
+	if len(items) != 22 {
+		t.Fatalf("tray menu has %d items, want 22: %+v", len(items), items)
 	}
-	if items[0].Label != "Open Masir" || items[1].Label != "Disconnected" || items[2].Type != mygo.MenuItemSeparator {
-		t.Fatalf("menu does not start with Open Masir, connect toggle and separator: %+v", items[:3])
+	if items[0].Label != "Open Masir" || items[1].Label != "Disconnected" || items[2].ID != "tray-active-server" || items[2].IsVisible() || items[3].Type != mygo.MenuItemSeparator {
+		t.Fatalf("menu does not start with Open Masir, connect toggle, hidden active server and separator: %+v", items[:4])
 	}
-	if items[3].Disabled != true || items[3].Icon != nil {
-		t.Fatalf("Favourites group title = %+v, want a disabled heading with no star icon", items[3])
+	if items[4].Disabled != true || items[4].Icon != nil {
+		t.Fatalf("Favourites group title = %+v, want a disabled heading with no star icon", items[4])
 	}
 	if runtime.GOOS == "darwin" {
-		if !items[3].KeepOpen || items[3].Label != "" || items[3].Subtitle != "Favourites" {
-			t.Fatalf("Favourites group title = %+v, want the small macOS section heading", items[3])
+		if !items[4].KeepOpen || items[4].Label != "" || items[4].Subtitle != "Favourites" {
+			t.Fatalf("Favourites group title = %+v, want the small macOS section heading", items[4])
 		}
-	} else if items[3].Label != "Favourites" || items[3].KeepOpen {
-		t.Fatalf("Favourites group title = %+v, want a native heading", items[3])
+	} else if items[4].Label != "Favourites" || items[4].KeepOpen {
+		t.Fatalf("Favourites group title = %+v, want a native heading", items[4])
 	}
-	first := items[4]
+	first := items[5]
 	if first.Label != "United Kingdom" || first.Subtitle != "marzban · England" {
 		t.Fatalf("first favourite = %+v, want subscription and remarks under the location", first)
 	}
@@ -381,14 +416,14 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	if first.Icon == nil {
 		t.Fatal("favourite lost its flag icon")
 	}
-	if items[5].Label != "Germany" || items[5].Badge != "" || items[5].Checked {
-		t.Fatalf("unselected favourite = %+v, want no check mark", items[5])
+	if items[6].Label != "Germany" || items[6].Badge != "" || items[6].Checked {
+		t.Fatalf("unselected favourite = %+v, want no check mark", items[6])
 	}
-	if items[6].Label != "Node 0" || items[6].Subtitle != "marzban" {
-		t.Fatalf("third favourite = %+v, want fallback subscription line", items[6])
+	if items[7].Label != "Node 0" || items[7].Subtitle != "marzban" {
+		t.Fatalf("third favourite = %+v, want fallback subscription line", items[7])
 	}
-	if items[8].Label != "Node 2" {
-		t.Fatalf("fifth favourite = %+v, want Node 2", items[8])
+	if items[9].Label != "Node 2" {
+		t.Fatalf("fifth favourite = %+v, want Node 2", items[9])
 	}
 	favCount := 0
 	for _, it := range items {
@@ -399,20 +434,20 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	if favCount != 5 {
 		t.Fatalf("favourite items = %d, want exactly 5 with no overflow", favCount)
 	}
-	if items[9].Type != mygo.MenuItemSeparator || !items[10].Disabled || items[11].Label != "Tunnel" || items[12].Label != "Direct" {
-		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Tunnel/Direct", items[9:13])
+	if items[10].Type != mygo.MenuItemSeparator || !items[11].Disabled || items[12].Label != "Tunnel" || items[13].Label != "Direct" {
+		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Tunnel/Direct", items[10:14])
 	}
-	if items[13].Type != mygo.MenuItemSeparator {
-		t.Fatalf("want separator after routing choices: %+v", items[13])
+	if items[14].Type != mygo.MenuItemSeparator {
+		t.Fatalf("want separator after routing choices: %+v", items[14])
 	}
-	if items[14].Label != "Settings" || items[14].Accelerator != "CmdOrCtrl+," {
-		t.Fatalf("item 14 = %+v, want Settings with Cmd+,", items[14])
+	if items[15].Label != "Settings" || items[15].Accelerator != "CmdOrCtrl+," {
+		t.Fatalf("item 15 = %+v, want Settings with Cmd+,", items[15])
 	}
-	if items[15].Label != "Copy Proxy Command" || items[16].Label != "Check for Updates" || items[17].Label != "Star Masir on GitHub" || items[18].Role != mygo.RoleQuit {
-		t.Fatalf("menu does not end with Settings, Copy Proxy Command, Check for Updates, GitHub, Quit: %+v", items[14:19])
+	if items[16].Label != "Copy Proxy Command" || items[17].Label != "Check for Updates" || items[18].Label != "Star Masir on GitHub" || items[19].Role != mygo.RoleQuit {
+		t.Fatalf("menu does not end with Settings, Copy Proxy Command, Check for Updates, GitHub, Quit: %+v", items[15:20])
 	}
-	if items[19].Type != mygo.MenuItemSeparator || !items[20].Disabled || items[20].Click != nil {
-		t.Fatalf("menu does not end with separator and disabled status footer: %+v", items[19:])
+	if items[20].Type != mygo.MenuItemSeparator || !items[21].Disabled || items[21].Click != nil {
+		t.Fatalf("menu does not end with separator and disabled status footer: %+v", items[20:])
 	}
 
 	// Selecting a favourite updates the open menu in place: the check moves, the footer
@@ -421,7 +456,7 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	f.status.Settings.Power = true
 	f.status.XrayRunning = true
 	a.applyStatus(f.status)
-	items[6].Click(items[6], nil)
+	items[7].Click(items[7], nil)
 	if !f.called("select s1/x0") {
 		t.Fatalf("tray favourite click did not select s1/x0: %v", f.calls)
 	}

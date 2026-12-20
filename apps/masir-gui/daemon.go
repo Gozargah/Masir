@@ -14,27 +14,32 @@ import (
 	"google.golang.org/grpc"
 )
 
-func (a *app) setPower(on bool) bool {
+func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
+
+// setPowerThen changes the connection state and runs success on the UI
+// completion path only if this request still owns the pending choice when the
+// daemon accepts it.
+func (a *app) setPowerThen(on bool, success func()) {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
 	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
-		return false
+		return
 	}
 	a.connection.checked = false
 	a.connection.generation++
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
-	a.pend.power.set(on)
+	token := a.pend.power.set(on)
 	a.syncTrayMenu()
 	a.async(func() {
 		err := a.power(on)
 		a.postUI(func() {
 			a.busy = ""
 			if err != nil {
-				a.pend.power.revert()
-			} else {
-				a.pend.power.done()
+				a.pend.power.revertFor(token)
+			} else if a.pend.power.doneFor(token) && success != nil {
+				success()
 			}
 			a.syncTrayMenu()
 			if err != nil {
@@ -51,7 +56,6 @@ func (a *app) setPower(on bool) bool {
 			}
 		})
 	})
-	return true
 }
 
 // maybeConnectOnLaunch makes the one-shot decision for this process: when the person

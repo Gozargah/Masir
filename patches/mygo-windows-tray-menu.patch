@@ -191,7 +191,7 @@ index 0000000..a366dd1
 +	}
 +}
 diff --git a/internal/windows/menudraw.go b/internal/windows/menudraw.go
-index be329f1..570af26 100644
+index be329f1..4c262a0 100644
 --- a/internal/windows/menudraw.go
 +++ b/internal/windows/menudraw.go
 @@ -62,17 +62,23 @@ var (
@@ -310,7 +310,33 @@ index be329f1..570af26 100644
  // padding returns the room above and below the item: the menu's padding
  // above its first item and below its last, which with the highlight's
  // margin puts it as far from the menu's top and bottom as from its sides.
-@@ -491,7 +568,13 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
+@@ -450,6 +527,16 @@ func (b *Backend) setMenuBackground(menu uintptr) {
+ 
+ // textWidth measures text in a font, with its mnemonic's & left out.
+ func textWidth(dc, font uintptr, text string) int32 {
++	return textWidthFlags(dc, font, text, dtCalcRect|dtSingleLine)
++}
++
++// textWidthLiteral measures text in a font as it is drawn without mnemonic
++// processing, so literal ampersands keep their full width.
++func textWidthLiteral(dc, font uintptr, text string) int32 {
++	return textWidthFlags(dc, font, text, dtCalcRect|dtSingleLine|dtNoPrefix)
++}
++
++func textWidthFlags(dc, font uintptr, text string, flags uintptr) int32 {
+ 	if text == "" {
+ 		return 0
+ 	}
+@@ -457,7 +544,7 @@ func textWidth(dc, font uintptr, text string) int32 {
+ 	defer procSelectObject.Call(dc, old)
+ 	var r rect
+ 	s := u16(text)
+-	procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCalcRect|dtSingleLine)
++	procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags)
+ 	return r.Right - r.Left
+ }
+ 
+@@ -491,7 +578,13 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
  		w = max(w-extra, 0)
  	}
  	l.width = w
@@ -325,7 +351,7 @@ index be329f1..570af26 100644
  }
  
  // itemWidth returns the width an item that isn't a separator needs at dpi:
-@@ -500,20 +583,27 @@ func (b *Backend) itemWidth(l *menuLook, dpi int) int32 {
+@@ -500,20 +593,27 @@ func (b *Backend) itemWidth(l *menuLook, dpi int) int32 {
  	f := b.menuFace(dpi)
  	dc, _, _ := procGetDC.Call(0)
  	defer procReleaseDC.Call(0, dc)
@@ -341,8 +367,8 @@ index be329f1..570af26 100644
 +		if l.badge != "" {
 +			indent = toPx(menuFooterDotIndent, dpi)
 +		}
-+		leftW := indent + max(textWidth(dc, f.accel, footer.left1), textWidth(dc, f.accel, footer.left2))
-+		rightW := max(textWidth(dc, f.accel, footer.right1), textWidth(dc, f.accel, footer.right2))
++		leftW := indent + max(textWidthLiteral(dc, f.accel, footer.left1), textWidthLiteral(dc, f.accel, footer.left2))
++		rightW := max(textWidthLiteral(dc, f.accel, footer.right1), textWidthLiteral(dc, f.accel, footer.right2))
 +		return pad*2 + leftW + toPx(menuFooterGap, dpi) + rightW
  	}
 +	end := l.labelLeft(dpi) + textWidth(dc, f.text, l.label)
@@ -353,16 +379,16 @@ index be329f1..570af26 100644
  	if l.submenu {
 -		w += toPx(menuChevronGap+menuChevron, dpi)
 +		end += toPx(menuChevronGap+menuChevron, dpi)
-+	}
-+	if l.secondLine() {
-+		end = max(end, l.subtitleLeft(dpi)+textWidth(dc, f.accel, l.subtitle))
  	}
 -	return w
++	if l.secondLine() {
++		end = max(end, l.subtitleLeft(dpi)+textWidthLiteral(dc, f.accel, l.subtitle))
++	}
 +	return end + pad
  }
  
  // learnMenuExtra learns how much Windows widened the items of a menu at
-@@ -585,42 +675,72 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -585,42 +685,72 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  		}
  		f := b.menuFace(dpi)
  		procSetBkMode.Call(dc, 1) // TRANSPARENT
@@ -372,7 +398,7 @@ index be329f1..570af26 100644
 +		x := r.Left + pad
 +		right := r.Right - pad
 +		if footer, ok := l.footer(); ok {
-+			drawStructuredFooter(dc, r, footer, l, p, f, secondary, dpi)
++			drawStructuredFooter(dc, r, footer, l, p, f, p.secondary, dpi)
 +			return
 +		}
 +		old, _, _ := procSelectObject.Call(dc, f.text)
@@ -461,7 +487,7 @@ index be329f1..570af26 100644
  		}
  		if l.submenu {
  			// A menu laid out right to left has a mirrored DC, which
-@@ -630,10 +750,8 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -630,10 +760,8 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  			if layout, _, _ := procGetLayout.Call(d.DC); layout&layoutRTL != 0 {
  				g = glyphChevronLeft
  			}
@@ -473,7 +499,7 @@ index be329f1..570af26 100644
  		// The text goes as far as its advance, which the item is measured
  		// by, but some glyphs' ink reaches past it: Microsoft YaHei UI's,
  		// the menu font of Chinese Windows, by a pixel (#1028). DrawText
-@@ -644,28 +762,86 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -644,28 +772,86 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  			flags |= dtHidePrefix
  		}
  		procSetTextColor.Call(dc, uintptr(fore))

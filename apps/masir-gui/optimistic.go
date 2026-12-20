@@ -25,15 +25,39 @@ type opt[T any] struct {
 	on    bool
 	v     T
 	until time.Time // zero while the call is in flight
+	gen   uint64    // ownership token of the latest set
 }
 
-func (o *opt[T]) set(v T) { o.on, o.v, o.until = true, v, time.Time{} }
+func (o *opt[T]) set(v T) uint64 {
+	o.gen++
+	o.on, o.v, o.until = true, v, time.Time{}
+	return o.gen
+}
 
 // done is the daemon accepting it: it is held a moment more, until the status shows it.
 func (o *opt[T]) done() { o.until = time.Now().Add(holdAfter) }
 
 // revert is the daemon refusing it: the daemon's value shows again.
 func (o *opt[T]) revert() { o.on = false }
+
+// doneFor settles only the request that still owns the pending value, so an
+// earlier reply cannot hold or release a newer choice.
+func (o *opt[T]) doneFor(gen uint64) bool {
+	if o.gen != gen || !o.on {
+		return false
+	}
+	o.done()
+	return true
+}
+
+// revertFor rolls back only the request that still owns the pending value.
+func (o *opt[T]) revertFor(gen uint64) bool {
+	if o.gen != gen || !o.on {
+		return false
+	}
+	o.revert()
+	return true
+}
 
 // get returns the value to show in place of the daemon's, if there is one.
 func (o *opt[T]) get() (T, bool) {
@@ -351,33 +375,54 @@ func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert 
 	})
 }
 
-func (a *app) setFallback(f pb.Fallback) {
-	a.pend.fallback.set(f)
+func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil) }
+
+// setFallbackThen changes the fallback and runs success on the UI completion
+// path only if this request still owns the pending choice when the daemon
+// accepts it.
+func (a *app) setFallbackThen(f pb.Fallback, success func()) {
+	token := a.pend.fallback.set(f)
 	a.syncTrayMenu()
 	revert := func() {
-		a.pend.fallback.revert()
-		a.syncTrayMenu()
+		if a.pend.fallback.revertFor(token) {
+			a.syncTrayMenu()
+		}
 	}
-	a.mutateWithRefresh("Couldn't change the mode: ", false, a.pend.fallback.done, revert, func(ctx context.Context) error {
+	settle := func() {
+		if a.pend.fallback.doneFor(token) && success != nil {
+			success()
+		}
+	}
+	a.mutateWithRefresh("Couldn't change the mode: ", false, settle, revert, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
 }
 
-func (a *app) selectServer(s server) {
+func (a *app) selectServer(s server) { a.selectServerThen(s, nil) }
+
+// selectServerThen selects a server and runs success on the UI completion path
+// only if this request still owns the pending choice when the daemon accepts it.
+func (a *app) selectServerThen(s server, success func()) {
 	if a.open == sectionServers {
 		a.onSectionClosed(sectionServers)
 		a.open = sectionNone
 	}
 	a.query = ""
 	a.requestHeight() // the list folds away, and the window with it
-	a.pend.active.set(s.key)
+	token := a.pend.active.set(s.key)
 	a.syncTrayMenu()
 	revert := func() {
-		a.pend.active.revert()
-		a.syncTrayMenu()
+		if a.pend.active.revertFor(token) {
+			a.syncTrayMenu()
+		}
 	}
-	a.mutateWithRefresh("Couldn't select that server: ", false, a.pend.active.done, revert, func(ctx context.Context) error {
+	settle := func() {
+		if a.pend.active.doneFor(token) && success != nil {
+			success()
+		}
+	}
+	a.mutateWithRefresh("Couldn't select that server: ", false, settle, revert, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})

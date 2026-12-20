@@ -90,8 +90,9 @@ func (a *app) removeFavouritesForSubscription(subID string) {
 
 // pruneFavourites drops stars whose subscription is gone, or whose config vanished in a
 // successful provider refresh. Failed or empty refreshes keep the stars so offline
-// starts do not lose them.
-func (a *app) pruneFavourites(subs []*pb.Subscription) {
+// starts do not lose them; subscription files that failed to load are named in
+// incomplete and are not treated as removed.
+func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]bool) {
 	if len(a.favourites) == 0 {
 		return
 	}
@@ -109,6 +110,9 @@ func (a *app) pruneFavourites(subs []*pb.Subscription) {
 		}
 		sub := byID[k.sub]
 		if sub == nil {
+			if incomplete[k.sub] {
+				continue
+			}
 			delete(a.favourites, id)
 			changed = true
 			continue
