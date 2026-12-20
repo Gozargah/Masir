@@ -171,8 +171,12 @@ func TestTrayMenuItems(t *testing.T) {
 		if !status.KeepOpen || status.Label != "" || status.Subtitle != "Disconnected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "neutral" {
 			t.Fatalf("status item = %+v, want the two-column macOS footer with a neutral status dot", status)
 		}
-	} else if status.Label != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" || status.Subtitle != "" {
-		t.Fatalf("status item = %+v, want a single-line footer", status)
+	} else if runtime.GOOS == "windows" {
+		if status.Label != "" || status.Subtitle != "Disconnected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "neutral" {
+			t.Fatalf("status item = %+v, want the two-column Windows footer with a neutral status tone", status)
+		}
+	} else if status.Label != "Disconnected · Masir · v0.1.0" || status.Subtitle != "" {
+		t.Fatalf("status item = %+v, want a compact single-line footer", status)
 	}
 	for _, it := range items {
 		if it.Label == "Connect" || it.Label == "Disconnect" {
@@ -193,7 +197,7 @@ func TestTrayMenuItems(t *testing.T) {
 	} else if !items[6].Checked || items[5].Checked {
 		t.Fatalf("routing menu did not check Direct: %+v %+v", items[5], items[6])
 	}
-	if got := trayFooterText(items[14]); got != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(items[14]); got != wantTrayFooter("Disconnected") {
 		t.Fatalf("footer after Direct = %q", got)
 	}
 	items[5].Click(items[5], nil)
@@ -220,10 +224,10 @@ func TestTrayMenuItems(t *testing.T) {
 	f.status.XrayRunning = true
 	a.applyStatus(f.status)
 	items = s.trayMenuItems()
-	if got := trayFooterText(items[14]); got != "Connected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(items[14]); got != wantTrayFooter("Connected") {
 		t.Fatalf("footer = %q, want state, proxy and version", got)
 	}
-	if runtime.GOOS == "darwin" && items[14].Badge != "healthy" {
+	if (runtime.GOOS == "darwin" || runtime.GOOS == "windows") && items[14].Badge != "healthy" {
 		t.Fatalf("connected footer dot = %q, want healthy", items[14].Badge)
 	}
 	if runtime.GOOS == "darwin" {
@@ -251,10 +255,10 @@ func TestTrayMenuItems(t *testing.T) {
 	}
 }
 
-// trayFooterText is the status shown by the bottom item, with the macOS
-// two-column two-line footer flattened for comparison.
+// trayFooterText is the status shown by the bottom item, with a two-column
+// two-line footer flattened for comparison.
 func trayFooterText(it *mygo.MenuItem) string {
-	if runtime.GOOS == "darwin" {
+	if strings.Contains(it.Subtitle, "\t") {
 		lines := strings.Split(it.Subtitle, "\n")
 		for i, line := range lines {
 			left, right, _ := strings.Cut(line, "\t")
@@ -267,6 +271,16 @@ func trayFooterText(it *mygo.MenuItem) string {
 		return strings.Join(lines, " · ")
 	}
 	return it.Label
+}
+
+// wantTrayFooter is the flattened footer the test app shows for state: the
+// two-column mac and Windows 11 footers include the proxy endpoint, while
+// the compact single-line fallback omits it.
+func wantTrayFooter(state string) string {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		return state + " · Proxy · 127.0.0.1:7890 · Masir · v0.1.0"
+	}
+	return state + " · Masir · v0.1.0"
 }
 
 // TestTrayFooterProxyEndpoint checks the footer's proxy endpoint follows the
@@ -362,7 +376,7 @@ func TestTrayCopyProxyCommand(t *testing.T) {
 	if got := s.trayMenu.ItemByID("tray-copy-proxy").Label; got != trayProxyCopiedNotice {
 		t.Fatalf("copy item label = %q, want %q", got, trayProxyCopiedNotice)
 	}
-	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != "Disconnected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != wantTrayFooter("Disconnected") {
 		t.Fatalf("footer during copy notice = %q, want proxy endpoint unchanged", got)
 	}
 	if clear == nil {

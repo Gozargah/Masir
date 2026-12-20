@@ -438,12 +438,12 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	if nowChecked(serverKey{"s1", "c1"}) {
 		t.Fatal("previously selected favourite kept its check mark")
 	}
-	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != "Connected · Proxy · 127.0.0.1:7890 · Masir · v0.1.0" {
+	if got := trayFooterText(s.trayMenu.ItemByID("tray-status")); got != wantTrayFooter("Connected") {
 		t.Fatalf("footer after selecting favourite = %q", got)
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		status := s.trayMenu.ItemByID("tray-status")
-		if status.Subtitle != "Connected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "healthy" {
+		if status.Label != "" || status.Subtitle != "Connected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "healthy" {
 			t.Fatalf("footer after selecting favourite = %+v, want connected two-column footer with healthy dot", status)
 		}
 	}

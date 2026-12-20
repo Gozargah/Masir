@@ -32,7 +32,8 @@ func favouriteMenuIcon(flag string) *mygo.MenuIcon {
 
 func (s *shell) trayStatusMenuItem() *mygo.MenuItem {
 	f := s.a.trayFooterState()
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		// The patched macOS KeepOpen view draws an empty label with a two-line,
 		// tab-separated subtitle as the two-column footer; Badge carries the
 		// status dot's tone.
@@ -40,14 +41,25 @@ func (s *shell) trayStatusMenuItem() *mygo.MenuItem {
 			ID:       "tray-status",
 			KeepOpen: true,
 			Disabled: true,
-			Subtitle: f.macSubtitle(),
+			Subtitle: f.columnsSubtitle(),
 			Badge:    f.tone,
 		}
-	}
-	return &mygo.MenuItem{
-		ID:       "tray-status",
-		Label:    f.line(),
-		Disabled: true,
+	case "windows":
+		// Windows 11's owner-drawn menus parse the same two-line columns and
+		// tone; Windows 10's native fallback reads the compact state, app and
+		// version without the proxy from menuLabel.
+		return &mygo.MenuItem{
+			ID:       "tray-status",
+			Disabled: true,
+			Subtitle: f.columnsSubtitle(),
+			Badge:    f.tone,
+		}
+	default:
+		return &mygo.MenuItem{
+			ID:       "tray-status",
+			Label:    f.shortLine(),
+			Disabled: true,
+		}
 	}
 }
 
@@ -462,11 +474,12 @@ func (s *shell) refreshOpenTrayMenu() {
 	}
 	if it := m.ItemByID("tray-status"); it != nil {
 		f := s.a.trayFooterState()
-		if runtime.GOOS == "darwin" {
-			it.SetSubtitle(f.macSubtitle())
+		switch runtime.GOOS {
+		case "darwin", "windows":
+			it.SetSubtitle(f.columnsSubtitle())
 			it.SetBadge(f.tone)
-		} else {
-			it.SetLabel(f.line())
+		default:
+			it.SetLabel(f.shortLine())
 		}
 	}
 }

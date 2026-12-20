@@ -88,15 +88,18 @@ func (a *app) trayFooterState() trayFooter {
 	return trayFooter{state: state, tone: tone, proxy: a.trayProxyEndpoint(), version: versionLabel(a.version)}
 }
 
-// line is the footer as one line for the native menus that draw one line.
-func (f trayFooter) line() string {
-	return fmt.Sprintf("%s · Proxy · %s · Masir · %s", f.state, f.proxy, f.version)
+// shortLine is the compact footer for native menus that draw one line: the
+// connection state, the app and the version, without the proxy endpoint.
+func (f trayFooter) shortLine() string {
+	return fmt.Sprintf("%s · Masir · %s", f.state, f.version)
 }
 
-// macSubtitle is the macOS KeepOpen footer's two columns on two lines: the
-// left column aligns with the menu text and the right column to the menu's
-// right edge. Tabs separate the columns; the patched MyGo footer parses them.
-func (f trayFooter) macSubtitle() string {
+// columnsSubtitle is the two-column footer on two lines: the state and proxy
+// above the app and version, the left column aligned with the menu text and
+// the right column to the menu's right edge. Tabs separate the columns and
+// newlines the lines; the macOS KeepOpen view and Windows 11's owner-drawn
+// menus parse them.
+func (f trayFooter) columnsSubtitle() string {
 	return f.state + "\tProxy · " + f.proxy + "\nMasir\t" + f.version
 }
 
@@ -167,7 +170,7 @@ func (a *app) trayMenuState() string {
 		active = k.sub + "/" + k.cfg
 	}
 	f := a.trayFooterState()
-	return fmt.Sprintf("%s|%s|%s|%s|%t|%d|%d|%d", active, f.line(), f.tone, a.trayNotice, a.starHistory.Starred, a.favouritesRev, a.serverRowsRev, a.fallback())
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%d|%d|%d", active, f.columnsSubtitle(), f.tone, a.trayNotice, a.starHistory.Starred, a.favouritesRev, a.serverRowsRev, a.fallback())
 }
 
 // syncTrayMenu refreshes the native menu on screen, or rebuilds the persistent Linux one.
