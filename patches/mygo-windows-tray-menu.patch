@@ -1,5 +1,5 @@
 diff --git a/internal/windows/menu.go b/internal/windows/menu.go
-index d47f81d..7976401 100644
+index d47f81d..5253a91 100644
 --- a/internal/windows/menu.go
 +++ b/internal/windows/menu.go
 @@ -153,7 +153,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
@@ -30,7 +30,7 @@ index d47f81d..7976401 100644
  		if e.look != nil {
 -			e.look.label, e.look.icon = menuLabel(it), it.Icon
 +			nl := menuLookFor(it)
-+			e.look.label, e.look.subtitle, e.look.badge, e.look.plain, e.look.icon = nl.label, nl.subtitle, nl.badge, nl.plain, it.Icon
++			e.look.label, e.look.subtitle, e.look.badge, e.look.plain, e.look.checkable, e.look.icon = nl.label, nl.subtitle, nl.badge, nl.plain, nl.checkable, it.Icon
  			if it.Icon != nil && !e.look.icons {
  				b.menus.iconColumn(e.menu)
  			}
@@ -62,7 +62,7 @@ index d47f81d..7976401 100644
  		label += " — " + strings.ReplaceAll(it.Subtitle, "&", "&&")
  	}
  	if it.Badge != "" {
-@@ -703,3 +723,31 @@ func menuLabel(it *platform.MenuItem) string {
+@@ -703,3 +723,37 @@ func menuLabel(it *platform.MenuItem) string {
  	}
  	return label
  }
@@ -83,7 +83,13 @@ index d47f81d..7976401 100644
 +	} else if it.Badge != "" {
 +		label += "  " + it.Badge
 +	}
-+	return &menuLook{label: label, subtitle: subtitle, badge: badge, plain: plainMenuItem(it), icon: it.Icon}
++	return &menuLook{label: label, subtitle: subtitle, badge: badge, plain: plainMenuItem(it), checkable: checkableMenuItem(it), icon: it.Icon}
++}
++
++// checkableMenuItem reports an item that can show a check mark or bullet, and
++// so reserves the mark column even while unchecked.
++func checkableMenuItem(it *platform.MenuItem) bool {
++	return it.Type == platform.MenuItemCheckbox || it.Type == platform.MenuItemRadio || it.Checked
 +}
 +
 +// plainMenuItem reports a disabled text row with no columns of its own, such
@@ -96,10 +102,10 @@ index d47f81d..7976401 100644
 +}
 diff --git a/internal/windows/menu_tray_test.go b/internal/windows/menu_tray_test.go
 new file mode 100644
-index 0000000..1e261e9
+index 0000000..a366dd1
 --- /dev/null
 +++ b/internal/windows/menu_tray_test.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,84 @@
 +//go:build windows && (amd64 || arm64)
 +
 +package windows
@@ -164,8 +170,28 @@ index 0000000..1e261e9
 +		t.Errorf("blank subtitle look = %+v, want no second line", l)
 +	}
 +}
++
++func TestMenuCheckableRows(t *testing.T) {
++	for _, it := range []*platform.MenuItem{
++		{Label: "Germany", Enabled: true, Type: platform.MenuItemCheckbox, Icon: &platform.MenuIcon{}},
++		{Label: "Connected", Enabled: true, Type: platform.MenuItemCheckbox},
++		{Label: "Tunnel", Enabled: true, Checked: true, Icon: &platform.MenuIcon{}},
++	} {
++		if l := menuLookFor(it); !l.checkable {
++			t.Errorf("%q look = %+v, want the mark column", it.Label, l)
++		}
++	}
++	for _, it := range []*platform.MenuItem{
++		{Label: "Settings", Enabled: true, Icon: &platform.MenuIcon{}},
++		{Label: "Open Masir", Enabled: true, Icon: &platform.MenuIcon{}},
++	} {
++		if l := menuLookFor(it); l.checkable {
++			t.Errorf("%q look = %+v, want no mark column", it.Label, l)
++		}
++	}
++}
 diff --git a/internal/windows/menudraw.go b/internal/windows/menudraw.go
-index be329f1..250e5f7 100644
+index be329f1..570af26 100644
 --- a/internal/windows/menudraw.go
 +++ b/internal/windows/menudraw.go
 @@ -62,17 +62,23 @@ var (
@@ -183,7 +209,7 @@ index be329f1..250e5f7 100644
 -	menuMarkColumn      = 16 + 12 // a check, and the gap after it
 -	menuAccelGap        = 24      // the least between a label and its shortcut
 -	menuChevronGap      = 24      // the least between a label and a submenu's chevron
-+	menuMarkColumn      = 16 + 7 // a check and the gap before the icon column
++	menuMarkColumn      = 16 + 5 // a check and the gap before the icon column
 +	menuAccelGap        = 24     // the least between a label and its shortcut
 +	menuChevronGap      = 24     // the least between a label and a submenu's chevron
  	menuChevron         = 12
@@ -195,7 +221,7 @@ index be329f1..250e5f7 100644
  	// menuLabelSize and menuAccelSize are the sizes of WinUI's labels
  	// (Body) and shortcuts (Caption), to the 12 of the system's menu font.
  	menuLabelSize = 14
-@@ -94,10 +100,13 @@ func fluentMenus() bool { return windows11() }
+@@ -94,10 +100,14 @@ func fluentMenus() bool { return windows11() }
  type menuLook struct {
  	owner     int
  	label     string // with its mnemonic's &
@@ -206,10 +232,11 @@ index be329f1..250e5f7 100644
  	submenu   bool
  	radio     bool
 +	plain     bool // a disabled text row with no check or icon columns
++	checkable bool // the row reserves the check-mark column
  	// column is whether the menu has a column for the marks of checkable
  	// items, which all its items leave room for.
  	column bool
-@@ -128,6 +137,72 @@ func (l *menuLook) ftype() uint32 {
+@@ -128,6 +138,73 @@ func (l *menuLook) ftype() uint32 {
  	return 0
  }
  
@@ -250,30 +277,31 @@ index be329f1..250e5f7 100644
 +	return strings.TrimSpace(l.subtitle) != ""
 +}
 +
-+// labelLeft is where the item's label starts: after the check and icon
-+// columns when it has them, or at the menu's padding for a plain row.
++// labelLeft is where the item's label starts: after the check column when it
++// is checkable and the icon column when it has an icon, or at the menu's
++// padding for plain text and icon-only rows without checks.
 +func (l *menuLook) labelLeft(dpi int) int32 {
 +	x := toPx(menuInset+menuPadding, dpi)
 +	if l.plain {
 +		return x
 +	}
-+	if l.column {
++	if l.checkable {
 +		x += toPx(menuMarkColumn, dpi)
 +	}
-+	if l.icons {
++	if l.icon != nil {
 +		x += toPx(menuIconColumn, dpi)
 +	}
 +	return x
 +}
 +
 +// subtitleLeft is where a two-line item's subtitle starts: under the icon
-+// column as on macOS, or with the label when the menu has no icon column.
++// column as on macOS, or with the label when the item has no icon.
 +func (l *menuLook) subtitleLeft(dpi int) int32 {
-+	if l.plain || !l.icons {
++	if l.plain || l.icon == nil {
 +		return l.labelLeft(dpi)
 +	}
 +	x := toPx(menuInset+menuPadding, dpi)
-+	if l.column {
++	if l.checkable {
 +		x += toPx(menuMarkColumn, dpi)
 +	}
 +	return x
@@ -282,7 +310,7 @@ index be329f1..250e5f7 100644
  // padding returns the room above and below the item: the menu's padding
  // above its first item and below its last, which with the highlight's
  // margin puts it as far from the menu's top and bottom as from its sides.
-@@ -491,7 +566,13 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
+@@ -491,7 +568,13 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
  		w = max(w-extra, 0)
  	}
  	l.width = w
@@ -297,7 +325,7 @@ index be329f1..250e5f7 100644
  }
  
  // itemWidth returns the width an item that isn't a separator needs at dpi:
-@@ -500,20 +581,27 @@ func (b *Backend) itemWidth(l *menuLook, dpi int) int32 {
+@@ -500,20 +583,27 @@ func (b *Backend) itemWidth(l *menuLook, dpi int) int32 {
  	f := b.menuFace(dpi)
  	dc, _, _ := procGetDC.Call(0)
  	defer procReleaseDC.Call(0, dc)
@@ -334,7 +362,7 @@ index be329f1..250e5f7 100644
  }
  
  // learnMenuExtra learns how much Windows widened the items of a menu at
-@@ -585,42 +673,72 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -585,42 +675,72 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  		}
  		f := b.menuFace(dpi)
  		procSetBkMode.Call(dc, 1) // TRANSPARENT
@@ -381,7 +409,7 @@ index be329f1..250e5f7 100644
 -				if l.radio {
 -					g = glyphBullet
 +		if !l.plain {
-+			if l.column {
++			if l.checkable {
 +				if state&odsChecked != 0 {
 +					g := uint16(glyphCheck)
 +					if l.radio {
@@ -408,7 +436,7 @@ index be329f1..250e5f7 100644
 -				at := x
 -				if layout, _, _ := procGetLayout.Call(dc); layout&layoutRTL != 0 {
 -					at = r.Right - x - box
-+			if l.icons {
++			if l.icon != nil {
 +				box := toPx(platform.MenuIconSize, dpi)
 +				if ic := l.icon; ic != nil && drawMenuIcon != nil {
 +					// A template icon in the text's color; one in color
@@ -433,7 +461,7 @@ index be329f1..250e5f7 100644
  		}
  		if l.submenu {
  			// A menu laid out right to left has a mirrored DC, which
-@@ -630,10 +748,8 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -630,10 +750,8 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  			if layout, _, _ := procGetLayout.Call(d.DC); layout&layoutRTL != 0 {
  				g = glyphChevronLeft
  			}
@@ -445,7 +473,7 @@ index be329f1..250e5f7 100644
  		// The text goes as far as its advance, which the item is measured
  		// by, but some glyphs' ink reaches past it: Microsoft YaHei UI's,
  		// the menu font of Chinese Windows, by a pixel (#1028). DrawText
-@@ -644,28 +760,86 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+@@ -644,28 +762,86 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
  			flags |= dtHidePrefix
  		}
  		procSetTextColor.Call(dc, uintptr(fore))

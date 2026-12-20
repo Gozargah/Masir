@@ -127,10 +127,10 @@ func TestTrayMenuItems(t *testing.T) {
 			t.Errorf("routing Direct = %+v, want keep-open row without check", directItem)
 		}
 	} else {
-		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemRadio {
+		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox {
 			t.Errorf("routing Tunnel = %+v, want checked radio", tunnelItem)
 		}
-		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemRadio {
+		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox {
 			t.Errorf("routing Direct = %+v, want unchecked radio", directItem)
 		}
 	}

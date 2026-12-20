@@ -242,8 +242,10 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 			directItem.Badge = "✓"
 		}
 	} else {
-		tunnelItem.Type, tunnelItem.Checked = mygo.MenuItemRadio, tunnel
-		directItem.Type, directItem.Checked = mygo.MenuItemRadio, !tunnel
+		// Checkboxes, like favourites, so Windows and Linux show the same check
+		// mark for the selected fallback instead of a radio bullet.
+		tunnelItem.Type, tunnelItem.Checked = mygo.MenuItemCheckbox, tunnel
+		directItem.Type, directItem.Checked = mygo.MenuItemCheckbox, !tunnel
 	}
 	return []*mygo.MenuItem{header, tunnelItem, directItem}
 }
