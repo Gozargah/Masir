@@ -48,6 +48,30 @@ const trayProxyNoticeDuration = 2 * time.Second
 // trayNoticeAfter schedules clearing a transient copy confirmation; tests replace it.
 var trayNoticeAfter = time.AfterFunc
 
+// trayNotificationID groups the Windows toasts that confirm tray menu actions:
+// a later action replaces the toast of one before it.
+const trayNotificationID = "masir-tray"
+
+// trayFeedbackOS is the OS whose tray menu closes on selection and confirms an
+// action with a notification. Tests replace it to exercise the Windows path.
+var trayFeedbackOS = runtime.GOOS
+
+// showTrayNotification displays a desktop notification; tests replace it.
+var showTrayNotification = func(body string) {
+	if !mygo.NotificationsSupported() {
+		return
+	}
+	_ = mygo.NewNotification(mygo.NotificationOptions{ID: trayNotificationID, Title: "Masir", Body: body}).Show()
+}
+
+// trayFeedback confirms a tray menu action on Windows, where the native menu
+// closes when an item is chosen.
+func (s *shell) trayFeedback(body string) {
+	if trayFeedbackOS == "windows" {
+		showTrayNotification(body)
+	}
+}
+
 // trayFooter is the status at the bottom of the tray menu: the connection
 // state and its tone for the status dot, the local proxy endpoint and the
 // app version.

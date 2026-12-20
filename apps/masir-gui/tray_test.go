@@ -87,8 +87,8 @@ func TestTrayMenuItems(t *testing.T) {
 		if !connect.KeepOpen || connect.Badge != "" || connect.BadgeAlign != mygo.BadgeAlignRight {
 			t.Fatalf("connect toggle = %+v, want an unchecked KeepOpen row", connect)
 		}
-	} else if connect.Type != mygo.MenuItemCheckbox || connect.Checked || connect.KeepOpen != (runtime.GOOS == "windows") {
-		t.Fatalf("connect toggle = %+v, want an unchecked checkbox with Windows KeepOpen only", connect)
+	} else if connect.Type != mygo.MenuItemCheckbox || connect.Checked || connect.KeepOpen {
+		t.Fatalf("connect toggle = %+v, want an unchecked checkbox with no KeepOpen", connect)
 	}
 	active := items[2]
 	if active.Label != "United Kingdom" || active.Subtitle != "marzban · England" || active.Icon == nil || active.Click == nil {
@@ -98,8 +98,8 @@ func TestTrayMenuItems(t *testing.T) {
 		if !active.KeepOpen || active.Badge != "✓" || active.BadgeAlign != mygo.BadgeAlignRight {
 			t.Fatalf("active server row = %+v, want a KeepOpen checked row", active)
 		}
-	} else if active.Type != mygo.MenuItemCheckbox || !active.Checked || active.KeepOpen != (runtime.GOOS == "windows") {
-		t.Fatalf("active server row = %+v, want a checked checkbox with Windows KeepOpen only", active)
+	} else if active.Type != mygo.MenuItemCheckbox || !active.Checked || active.KeepOpen {
+		t.Fatalf("active server row = %+v, want a checked checkbox with no KeepOpen", active)
 	}
 	if items[3].Type != mygo.MenuItemSeparator {
 		t.Fatal("menu is missing its first separator")
@@ -127,11 +127,11 @@ func TestTrayMenuItems(t *testing.T) {
 			t.Errorf("routing Direct = %+v, want keep-open row without check", directItem)
 		}
 	} else {
-		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox || tunnelItem.KeepOpen != (runtime.GOOS == "windows") {
-			t.Errorf("routing Tunnel = %+v, want checked checkbox with Windows KeepOpen only", tunnelItem)
+		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox || tunnelItem.KeepOpen {
+			t.Errorf("routing Tunnel = %+v, want checked checkbox with no KeepOpen", tunnelItem)
 		}
-		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox || directItem.KeepOpen != (runtime.GOOS == "windows") {
-			t.Errorf("routing Direct = %+v, want unchecked checkbox with Windows KeepOpen only", directItem)
+		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox || directItem.KeepOpen {
+			t.Errorf("routing Direct = %+v, want unchecked checkbox with no KeepOpen", directItem)
 		}
 	}
 	if tunnelItem.Icon == nil || directItem.Icon == nil {
@@ -459,5 +459,70 @@ func TestTrayActiveServerEvenWhenNotFavourited(t *testing.T) {
 	fav.Click(fav, nil)
 	if active := s.trayMenu.ItemByID("tray-active-server"); active.IsVisible() {
 		t.Fatalf("active server item = %+v, want hidden after selecting a displayed favourite", active)
+	}
+}
+
+func TestTrayWindowsFeedbackNotifications(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.toggleFavourite(serverKey{"s1", "c2"})
+
+	oldOS, oldShow := trayFeedbackOS, showTrayNotification
+	t.Cleanup(func() {
+		trayFeedbackOS, showTrayNotification = oldOS, oldShow
+	})
+	trayFeedbackOS = "windows"
+	var got []string
+	showTrayNotification = func(body string) { got = append(got, body) }
+
+	s := &shell{a: a}
+	click := func(id string) {
+		t.Helper()
+		it := s.buildTrayMenu().ItemByID(id)
+		if it == nil || it.Click == nil {
+			t.Fatalf("menu has no clickable %q item", id)
+		}
+		it.Click(it, nil)
+	}
+
+	click("tray-connect")
+	if !f.called("power on") {
+		t.Fatalf("connect click did not power on: %v", f.calls)
+	}
+	click("tray-connect")
+	if !f.called("power off") {
+		t.Fatalf("disconnect click did not power off: %v", f.calls)
+	}
+	// A refused toggle (busy) changes nothing and shows no feedback.
+	a.busy = "Connecting…"
+	click("tray-connect")
+	a.busy = ""
+
+	click("routing-direct")
+	click("routing-tunnel")
+	click("tray-active-server")
+	click("favourite:" + favouriteID(serverKey{"s1", "c2"}))
+	click("tray-copy-proxy")
+
+	want := []string{
+		"Connected",
+		"Disconnected",
+		"Routing fallback: Direct",
+		"Routing fallback: Tunnel",
+		"Selected United Kingdom",
+		"Selected Germany",
+		"Proxy command copied",
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("Windows tray notifications = %q, want %q", got, want)
+	}
+
+	// Other platforms keep their native menu behavior without these toasts.
+	trayFeedbackOS = "darwin"
+	before := len(got)
+	click("routing-direct")
+	if len(got) != before {
+		t.Fatalf("darwin tray feedback = %q, want none", got[before:])
 	}
 }

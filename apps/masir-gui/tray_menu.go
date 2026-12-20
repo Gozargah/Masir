@@ -64,11 +64,14 @@ func (s *shell) trayStatusMenuItem() *mygo.MenuItem {
 }
 
 // copyProxyEnv copies the proxy env command. On macOS the KeepOpen item shows
-// the confirmation in place; Windows and Linux close the menu, so notify there.
+// the confirmation in place; Windows shows a tray notification, and Linux keeps
+// its notification for the copied command.
 func (s *shell) copyProxyEnv() {
 	s.a.copyProxyEnv()
-	if runtime.GOOS != "darwin" && s.tray != nil && mygo.NotificationsSupported() {
-		_ = mygo.NewNotification(mygo.NotificationOptions{Title: "Masir", Body: trayProxyCopiedNotice}).Show()
+	if trayFeedbackOS == "windows" {
+		s.trayFeedback(trayProxyCopiedNotice)
+	} else if trayFeedbackOS != "darwin" && s.tray != nil {
+		showTrayNotification(trayProxyCopiedNotice)
 	}
 }
 
@@ -112,7 +115,14 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 		ID:    "tray-connect",
 		Label: label,
 		Click: func(*mygo.MenuItem, *mygo.Window) {
-			s.a.setPower(!s.a.trayConnected())
+			on := !s.a.trayConnected()
+			if s.a.setPower(on) {
+				if on {
+					s.trayFeedback("Connected")
+				} else {
+					s.trayFeedback("Disconnected")
+				}
+			}
 			s.sync()
 			s.refreshOpenTrayMenu()
 		},
@@ -126,9 +136,6 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = on
-		// Windows reopens its native menu after a KeepOpen item runs, so the
-		// toggle stays up while the connection state changes.
-		item.KeepOpen = runtime.GOOS == "windows"
 	}
 	return item
 }
@@ -156,6 +163,7 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 			s.a.selectServer(srv)
 			s.sync()
 			s.refreshOpenTrayMenu()
+			s.trayFeedback("Selected " + title)
 		},
 	}
 	if runtime.GOOS == "darwin" {
@@ -165,7 +173,6 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = true
-		item.KeepOpen = runtime.GOOS == "windows"
 	}
 	return item
 }
@@ -201,8 +208,7 @@ func (s *shell) refreshActiveServerMenuItem(it *mygo.MenuItem, displayed map[ser
 }
 
 // routingFallbackItems puts the fallback choices directly in the root menu, with
-// a small heading and a check on the active option, so switching them follows the
-// same keep-open path as selecting a favourite server.
+// a small heading and a check on the active option.
 func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 	tunnel := s.a.fallback() != pb.Fallback_FALLBACK_DIRECT
 	header := &mygo.MenuItem{
@@ -223,6 +229,7 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 			s.a.setFallback(pb.Fallback_FALLBACK_PROXY)
 			s.sync()
 			s.refreshOpenTrayMenu()
+			s.trayFeedback("Routing fallback: Tunnel")
 		},
 	}
 	directItem := &mygo.MenuItem{
@@ -233,6 +240,7 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 			s.a.setFallback(pb.Fallback_FALLBACK_DIRECT)
 			s.sync()
 			s.refreshOpenTrayMenu()
+			s.trayFeedback("Routing fallback: Direct")
 		},
 	}
 	if runtime.GOOS == "darwin" {
@@ -250,11 +258,6 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		// mark for the selected fallback instead of a radio bullet.
 		tunnelItem.Type, tunnelItem.Checked = mygo.MenuItemCheckbox, tunnel
 		directItem.Type, directItem.Checked = mygo.MenuItemCheckbox, !tunnel
-		if runtime.GOOS == "windows" {
-			// Windows reopens its native menu after a KeepOpen item runs.
-			tunnelItem.KeepOpen = true
-			directItem.KeepOpen = true
-		}
 	}
 	return []*mygo.MenuItem{header, tunnelItem, directItem}
 }
@@ -296,13 +299,13 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 			Subtitle: subtitle,
 			Icon:     favouriteMenuIcon(flag),
 			// MyGo's patched macOS view keeps the native NSMenu open while a
-			// favourite is chosen; on Windows the tray menu reopens from the
-			// updated snapshot after the command. Linux's panel menu closes.
-			KeepOpen: runtime.GOOS == "darwin" || runtime.GOOS == "windows",
+			// favourite is chosen; Windows and Linux close their menu.
+			KeepOpen: runtime.GOOS == "darwin",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
 				s.a.selectServer(srv)
 				s.sync()
 				s.refreshOpenTrayMenu()
+				s.trayFeedback("Selected " + title)
 			},
 		}
 		if runtime.GOOS == "darwin" {

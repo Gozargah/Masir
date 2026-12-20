@@ -14,13 +14,13 @@ import (
 	"google.golang.org/grpc"
 )
 
-func (a *app) setPower(on bool) {
+func (a *app) setPower(on bool) bool {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
 	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
-		return
+		return false
 	}
 	a.connection.checked = false
 	a.connection.generation++
@@ -51,6 +51,7 @@ func (a *app) setPower(on bool) {
 			}
 		})
 	})
+	return true
 }
 
 // maybeConnectOnLaunch makes the one-shot decision for this process: when the person
