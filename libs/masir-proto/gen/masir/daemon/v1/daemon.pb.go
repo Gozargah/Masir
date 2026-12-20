@@ -4721,8 +4721,11 @@ type ListSubscriptionsResponse struct {
 	// Subscription files that could not be loaded and so are absent from
 	// subscriptions; callers must not treat their absence as a deletion.
 	FailedSubscriptionIds []string `protobuf:"bytes,2,rep,name=failed_subscription_ids,json=failedSubscriptionIds,proto3" json:"failed_subscription_ids,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// Whether failed_subscription_ids is complete for this daemon. Older
+	// daemons leave it unset and omit unreadable files without naming them.
+	ReportsFailedSubscriptions bool `protobuf:"varint,3,opt,name=reports_failed_subscriptions,json=reportsFailedSubscriptions,proto3" json:"reports_failed_subscriptions,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *ListSubscriptionsResponse) Reset() {
@@ -4767,6 +4770,13 @@ func (x *ListSubscriptionsResponse) GetFailedSubscriptionIds() []string {
 		return x.FailedSubscriptionIds
 	}
 	return nil
+}
+
+func (x *ListSubscriptionsResponse) GetReportsFailedSubscriptions() bool {
+	if x != nil {
+		return x.ReportsFailedSubscriptions
+	}
+	return false
 }
 
 type GetSubscriptionRequest struct {
@@ -7171,10 +7181,11 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\ftested_at_ms\x18\x03 \x01(\x03R\n" +
 	"testedAtMs\"C\n" +
 	"\x18ListSubscriptionsRequest\x12'\n" +
-	"\x0finclude_configs\x18\x01 \x01(\bR\x0eincludeConfigs\"\x98\x01\n" +
+	"\x0finclude_configs\x18\x01 \x01(\bR\x0eincludeConfigs\"\xda\x01\n" +
 	"\x19ListSubscriptionsResponse\x12C\n" +
 	"\rsubscriptions\x18\x01 \x03(\v2\x1d.masir.daemon.v1.SubscriptionR\rsubscriptions\x126\n" +
-	"\x17failed_subscription_ids\x18\x02 \x03(\tR\x15failedSubscriptionIds\"(\n" +
+	"\x17failed_subscription_ids\x18\x02 \x03(\tR\x15failedSubscriptionIds\x12@\n" +
+	"\x1creports_failed_subscriptions\x18\x03 \x01(\bR\x1areportsFailedSubscriptions\"(\n" +
 	"\x16GetSubscriptionRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\"\x9b\x01\n" +
 	"\x17GetSubscriptionResponse\x12A\n" +

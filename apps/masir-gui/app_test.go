@@ -32,6 +32,7 @@ type fakeDaemon struct {
 	status                               *pb.Status
 	subs                                 []*pb.Subscription
 	failedSubs                           []string
+	omitsFailedReport                    bool
 	configs                              map[string][]*pb.SubscriptionConfig
 	rules                                []*pb.RoutingRule
 	calls                                []string
@@ -96,7 +97,7 @@ func (f *fakeDaemon) ListSubscriptions(_ context.Context, r *pb.ListSubscription
 		}
 		subs[i] = cp
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: subs, FailedSubscriptionIds: f.failedSubs}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: subs, FailedSubscriptionIds: f.failedSubs, ReportsFailedSubscriptions: !f.omitsFailedReport}, nil
 }
 func (f *fakeDaemon) GetSubscription(_ context.Context, r *pb.GetSubscriptionRequest, _ ...grpc.CallOption) (*pb.GetSubscriptionResponse, error) {
 	return &pb.GetSubscriptionResponse{Configs: f.configs[r.Id]}, nil

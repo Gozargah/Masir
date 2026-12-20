@@ -497,6 +497,7 @@ func (a *app) refreshLists() {
 		for _, id := range subsRes.GetFailedSubscriptionIds() {
 			incompleteSubs[id] = true
 		}
+		reportsFailedSubs := subsRes.GetReportsFailedSubscriptions()
 		totalServers := 0
 		subErrors := make(map[string]string)
 		for _, s := range subs {
@@ -547,7 +548,9 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
-			a.pruneFavourites(subs, incompleteSubs)
+			if reportsFailedSubs {
+				a.pruneFavourites(subs, incompleteSubs)
+			}
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {

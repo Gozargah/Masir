@@ -150,6 +150,9 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 		item.KeepOpen = true
 		item.BadgeAlign = mygo.BadgeAlignRight
 		item.Badge = "✓"
+		// Nonempty placeholders build the two-line view with its subtitle
+		// field before an active server exists to fill it.
+		item.Label, item.Subtitle = " ", " "
 	} else {
 		item.Type = mygo.MenuItemCheckbox
 		item.Checked = true
@@ -261,7 +264,9 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 }
 
 func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
-	favs := s.trayFavourites(limit)
+	// Build a row for every favourite and hide rows past limit so a removal
+	// can promote the next favourite while the open menu stays usable.
+	favs := s.a.favouriteServers()
 	items := make([]*mygo.MenuItem, 0, len(favs)+1)
 	if len(favs) > 0 {
 		header := &mygo.MenuItem{
@@ -280,7 +285,7 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 		items = append(items, header)
 	}
 	selected, hasSelected := s.a.activeKey()
-	for _, srv := range favs {
+	for i, srv := range favs {
 		srv := srv
 		flag, title, detail := serverDisplay(srv)
 		if title == "" {
@@ -296,11 +301,17 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 			Label:    title,
 			Subtitle: subtitle,
 			Icon:     favouriteMenuIcon(flag),
+			Hidden:   limit > 0 && i >= limit,
 			// MyGo's patched macOS view keeps the native NSMenu open while a
 			// favourite is chosen; Windows and Linux close their menu.
 			KeepOpen: runtime.GOOS == "darwin",
 			Click: func(*mygo.MenuItem, *mygo.Window) {
-				s.a.selectServerThen(srv, func() { s.trayFeedback("Selected " + title) })
+				target := srv
+				if current, ok := s.a.subscriptions.byKey[srv.key]; ok {
+					target = current
+				}
+				title, _ := serverMenuLabel(target)
+				s.a.selectServerThen(target, func() { s.trayFeedback("Selected " + title) })
 				s.sync()
 				s.refreshOpenTrayMenu()
 			},

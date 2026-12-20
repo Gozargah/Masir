@@ -479,6 +479,9 @@ message ListSubscriptionsResponse {
   // Subscription files that could not be loaded and so are absent from
   // subscriptions; callers must not treat their absence as a deletion.
   repeated string failed_subscription_ids = 2;
+  // Whether failed_subscription_ids is complete for this daemon. Older
+  // daemons leave it unset and omit unreadable files without naming them.
+  bool reports_failed_subscriptions = 3;
 }
 
 message GetSubscriptionRequest { string id = 1; }

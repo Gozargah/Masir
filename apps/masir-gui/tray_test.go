@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -701,5 +702,43 @@ func TestTrayOpenMenuReconcilesFavouritesAndActiveRow(t *testing.T) {
 	a.toggleFavourite(activeFav)
 	if fav := s.trayMenu.ItemByID("favourite:" + favouriteID(activeFav)); fav == nil || fav.IsVisible() {
 		t.Fatalf("removed favourite row = %+v, want hidden", fav)
+	}
+}
+
+func TestTrayFavouriteNotificationUsesCurrentTitle(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	oldOS, oldShow := trayFeedbackOS, showTrayNotification
+	t.Cleanup(func() {
+		trayFeedbackOS, showTrayNotification = oldOS, oldShow
+	})
+	trayFeedbackOS = "windows"
+	var got []string
+	showTrayNotification = func(body string) { got = append(got, body) }
+
+	s := &shell{a: a}
+	a.onTrayMenuChanged = func() { s.refreshOpenTrayMenu() }
+	s.trayMenu = s.buildTrayMenu()
+	fav := s.trayMenu.ItemByID("favourite:" + favouriteID(key))
+	if fav == nil {
+		t.Fatal("menu has no favourite row for Germany")
+	}
+	oldCfg := f.configs["s1"]
+	updatedCfg := append([]*pb.SubscriptionConfig(nil), oldCfg...)
+	renamed := proto.Clone(oldCfg[1]).(*pb.SubscriptionConfig)
+	renamed.Name = "Node Updated"
+	updatedCfg[1] = renamed
+	f.configs["s1"] = updatedCfg
+	a.refreshLists()
+	if fav.Label != "Node Updated" {
+		t.Fatalf("favourite row label = %q after refresh, want Node Updated", fav.Label)
+	}
+	fav.Click(fav, nil)
+	if len(got) != 1 || got[0] != "Selected Node Updated" {
+		t.Fatalf("favourite notification = %q, want [Selected Node Updated]", got)
 	}
 }

@@ -365,6 +365,21 @@ func TestFavouritesPruneKeepsIncompleteSubscription(t *testing.T) {
 		t.Fatal("reloaded subscription lost its favourite")
 	}
 
+	// An older daemon omits unreadable files without reporting their IDs, so
+	// absence from its list cannot be treated as a deletion.
+	f.subs = nil
+	f.omitsFailedReport = true
+	a.refreshLists()
+	if !a.isFavourite(key) {
+		t.Fatal("older daemon without failed-subscription reporting pruned a favourite")
+	}
+	f.subs = savedSubs
+	f.omitsFailedReport = false
+	a.refreshLists()
+	if !a.isFavourite(key) {
+		t.Fatal("reloaded subscription lost its favourite after old-daemon check")
+	}
+
 	// Absence from a complete list remains a confirmed removal.
 	f.subs = nil
 	a.refreshLists()
@@ -383,11 +398,11 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	}
 	s := &shell{a: a}
 	items := s.trayMenuItems()
-	// Open + Disconnected + hidden active server + sep + Favourites title + 5 favourites +
-	// sep + Routing heading + Tunnel + Direct + sep + Settings + Copy Proxy + Check +
-	// GitHub + Quit + sep + footer.
-	if len(items) != 22 {
-		t.Fatalf("tray menu has %d items, want 22: %+v", len(items), items)
+	// Open + Disconnected + hidden active server + sep + Favourites title + 5 visible
+	// favourites + 7 hidden favourites + sep + Routing heading + Tunnel + Direct + sep +
+	// Settings + Copy Proxy + Check + GitHub + Quit + sep + footer.
+	if len(items) != 29 {
+		t.Fatalf("tray menu has %d items, want 29: %+v", len(items), items)
 	}
 	if items[0].Label != "Open Masir" || items[1].Label != "Disconnected" || items[2].ID != "tray-active-server" || items[2].IsVisible() || items[3].Type != mygo.MenuItemSeparator {
 		t.Fatalf("menu does not start with Open Masir, connect toggle, hidden active server and separator: %+v", items[:4])
@@ -425,29 +440,35 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	if items[9].Label != "Node 2" {
 		t.Fatalf("fifth favourite = %+v, want Node 2", items[9])
 	}
-	favCount := 0
+	if items[10].Label != "Node 3" || items[10].IsVisible() || items[16].Label != "Node 9" || items[16].IsVisible() {
+		t.Fatalf("hidden favourites = %+v..%+v, want hidden Node 3 through Node 9", items[10], items[16])
+	}
+	totalFavs, visibleFavs := 0, 0
 	for _, it := range items {
 		if strings.HasPrefix(it.ID, "favourite:") {
-			favCount++
+			totalFavs++
+			if it.IsVisible() {
+				visibleFavs++
+			}
 		}
 	}
-	if favCount != 5 {
-		t.Fatalf("favourite items = %d, want exactly 5 with no overflow", favCount)
+	if totalFavs != 12 || visibleFavs != 5 {
+		t.Fatalf("favourite items = %d (visible %d), want 12 rows with 5 visible", totalFavs, visibleFavs)
 	}
-	if items[10].Type != mygo.MenuItemSeparator || !items[11].Disabled || items[12].Label != "Tunnel" || items[13].Label != "Direct" {
-		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Tunnel/Direct", items[10:14])
+	if items[17].Type != mygo.MenuItemSeparator || !items[18].Disabled || items[19].Label != "Tunnel" || items[20].Label != "Direct" {
+		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Tunnel/Direct", items[17:21])
 	}
-	if items[14].Type != mygo.MenuItemSeparator {
-		t.Fatalf("want separator after routing choices: %+v", items[14])
+	if items[21].Type != mygo.MenuItemSeparator {
+		t.Fatalf("want separator after routing choices: %+v", items[21])
 	}
-	if items[15].Label != "Settings" || items[15].Accelerator != "CmdOrCtrl+," {
-		t.Fatalf("item 15 = %+v, want Settings with Cmd+,", items[15])
+	if items[22].Label != "Settings" || items[22].Accelerator != "CmdOrCtrl+," {
+		t.Fatalf("item 22 = %+v, want Settings with Cmd+,", items[22])
 	}
-	if items[16].Label != "Copy Proxy Command" || items[17].Label != "Check for Updates" || items[18].Label != "Star Masir on GitHub" || items[19].Role != mygo.RoleQuit {
-		t.Fatalf("menu does not end with Settings, Copy Proxy Command, Check for Updates, GitHub, Quit: %+v", items[15:20])
+	if items[23].Label != "Copy Proxy Command" || items[24].Label != "Check for Updates" || items[25].Label != "Star Masir on GitHub" || items[26].Role != mygo.RoleQuit {
+		t.Fatalf("menu does not end with Settings, Copy Proxy Command, Check for Updates, GitHub, Quit: %+v", items[22:27])
 	}
-	if items[20].Type != mygo.MenuItemSeparator || !items[21].Disabled || items[21].Click != nil {
-		t.Fatalf("menu does not end with separator and disabled status footer: %+v", items[20:])
+	if items[27].Type != mygo.MenuItemSeparator || !items[28].Disabled || items[28].Click != nil {
+		t.Fatalf("menu does not end with separator and disabled status footer: %+v", items[27:])
 	}
 
 	// Selecting a favourite updates the open menu in place: the check moves, the footer
@@ -481,5 +502,28 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 		if status.Label != "" || status.Subtitle != "Connected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.0" || status.Badge != "healthy" {
 			t.Fatalf("footer after selecting favourite = %+v, want connected two-column footer with healthy dot", status)
 		}
+	}
+}
+
+func TestTrayOpenMenuPromotesHiddenFavourite(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(4)...) // c1, c2, x0..x3: six favourites.
+	a := newTestApp(f)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	for _, srv := range a.subscriptions.servers {
+		a.toggleFavourite(srv.key)
+	}
+	s := &shell{a: a}
+	a.onTrayMenuChanged = func() { s.refreshOpenTrayMenu() }
+	s.trayMenu = s.buildTrayMenu()
+	promoted := s.trayMenu.ItemByID("favourite:" + favouriteID(serverKey{"s1", "x3"}))
+	if promoted == nil || promoted.IsVisible() {
+		t.Fatalf("sixth favourite row = %+v, want hidden initially", promoted)
+	}
+	// Removing one of the first five promotes the hidden sixth row while
+	// the menu is still open.
+	a.toggleFavourite(serverKey{"s1", "c2"})
+	if !promoted.IsVisible() {
+		t.Fatal("sixth favourite row stayed hidden after a removal promoted it")
 	}
 }
