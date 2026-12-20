@@ -102,21 +102,36 @@ func (a *app) toastViewport(p palette) {
 		}
 		surface := p.popup.Mix(color, tint)
 		padding := s.Padding(8, 10)
+		gap := float32(0)
 		if notice.Action != "" {
-			// The 24px dismiss target adds leading above the title. Redistribute
-			// the inset so the visible text has equal space above and below.
-			padding = s.Padding(5, 10, 11)
+			// An action toast stacks its description directly below the title.
+			gap = 2
 		}
 		toast.Root.Hidden(func() bool {
 			a.uiNotices.Get()
 			return len(a.notices) == 0 || a.notices[len(a.notices)-1] != notice.ID
-		}).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(padding).Style(s.Gap(0)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
+		}).Style(s.Direction(s.Vertical)).Style(s.Width(s.Fill)).Style(s.Shrink(0)).Style(padding).Style(s.Gap(gap)).Style(s.Radius(cardRadius)).Style(s.Background(surface)).Style(s.BorderWidth(1), s.BorderColor(color.Alpha(0.3))).Style(s.Shadow(s.BoxShadow{X: 0, Y: 3, Blur: 12, Spread: 0, Color: s.RGBA(0, 0, 0, 0.16)})).
 			Label("Notification: " + title)
 		if !a.motion.instant {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
 		}
 		toast.Root.Children(func() {
-			ui.Row().Style(s.Gap(4), s.Align(s.Start), s.NoShrink(true)).Children(func() {
+			hasAction := notice.Action != ""
+			titleRow := ui.Row().Style(s.Gap(4), s.Align(s.Start), s.NoShrink(true))
+			if hasAction {
+				// Reserve the dismiss button's column without letting its 24px
+				// target stretch the title row away from the description.
+				titleRow.Style(s.PaddingEnd(28))
+			}
+			newClose := func() ui.Element {
+				close := toast.CloseButton().Label("Dismiss notification").Style(s.Width(24), s.Height(24)).Style(s.Radius(5)).Style(s.Shrink(0)).Style(s.Cursor(s.CursorPointer)).Style(s.Align(s.Center), s.Justify(s.Center))
+				close.Style(s.Hover(s.Background(color.Alpha(0.12))))
+				close.Children(func() {
+					ui.Icon(iconX).Style(s.FontSize(12), s.TextColor(p.muted))
+				})
+				return close
+			}
+			titleRow.Children(func() {
 				// Center the message group beside the dismiss target when it is
 				// one line high. Inside the group, keep the icon on the first line.
 				ui.Row().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.AlignSelf(s.Center), s.Align(s.Start), s.Gap(4)).Children(func() {
@@ -150,14 +165,18 @@ func (a *app) toastViewport(p palette) {
 						})
 					})
 				})
-				close := toast.CloseButton().Label("Dismiss notification").Style(s.Width(24), s.Height(24)).Style(s.Radius(5)).Style(s.Shrink(0)).Style(s.Cursor(s.CursorPointer)).Style(s.Align(s.Center), s.Justify(s.Center))
-				close.Style(s.Hover(s.Background(color.Alpha(0.12))))
-				close.Children(func() {
-					ui.Icon(iconX).Style(s.FontSize(12), s.TextColor(p.muted))
-				})
+				if !hasAction {
+					newClose()
+				}
 			})
-			if notice.Action != "" {
-				ui.Row().Style(s.PaddingStart(16), s.Gap(8), s.Align(s.Center), s.NoShrink(true)).Children(func() {
+			if hasAction {
+				// The dismiss target sits in the corner over the reserved column;
+				// out of the flow it cannot add leading between title and description.
+				close := newClose()
+				close.Style(s.Position(s.Absolute), s.Top(2), s.Right(10))
+				ui.Row().Style(s.Gap(8), s.Align(s.Start), s.NoShrink(true)).Children(func() {
+					// Start the description at the icon's left edge and its line at
+					// the bottom of the icon, directly under the title.
 					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, c.Size().Peek().Height-96))).Children(func() {
 						label(notice.Description, sizeCaption, 15, 400, p.text).Style(s.NoShrink(true)).Selectable()
 					})

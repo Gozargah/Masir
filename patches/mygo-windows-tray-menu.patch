@@ -1,0 +1,608 @@
+diff --git a/internal/windows/menu.go b/internal/windows/menu.go
+index d47f81d..5253a91 100644
+--- a/internal/windows/menu.go
++++ b/internal/windows/menu.go
+@@ -153,7 +153,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
+ 			sub := b.buildMenu(it.Submenu, false, owner, accels, dpi)
+ 			procAppendMenuW.Call(h, flags|mfPopup, sub, uintptr(unsafe.Pointer(u16(menuLabel(it)))))
+ 			bitmap(it, uint32(pos), true)
+-			look(&menuLook{label: menuLabel(it), submenu: true, icon: it.Icon})
++			l := menuLookFor(it)
++			l.submenu = true
++			look(l)
+ 			continue
+ 		}
+ 		if it.Checked {
+@@ -181,7 +183,9 @@ func (b *Backend) buildMenu(m *platform.Menu, bar bool, owner int, accels map[ac
+ 		}
+ 		procAppendMenuW.Call(h, flags, uintptr(cmd), uintptr(unsafe.Pointer(u16(label))))
+ 		e.bmp = bitmap(it, uint32(cmd), false)
+-		e.look = look(&menuLook{label: menuLabel(it), accel: e.accel, radio: e.radio, icon: it.Icon})
++		l := menuLookFor(it)
++		l.accel, l.radio = e.accel, e.radio
++		e.look = look(l)
+ 		if e.radio && e.look == nil {
+ 			setItemInfo(h, cmd, label, it.Enabled, it.Checked, true, false)
+ 		}
+@@ -393,7 +397,8 @@ func (b *Backend) UpdateMenuItem(it *platform.MenuItem) {
+ 			label += "\t" + e.accel
+ 		}
+ 		if e.look != nil {
+-			e.look.label, e.look.icon = menuLabel(it), it.Icon
++			nl := menuLookFor(it)
++			e.look.label, e.look.subtitle, e.look.badge, e.look.plain, e.look.checkable, e.look.icon = nl.label, nl.subtitle, nl.badge, nl.plain, nl.checkable, it.Icon
+ 			if it.Icon != nil && !e.look.icons {
+ 				b.menus.iconColumn(e.menu)
+ 			}
+@@ -692,10 +697,25 @@ func atoi(s string) int {
+ 
+ // menuLabel is the text of an item's menu entry: its label, in which an
+ // ampersand marks the mnemonic, and its subtitle and badge after it, in
+-// which it is an ampersand.
++// which it is an ampersand. A structured two-line footer has no native text
++// of its own: Windows 10 and accessibility read the compact name, state,
++// product and version, without the proxy endpoint.
+ func menuLabel(it *platform.MenuItem) string {
++	if it.Label == "" {
++		if f, ok := parseMenuFooter(it.Subtitle); ok {
++			var parts []string
++			for _, s := range []string{f.left1, f.left2, f.right2} {
++				if s != "" {
++					parts = append(parts, s)
++				}
++			}
++			if len(parts) > 0 {
++				return strings.Join(parts, " · ")
++			}
++		}
++	}
+ 	label := it.Label
+-	if it.Subtitle != "" {
++	if strings.TrimSpace(it.Subtitle) != "" {
+ 		label += " — " + strings.ReplaceAll(it.Subtitle, "&", "&&")
+ 	}
+ 	if it.Badge != "" {
+@@ -703,3 +723,37 @@ func menuLabel(it *platform.MenuItem) string {
+ 	}
+ 	return label
+ }
++
++// menuLookFor is the owner-drawn look of an item, with a structured footer's
++// tone kept out of its label and any other badge kept visible in the title.
++func menuLookFor(it *platform.MenuItem) *menuLook {
++	label, subtitle, badge := it.Label, it.Subtitle, ""
++	if strings.TrimSpace(subtitle) == "" {
++		subtitle = ""
++	}
++	if label == "" {
++		if _, ok := parseMenuFooter(subtitle); ok {
++			badge = it.Badge
++		} else if it.Badge != "" {
++			label += "  " + it.Badge
++		}
++	} else if it.Badge != "" {
++		label += "  " + it.Badge
++	}
++	return &menuLook{label: label, subtitle: subtitle, badge: badge, plain: plainMenuItem(it), checkable: checkableMenuItem(it), icon: it.Icon}
++}
++
++// checkableMenuItem reports an item that can show a check mark or bullet, and
++// so reserves the mark column even while unchecked.
++func checkableMenuItem(it *platform.MenuItem) bool {
++	return it.Type == platform.MenuItemCheckbox || it.Type == platform.MenuItemRadio || it.Checked
++}
++
++// plainMenuItem reports a disabled text row with no columns of its own, such
++// as a section heading or a simple footer: Windows 11 draws its text from the
++// menu's left padding as macOS does, without reserving checks or icons.
++func plainMenuItem(it *platform.MenuItem) bool {
++	return !it.Enabled && it.Icon == nil && strings.TrimSpace(it.Subtitle) == "" &&
++		it.Badge == "" && it.Accelerator == "" && it.Submenu == nil && !it.Checked &&
++		it.Type != platform.MenuItemCheckbox && it.Type != platform.MenuItemRadio
++}
+diff --git a/internal/windows/menu_tray_test.go b/internal/windows/menu_tray_test.go
+new file mode 100644
+index 0000000..a366dd1
+--- /dev/null
++++ b/internal/windows/menu_tray_test.go
+@@ -0,0 +1,84 @@
++//go:build windows && (amd64 || arm64)
++
++package windows
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/internal/platform"
++)
++
++// A structured footer has no label of its own: native menus and screen
++// readers read its compact state, product and version, while Windows 11's
++// owner-drawn menus draw its columns on two lines.
++func TestMenuStructuredFooterLabel(t *testing.T) {
++	it := &platform.MenuItem{
++		Label:    "",
++		Subtitle: "Disconnected\tProxy · 127.0.0.1:7890\nMasir\tv0.1.5",
++		Badge:    "neutral",
++	}
++	if got, want := menuLabel(it), "Disconnected · Masir · v0.1.5"; got != want {
++		t.Errorf("menuLabel(structured footer) = %q, want %q", got, want)
++	}
++	l := menuLookFor(it)
++	if l.label != "" || l.subtitle != it.Subtitle || l.badge != "neutral" || l.plain {
++		t.Errorf("structured footer look = %+v", l)
++	}
++	footer, ok := l.footer()
++	if !ok || footer.left1 != "Disconnected" || footer.right1 != "Proxy · 127.0.0.1:7890" ||
++		footer.left2 != "Masir" || footer.right2 != "v0.1.5" {
++		t.Errorf("footer = %+v, ok = %v", footer, ok)
++	}
++}
++
++// Disabled text rows with no icon, shortcut, badge or subtitle are headings
++// and footers: they start at the menu's left padding without columns.
++func TestMenuPlainDisabledRows(t *testing.T) {
++	for _, it := range []*platform.MenuItem{
++		{Label: "Favourites", Enabled: false},
++		{Label: "Routing Fallback", Enabled: false},
++		{Label: "Disconnected · Masir · v0.1.5", Enabled: false},
++	} {
++		if l := menuLookFor(it); !l.plain {
++			t.Errorf("%q look = %+v, want a plain row", it.Label, l)
++		}
++	}
++	for _, it := range []*platform.MenuItem{
++		{Label: "Settings", Enabled: true, Icon: &platform.MenuIcon{}},
++		{Label: "Disabled option", Enabled: false, Icon: &platform.MenuIcon{}},
++		{Label: "Connected", Enabled: true, Type: platform.MenuItemCheckbox},
++		{Label: "Title", Enabled: false, Subtitle: "second line"},
++		{Label: "Title", Enabled: false, Badge: "12 ms"},
++	} {
++		if l := menuLookFor(it); l.plain {
++			t.Errorf("%q look = %+v, want columns or a second line", it.Label, l)
++		}
++	}
++}
++
++func TestMenuSubtitleBlankIsSingleLine(t *testing.T) {
++	l := menuLookFor(&platform.MenuItem{Label: "Node", Subtitle: " ", Enabled: true})
++	if l.subtitle != "" || l.secondLine() {
++		t.Errorf("blank subtitle look = %+v, want no second line", l)
++	}
++}
++
++func TestMenuCheckableRows(t *testing.T) {
++	for _, it := range []*platform.MenuItem{
++		{Label: "Germany", Enabled: true, Type: platform.MenuItemCheckbox, Icon: &platform.MenuIcon{}},
++		{Label: "Connected", Enabled: true, Type: platform.MenuItemCheckbox},
++		{Label: "Tunnel", Enabled: true, Checked: true, Icon: &platform.MenuIcon{}},
++	} {
++		if l := menuLookFor(it); !l.checkable {
++			t.Errorf("%q look = %+v, want the mark column", it.Label, l)
++		}
++	}
++	for _, it := range []*platform.MenuItem{
++		{Label: "Settings", Enabled: true, Icon: &platform.MenuIcon{}},
++		{Label: "Open Masir", Enabled: true, Icon: &platform.MenuIcon{}},
++	} {
++		if l := menuLookFor(it); l.checkable {
++			t.Errorf("%q look = %+v, want no mark column", it.Label, l)
++		}
++	}
++}
+diff --git a/internal/windows/menudraw.go b/internal/windows/menudraw.go
+index be329f1..4c262a0 100644
+--- a/internal/windows/menudraw.go
++++ b/internal/windows/menudraw.go
+@@ -62,17 +62,23 @@ var (
+ // of their own. Separators are File Explorer's, 9 tall.
+ const (
+ 	menuItemHeight      = 32
++	menuSubtitleHeight  = 46 // a title and its second line, as macOS's two-line rows
++	menuFooterHeight    = 40 // two compact footer lines
+ 	menuSeparatorHeight = 9
+ 	menuInset           = 4  // the highlight from the menu's sides
+ 	menuItemMargin      = 2  // the highlight from the item's top and bottom
+ 	menuEdge            = 2  // the menu's padding above its first item and below its last
+ 	menuPadding         = 11 // the text from the highlight's sides
+ 	menuRadius          = 4
+-	menuMarkColumn      = 16 + 12 // a check, and the gap after it
+-	menuAccelGap        = 24      // the least between a label and its shortcut
+-	menuChevronGap      = 24      // the least between a label and a submenu's chevron
++	menuMarkColumn      = 16 + 5 // a check and the gap before the icon column
++	menuAccelGap        = 24     // the least between a label and its shortcut
++	menuChevronGap      = 24     // the least between a label and a submenu's chevron
+ 	menuChevron         = 12
+ 	menuGlyphSize       = 12
++	menuSubtitleGap     = 2 // between a title and its second line
++	menuFooterGap       = 16
++	menuFooterLineGap   = 1
++	menuFooterDotIndent = 16
+ 	// menuLabelSize and menuAccelSize are the sizes of WinUI's labels
+ 	// (Body) and shortcuts (Caption), to the 12 of the system's menu font.
+ 	menuLabelSize = 14
+@@ -94,10 +100,14 @@ func fluentMenus() bool { return windows11() }
+ type menuLook struct {
+ 	owner     int
+ 	label     string // with its mnemonic's &
++	subtitle  string // a second line under the label
++	badge     string // a structured footer's status tone
+ 	accel     string
+ 	separator bool
+ 	submenu   bool
+ 	radio     bool
++	plain     bool // a disabled text row with no check or icon columns
++	checkable bool // the row reserves the check-mark column
+ 	// column is whether the menu has a column for the marks of checkable
+ 	// items, which all its items leave room for.
+ 	column bool
+@@ -128,6 +138,73 @@ func (l *menuLook) ftype() uint32 {
+ 	return 0
+ }
+ 
++// menuFooter is the two-column, two-line footer encoded in an item's subtitle
++// as "left\tright\nleft\tright", with an empty label, as macOS's tray uses.
++type menuFooter struct {
++	left1, right1 string
++	left2, right2 string
++}
++
++func parseMenuFooter(subtitle string) (menuFooter, bool) {
++	if !strings.Contains(subtitle, "\n") || !strings.Contains(subtitle, "\t") {
++		return menuFooter{}, false
++	}
++	lines := strings.Split(subtitle, "\n")
++	if len(lines) != 2 {
++		return menuFooter{}, false
++	}
++	var f menuFooter
++	f.left1, f.right1, _ = strings.Cut(lines[0], "\t")
++	f.left2, f.right2, _ = strings.Cut(lines[1], "\t")
++	return f, true
++}
++
++// footer returns the item's structured two-line footer, when it has one.
++func (l *menuLook) footer() (menuFooter, bool) {
++	if l.label != "" {
++		return menuFooter{}, false
++	}
++	return parseMenuFooter(l.subtitle)
++}
++
++// secondLine reports whether the item draws a subtitle under its title.
++func (l *menuLook) secondLine() bool {
++	if _, footer := l.footer(); footer {
++		return false
++	}
++	return strings.TrimSpace(l.subtitle) != ""
++}
++
++// labelLeft is where the item's label starts: after the check column when it
++// is checkable and the icon column when it has an icon, or at the menu's
++// padding for plain text and icon-only rows without checks.
++func (l *menuLook) labelLeft(dpi int) int32 {
++	x := toPx(menuInset+menuPadding, dpi)
++	if l.plain {
++		return x
++	}
++	if l.checkable {
++		x += toPx(menuMarkColumn, dpi)
++	}
++	if l.icon != nil {
++		x += toPx(menuIconColumn, dpi)
++	}
++	return x
++}
++
++// subtitleLeft is where a two-line item's subtitle starts: under the icon
++// column as on macOS, or with the label when the item has no icon.
++func (l *menuLook) subtitleLeft(dpi int) int32 {
++	if l.plain || l.icon == nil {
++		return l.labelLeft(dpi)
++	}
++	x := toPx(menuInset+menuPadding, dpi)
++	if l.checkable {
++		x += toPx(menuMarkColumn, dpi)
++	}
++	return x
++}
++
+ // padding returns the room above and below the item: the menu's padding
+ // above its first item and below its last, which with the highlight's
+ // margin puts it as far from the menu's top and bottom as from its sides.
+@@ -450,6 +527,16 @@ func (b *Backend) setMenuBackground(menu uintptr) {
+ 
+ // textWidth measures text in a font, with its mnemonic's & left out.
+ func textWidth(dc, font uintptr, text string) int32 {
++	return textWidthFlags(dc, font, text, dtCalcRect|dtSingleLine)
++}
++
++// textWidthLiteral measures text in a font as it is drawn without mnemonic
++// processing, so literal ampersands keep their full width.
++func textWidthLiteral(dc, font uintptr, text string) int32 {
++	return textWidthFlags(dc, font, text, dtCalcRect|dtSingleLine|dtNoPrefix)
++}
++
++func textWidthFlags(dc, font uintptr, text string, flags uintptr) int32 {
+ 	if text == "" {
+ 		return 0
+ 	}
+@@ -457,7 +544,7 @@ func textWidth(dc, font uintptr, text string) int32 {
+ 	defer procSelectObject.Call(dc, old)
+ 	var r rect
+ 	s := u16(text)
+-	procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&r)), dtCalcRect|dtSingleLine)
++	procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags)
+ 	return r.Right - r.Left
+ }
+ 
+@@ -491,7 +578,13 @@ func (b *Backend) measureItem(hwnd uintptr, l *menuLook, mis *measureItemStruct)
+ 		w = max(w-extra, 0)
+ 	}
+ 	l.width = w
+-	mis.ItemWidth, mis.ItemHeight = uint32(w), uint32(toPx(menuItemHeight, dpi)+top+bottom)
++	height := menuItemHeight
++	if _, footer := l.footer(); footer {
++		height = menuFooterHeight
++	} else if l.secondLine() {
++		height = menuSubtitleHeight
++	}
++	mis.ItemWidth, mis.ItemHeight = uint32(w), uint32(toPx(height, dpi)+top+bottom)
+ }
+ 
+ // itemWidth returns the width an item that isn't a separator needs at dpi:
+@@ -500,20 +593,27 @@ func (b *Backend) itemWidth(l *menuLook, dpi int) int32 {
+ 	f := b.menuFace(dpi)
+ 	dc, _, _ := procGetDC.Call(0)
+ 	defer procReleaseDC.Call(0, dc)
+-	w := toPx(menuInset+menuPadding, dpi)*2 + textWidth(dc, f.text, l.label)
+-	if l.column {
+-		w += toPx(menuMarkColumn, dpi)
+-	}
+-	if l.icons {
+-		w += toPx(menuIconColumn, dpi)
++	pad := toPx(menuInset+menuPadding, dpi)
++	if footer, ok := l.footer(); ok {
++		indent := int32(0)
++		if l.badge != "" {
++			indent = toPx(menuFooterDotIndent, dpi)
++		}
++		leftW := indent + max(textWidthLiteral(dc, f.accel, footer.left1), textWidthLiteral(dc, f.accel, footer.left2))
++		rightW := max(textWidthLiteral(dc, f.accel, footer.right1), textWidthLiteral(dc, f.accel, footer.right2))
++		return pad*2 + leftW + toPx(menuFooterGap, dpi) + rightW
+ 	}
++	end := l.labelLeft(dpi) + textWidth(dc, f.text, l.label)
+ 	if l.accel != "" {
+-		w += toPx(menuAccelGap, dpi) + textWidth(dc, f.accel, l.accel)
++		end += toPx(menuAccelGap, dpi) + textWidth(dc, f.accel, l.accel)
+ 	}
+ 	if l.submenu {
+-		w += toPx(menuChevronGap+menuChevron, dpi)
++		end += toPx(menuChevronGap+menuChevron, dpi)
+ 	}
+-	return w
++	if l.secondLine() {
++		end = max(end, l.subtitleLeft(dpi)+textWidthLiteral(dc, f.accel, l.subtitle))
++	}
++	return end + pad
+ }
+ 
+ // learnMenuExtra learns how much Windows widened the items of a menu at
+@@ -585,42 +685,72 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+ 		}
+ 		f := b.menuFace(dpi)
+ 		procSetBkMode.Call(dc, 1) // TRANSPARENT
+-		x := r.Left + toPx(menuInset+menuPadding, dpi)
+-		right := r.Right - toPx(menuInset+menuPadding, dpi)
++		pad := toPx(menuInset+menuPadding, dpi)
++		x := r.Left + pad
++		right := r.Right - pad
++		if footer, ok := l.footer(); ok {
++			drawStructuredFooter(dc, r, footer, l, p, f, p.secondary, dpi)
++			return
++		}
++		old, _, _ := procSelectObject.Call(dc, f.text)
++		defer procSelectObject.Call(dc, old)
++		label := textMetricsOf(dc)
++		hasSub := l.secondLine()
++		var sub textMetric
++		if hasSub {
++			procSelectObject.Call(dc, f.accel)
++			sub = textMetricsOf(dc)
++			procSelectObject.Call(dc, f.text)
++		}
++		titleTop, titleBottom := r.Top, r.Bottom
++		subTop := int32(0)
++		if hasSub {
++			gap := toPx(menuSubtitleGap, dpi)
++			total := label.Height + gap + sub.Height
++			titleTop = r.Top + (r.Bottom-r.Top-total)/2
++			titleBottom = titleTop + label.Height
++			subTop = titleBottom + gap
++		} else {
++			titleTop = r.Top + (r.Bottom-r.Top-label.Height)/2
++			titleBottom = titleTop + label.Height
++		}
+ 		glyph := func(g uint16, box rect, color uint32) {
+ 			old, _, _ := procSelectObject.Call(dc, f.glyphs)
+ 			procSetTextColor.Call(dc, uintptr(color))
+ 			procDrawTextW.Call(dc, uintptr(unsafe.Pointer(&g)), 1, uintptr(unsafe.Pointer(&box)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
+ 			procSelectObject.Call(dc, old)
+ 		}
+-		if l.column {
+-			if state&odsChecked != 0 {
+-				g := uint16(glyphCheck)
+-				if l.radio {
+-					g = glyphBullet
++		if !l.plain {
++			if l.checkable {
++				if state&odsChecked != 0 {
++					g := uint16(glyphCheck)
++					if l.radio {
++						g = glyphBullet
++					}
++					glyph(g, rect{x, titleTop, x + toPx(16, dpi), titleBottom}, fore)
+ 				}
+-				glyph(g, rect{x, r.Top, x + toPx(16, dpi), r.Bottom}, fore)
++				x += toPx(menuMarkColumn, dpi)
+ 			}
+-			x += toPx(menuMarkColumn, dpi)
+-		}
+-		if l.icons {
+-			box := toPx(platform.MenuIconSize, dpi)
+-			if ic := l.icon; ic != nil && drawMenuIcon != nil {
+-				// A template icon in the text's color; one in color
+-				// faded when the item is disabled.
+-				opacity := 1.0
+-				if state&(odsGrayed|odsDisabled) != 0 && !ic.Template {
+-					opacity = 0.4
+-				}
+-				// In a mirrored DC, which lays the item out from the
+-				// right, x counts from the right edge of the bitmap.
+-				at := x
+-				if layout, _, _ := procGetLayout.Call(dc); layout&layoutRTL != 0 {
+-					at = r.Right - x - box
++			if l.icon != nil {
++				box := toPx(platform.MenuIconSize, dpi)
++				if ic := l.icon; ic != nil && drawMenuIcon != nil {
++					// A template icon in the text's color; one in color
++					// faded when the item is disabled.
++					opacity := 1.0
++					if state&(odsGrayed|odsDisabled) != 0 && !ic.Template {
++						opacity = 0.4
++					}
++					// In a mirrored DC, which lays the item out from the
++					// right, x counts from the right edge of the bitmap.
++					at := x
++					if layout, _, _ := procGetLayout.Call(dc); layout&layoutRTL != 0 {
++						at = r.Right - x - box
++					}
++					iconY := titleTop + (label.Height-box)/2
++					drawMenuIcon(img.px, r.Right-r.Left, ic, at, iconY, box, dibColor(fore), opacity)
+ 				}
+-				drawMenuIcon(img.px, r.Right-r.Left, ic, at, r.Top+(r.Bottom-r.Top-box)/2, box, dibColor(fore), opacity)
++				x += toPx(menuIconColumn, dpi)
+ 			}
+-			x += toPx(menuIconColumn, dpi)
+ 		}
+ 		if l.submenu {
+ 			// A menu laid out right to left has a mirrored DC, which
+@@ -630,10 +760,8 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+ 			if layout, _, _ := procGetLayout.Call(d.DC); layout&layoutRTL != 0 {
+ 				g = glyphChevronLeft
+ 			}
+-			glyph(g, rect{right - toPx(menuChevron, dpi), r.Top, right, r.Bottom}, fore)
++			glyph(g, rect{right - toPx(menuChevron, dpi), titleTop, right, titleBottom}, fore)
+ 		}
+-		old, _, _ := procSelectObject.Call(dc, f.text)
+-		defer procSelectObject.Call(dc, old)
+ 		// The text goes as far as its advance, which the item is measured
+ 		// by, but some glyphs' ink reaches past it: Microsoft YaHei UI's,
+ 		// the menu font of Chinese Windows, by a pixel (#1028). DrawText
+@@ -644,28 +772,86 @@ func (b *Backend) drawItem(hwnd uintptr, l *menuLook, d *drawItemStruct) {
+ 			flags |= dtHidePrefix
+ 		}
+ 		procSetTextColor.Call(dc, uintptr(fore))
+-		// The label in the middle of the item, and its shortcut, smaller,
+-		// on its baseline.
+-		label := textMetricsOf(dc)
+-		y := r.Top + (r.Bottom-r.Top-label.Height)/2
+-		text := rect{x, y, right, y + label.Height}
++		text := rect{x, titleTop, right, titleBottom}
+ 		s := u16(l.label)
+ 		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&text)), flags)
+ 		if l.accel != "" {
+ 			procSelectObject.Call(dc, f.accel)
+ 			accel := textMetricsOf(dc)
+-			y += label.Ascent - accel.Ascent
+-			text := rect{x, y, right, y + accel.Height}
+ 			procSetTextColor.Call(dc, uintptr(secondary))
++			y := titleTop + label.Ascent - accel.Ascent
++			text := rect{x, y, right, y + accel.Height}
+ 			s := u16(l.accel)
+ 			procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&text)), dtSingleLine|dtRight|dtNoPrefix|dtNoClip)
+ 		}
++		if hasSub {
++			procSelectObject.Call(dc, f.accel)
++			procSetTextColor.Call(dc, uintptr(secondary))
++			subText := rect{r.Left + l.subtitleLeft(dpi), subTop, right, subTop + sub.Height}
++			s := u16(l.subtitle)
++			procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&subText)), dtSingleLine|dtNoClip|dtNoPrefix)
++		}
+ 	})
+ 	// Windows draws the arrow of a submenu after the item, in its colors:
+ 	// the chevron is drawn already.
+ 	procExcludeClipRect.Call(d.DC, uintptr(r.Left), uintptr(r.Top), uintptr(r.Right), uintptr(r.Bottom))
+ }
+ 
++// drawStructuredFooter draws a two-column, two-line footer: the state and
++// proxy on the first line and the name and version on the second, with the
++// right column against the menu's right padding and an optional colored dot
++// before the state.
++func drawStructuredFooter(dc uintptr, r rect, footer menuFooter, l *menuLook, p menuPalette, f menuFonts, secondary uint32, dpi int) {
++	old, _, _ := procSelectObject.Call(dc, f.accel)
++	defer procSelectObject.Call(dc, old)
++	metrics := textMetricsOf(dc)
++	lineGap := toPx(menuFooterLineGap, dpi)
++	total := metrics.Height*2 + lineGap
++	top := r.Top + (r.Bottom-r.Top-total)/2
++	pad := toPx(menuInset+menuPadding, dpi)
++	left := r.Left + pad
++	right := r.Right - pad
++	indent := int32(0)
++	if l.badge != "" {
++		indent = toPx(menuFooterDotIndent, dpi)
++		procSelectObject.Call(dc, f.text)
++		procSetTextColor.Call(dc, uintptr(footerToneColor(l.badge, p)))
++		dot := rect{left, top, left + toPx(12, dpi), top + metrics.Height}
++		s := u16("●")
++		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&dot)), dtCenter|dtVCenter|dtSingleLine|dtNoClip|dtNoPrefix)
++		procSelectObject.Call(dc, f.accel)
++	}
++	procSetTextColor.Call(dc, uintptr(secondary))
++	drawLine := func(text string, y int32, alignRight bool) {
++		if text == "" {
++			return
++		}
++		box := rect{left + indent, y, right, y + metrics.Height}
++		flags := uintptr(dtSingleLine | dtNoClip | dtNoPrefix)
++		if alignRight {
++			flags |= dtRight
++		}
++		s := u16(text)
++		procDrawTextW.Call(dc, uintptr(unsafe.Pointer(s)), ^uintptr(0), uintptr(unsafe.Pointer(&box)), flags)
++	}
++	y2 := top + metrics.Height + lineGap
++	drawLine(footer.left1, top, false)
++	drawLine(footer.right1, top, true)
++	drawLine(footer.left2, y2, false)
++	drawLine(footer.right2, y2, true)
++}
++
++// footerToneColor is the status dot's COLORREF by the footer's tone.
++func footerToneColor(tone string, p menuPalette) uint32 {
++	switch tone {
++	case "healthy":
++		return 0x88D600 // RGB(0, 214, 136), the tray's green
++	case "degraded":
++		return 0x0A9FFF // RGB(255, 159, 10)
++	}
++	return p.disabled
++}
++
+ // itemFill is how an item's background and highlight are painted, colors
+ // as COLORREFs: the highlight (plate) at alpha over the back, or, with
+ // glass, over the veil instead, which WinUI's Acrylic tint is, for the
+diff --git a/internal/windows/menuicon.go b/internal/windows/menuicon.go
+index c5d7f71..38c88f1 100644
+--- a/internal/windows/menuicon.go
++++ b/internal/windows/menuicon.go
+@@ -17,7 +17,7 @@ import (
+ 
+ const (
+ 	miimBitmap     = 0x0080
+-	menuIconColumn = platform.MenuIconSize + 12 // the icon, and the gap after it
++	menuIconColumn = platform.MenuIconSize + 4 // the icon and a 4 DIP gap, as macOS has
+ )
+ 
+ // iconPixels is what an icon is decoded to, once (MenuIcon.Native), with

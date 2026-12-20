@@ -114,7 +114,7 @@ func (a *app) serverPickerRows(p palette) {
 		if it.group != nil {
 			g := it.group
 			var openDetails func()
-			if g.id != "custom" {
+			if g.id != "custom" && g.id != favouritesGroupID {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
 			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
@@ -122,7 +122,11 @@ func (a *app) serverPickerRows(p palette) {
 			})
 			return
 		}
-		a.serverItem(p, it.srv)
+		if it.inFavourites {
+			a.favouriteServerItem(p, it.srv)
+		} else {
+			a.serverItem(p, it.srv)
+		}
 	})).Style(style.Padding(0, tw(1.5), 0, tw(1)), style.Gap(2), style.NoShrink(true))
 	if a.query == "" {
 		list.Style(style.MaxHeight(maxMainListHeight))
@@ -190,6 +194,7 @@ type serverListModel struct {
 	hasAny  bool
 	built   bool
 	rev     uint64
+	favRev  uint64
 	query   string
 	active  serverKey
 	foldRev uint64
@@ -202,13 +207,25 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 		foldState = folds.rev
 	}
 	sameSrc := slices.EqualFunc(m.src, a.subscriptions.servers, func(x, y server) bool { return x.key == y.key })
-	if m.built && m.rev == a.serverRowsRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
+	if m.built && m.rev == a.serverRowsRev && m.favRev == a.favouritesRev && m.query == query && (!keepActive || m.active == active) && m.foldRev == foldState && sameSrc {
 		return m.items, m.height, m.hasAny
 	}
 	servers := a.serversMatching(query)
 	groups := orderedGroups(servers)
-	items := make([]serverListItem, 0, len(servers)+len(groups))
+	items := make([]serverListItem, 0, len(servers)+len(groups)+1)
 	height := float32(8)
+	if favs := a.favouriteServersFrom(servers); len(favs) > 0 {
+		g := &serverGroup{id: favouritesGroupID, name: "Favourites", servers: favs}
+		items = append(items, serverListItem{group: g})
+		height += 30
+		collapsed := folds.collapsed(a, g.id)
+		for _, s := range favs {
+			if !collapsed || (keepActive && s.key == active) {
+				items = append(items, serverListItem{srv: s, inFavourites: true})
+				height += 38
+			}
+		}
+	}
 	for i := range groups {
 		g := &groups[i]
 		items = append(items, serverListItem{group: g})
@@ -227,6 +244,7 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 	m.hasAny = len(servers) > 0
 	m.built = true
 	m.rev = a.serverRowsRev
+	m.favRev = a.favouritesRev
 	m.query = query
 	m.active = active
 	m.foldRev = foldState
@@ -237,6 +255,9 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 func serverItemKey(it serverListItem) string {
 	if it.group != nil {
 		return "g:" + it.group.id
+	}
+	if it.inFavourites {
+		return "f:" + it.srv.key.sub + ":" + it.srv.key.cfg
 	}
 	return "s:" + it.srv.key.sub + ":" + it.srv.key.cfg
 }
@@ -277,8 +298,9 @@ type serverGroup struct {
 
 // serverListItem is one row of the server picker: a subscription's header, or a server.
 type serverListItem struct {
-	group *serverGroup
-	srv   server
+	group        *serverGroup
+	srv          server
+	inFavourites bool
 }
 
 // orderedGroups gathers servers by subscription, in the order the subscriptions come.
@@ -364,6 +386,9 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 				name := ui.ButtonBase().Key("group-collapse-"+id).Label(collapseTitle).Style(style.Height(18), style.Gap(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip), style.Cursor(style.CursorPointer))
 				name.Children(func() {
 					ui.Icon(chevron).Style(style.Width(12), style.Height(12)).Style(style.TextColor(p.muted), style.NoShrink(true))
+					if id == favouritesGroupID {
+						ui.Icon(iconStarFilled).Style(style.Width(11), style.Height(11), style.TextColor(p.favourite), style.NoShrink(true))
+					}
 					drawTitle()
 				})
 				count := ui.ButtonBase().Key("group-count-"+id).Label("Toggle "+title+" servers").Style(style.Cursor(style.CursorPointer), style.NoShrink(true))
@@ -380,9 +405,13 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 			iconButton("group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10).OnClick(func() {
 				defer a.refreshUI()
 				var targets []server
-				for _, s := range a.subscriptions.servers {
-					if s.key.sub == id || (id == "custom" && s.key.sub == "") {
-						targets = append(targets, s)
+				if id == favouritesGroupID {
+					targets = a.favouriteServers()
+				} else {
+					for _, s := range a.subscriptions.servers {
+						if s.key.sub == id || (id == "custom" && s.key.sub == "") {
+							targets = append(targets, s)
+						}
 					}
 				}
 				if len(targets) > 0 {
@@ -415,15 +444,27 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 }
 
 func (a *app) serverItem(p palette, s server) {
+	a.serverItemAt(p, s, false)
+}
+
+func (a *app) favouriteServerItem(p palette, s server) {
+	a.serverItemAt(p, s, true)
+}
+
+func (a *app) serverItemAt(p palette, s server, inFavourites bool) {
 	active, ok := a.activeKey()
-	a.serverListRow(p, s, "Use "+s.cfg.GetName(), ok && active == s.key, false, false).OnClick(func() {
+	a.serverListRow(p, s, "Use "+s.cfg.GetName(), ok && active == s.key, false, false, inFavourites).OnClick(func() {
 		defer a.refreshUI()
 		a.selectServer(s)
 	})
 }
 
-func (a *app) serverListRow(p palette, s server, action string, selected, pinned, disabled bool) ui.Element {
-	row := ui.ButtonBase().Key(s.key).Label(action).Disabled(disabled).
+func (a *app) serverListRow(p palette, s server, action string, selected, pinned, disabled, inFavourites bool) ui.Element {
+	rowID := "server:" + s.key.sub + "/" + s.key.cfg
+	if inFavourites {
+		rowID = "favourite:" + s.key.sub + "/" + s.key.cfg
+	}
+	row := ui.ButtonBase().Key(serverItemKey(serverListItem{srv: s, inFavourites: inFavourites})).Label(action).Disabled(disabled).
 		Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(2)), style.Radius(tw(2)), style.MinHeight(38), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 	bg := style.Color{}
 	switch {
@@ -432,7 +473,7 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 	case selected:
 		bg = p.healthySurface
 	}
-	a.rowSurface(row, "server:"+s.key.sub+"/"+s.key.cfg, bg, p, func() bool {
+	a.rowSurface(row, rowID, bg, p, func() bool {
 		return a.menu.open && a.menu.config != nil && a.menu.configKey == s.key
 	})
 	row.Children(func() {
@@ -441,6 +482,7 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 			if selected && pinned {
 				ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.pinned), style.NoShrink(true))
 			}
+			a.favouriteStar(p, s, rowID)
 			latencyBadge("lat", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() { a.testServers(s); a.refreshUI() })
 		})
 	})
@@ -518,6 +560,7 @@ func (a *app) serverRow(p palette) {
 			})
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if ok {
+					a.favouriteStar(p, s, "server-row")
 					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
 						defer a.refreshUI()
 						a.testServers(s)

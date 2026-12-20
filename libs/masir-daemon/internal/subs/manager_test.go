@@ -101,6 +101,29 @@ func TestAddAndList(t *testing.T) {
 	}
 }
 
+func TestListWithErrorsReportsUnreadableSubscription(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	if _, err := m.Add(ctx, p.srv.URL, "mine", 0); err != nil {
+		t.Fatal(err)
+	}
+	bad := "badbadbadbadbad1"
+	if err := os.WriteFile(m.path(bad), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	all, failed, err := m.ListWithErrors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 {
+		t.Fatalf("loadable subscriptions = %d, want 1", len(all))
+	}
+	if len(failed) != 1 || failed[0] != bad {
+		t.Fatalf("failed subscription ids = %v, want [%s]", failed, bad)
+	}
+}
+
 func TestUpdateKeepsLatencyAndSurvivesFailure(t *testing.T) {
 	ctx := context.Background()
 	p := newProvider(t, trojanWS+"\n"+ssLink())

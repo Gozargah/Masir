@@ -66,6 +66,14 @@ the patch, run the project and patched-dependency tests, and verify an XICMP
 probe with TUN enabled. Remove the patch and conditional API use when upstream
 provides the equivalent socket controller behavior and binding API.
 
+`patches/xray-tun-cloexec.patch` sets close-on-exec on the macOS TUN, kqueue and
+route sockets Xray creates. Masir's latency probes run as child processes; an
+inherited utun descriptor kept the old interface and its routes alive after a
+quick disconnect, so the immediate reconnect picked a new interface name whose
+routes conflicted with the stale one and failed the macOS DNS check. The socket
+is created under `ForkLock` with `FD_CLOEXEC`, so a probe spawned during setup
+cannot inherit it.
+
 `patches/xray-balancer-observation-races.patch` makes Xray's standard
 observatory return a locked copy of its probe results. Routing can read these
 results while probes update them. It also holds the outbound manager's read

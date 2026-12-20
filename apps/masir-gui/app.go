@@ -61,6 +61,7 @@ type app struct {
 	uiClock   *ui.Signal[uint64]
 	uiTraffic *ui.Signal[uint64]
 	uiSubs    *ui.Signal[uint64]
+	uiFavs    *ui.Signal[uint64]
 	uiRules   *ui.Signal[uint64]
 	uiLatency *ui.Signal[uint64]
 	uiHover   *ui.Signal[uint64]
@@ -90,6 +91,8 @@ type app struct {
 
 	// stores
 	subscriptions        subscriptionStore
+	favourites           map[string]bool
+	favouritesRev        uint64
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds
 	ruleReview           rulePageState
@@ -220,8 +223,12 @@ type app struct {
 	trafficCancel context.CancelFunc
 	since         time.Time // when masir last turned on, as far as this app saw
 
-	trayOn      bool // the tray shows the connected icon
-	lastTooltip string
+	trayOn          bool // the tray shows the connected icon
+	lastTooltip     string
+	trayMenuSig     string // last state the tray menu showed
+	trayNotice      string // transient confirmation label for Copy Proxy Command
+	trayNoticeTimer *time.Timer
+	trayNoticeGen   uint64 // generation of the latest copy confirmation
 
 	// Transitions and the window's height. The springs say how far each part is open; the
 	// view steps them from the frame's clock, and the window is resized every frame while
@@ -294,6 +301,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		uiClock:        ui.NewSignal(uint64(0)),
 		uiTraffic:      ui.NewSignal(uint64(0)),
 		uiSubs:         ui.NewSignal(uint64(0)),
+		uiFavs:         ui.NewSignal(uint64(0)),
 		uiRules:        ui.NewSignal(uint64(0)),
 		uiLatency:      ui.NewSignal(uint64(0)),
 		uiHover:        ui.NewSignal(uint64(0)),
@@ -315,6 +323,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		latency:        map[serverKey]int64{},
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
+		favourites:     map[string]bool{},
 		collapsedSubs:  map[string]bool{},
 		collapsedRules: map[string]bool{},
 		rulesMetas:     map[string]ruleMeta{},
@@ -331,11 +340,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		if i < 0 || i >= len(a.serverItems) {
 			return nil
 		}
-		it := a.serverItems[i]
-		if it.group != nil {
-			return "g:" + it.group.id
-		}
-		return it.srv.key
+		return serverItemKey(a.serverItems[i])
 	}
 	a.serversList.Header = func(i int) bool {
 		return i >= 0 && i < len(a.serverItems) && a.serverItems[i].group != nil
@@ -447,6 +452,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	}
 	a.observeUpdates(st)
 	a.maybeConnectOnLaunch()
+	a.syncTrayMenu()
 }
 
 func (a *app) setUnreachable() {
@@ -464,6 +470,7 @@ func (a *app) setUnreachable() {
 		bump(a.uiTraffic)
 	}
 	a.refreshServiceState()
+	a.syncTrayMenu()
 }
 
 // refreshLists fetches subscriptions with their configs, and the rules.
@@ -486,6 +493,11 @@ func (a *app) refreshLists() {
 			return
 		}
 		subs := subsRes.GetSubscriptions()
+		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
+		for _, id := range subsRes.GetFailedSubscriptionIds() {
+			incompleteSubs[id] = true
+		}
+		reportsFailedSubs := subsRes.GetReportsFailedSubscriptions()
 		totalServers := 0
 		subErrors := make(map[string]string)
 		for _, s := range subs {
@@ -536,6 +548,9 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
+			if reportsFailedSubs {
+				a.pruneFavourites(subs, incompleteSubs)
+			}
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
@@ -582,6 +597,7 @@ func (a *app) refreshLists() {
 				bump(a.uiRules)
 			}
 			a.validateMenu()
+			a.syncTrayMenu()
 			a.maybeConnectOnLaunch()
 		})
 	})

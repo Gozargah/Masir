@@ -179,18 +179,18 @@ func (a *app) ruleDestinationRows(p palette) {
 			})
 			return
 		}
-		a.ruleDestinationServer(p, it.srv)
+		a.ruleDestinationServer(p, it.srv, it.inFavourites)
 	})).Label("Target servers").Style(style.Height(min(maxMainListHeight, height)), style.NoShrink(true), style.Padding(0, rulePickerListInset, 4, rulePickerListInset), style.Gap(3)).ScrollbarInsets(style.Pad(0, 1, 0))
 }
 
-func (a *app) ruleDestinationServer(p palette, s server) {
+func (a *app) ruleDestinationServer(p palette, s server, inFavourites bool) {
 	target := "config:" + s.key.sub + "/" + s.key.cfg
 	pinned := a.rulePage.target == target
 	action := "Pin "
 	if pinned {
 		action = "Unpin "
 	}
-	row := a.serverListRow(p, s, action+s.subName+" "+s.cfg.Name, pinned, true, false)
+	row := a.serverListRow(p, s, action+s.subName+" "+s.cfg.Name, pinned, true, false, inFavourites)
 	row.Disabled(binding(a, func() bool { return a.rulePage.busy }))
 	row.OnClick(func() {
 		if a.rulePage.busy {
