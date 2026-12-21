@@ -57,3 +57,44 @@ func TestProbeBindingReportsMissingTun(t *testing.T) {
 		t.Fatalf("missing TUN: got %v, want errProbeTunMissing", err)
 	}
 }
+
+func TestDirectControlSkipsMissingOrEmptyTun(t *testing.T) {
+	if control := DirectControl(""); control != nil {
+		t.Fatal("empty tun name must not install a control")
+	}
+	if control := DirectControl("masir-test-interface-that-does-not-exist"); control != nil {
+		t.Fatal("missing TUN must not install a control")
+	}
+}
+
+func TestMasirTunName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"utun0":   true,
+		"utun852": true,
+		"tun0":    false,
+		"utun":    false,
+		"utunx":   false,
+		"en0":     false,
+		"":        false,
+	} {
+		if got := isMasirTunName(name); got != want {
+			t.Errorf("isMasirTunName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestProbeRetriesWhenTunRecreatedWithSameName(t *testing.T) {
+	if _, ok := any(new(tun.InterfaceUpdater)).(probeSocketBinder); !ok {
+		t.Skip("stock dependency build")
+	}
+	snapshots := 0
+	_, err := MeasureDelay(context.Background(), []byte(`{"outbounds":[{"protocol":"freedom"}]}`), LatencyOptions{
+		URL: "http://127.0.0.1:1", Attempts: 1, CurrentTunName: func() string {
+			snapshots++
+			return "masir-test-interface-that-does-not-exist"
+		},
+	})
+	if !errors.Is(err, errProbeTunMissing) || snapshots != 2 {
+		t.Fatalf("expected same-name retry to stop after two snapshots, snapshots=%d err=%v", snapshots, err)
+	}
+}

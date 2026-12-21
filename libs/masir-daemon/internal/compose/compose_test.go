@@ -1321,14 +1321,14 @@ func TestTunNameFollowsPlatform(t *testing.T) {
 			used[i.Name] = true
 		}
 	}
-	for _, os := range []string{"darwin", "linux"} {
+	for _, os := range []string{"darwin", "linux", "windows"} {
 		goos = os
 		got := TunName()
 		if !regexp.MustCompile(`^utun\d+$`).MatchString(got) || used[got] {
 			t.Errorf("%s: TunName = %q, want a free utunN", os, got)
 		}
 	}
-	for _, os := range []string{"windows", "freebsd"} {
+	for _, os := range []string{"freebsd"} {
 		goos = os
 		if got := TunName(); got != "" {
 			t.Errorf("%s: TunName = %q, want empty", os, got)

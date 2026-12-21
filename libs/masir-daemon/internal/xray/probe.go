@@ -153,10 +153,10 @@ func runProbe(ctx context.Context, req probeRequest, count int, report func(prob
 	}
 	err := runProbeWorker(ctx, req, count, report)
 	if errors.Is(err, errProbeTunMissing) && currentTunName != nil {
-		if name := currentTunName(); name != req.Options.TunName {
-			req.Options.TunName = name
-			return runProbeWorker(ctx, req, count, report)
-		}
+		// Retry even when the name is unchanged: an apply can recreate the TUN
+		// with the same preserved name, and the new interface needs a fresh lookup.
+		req.Options.TunName = currentTunName()
+		return runProbeWorker(ctx, req, count, report)
 	}
 	return err
 }

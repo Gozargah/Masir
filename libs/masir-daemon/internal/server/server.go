@@ -161,6 +161,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		}
 		return out.Config, nil
 	}
+	m.SetDirectDialer(s.directDial)
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
 	s.subs = m
 	s.refreshSubscriptionCounts()
@@ -177,10 +178,11 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.Diagnostic = s.diagnostic
 	s.heldPorts.Store(true)
 	s.analytics = analytics.New(analytics.Options{
-		Dir:     dir,
-		Version: Version,
-		Enabled: st.Settings.Analytics,
-		Proxy:   s.xray,
+		Dir:        dir,
+		Version:    Version,
+		Enabled:    st.Settings.Analytics,
+		Proxy:      s.xray,
+		DirectDial: s.directDialTimeout(5 * time.Second),
 	})
 	// Finish or roll back an interrupted geo update before Xray reads the files.
 	// Recovery failure is recorded but must not keep the daemon from booting.
