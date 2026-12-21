@@ -1,0 +1,52 @@
+diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
+--- a/proxy/tun/stack.go
++++ b/proxy/tun/stack.go
+@@ -8,6 +8,7 @@
+ 	"math/rand/v2"
+ 	gonet "net"
+ 	"net/netip"
++	"os"
+ 	"slices"
+ 	"sync"
+ 	"sync/atomic"
+@@ -66,6 +67,9 @@
+ 	verify bool
+ 	// stamps is set if connections carry the times of RFC 7323 when the other side does
+ 	stamps bool
++	// blockIPv6 refuses IPv6 TCP with RST and drops other IPv6 packets so
++	// IPv6-preferring clients fall back to IPv4 immediately.
++	blockIPv6 bool
+ 	// handle is given every new connection that the other side opens. Without it those are refused
+ 	handle func(conn net.Conn, destination net.Destination)
+ 	udp    *udpConnectionHandler
+@@ -101,6 +105,7 @@
+ 		addresses: options.Addresses,
+ 		verify:    options.Remote,
+ 		stamps:    options.Remote,
++		blockIPv6: os.Getenv("MASIR_TUN_BLOCK_IPV6") == "1",
+ 		conns:     make(map[flow]*tcpConn),
+ 		sockets:   make(map[netip.AddrPort]*udpSocket),
+ 	}
+@@ -237,6 +242,9 @@
+ 		p, ok = s.fragments.add(p)
+ 	}
+ 	if !ok || verify && !p.verified() {
++		return
++	}
++	if s.blockIPv6 && p.dst.Is6() && p.proto != protoTCP {
+ 		return
+ 	}
+ 	switch p.proto {
+@@ -322,6 +330,12 @@
+ 		options: t[tcpHeaderSize:size],
+ 		payload: t[size:],
+ 		rest:    p.rest,
++	}
++	if s.blockIPv6 && p.dst.Is6() {
++		if seg.flags&tcpRst == 0 {
++			s.refuse(f, seg)
++		}
++		return
+ 	}
+ 
+ 	s.mu.Lock()

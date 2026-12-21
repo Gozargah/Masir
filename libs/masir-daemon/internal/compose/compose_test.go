@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -122,7 +123,7 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if got := tags(c.Outbounds, "tag"); !slices.Equal(got, []string{"direct", "block", "proxy", "sub-s1-c1", "dns-out"}) {
 		t.Errorf("outbounds = %v", got)
 	}
-	want := []string{"masir-anti-loop", "masir-dns-bootstrap", "masir-dns-hijack", "masir-dns-upstream",
+	want := []string{"masir-dns-hijack", "masir-anti-loop", "masir-dns-bootstrap", "masir-dns-upstream",
 		"ir-direct", "pin", "masir-lan-bypass", "masir-proxy-default-route", "masir-default-route"}
 	if got := tags(c.Routing.Rules, "ruleTag"); !slices.Equal(got, want) {
 		t.Errorf("rules = %v\nwant    %v", got, want)
@@ -310,8 +311,8 @@ func TestBuildInbounds(t *testing.T) {
 		settings["autoOutboundsInterface"] != "auto" {
 		t.Errorf("tun inbound = %v", tun)
 	}
-	if dns, _ := json.Marshal(settings["dns"]); string(dns) != `["1.1.1.1","8.8.8.8"]` {
-		t.Errorf("tun dns should fall back to dns servers, got %s", dns)
+	if dns, _ := json.Marshal(settings["dns"]); string(dns) != `["`+localdns.Address()+`"]` {
+		t.Errorf("tun dns should be the local resolver, got %s", dns)
 	}
 	if gw, _ := json.Marshal(settings["gateway"]); string(gw) != `["10.10.20.1/24","fd00::1/64"]` {
 		t.Errorf("tun gateway should include ipv4 and ipv6, got %s", gw)
@@ -341,7 +342,11 @@ func TestTunBlocksDNSLeaksOnWindows(t *testing.T) {
 	}
 	for _, os := range []string{"linux", "freebsd"} {
 		s := tunSettings(os)
-		if s["autoSystemDnsToGateway"] != true {
+		if os == "linux" {
+			if s["autoSystemDnsToGateway"] != nil {
+				t.Errorf("linux: autoSystemDnsToGateway = %v, want daemon-owned system DNS", s["autoSystemDnsToGateway"])
+			}
+		} else if s["autoSystemDnsToGateway"] != true {
 			t.Errorf("%s: autoSystemDnsToGateway = %v, want true", os, s["autoSystemDnsToGateway"])
 		}
 	}

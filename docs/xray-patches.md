@@ -66,6 +66,17 @@ the patch, run the project and patched-dependency tests, and verify an XICMP
 probe with TUN enabled. Remove the patch and conditional API use when upstream
 provides the equivalent socket controller behavior and binding API.
 
+`patches/xray-wfp-tailscale-dns.patch` permits DNS traffic to Tailscale's
+MagicDNS service addresses (`100.100.100.100`, `fd7a:115c:a1e0::53`) through the
+Windows WFP DNS block, while leaving the block in place for other outside-TUN
+DNS.
+
+`patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
+connections with RST (and drop other IPv6 packets) when Masir sets
+`MASIR_TUN_BLOCK_IPV6=1`. Masir's DNS is IPv4-only, and this lets IPv6-preferring
+applications fall back to IPv4 immediately instead of waiting for a proxy with no
+IPv6 egress. Tailscale's more specific IPv6 routes bypass Masir's TUN.
+
 `patches/xray-tun-cloexec.patch` sets close-on-exec on the macOS TUN, kqueue and
 route sockets Xray creates. Masir's latency probes run as child processes; an
 inherited utun descriptor kept the old interface and its routes alive after a

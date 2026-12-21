@@ -1,6 +1,7 @@
-// Package compose builds the full Xray config from masird's state. DNS is captured
-// inside Xray rather than by changing system settings, and fallback is the last
-// routing rule, pointing at a balancer the daemon can retarget without a rewrite.
+// Package compose builds the full Xray config from masird's state. DNS is
+// captured inside Xray through Masir's loopback resolver and TUN endpoint, and
+// fallback is the last routing rule, pointing at a balancer the daemon can
+// retarget without a rewrite.
 package compose
 
 import (
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -201,10 +203,7 @@ func Build(in Input) (Output, error) {
 		inbounds = append(inbounds, mixed)
 	}
 	if in.Tun {
-		tunDNS := st.Settings.TunDNS
-		if len(tunDNS) == 0 {
-			tunDNS = st.Settings.DNSServers
-		}
+		tunDNS := []string{localdns.Address()}
 		gateways := []string{st.Settings.TunGateway}
 		if st.Settings.TunGateway != "" {
 			// Provide an IPv6 ULA gateway prefix to match the ::/0 routing in
@@ -228,9 +227,10 @@ func Build(in Input) (Output, error) {
 			// "misconfigtun" blocks traffic for unrouted or misconfigured IP versions.
 			settings["autoSystemWfpBlockLeak"] = []string{"dns", "misconfigtun"}
 			settings["desc"] = "Masir"
-		case "linux", "freebsd":
-			// Points systemd-resolved (via resolvectl) or resolvconf to the TUN gateway,
-			// preventing system DNS queries from leaking outside the TUN interface.
+		case "freebsd":
+			// Points resolvconf to the TUN gateway, preventing system DNS
+			// queries from leaking outside the TUN interface. Linux is owned by
+			// the daemon's systemdns manager so it can coordinate with Tailscale.
 			settings["autoSystemDnsToGateway"] = true
 		}
 		inbounds = append(inbounds, obj{"tag": TunInboundTag, "protocol": "tun", "settings": settings, "sniffing": sniffing(true)})
@@ -260,9 +260,12 @@ func Build(in Input) (Output, error) {
 		upstream["domain"] = []string{"full:" + doh.host}
 	}
 	rules := []any{
+		// Hijack DNS before the self-process anti-loop rule: Masir's own
+		// loopback resolver forwards through the TUN from the daemon process,
+		// and must reach dns-out rather than be sent direct.
+		obj{"ruleTag": "masir-dns-hijack", "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
 		obj{"ruleTag": "masir-anti-loop", "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
 		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
-		obj{"ruleTag": "masir-dns-hijack", "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
 		upstream,
 	}
 	userIPRules := false

@@ -162,6 +162,11 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	}
 	xc := xray.New(assets)
 	defer xc.Close() // tears down the TUN and the proxy on every exit path
+	// Masir's DNS is IPv4-only. Make the patched TUN refuse IPv6 TCP with RST
+	// (and drop other IPv6) so Happy Eyeballs falls back to IPv4 immediately
+	// instead of stalling on a proxy with no IPv6 egress. Tailscale's more
+	// specific IPv6 routes bypass the TUN and are unaffected.
+	_ = os.Setenv("MASIR_TUN_BLOCK_IPV6", "1")
 	if id.Privileged {
 		stage = "system_dns"
 		if err := xc.EnableSystemDNS(); err != nil {

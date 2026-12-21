@@ -78,7 +78,7 @@ var settingsTable = []setting{
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetDnsServers(), ",") },
 		validate: requireIPs(true),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.DnsServers = &pb.StringList{Values: splitList(v)} }},
-	{key: "tunDns", label: "TUN DNS", desc: "DNS the TUN interface advertises; empty uses the bootstrap DNS", kind: "list",
+	{key: "tunDns", label: "TUN DNS", desc: "Deprecated: the TUN advertises Masir's loopback resolver", kind: "list",
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetTunDns(), ",") },
 		validate: requireIPs(false),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.TunDns = &pb.StringList{Values: splitList(v)} }},

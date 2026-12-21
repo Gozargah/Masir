@@ -15,7 +15,8 @@ func TestExplainCommonFailures(t *testing.T) {
 		"no space left on device":                          "disk is full",
 		"i/o timeout":                                      "timed out",
 		"address already in use":                           "taken",
-		"failed to load code geosite:category-nope":        "geo data",
+		"configure system DNS: local DNS 127.0.0.1:53 unavailable: bind: address already in use": "local DNS port 53",
+		"failed to load code geosite:category-nope":                                              "geo data",
 	} {
 		if got := explain(msg); !strings.Contains(strings.ToLower(got.plain()), strings.ToLower(want)) {
 			t.Errorf("explain(%q) = %q; missing %q", msg, got.plain(), want)

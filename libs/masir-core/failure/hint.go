@@ -88,6 +88,8 @@ func errorHint(err error, fallback string) string {
 		return "no usable servers were found. Check the subscription link"
 	case strings.Contains(msg, "permission declined"):
 		return "administrator permission is required"
+	case strings.Contains(msg, "local dns") && (strings.Contains(msg, "address already in use") || strings.Contains(msg, "only one usage")):
+		return "Masir's local DNS port 53 is busy. Stop the other DNS server or VPN using it, then try again"
 	case strings.Contains(msg, "address already in use"):
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):

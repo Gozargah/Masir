@@ -7,6 +7,7 @@ require (
 	github.com/Gozargah/Masir/libs/masir-core v0.0.0
 	github.com/Gozargah/Masir/libs/masir-proto v0.0.0
 	github.com/ebitengine/purego v0.11.1
+	github.com/miekg/dns v1.1.73
 	github.com/posthog/posthog-go v1.37.0
 	github.com/xtls/libxray v1.261029.0
 	github.com/xtls/xray-core v1.260327.1-0.20261127182534-ded8443fee25
@@ -39,7 +40,6 @@ require (
 	github.com/metacubex/hkdf v0.1.0 // indirect
 	github.com/metacubex/hpke v0.1.0 // indirect
 	github.com/metacubex/mlkem v0.1.0 // indirect
-	github.com/miekg/dns v1.1.73 // indirect
 	github.com/molecule-man/go-brrr v1.2.0 // indirect
 	github.com/pelletier/go-toml v1.9.5 // indirect
 	github.com/pion/dtls/v3 v3.1.15 // indirect

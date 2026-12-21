@@ -1,0 +1,28 @@
+diff --git a/proxy/tun/tun_windows_wfp.go b/proxy/tun/tun_windows_wfp.go
+--- a/proxy/tun/tun_windows_wfp.go
++++ b/proxy/tun/tun_windows_wfp.go
+@@ -563,7 +563,24 @@
+ 			if err := add(layer.key, "permit "+p.name, 0, fwpActionPermit, weightPermit, p.conditions...); err != nil {
+ 				return err
+ 			}
++		}
++		// Tailscale's MagicDNS resolver lives at 100.100.100.100 and
++		// fd7a:115c:a1e0::53. Windows NRPT directs tailnet queries there, and
++		// Masir's DNS block must not swallow them. Permit only DNS to those
++		// service addresses, not general DNS outside the TUN.
++		tsDNS := []netip.Prefix{netip.MustParsePrefix("100.100.100.100/32")}
++		if layer.ipv6 {
++			tsDNS = []netip.Prefix{netip.MustParsePrefix("fd7a:115c:a1e0::53/128")}
+ 		}
++		tsDNSConditions := []fwpmFilterCondition0{
++			condition(&fwpmConditionIPProtocol, fwpUint8, windows.IPPROTO_TCP),
++			condition(&fwpmConditionIPProtocol, fwpUint8, windows.IPPROTO_UDP),
++			condition(&fwpmConditionIPRemotePort, fwpUint16, 53),
++		}
++		tsDNSConditions = append(tsDNSConditions, remote(tsDNS...)...)
++		if err := add(layer.key, "permit Tailscale DNS", 0, fwpActionPermit, weightPermit, tsDNSConditions...); err != nil {
++			return err
++		}
+ 		for _, l := range block {
+ 			prefix, ok := l.over(layer.ipv6)
+ 			if !ok {

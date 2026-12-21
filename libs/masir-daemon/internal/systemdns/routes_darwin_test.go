@@ -17,3 +17,18 @@ func TestDNSStartupRequiresOnlyLocalRoutes(t *testing.T) {
 		t.Fatalf("DNS startup depends on an external lookup: %v", err)
 	}
 }
+
+func TestLoopbackDNSSkipsTunRoute(t *testing.T) {
+	err := checkRoutesWith(context.Background(), "utun10", []string{"127.0.0.1"}, func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("loopback resolver must not be looked up in the route table")
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatalf("loopback DNS rejected: %v", err)
+	}
+	if err := checkRoutesWith(context.Background(), "utun10", []string{"not-an-ip"}, func(context.Context, string, ...string) ([]byte, error) {
+		return nil, nil
+	}); err == nil {
+		t.Fatal("invalid DNS address was accepted")
+	}
+}

@@ -1,18 +1,26 @@
 # macOS TUN DNS
 
-On macOS, installing the TUN routes does not change the system resolver. DHCP DNS
-can remain directly reachable on a physical interface and never enter Xray. The
-privileged daemon therefore manages network-service DNS while Masir's TUN runs.
-Windows, Linux and FreeBSD continue to use their existing Xray settings.
+Masir runs a loopback DNS listener at `127.0.0.1:53`. The privileged daemon sets
+enabled physical network services in the current network location to use that
+listener while Masir's TUN runs. The listener forwards every query to the TUN
+DNS endpoint derived from the TUN gateway (`10.10.20.1/24` -> `10.10.20.2:53`),
+where Xray's `dns-out` applies the DoH-over-proxy and IPv4-only policy.
+
+A loopback resolver is also what lets Masir coexist with Tailscale. Tailscale's
+macOS DNS proxy reads the system base resolver (`127.0.0.1`), and its `netns`
+code deliberately does not bind loopback connections to a physical interface.
+When Tailscale is the primary resolver it answers MagicDNS and split-DNS names
+locally and forwards every other query to Masir's loopback listener. When
+Tailscale is stopped or split-only, the OS reaches the same listener directly.
+Masir does not need to modify Tailscale's settings or parse its domains.
 
 ## Connection and recovery
 
-After starting the TUN, Masir verifies that every configured TUN DNS address routes
-to that interface, using a local routing-table lookup. It does not send a DNS probe,
-run `dig`, or require a successful external lookup before applying DNS settings.
-The addresses come from `tunDns`, or `dnsServers` when `tunDns` is empty. An address
-that still routes over Wi-Fi/Ethernet fails startup instead of silently bypassing
-interception. Upstream DNS failures do not prevent installing the override.
+Before changing system DNS, the daemon binds the loopback listener (UDP and
+TCP), verifies that the TUN DNS endpoint routes through the TUN interface, and
+checks the route to that endpoint. Upstream DNS failures do not prevent
+installing the override; the listener answers SERVFAIL and never falls back to
+physical DNS.
 
 Masir then uses SystemConfiguration to replace `ServerAddresses` for enabled
 physical network services in the current network location, including Wi-Fi,
@@ -47,15 +55,15 @@ external configuration and overwriting a person's new settings at disconnect.
 
 ## Scope and limitations
 
-This manages ordinary unicast system DNS. It is not a DNS kill switch. During a
-crash, before recovery, or after TUN routes disappear, a public DNS address can
-become directly reachable. A strict fail-closed mode needs separate egress policy.
-Startup route checks do not eliminate handover races or verify upstream availability.
+This manages ordinary unicast system DNS. It is not a DNS kill switch. Because
+the OS resolver points at Masir's loopback listener, a daemon crash leaves DNS
+unavailable until the service restarts, rather than leaking to physical DNS.
+Startup route checks do not eliminate handover races or verify upstream
+availability.
 
-IPv4 and IPv6 nameservers are overridden/restored together. An IPv4 DNS transport
-can resolve AAAA records. IPv6 TUN resolver addresses must have a working IPv6 TUN
-route; merely listing an IPv6 gateway in Xray's macOS configuration does not
-configure that address on the interface.
+`tunDns` is deprecated and ignored by the macOS manager; `dnsServers` remains the
+plain bootstrap DNS list for proxy server names and `dohDns` remains the primary
+encrypted upstream.
 
 Scoped/supplemental DNS (including corporate VPN and `/etc/resolver` rules),
 Bonjour/multicast DNS, application-owned encrypted DNS and Private Relay require
@@ -70,13 +78,15 @@ fallback for HTTPS/SVCB, TXT, MX or SRV is not protected DoH forwarding.
 
 Use `scutil --dns` to inspect the effective resolver configuration. Capture UDP and
 TCP port 53 on the current physical interface and Masir's actual utun interface.
-Compare `dig @<configured-address> example.com`, `dig +tcp ...`, and a fresh lookup
-through `dns-sd -G v4v6 <hostname>` or an application using the system resolver.
-Cached answers produce no packets. Verify Xray's logs show `dns-out` and the intended
-DoH proxy route. Plaintext bootstrap DNS and non-A/AAAA forwarding remain subject
-to the existing outbound rules.
+Compare `dig @127.0.0.1 example.com`, `dig @10.10.20.2 example.com`,
+`dig +tcp ...`, and a fresh lookup through `dns-sd -G v4v6 <hostname>` or an
+application using the system resolver. Cached answers produce no packets. Verify
+Xray's logs show `dns-out` and the intended DoH proxy route. With Tailscale
+running, verify `tailscale dns-osconfig` reports `127.0.0.1` as the base
+nameserver, MagicDNS names still resolve, and ordinary names still return the
+Masir answer.
 
-Exercise automatic/manual DNS, IPv6 DNS, Wi-Fi/Ethernet handover, network locations,
+Exercise automatic/manual DNS, Wi-Fi/Ethernet handover, network locations,
 sleep/wake, power-off, daemon restart and a killed-daemon recovery. On disconnect,
 check configured DNS preferences as well as `scutil --dns`: automatic DNS should
 follow the current network's DHCP data again.

@@ -5,12 +5,14 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/service"
@@ -37,6 +39,9 @@ var (
 	mtuProbeTarget   = "1.1.1.1"
 	hasIPv6          = hasGlobalIPv6
 	lookPath         = exec.LookPath
+	dialIPv6         = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
 )
 
 func platformChecks() []Check {
@@ -166,8 +171,9 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 		Summary: fmt.Sprintf("%s · metric %d", tun, bestMetric)}
 }
 
-// checkIPv6 tests the path the tunnel takes for IPv6 traffic: a route that
-// swallows packets (instead of refusing them) makes IPv6-preferring apps stall.
+// checkIPv6 verifies how the tunnel handles IPv6 traffic. Masir's TUN refuses
+// IPv6 TCP with RST so IPv6-preferring apps fall back to IPv4 immediately; a
+// silent drop makes them stall instead, which is the warning this check catches.
 func checkIPv6(ctx context.Context, env Env) Result {
 	if !env.TunRunning {
 		return Result{State: Skip, Detail: "The tunnel is off."}
@@ -177,12 +183,19 @@ func checkIPv6(ctx context.Context, env Env) Result {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	conn, err := (&net.Dialer{}).DialContext(cctx, "tcp6", ipv6ProbeTarget)
+	conn, err := dialIPv6(cctx, "tcp6", ipv6ProbeTarget)
 	if err != nil {
+		if errors.Is(err, syscall.ECONNREFUSED) || strings.Contains(strings.ToLower(err.Error()), "connection refused") {
+			return Result{
+				State:   OK,
+				Detail:  "The tunnel refuses IPv6 connections immediately, so IPv6-preferring apps fall back to IPv4.",
+				Summary: "fast-fail",
+			}
+		}
 		return Result{
 			State:  Warn,
 			Detail: "IPv6 traffic does not get through the tunnel: a well-known address did not answer.",
-			Fix:    "Apps that prefer IPv6 can stall or disconnect. Route ::/0 outside the tunnel or disable IPv6 while it is on.",
+			Fix:    "Apps that prefer IPv6 can stall or disconnect while packets are silently dropped. Reconnect masir (`masir disconnect` then `masir connect`); if it persists, `masir logs --level error` shows why.",
 		}
 	}
 	conn.Close()

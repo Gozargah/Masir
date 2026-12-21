@@ -241,6 +241,8 @@ func explain(msg string) advice {
 	switch {
 	case strings.Contains(lower, "failed to add system route") && strings.Contains(lower, "file exists"):
 		return advice{"Another VPN or TUN app already routes your traffic. Quit it, then run:", []string{"masir connect"}}
+	case strings.Contains(lower, "local dns") && (strings.Contains(lower, "address already in use") || strings.Contains(lower, "only one usage of each socket address")):
+		return advice{text: "Masir's local DNS port 53 is already in use. Stop the other DNS server or VPN using it, then connect again."}
 	case strings.Contains(lower, "address already in use"):
 		if m := portRe.FindStringSubmatch(msg); m != nil {
 			return advice{fmt.Sprintf("Port %s is taken by another program. Quit it, or move masir to another port, for example:", m[1]),

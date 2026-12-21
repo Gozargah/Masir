@@ -192,7 +192,7 @@ func TestRouteFailureDoesNotChangeDNS(t *testing.T) {
 	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
 	m := testManager(t, b)
 	m.checkRoutes = func(context.Context, string, []string) error { return errors.New("not TUN") }
-	if err := m.Start(context.Background(), "utun10", captureDNS); err == nil {
+	if err := m.Start(context.Background(), "utun10", []string{"1.1.1.1"}); err == nil {
 		t.Fatal("expected route failure")
 	}
 	if b.services[0].Servers != nil {
