@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -128,6 +129,9 @@ func printStatus(st *pb.Status) {
 		[2]string{"DoH DNS", set.GetDohDns()},
 		[2]string{"DNS Servers", strings.Join(set.GetDnsServers(), ", ")},
 	)
+	if st.TunRunning {
+		rows = append(rows, [2]string{"Local DNS", localdns.ListenAddress() + ui.Dim(" (loopback)")})
+	}
 	if lvl := set.GetXrayLogLevel(); lvl != "" {
 		rows = append(rows, [2]string{"Xray Log", lvl})
 	}
@@ -138,9 +142,6 @@ func printStatus(st *pb.Status) {
 		if t, err := time.Parse(time.RFC3339, geo); err == nil {
 			rows = append(rows, [2]string{"Geo Data", t.Local().Format("2006-01-02") + ui.Dim(" ("+formatAge(time.Since(t))+" ago, "+st.GeoDir+")")})
 		}
-	}
-	if len(set.GetTunDns()) > 0 {
-		rows = append(rows, [2]string{"TUN DNS", strings.Join(set.GetTunDns(), ", ")})
 	}
 	if !st.TunAvailable && set.GetTun() {
 		rows = append(rows, [2]string{"TUN", ui.Yellow("on, but needs " + privilegeName + ": `masir connect` sets it up")})

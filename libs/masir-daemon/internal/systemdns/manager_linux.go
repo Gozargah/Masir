@@ -1,0 +1,330 @@
+//go:build linux
+
+package systemdns
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	corelocaldns "github.com/Gozargah/Masir/libs/masir-core/localdns"
+)
+
+// Manager owns Masir's systemd-resolved link settings while the TUN runs.
+// Tailscale's link is never modified: when Tailscale is in primary mode (its
+// link has ~. / default-route), Masir's link keeps its loopback DNS server but
+// stops being a default route, so resolved sends queries to Tailscale which
+// forwards non-tailnet names back to Masir's loopback resolver.
+type Manager struct {
+	mu       sync.Mutex
+	iface    string
+	servers  []string
+	primary  bool // last successfully applied Tailscale-primary state
+	synced   bool // applied mode matches primary
+	active   bool
+	stopping bool
+	cancel   context.CancelFunc
+	done     chan struct{}
+	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
+}
+
+func New() (*Manager, error) {
+	return &Manager{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	}}, nil
+}
+
+// Recover reverts any link still pointing at Masir's loopback resolver after
+// an interrupted takeover (for example a failed rollback followed by a daemon
+// restart). If resolvectl is unavailable there is nothing to recover.
+func (m *Manager) Recover() error {
+	out, err := m.run(context.Background(), "resolvectl", "dns")
+	if err != nil {
+		return nil
+	}
+	var errs []error
+	for name, value := range parseResolvectlLinks(string(out)) {
+		if !strings.Contains(" "+value+" ", " "+corelocaldns.Address()+" ") {
+			continue
+		}
+		if err := m.resolvectl(context.Background(), "revert", name); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) resolvectl(ctx context.Context, action string, args ...string) error {
+	all := append([]string{action}, args...)
+	out, err := m.run(ctx, "resolvectl", all...)
+	if err != nil {
+		return fmt.Errorf("resolvectl %s: %w: %s", strings.Join(all, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (m *Manager) Start(ctx context.Context, name string, servers []string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("TUN interface name is empty")
+	}
+	if len(servers) == 0 {
+		return errors.New("TUN has no DNS servers")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.active {
+		if m.stopping {
+			return errors.New("system DNS is being stopped")
+		}
+		if m.iface != name || !slices.Equal(m.servers, servers) {
+			return errors.New("system DNS already active with a different link")
+		}
+		if m.watching() {
+			return nil
+		}
+		// The watcher exited after a failed Stop/revert. Reapply the link
+		// settings and restart monitoring before treating this as a no-op.
+		if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
+			return err
+		}
+		primary, err := m.detectTailscalePrimary(ctx)
+		if err != nil {
+			return err
+		}
+		if err := m.applyMode(ctx, name, primary); err != nil {
+			m.synced = false
+			return err
+		}
+		m.primary = primary
+		m.synced = true
+		m.startWatch(name)
+		return nil
+	}
+	if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
+		return err
+	}
+	m.iface = name
+	m.servers = slices.Clone(servers)
+	m.active = true
+	m.synced = false
+	primary, err := m.detectTailscalePrimary(ctx)
+	if err != nil {
+		return m.rollbackStart(name, err)
+	}
+	if err := m.applyMode(ctx, name, primary); err != nil {
+		return m.rollbackStart(name, err)
+	}
+	m.primary = primary
+	m.synced = true
+	m.startWatch(name)
+	return nil
+}
+
+// rollbackStart reverts a partially applied link. A failed revert keeps the
+// link recorded as active so Stop or Recover can retry it.
+func (m *Manager) rollbackStart(name string, cause error) error {
+	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
+		m.synced = false
+		return errors.Join(cause, fmt.Errorf("revert systemd-resolved link %s: %w", name, err))
+	}
+	m.active = false
+	m.iface, m.servers = "", nil
+	m.synced = false
+	m.cancel, m.done = nil, nil
+	return cause
+}
+
+func (m *Manager) startWatch(name string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	m.cancel, m.done = cancel, done
+	go m.watch(ctx, name, done)
+}
+
+func (m *Manager) watching() bool {
+	if m.cancel == nil || m.done == nil {
+		return false
+	}
+	select {
+	case <-m.done:
+		return false
+	default:
+		return true
+	}
+}
+
+func (m *Manager) applyMode(ctx context.Context, name string, tailscalePrimary bool) error {
+	if tailscalePrimary {
+		if err := m.resolvectl(ctx, "default-route", name, "no"); err != nil {
+			return err
+		}
+		return m.resolvectl(ctx, "domain", name, "")
+	}
+	if err := m.resolvectl(ctx, "domain", name, "~."); err != nil {
+		return err
+	}
+	return m.resolvectl(ctx, "default-route", name, "yes")
+}
+
+func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
+	defer close(done)
+	t := time.NewTicker(watchInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			m.mu.Lock()
+			if m.active && m.iface == name {
+				primary, err := m.detectTailscalePrimary(ctx)
+				if err == nil && (!m.synced || primary != m.primary) {
+					if err := m.applyMode(ctx, name, primary); err == nil {
+						m.primary = primary
+						m.synced = true
+					} else {
+						// Retry on the next tick even if the detected mode does
+						// not change, because applyMode can fail halfway.
+						m.synced = false
+					}
+				}
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+
+func (m *Manager) Stop() error {
+	m.mu.Lock()
+	if !m.active {
+		m.mu.Unlock()
+		return nil
+	}
+	if m.stopping {
+		m.mu.Unlock()
+		return errors.New("system DNS stop already in progress")
+	}
+	m.stopping = true
+	cancel, done := m.cancel, m.done
+	name := m.iface
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopping = false
+	m.cancel, m.done = nil, nil
+	m.synced = false
+	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
+		// Keep active/iface/servers so a later Stop retries the revert.
+		return fmt.Errorf("revert systemd-resolved link %s: %w", name, err)
+	}
+	m.active = false
+	m.iface, m.servers = "", nil
+	return nil
+}
+
+func (m *Manager) detectTailscalePrimary(ctx context.Context) (bool, error) {
+	iface := tailscaleInterface()
+	if iface == "" {
+		return false, nil
+	}
+	defaults, err := m.resolvectlLinks(ctx, "default-route")
+	if err != nil {
+		return false, err
+	}
+	if defaults[iface] == "yes" {
+		return true, nil
+	}
+	domains, err := m.resolvectlLinks(ctx, "domain")
+	if err != nil {
+		return false, err
+	}
+	for _, d := range strings.Fields(domains[iface]) {
+		if d == "~." {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// resolvectlLinks parses the "Link N (name): value" lines printed by
+// resolvectl dns/domain/default-route.
+func (m *Manager) resolvectlLinks(ctx context.Context, action string) (map[string]string, error) {
+	out, err := m.run(ctx, "resolvectl", action)
+	if err != nil {
+		return nil, fmt.Errorf("resolvectl %s: %w: %s", action, err, strings.TrimSpace(string(out)))
+	}
+	return parseResolvectlLinks(string(out)), nil
+}
+
+func parseResolvectlLinks(out string) map[string]string {
+	res := map[string]string{}
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		open := strings.Index(line, "(")
+		close := strings.Index(line, "):")
+		if !strings.HasPrefix(line, "Link ") || open < 0 || close < open {
+			continue
+		}
+		name := line[open+1 : close]
+		res[name] = strings.TrimSpace(line[close+2:])
+	}
+	return res
+}
+
+var tailscaleInterface = findTailscaleInterface
+
+var watchInterval = 2 * time.Second
+
+func findTailscaleInterface() string {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	_, ula, _ := net.ParseCIDR("fd7a:115c:a1e0::/48")
+	for _, iface := range ifs {
+		if iface.Flags&net.FlagUp == 0 {
+			continue
+		}
+		if strings.Contains(strings.ToLower(iface.Name), "tailscale") {
+			return iface.Name
+		}
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			ip, _, err := net.ParseCIDR(a.String())
+			if err != nil {
+				continue
+			}
+			if ula.Contains(ip) {
+				return iface.Name
+			}
+		}
+	}
+	return ""
+}
+
+// CheckTunRoute verifies that server routes through the TUN interface.
+func CheckTunRoute(ctx context.Context, name, server string) error {
+	if strings.TrimSpace(name) == "" {
+		return errors.New("TUN interface name is empty")
+	}
+	out, err := exec.CommandContext(ctx, "ip", "-4", "route", "get", server).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("route to TUN DNS %s: %w: %s", server, err, strings.TrimSpace(string(out)))
+	}
+	if !strings.Contains(" "+string(out)+" ", " dev "+name+" ") {
+		return fmt.Errorf("TUN DNS %s is not routed through %s", server, name)
+	}
+	return nil
+}

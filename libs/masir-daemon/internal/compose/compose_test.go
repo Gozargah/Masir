@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -122,10 +124,22 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if got := tags(c.Outbounds, "tag"); !slices.Equal(got, []string{"direct", "block", "proxy", "sub-s1-c1", "dns-out"}) {
 		t.Errorf("outbounds = %v", got)
 	}
-	want := []string{"masir-anti-loop", "masir-dns-bootstrap", "masir-dns-hijack", "masir-dns-upstream",
+	want := []string{"masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
 		"ir-direct", "pin", "masir-lan-bypass", "masir-proxy-default-route", "masir-default-route"}
 	if got := tags(c.Routing.Rules, "ruleTag"); !slices.Equal(got, want) {
 		t.Errorf("rules = %v\nwant    %v", got, want)
+	}
+	var dnsOut map[string]any
+	for _, o := range c.Outbounds {
+		if o["tag"] == "dns-out" {
+			dnsOut = o
+		}
+	}
+	if dnsOut == nil {
+		t.Fatal("dns-out outbound missing")
+	}
+	if raw, _ := json.Marshal(dnsOut); !strings.Contains(string(raw), `"rewriteAddress":"1.1.1.1"`) || !strings.Contains(string(raw), `"rewritePort":53`) {
+		t.Errorf("dns-out should rewrite non-hijacked queries to the first DNS server: %s", raw)
 	}
 	if sel := fallbackSelector(c); !slices.Equal(sel, []any{"proxy"}) {
 		t.Errorf("fallback balancer = %v", c.Routing.Balancers)
@@ -293,6 +307,27 @@ func TestFallbackOnlyRetargetsTheBalancer(t *testing.T) {
 	}
 }
 
+func TestTunNamePlatforms(t *testing.T) {
+	old := goos
+	defer func() { goos = old }()
+	for _, tc := range []struct {
+		os    string
+		named bool
+	}{
+		{"darwin", true}, {"linux", true}, {"windows", false}, {"freebsd", false},
+	} {
+		goos = tc.os
+		got := TunName()
+		if tc.named {
+			if !regexp.MustCompile(`^utun\d+$`).MatchString(got) {
+				t.Errorf("%s: TunName = %q, want a free utunN", tc.os, got)
+			}
+		} else if got != "" {
+			t.Errorf("%s: TunName = %q, want empty (Xray picks)", tc.os, got)
+		}
+	}
+}
+
 func TestBuildInbounds(t *testing.T) {
 	st := testState(t)
 	st.Settings.AllowLAN = true
@@ -310,8 +345,8 @@ func TestBuildInbounds(t *testing.T) {
 		settings["autoOutboundsInterface"] != "auto" {
 		t.Errorf("tun inbound = %v", tun)
 	}
-	if dns, _ := json.Marshal(settings["dns"]); string(dns) != `["1.1.1.1","8.8.8.8"]` {
-		t.Errorf("tun dns should fall back to dns servers, got %s", dns)
+	if dns, _ := json.Marshal(settings["dns"]); string(dns) != `["`+localdns.Address()+`"]` {
+		t.Errorf("tun dns should be the local resolver, got %s", dns)
 	}
 	if gw, _ := json.Marshal(settings["gateway"]); string(gw) != `["10.10.20.1/24","fd00::1/64"]` {
 		t.Errorf("tun gateway should include ipv4 and ipv6, got %s", gw)
@@ -341,7 +376,11 @@ func TestTunBlocksDNSLeaksOnWindows(t *testing.T) {
 	}
 	for _, os := range []string{"linux", "freebsd"} {
 		s := tunSettings(os)
-		if s["autoSystemDnsToGateway"] != true {
+		if os == "linux" {
+			if s["autoSystemDnsToGateway"] != nil {
+				t.Errorf("linux: autoSystemDnsToGateway = %v, want daemon-owned system DNS", s["autoSystemDnsToGateway"])
+			}
+		} else if s["autoSystemDnsToGateway"] != true {
 			t.Errorf("%s: autoSystemDnsToGateway = %v, want true", os, s["autoSystemDnsToGateway"])
 		}
 	}

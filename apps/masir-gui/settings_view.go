@@ -409,8 +409,8 @@ func (a *app) dnsSection(p palette) {
 			a.settingField(p, "dns", "Bootstrap DNS", "Plain DNS for proxy server names, sent direct. Separate addresses with commas.",
 				"1.1.1.1, 8.8.8.8", &a.dns, a.saveBootstrapDNS)
 			cardDivider(p)
-			a.settingField(p, "tundns", "TUN DNS", "DNS the tunnel advertises. Leave empty to use the bootstrap DNS.",
-				"Same as bootstrap DNS", &a.tunDNS, a.saveTunDNS)
+			a.settingField(p, "tundns", "TUN DNS", "Deprecated: the tunnel advertises Masir's loopback resolver.",
+				"Ignored", &a.tunDNS, a.saveTunDNS)
 		})
 	})
 }

@@ -18,11 +18,23 @@ func checkRoutes(ctx context.Context, name string, servers []string) error {
 }
 
 func checkRoutesWith(ctx context.Context, name string, servers []string, run func(context.Context, string, ...string) ([]byte, error)) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("TUN interface name is empty")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	for _, server := range servers {
 		ip, err := netip.ParseAddr(server)
-		if err != nil || ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.Zone() != "" {
+		if err != nil {
+			return fmt.Errorf("DNS server %q is not a routable TUN destination", server)
+		}
+		if ip.IsLoopback() {
+			// The OS resolver is Masir's own loopback listener; it does not
+			// need a route through the TUN. The upstream TUN DNS endpoint is
+			// checked separately with CheckTunRoute.
+			continue
+		}
+		if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.Zone() != "" {
 			return fmt.Errorf("DNS server %q is not a routable TUN destination", server)
 		}
 		family := "-inet"
@@ -39,6 +51,12 @@ func checkRoutesWith(ctx context.Context, name string, servers []string, run fun
 	}
 	return nil
 }
+
+// CheckTunRoute verifies that a TUN DNS upstream address routes through name.
+func CheckTunRoute(ctx context.Context, name, server string) error {
+	return checkRoutes(ctx, name, []string{server})
+}
+
 func routeInterface(output string) string {
 	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)

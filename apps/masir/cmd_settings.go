@@ -78,7 +78,7 @@ var settingsTable = []setting{
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetDnsServers(), ",") },
 		validate: requireIPs(true),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.DnsServers = &pb.StringList{Values: splitList(v)} }},
-	{key: "tunDns", label: "TUN DNS", desc: "DNS the TUN interface advertises; empty uses the bootstrap DNS", kind: "list",
+	{key: "tunDns", label: "TUN DNS", desc: "Deprecated: the TUN advertises Masir's loopback resolver", kind: "list",
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetTunDns(), ",") },
 		validate: requireIPs(false),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.TunDns = &pb.StringList{Values: splitList(v)} }},
@@ -269,6 +269,15 @@ func applySetting(s setting, v string) error {
 		return err
 	}
 	shown := displayValue(s, v)
+	note := settingNote(s, st)
+	ui.Success(fmt.Sprintf("%s set to %s (%s).", s.label, ui.Visual(shown), note))
+	if (s.key == "mixedPort" || s.key == "allowLan") && st.ProxyRunning {
+		ui.Info("Proxy now on " + st.ProxyAddress + ".")
+	}
+	return nil
+}
+
+func settingNote(s setting, st *pb.Status) string {
 	note := appliedNote(st)
 	if s.kind == "minutes" { // the daemon's own schedule, not Xray's: in effect at once
 		note = "the daemon uses it from now on"
@@ -279,11 +288,10 @@ func applySetting(s setting, v string) error {
 	if s.key == "logLevel" && st.XrayRunning {
 		note = "Xray restarts for a moment to use it"
 	}
-	ui.Success(fmt.Sprintf("%s set to %s (%s).", s.label, ui.Visual(shown), note))
-	if (s.key == "mixedPort" || s.key == "allowLan") && st.ProxyRunning {
-		ui.Info("Proxy now on " + st.ProxyAddress + ".")
+	if s.key == "tunDns" {
+		note = "ignored: the TUN advertises Masir's loopback resolver"
 	}
-	return nil
+	return note
 }
 
 func displayValue(s setting, v string) string {

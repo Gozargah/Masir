@@ -121,8 +121,8 @@ func (a *app) saveBootstrapDNS(text string) {
 	a.applyTextSetting(&a.dns, strings.Join(saved, ", "), &pb.UpdateSettingsRequest{DnsServers: &pb.StringList{Values: list}})
 }
 
-// saveTunDNS saves the resolvers the tunnel advertises; an empty field means the bootstrap
-// DNS.
+// saveTunDNS keeps the deprecated tunDns setting; the tunnel advertises
+// Masir's loopback resolver regardless of its value.
 func (a *app) saveTunDNS(text string) {
 	a.tunDNS.edited = false
 	list, err := parseIPList(text)

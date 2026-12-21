@@ -5,6 +5,8 @@ import (
 	"errors"
 	"slices"
 	"testing"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 )
 
 type fakeMacManager struct {
@@ -12,12 +14,17 @@ type fakeMacManager struct {
 	name          string
 	servers       []string
 	stopFail      bool
+	startFail     bool
 }
 
 func (m *fakeMacManager) Start(_ context.Context, name string, servers []string) error {
 	m.starts++
 	m.name = name
 	m.servers = servers
+	if m.startFail {
+		m.startFail = false
+		return errors.New("configure failed")
+	}
 	return nil
 }
 func (m *fakeMacManager) Stop() error {
@@ -28,15 +35,33 @@ func (m *fakeMacManager) Stop() error {
 	}
 	return nil
 }
+
+type fakeLocalServer struct{ closed bool }
+
+func (s *fakeLocalServer) Close() error { s.closed = true; return nil }
+
+func fakeStartLocal(t *testing.T) func(string, string) (localServer, error) {
+	t.Helper()
+	return func(listen, upstream string) (localServer, error) {
+		if listen != localdns.ListenAddress() {
+			t.Errorf("listen = %q, want %q", listen, localdns.ListenAddress())
+		}
+		if upstream != "10.10.20.2:53" {
+			t.Errorf("upstream = %q, want 10.10.20.2:53", upstream)
+		}
+		return &fakeLocalServer{}, nil
+	}
+}
+
 func TestMacDNSFollowsTunInboundNotProxyState(t *testing.T) {
 	ctx := context.Background()
 	backend := new(fakeMacManager)
-	m := &macDNS{manager: backend}
-	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","dns":["1.1.1.1","2606:4700:4700::1111"]}}`, baseOutbounds, "")
+	m := &macDNS{manager: backend, startLocal: fakeStartLocal(t)}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1","2606:4700:4700::1111"]}}`, baseOutbounds, "")
 	if err := m.after(ctx, tun); err != nil {
 		t.Fatal(err)
 	}
-	if backend.name != "utun42" || !slices.Equal(backend.servers, []string{"1.1.1.1", "2606:4700:4700::1111"}) {
+	if backend.name != "utun42" || !slices.Equal(backend.servers, []string{localdns.Address()}) {
 		t.Fatal(backend)
 	}
 	if err := m.before(tun); err != nil {
@@ -69,11 +94,96 @@ func TestMacDNSFollowsTunInboundNotProxyState(t *testing.T) {
 	}
 }
 
+func TestMacDNSPreflightPortConflictBeforeTun(t *testing.T) {
+	backend := new(fakeMacManager)
+	m := &macDNS{
+		manager:    backend,
+		startLocal: fakeStartLocal(t),
+		checkLocal: func(string) error {
+			return errors.New("local DNS 127.0.0.1:53 unavailable: bind: address already in use")
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["127.0.0.1"]}}`, baseOutbounds, "")
+	if err := m.before(tun); err == nil {
+		t.Fatal("expected port conflict before TUN apply")
+	}
+	if backend.starts != 0 || backend.stops != 0 || m.server != nil || m.active != "" {
+		t.Fatalf("port conflict touched DNS state: %+v server=%v active=%q", backend, m.server, m.active)
+	}
+}
+
+func TestMacDNSRestoresBeforeClosingOnStartFailure(t *testing.T) {
+	backend := &fakeMacManager{startFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected Start failure")
+	}
+	if backend.stops != 1 || !local.closed || m.server != nil || m.pending {
+		t.Fatalf("stops=%d localClosed=%v server=%v pending=%v, want restored and closed", backend.stops, local.closed, m.server != nil, m.pending)
+	}
+}
+
+func TestMacDNSRetainsLocalDNSWhenStartRestoreFails(t *testing.T) {
+	backend := &fakeMacManager{startFail: true, stopFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected joined Start/Stop failure")
+	}
+	if local.closed || m.server == nil || !m.pending {
+		t.Fatalf("localClosed=%v server=%v pending=%v, want listener retained for retry", local.closed, m.server != nil, m.pending)
+	}
+	if err := m.close(); err != nil {
+		t.Fatalf("retry close: %v", err)
+	}
+	if !local.closed || m.server != nil || m.pending {
+		t.Fatalf("after retry: localClosed=%v server=%v pending=%v", local.closed, m.server != nil, m.pending)
+	}
+}
+
+func TestMacDNSRetriesPendingRestoreForTunlessProfile(t *testing.T) {
+	backend := &fakeMacManager{startFail: true, stopFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected joined Start/Stop failure")
+	}
+	if m.active != "" || !m.pending || local.closed {
+		t.Fatalf("active=%q pending=%v localClosed=%v, want pending restore", m.active, m.pending, local.closed)
+	}
+	proxyOnly := profile(t, socks(mustFreePort(t)), baseOutbounds, "")
+	if err := m.before(proxyOnly); err != nil {
+		t.Fatalf("before tunless profile: %v", err)
+	}
+	if !local.closed || m.server != nil || m.pending || backend.stops != 2 {
+		t.Fatalf("localClosed=%v server=%v pending=%v stops=%d, want pending restore retried", local.closed, m.server != nil, m.pending, backend.stops)
+	}
+}
+
 func TestMacDNSRetainsActiveUntilStopSucceeds(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeMacManager{stopFail: true}
-	m := &macDNS{manager: backend}
-	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	m := &macDNS{manager: backend, startLocal: fakeStartLocal(t)}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
 	if err := m.after(ctx, tun); err != nil {
 		t.Fatal(err)
 	}
@@ -95,8 +205,8 @@ func TestMacDNSRetainsActiveUntilStopSucceeds(t *testing.T) {
 func TestMacDNSReappliesRunningTunAfterFailedStop(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeMacManager{stopFail: true}
-	m := &macDNS{manager: backend}
-	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	m := &macDNS{manager: backend, startLocal: fakeStartLocal(t)}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
 	if err := m.after(ctx, tun); err != nil {
 		t.Fatal(err)
 	}

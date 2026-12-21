@@ -5,9 +5,11 @@ package doctor
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -15,9 +17,9 @@ import (
 // linuxSeams restores the Linux-only seams after the test.
 func linuxSeams(t *testing.T) {
 	t.Helper()
-	oldRun, oldSEL, oldLabel, oldBin, oldV6, oldLook := runCommand, selinuxEnforcing, binaryLabelOK, serviceBinary, hasIPv6, lookPath
+	oldRun, oldSEL, oldLabel, oldBin, oldV6, oldLook, oldDial := runCommand, selinuxEnforcing, binaryLabelOK, serviceBinary, hasIPv6, lookPath, dialIPv6
 	t.Cleanup(func() {
-		runCommand, selinuxEnforcing, binaryLabelOK, serviceBinary, hasIPv6, lookPath = oldRun, oldSEL, oldLabel, oldBin, oldV6, oldLook
+		runCommand, selinuxEnforcing, binaryLabelOK, serviceBinary, hasIPv6, lookPath, dialIPv6 = oldRun, oldSEL, oldLabel, oldBin, oldV6, oldLook, oldDial
 	})
 }
 
@@ -197,5 +199,33 @@ func TestCheckIPv6SkipsWithoutConfiguration(t *testing.T) {
 	r := checkIPv6(context.Background(), Env{TunRunning: true})
 	if r.State != Skip || !strings.Contains(r.Detail, "no global IPv6") {
 		t.Fatalf("no IPv6 = %+v, want Skip", r)
+	}
+}
+
+func TestCheckIPv6FastFail(t *testing.T) {
+	linuxSeams(t)
+	hasIPv6 = func() bool { return true }
+	dialIPv6 = func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp6", Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}
+	}
+	r := checkIPv6(context.Background(), Env{TunRunning: true})
+	if r.State != OK || r.Summary != "fast-fail" {
+		t.Fatalf("refused = %+v, want OK fast-fail", r)
+	}
+	dialIPv6 = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("i/o timeout")
+	}
+	r = checkIPv6(context.Background(), Env{TunRunning: true})
+	if r.State != Warn || r.Fix == "" {
+		t.Fatalf("timeout = %+v, want Warn with a fix", r)
+	}
+	dialIPv6 = func(context.Context, string, string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		c2.Close()
+		return c1, nil
+	}
+	r = checkIPv6(context.Background(), Env{TunRunning: true})
+	if r.State != OK || r.Summary != "through the tunnel" {
+		t.Fatalf("connected = %+v, want OK through the tunnel", r)
 	}
 }
