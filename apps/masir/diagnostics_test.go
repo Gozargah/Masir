@@ -5,7 +5,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -112,15 +111,7 @@ func TestLogMessageRenderingStaysOnPrefixedLines(t *testing.T) {
 }
 
 func TestJSONDiagnosticPersistsWithoutPlainStderr(t *testing.T) {
-	dir := t.TempDir()
-	switch runtime.GOOS {
-	case "darwin":
-		t.Setenv("HOME", dir)
-	case "windows":
-		t.Setenv("AppData", dir)
-	default:
-		t.Setenv("XDG_CONFIG_HOME", dir)
-	}
+	isolatedConfigDir(t)
 	oldLog, oldVerbose, oldJSON := cliLogEnabled, verboseErrors, jsonDiagnosticMode
 	t.Cleanup(func() {
 		cliLogEnabled, verboseErrors, jsonDiagnosticMode = oldLog, oldVerbose, oldJSON
