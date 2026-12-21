@@ -108,6 +108,78 @@ func TestCheckReportsBusyPort(t *testing.T) {
 	}
 }
 
+func TestImmediateCloseReleasesPort(t *testing.T) {
+	upstream := startTestUpstream(t, "192.0.2.7")
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := pc.LocalAddr().String()
+	pc.Close()
+	s, err := Start(listen, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(listen); err != nil {
+		t.Fatalf("port still bound after immediate Close: %v", err)
+	}
+}
+
+func TestForwardingNonAddressTypes(t *testing.T) {
+	seen := make(chan dns.Question, 8)
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := pc.LocalAddr().String()
+	up := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		for _, q := range r.Question {
+			seen <- q
+		}
+		resp := new(dns.Msg)
+		resp.SetReply(r)
+		_ = w.WriteMsg(resp)
+	})}
+	go func() { _ = up.ActivateAndServe() }()
+	t.Cleanup(func() { _ = up.Shutdown() })
+
+	pc2, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listen := pc2.LocalAddr().String()
+	pc2.Close()
+	s, err := Start(listen, upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	c := &dns.Client{Net: "udp"}
+	for _, qtype := range []uint16{dns.TypeTXT, dns.TypeMX, dns.TypeHTTPS, dns.TypeSVCB} {
+		req := new(dns.Msg)
+		req.SetQuestion("example.test.", qtype)
+		resp, _, err := c.Exchange(req, listen)
+		if err != nil {
+			t.Fatalf("qtype %d: %v", qtype, err)
+		}
+		if len(resp.Question) != 1 || resp.Question[0].Qtype != qtype {
+			t.Fatalf("qtype %d reply question = %v", qtype, resp.Question)
+		}
+		select {
+		case got := <-seen:
+			if got.Qtype != qtype {
+				t.Fatalf("upstream saw qtype %d, want %d", got.Qtype, qtype)
+			}
+		default:
+			t.Fatalf("upstream did not see qtype %d", qtype)
+		}
+	}
+}
+
 func TestEndpoint(t *testing.T) {
 	got, err := Endpoint("10.10.20.1/24")
 	if err != nil || got != "10.10.20.2:53" {

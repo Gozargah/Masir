@@ -21,11 +21,11 @@ func seams(t *testing.T) {
 	oldListen, oldLookup, oldRead := listen, lookupHost, readFile
 	oldConfig, oldProbe := configDir, probeProxy
 	oldRegistry, oldTimeout := registry, checkTimeout
-	oldQuery, oldTailscaleUp, oldTailscaleResolver := queryDNS, tailscaleUp, tailscaleResolver
+	oldQuery, oldTailscaleUp, oldTailscaleResolver, oldTailscaleEnabled := queryDNS, tailscaleUp, tailscaleResolver, tailscaleDNSEnabled
 	t.Cleanup(func() {
 		listen, lookupHost, readFile = oldListen, oldLookup, oldRead
 		configDir, probeProxy, registry, checkTimeout = oldConfig, oldProbe, oldRegistry, oldTimeout
-		queryDNS, tailscaleUp, tailscaleResolver = oldQuery, oldTailscaleUp, oldTailscaleResolver
+		queryDNS, tailscaleUp, tailscaleResolver, tailscaleDNSEnabled = oldQuery, oldTailscaleUp, oldTailscaleResolver, oldTailscaleEnabled
 	})
 }
 
@@ -259,6 +259,8 @@ func TestTailscaleDNS(t *testing.T) {
 	if r := checkTailscaleDNS(context.Background(), Env{}); r.State != Skip || !strings.Contains(r.Detail, "tunnel is off") {
 		t.Fatalf("Tailscale without tunnel = %+v, want Skip", r)
 	}
+	lookupHost = func(context.Context, string) ([]string, error) { return []string{"192.0.2.1"}, nil }
+	tailscaleDNSEnabled = func(context.Context) (bool, bool) { return true, true }
 	var queried string
 	queryDNS = func(_ context.Context, server, host string) error {
 		queried = server
@@ -269,20 +271,44 @@ func TestTailscaleDNS(t *testing.T) {
 	}
 	env := Env{DaemonRunning: true, TunRunning: true}
 	r := checkTailscaleDNS(context.Background(), env)
-	if r.State != OK || queried != tailscaleResolver || r.Summary == "" {
-		t.Fatalf("hand-off = %+v (queried %q), want OK", r, queried)
+	if r.State != OK || queried != tailscaleResolver || !strings.Contains(r.Summary, "OS DNS") {
+		t.Fatalf("hand-off = %+v (queried %q), want OK naming endpoint and OS DNS", r, queried)
 	}
 	queryDNS = func(context.Context, string, string) error {
 		return &dnsRCodeError{rcode: dnsmessage.RCodeServerFailure}
 	}
 	r = checkTailscaleDNS(context.Background(), env)
-	if r.State != OK || r.Summary != "coexisting" || !strings.Contains(r.Detail, "answers") {
-		t.Fatalf("RCode reply = %+v, want OK: the resolver answered", r)
+	if r.State != OK || strings.Contains(r.Detail, "use masir") || !strings.Contains(r.Detail, "answered with") {
+		t.Fatalf("RCode reply = %+v, want OK describing endpoint health only", r)
 	}
 	queryDNS = func(context.Context, string, string) error { return errors.New("i/o timeout") }
 	r = checkTailscaleDNS(context.Background(), env)
 	if r.State != Warn || !strings.Contains(r.Detail, "did not answer") || r.Fix == "" {
-		t.Fatalf("broken hand-off = %+v, want Warn with a fix", r)
+		t.Fatalf("enabled Tailscale DNS without an answer = %+v, want Warn with a fix", r)
+	}
+	tailscaleDNSEnabled = func(context.Context) (bool, bool) { return false, true }
+	queryDNS = func(context.Context, string, string) error {
+		t.Fatal("queried Tailscale DNS while it is disabled")
+		return nil
+	}
+	r = checkTailscaleDNS(context.Background(), env)
+	if r.State != Skip || !strings.Contains(r.Detail, "disabled") {
+		t.Fatalf("disabled Tailscale DNS = %+v, want Skip", r)
+	}
+	tailscaleDNSEnabled = func(context.Context) (bool, bool) { return false, false }
+	queryDNS = func(context.Context, string, string) error { return errors.New("i/o timeout") }
+	r = checkTailscaleDNS(context.Background(), env)
+	if r.State != Skip {
+		t.Fatalf("unknown Tailscale DNS state without an answer = %+v, want Skip", r)
+	}
+	lookupHost = func(context.Context, string) ([]string, error) { return nil, errors.New("timeout") }
+	queryDNS = func(context.Context, string, string) error {
+		t.Fatal("queried endpoint after the OS resolver failed")
+		return nil
+	}
+	r = checkTailscaleDNS(context.Background(), env)
+	if r.State != Fail || r.Fix == "" {
+		t.Fatalf("broken OS resolver = %+v, want Fail with a fix", r)
 	}
 }
 

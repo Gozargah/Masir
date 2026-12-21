@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -123,10 +124,22 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if got := tags(c.Outbounds, "tag"); !slices.Equal(got, []string{"direct", "block", "proxy", "sub-s1-c1", "dns-out"}) {
 		t.Errorf("outbounds = %v", got)
 	}
-	want := []string{"masir-dns-hijack", "masir-anti-loop", "masir-dns-bootstrap", "masir-dns-upstream",
+	want := []string{"masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
 		"ir-direct", "pin", "masir-lan-bypass", "masir-proxy-default-route", "masir-default-route"}
 	if got := tags(c.Routing.Rules, "ruleTag"); !slices.Equal(got, want) {
 		t.Errorf("rules = %v\nwant    %v", got, want)
+	}
+	var dnsOut map[string]any
+	for _, o := range c.Outbounds {
+		if o["tag"] == "dns-out" {
+			dnsOut = o
+		}
+	}
+	if dnsOut == nil {
+		t.Fatal("dns-out outbound missing")
+	}
+	if raw, _ := json.Marshal(dnsOut); !strings.Contains(string(raw), `"rewriteAddress":"1.1.1.1"`) || !strings.Contains(string(raw), `"rewritePort":53`) {
+		t.Errorf("dns-out should rewrite non-hijacked queries to the first DNS server: %s", raw)
 	}
 	if sel := fallbackSelector(c); !slices.Equal(sel, []any{"proxy"}) {
 		t.Errorf("fallback balancer = %v", c.Routing.Balancers)
@@ -291,6 +304,27 @@ func TestFallbackOnlyRetargetsTheBalancer(t *testing.T) {
 	}
 	if got := fallbackSelector(proxy); !slices.Equal(got, []any{"proxy"}) {
 		t.Errorf("proxy balancer = %v", got)
+	}
+}
+
+func TestTunNamePlatforms(t *testing.T) {
+	old := goos
+	defer func() { goos = old }()
+	for _, tc := range []struct {
+		os    string
+		named bool
+	}{
+		{"darwin", true}, {"linux", true}, {"windows", false}, {"freebsd", false},
+	} {
+		goos = tc.os
+		got := TunName()
+		if tc.named {
+			if !regexp.MustCompile(`^utun\d+$`).MatchString(got) {
+				t.Errorf("%s: TunName = %q, want a free utunN", tc.os, got)
+			}
+		} else if got != "" {
+			t.Errorf("%s: TunName = %q, want empty (Xray picks)", tc.os, got)
+		}
 	}
 }
 

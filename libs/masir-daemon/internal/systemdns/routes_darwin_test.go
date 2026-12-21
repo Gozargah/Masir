@@ -31,4 +31,9 @@ func TestLoopbackDNSSkipsTunRoute(t *testing.T) {
 	}); err == nil {
 		t.Fatal("invalid DNS address was accepted")
 	}
+	if err := checkRoutesWith(context.Background(), "", []string{"1.1.1.1"}, func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("interface: utun10\n"), nil
+	}); err == nil {
+		t.Fatal("empty TUN interface name was accepted")
+	}
 }

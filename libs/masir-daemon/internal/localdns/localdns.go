@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"sync"
 	"time"
 
@@ -89,12 +90,39 @@ func Start(listen, upstream string) (*Server, error) {
 		resp.Id = req.Id
 		_ = w.WriteMsg(resp)
 	})
+	udpReady, tcpReady := make(chan struct{}), make(chan struct{})
+	udpErr, tcpErr := make(chan error, 1), make(chan error, 1)
 	s := &Server{
-		udp: &dns.Server{PacketConn: pc, Handler: handler},
-		tcp: &dns.Server{Listener: ln, Handler: handler},
+		udp: &dns.Server{PacketConn: pc, Handler: handler, NotifyStartedFunc: func() { close(udpReady) }},
+		tcp: &dns.Server{Listener: ln, Handler: handler, NotifyStartedFunc: func() { close(tcpReady) }},
 	}
-	go func() { _ = s.udp.ActivateAndServe() }()
-	go func() { _ = s.tcp.ActivateAndServe() }()
+	go func() { udpErr <- s.udp.ActivateAndServe() }()
+	go func() { tcpErr <- s.tcp.ActivateAndServe() }()
+	wait := func(ready <-chan struct{}, errc <-chan error) error {
+		select {
+		case <-ready:
+			return nil
+		case err := <-errc:
+			if err == nil {
+				return errors.New("stopped before starting")
+			}
+			return err
+		}
+	}
+	udpStartErr := wait(udpReady, udpErr)
+	tcpStartErr := wait(tcpReady, tcpErr)
+	if udpStartErr != nil || tcpStartErr != nil {
+		// Both goroutines have either started or returned; release both
+		// listeners so a failed start cannot leave port 53 bound.
+		_ = s.udp.Shutdown()
+		_ = s.tcp.Shutdown()
+		_ = pc.Close()
+		_ = ln.Close()
+		if udpStartErr != nil {
+			return nil, fmt.Errorf("local DNS UDP %s: %w", listen, udpStartErr)
+		}
+		return nil, fmt.Errorf("local DNS TCP %s: %w", listen, tcpStartErr)
+	}
 	return s, nil
 }
 
@@ -118,24 +146,53 @@ func forward(req *dns.Msg, upstream string) (*dns.Msg, error) {
 	return resp, nil
 }
 
-// Close stops both listeners.
+// Close stops both listeners. A failure leaves closed false so a later call
+// can retry cleanup.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil
 	}
-	s.closed = true
 	var errs []error
 	if s.udp != nil {
-		if err := s.udp.Shutdown(); err != nil {
+		var closeConn func() error
+		if s.udp.PacketConn != nil {
+			closeConn = s.udp.PacketConn.Close
+		}
+		if err := shutdownDNS(s.udp, closeConn); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if s.tcp != nil {
-		if err := s.tcp.Shutdown(); err != nil {
+		var closeLn func() error
+		if s.tcp.Listener != nil {
+			closeLn = s.tcp.Listener.Close
+		}
+		if err := shutdownDNS(s.tcp, closeLn); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+	s.closed = true
+	return nil
+}
+
+func shutdownDNS(srv *dns.Server, closer func() error) error {
+	err := srv.Shutdown()
+	if err == nil {
+		return nil
+	}
+	var closeErr error
+	if closer != nil {
+		if cerr := closer(); cerr != nil && !errors.Is(cerr, net.ErrClosed) {
+			closeErr = cerr
+		}
+	}
+	if strings.Contains(err.Error(), "server not started") {
+		return closeErr
+	}
+	return errors.Join(err, closeErr)
 }

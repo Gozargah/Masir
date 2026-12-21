@@ -67,3 +67,42 @@ func routeAddrIP(a route.Addr) net.IP {
 	}
 	return nil
 }
+
+// tailscaleSelfPeered reports whether iface is a point-to-point link whose peer
+// address equals one of ips. Tailscale's macOS utun uses the same address at
+// both ends; Masir's TUN has a distinct gateway peer, and ordinary uplinks are
+// not point-to-point self-peered.
+func tailscaleSelfPeered(iface net.Interface, ips []net.IP) bool {
+	if iface.Flags&net.FlagPointToPoint == 0 {
+		return false
+	}
+	rib, err := route.FetchRIB(syscall.AF_UNSPEC, syscall.NET_RT_IFLIST2, 0)
+	if err != nil {
+		return false
+	}
+	msgs, err := route.ParseRIB(syscall.NET_RT_IFLIST2, rib)
+	if err != nil {
+		return false
+	}
+	return selfPeeredIndex(msgs, iface.Index, ips)
+}
+
+func selfPeeredIndex(msgs []route.Message, index int, ips []net.IP) bool {
+	for _, m := range msgs {
+		iam, ok := m.(*route.InterfaceAddrMessage)
+		if !ok || iam.Index != index || len(iam.Addrs) <= syscall.RTAX_BRD {
+			continue
+		}
+		local := routeAddrIP(iam.Addrs[syscall.RTAX_IFA])
+		peer := routeAddrIP(iam.Addrs[syscall.RTAX_BRD])
+		if local == nil || peer == nil || !local.Equal(peer) {
+			continue
+		}
+		for _, ip := range ips {
+			if ip.Equal(local) {
+				return true
+			}
+		}
+	}
+	return false
+}

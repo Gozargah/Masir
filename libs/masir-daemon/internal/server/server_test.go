@@ -364,7 +364,7 @@ func TestTunNameIsKeptWhileTheTunRuns(t *testing.T) {
 
 	s.running = running{}
 	got := s.tunName()
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		if got != "" {
 			t.Errorf("tunName = %q, want an interface picked by Xray", got)
 		}

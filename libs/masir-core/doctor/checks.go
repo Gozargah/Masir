@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,16 +22,17 @@ import (
 
 // Seams: the tests replace these instead of touching the real machine.
 var (
-	listen            = net.Listen
-	lookupHost        = net.DefaultResolver.LookupHost
-	readFile          = os.ReadFile
-	configDir         = paths.ConfigDirNoCreate
-	proxyProbeURL     = "https://www.gstatic.com/generate_204"
-	dnsProbeHost      = "example.com"
-	probeProxy        = httpProbe
-	queryDNS          = dnsQuery
-	tailscaleUp       = detectTailscale
-	tailscaleResolver = "100.100.100.100:53"
+	listen              = net.Listen
+	lookupHost          = net.DefaultResolver.LookupHost
+	readFile            = os.ReadFile
+	configDir           = paths.ConfigDirNoCreate
+	proxyProbeURL       = "https://www.gstatic.com/generate_204"
+	dnsProbeHost        = "example.com"
+	probeProxy          = httpProbe
+	queryDNS            = dnsQuery
+	tailscaleUp         = detectTailscale
+	tailscaleDNSEnabled = detectTailscaleDNSEnabled
+	tailscaleResolver   = "100.100.100.100:53"
 )
 
 // statusKnown reports whether the daemon's own state could be read: alive, no
@@ -377,9 +379,11 @@ func checkLocalDNS(ctx context.Context, env Env) Result {
 }
 
 // detectTailscale reports whether a Tailscale interface is up. Tailscale
-// assigns addresses from 100.64.0.0/10 and fd7a:115c:a1e0::/48 on every OS;
-// Linux names its interface tailscale0, while macOS and Windows use tun/adapter
-// names, so both the name and the address ranges are checked.
+// names its interface tailscale0 on Linux and "Tailscale" on Windows; its
+// IPv6 range fd7a:115c:a1e0::/48 is specific to Tailscale, and its macOS utun
+// is point-to-point self-peered. A CGNAT 100.64/10 address alone is not
+// enough, because mobile uplinks and Masir's configurable TUN gateway can use
+// that range too.
 func detectTailscale() bool {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -394,18 +398,42 @@ func detectTailscale() bool {
 		if strings.Contains(strings.ToLower(iface.Name), "tailscale") {
 			return true
 		}
+		var cgnatIPs []net.IP
 		addrs, _ := iface.Addrs()
 		for _, a := range addrs {
 			ip, _, err := net.ParseCIDR(a.String())
 			if err != nil {
 				continue
 			}
-			if cgnat.Contains(ip) || ula.Contains(ip) {
+			if ula.Contains(ip) {
 				return true
 			}
+			if cgnat.Contains(ip) {
+				cgnatIPs = append(cgnatIPs, ip)
+			}
+		}
+		if len(cgnatIPs) > 0 && tailscaleSelfPeered(iface, cgnatIPs) {
+			return true
 		}
 	}
 	return false
+}
+
+// detectTailscaleDNSEnabled reports whether Tailscale is configured to handle
+// DNS. known is false when the tailscale CLI is unavailable or its output
+// cannot be parsed.
+func detectTailscaleDNSEnabled(ctx context.Context) (enabled, known bool) {
+	out, err := exec.CommandContext(ctx, "tailscale", "dns", "status", "--json").Output()
+	if err != nil {
+		return false, false
+	}
+	var status struct {
+		TailscaleDNS bool `json:"TailscaleDNS"`
+	}
+	if json.Unmarshal(out, &status) != nil {
+		return false, false
+	}
+	return status.TailscaleDNS, true
 }
 
 func checkTailscaleDNS(ctx context.Context, env Env) Result {
@@ -418,26 +446,41 @@ func checkTailscaleDNS(ctx context.Context, env Env) Result {
 	if !statusKnown(env) {
 		return Result{State: Skip, Detail: "masir's own state is unknown, so the Tailscale DNS hand-off cannot be judged."}
 	}
+	// Endpoint health alone does not prove the OS resolver path works, so check
+	// an ordinary lookup through the system resolver first.
+	if _, err := lookupHost(ctx, dnsProbeHost); err != nil {
+		return Result{
+			State:  Fail,
+			Detail: fmt.Sprintf("The OS resolver cannot resolve %s while Tailscale is running: %v.", dnsProbeHost, err),
+			Fix:    "Check the system resolver settings; reconnect masir (`masir disconnect` then `masir connect`) or restart Tailscale if its DNS settings changed.",
+		}
+	}
+	enabled, known := tailscaleDNSEnabled(ctx)
+	if known && !enabled {
+		return Result{State: Skip, Detail: "Tailscale DNS is disabled (`--accept-dns=false`); the OS resolver resolves ordinary names."}
+	}
 	if err := queryDNS(ctx, tailscaleResolver, dnsProbeHost); err != nil {
 		var rcode *dnsRCodeError
 		if errors.As(err, &rcode) {
-			// Tailscale's resolver is alive but declined this name. On Windows
-			// NRPT sends only tailnet zones to 100.100.100.100 and ordinary
-			// names go straight to Masir's loopback resolver, so a SERVFAIL
-			// here does not mean coexistence is broken.
+			// Tailscale's resolver is alive but declined this name. Do not
+			// claim forwarding from this result; the OS lookup above is the
+			// separate system-DNS check.
 			return Result{
 				State:   OK,
-				Detail:  fmt.Sprintf("Tailscale is running and its resolver answers (%s); ordinary names use masir's local resolver directly.", rcode.rcode),
-				Summary: "coexisting",
+				Detail:  fmt.Sprintf("Tailscale's resolver at %s answered with %s; the OS resolver resolves ordinary names.", tailscaleResolver, rcode.rcode),
+				Summary: "endpoint answers",
 			}
 		}
-		return Result{
-			State:  Warn,
-			Detail: fmt.Sprintf("Tailscale is running, but its resolver at %s did not answer: %v.", tailscaleResolver, err),
-			Fix:    "Tailnet or ordinary names can fail while both are connected. Reconnect masir (`masir disconnect` then `masir connect`); if it persists, check Tailscale's DNS settings (`tailscale status`).",
+		if known && enabled {
+			return Result{
+				State:  Warn,
+				Detail: fmt.Sprintf("Tailscale DNS is enabled, but its resolver at %s did not answer: %v.", tailscaleResolver, err),
+				Fix:    "Tailnet names may fail while both are connected. Reconnect masir (`masir disconnect` then `masir connect`); if it persists, check Tailscale's DNS settings (`tailscale status`).",
+			}
 		}
+		return Result{State: Skip, Detail: fmt.Sprintf("Tailscale's resolver at %s did not answer; MagicDNS may be disabled or unused.", tailscaleResolver)}
 	}
-	return Result{State: OK, Detail: "Tailscale is running and forwards ordinary DNS through masir's local resolver.", Summary: "coexisting"}
+	return Result{State: OK, Detail: fmt.Sprintf("Tailscale's resolver at %s answered and the OS resolver resolves ordinary names.", tailscaleResolver), Summary: "endpoint + OS DNS"}
 }
 
 // routingRule and routingTarget mirror the daemon store's portable routing schema

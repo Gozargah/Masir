@@ -14,12 +14,17 @@ type fakeMacManager struct {
 	name          string
 	servers       []string
 	stopFail      bool
+	startFail     bool
 }
 
 func (m *fakeMacManager) Start(_ context.Context, name string, servers []string) error {
 	m.starts++
 	m.name = name
 	m.servers = servers
+	if m.startFail {
+		m.startFail = false
+		return errors.New("configure failed")
+	}
 	return nil
 }
 func (m *fakeMacManager) Stop() error {
@@ -104,6 +109,48 @@ func TestMacDNSPreflightPortConflictBeforeTun(t *testing.T) {
 	}
 	if backend.starts != 0 || backend.stops != 0 || m.server != nil || m.active != "" {
 		t.Fatalf("port conflict touched DNS state: %+v server=%v active=%q", backend, m.server, m.active)
+	}
+}
+
+func TestMacDNSRestoresBeforeClosingOnStartFailure(t *testing.T) {
+	backend := &fakeMacManager{startFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected Start failure")
+	}
+	if backend.stops != 1 || !local.closed || m.server != nil || m.pending {
+		t.Fatalf("stops=%d localClosed=%v server=%v pending=%v, want restored and closed", backend.stops, local.closed, m.server != nil, m.pending)
+	}
+}
+
+func TestMacDNSRetainsLocalDNSWhenStartRestoreFails(t *testing.T) {
+	backend := &fakeMacManager{startFail: true, stopFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected joined Start/Stop failure")
+	}
+	if local.closed || m.server == nil || !m.pending {
+		t.Fatalf("localClosed=%v server=%v pending=%v, want listener retained for retry", local.closed, m.server != nil, m.pending)
+	}
+	if err := m.close(); err != nil {
+		t.Fatalf("retry close: %v", err)
+	}
+	if !local.closed || m.server != nil || m.pending {
+		t.Fatalf("after retry: localClosed=%v server=%v pending=%v", local.closed, m.server != nil, m.pending)
 	}
 }
 

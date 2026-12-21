@@ -62,17 +62,18 @@ Startup route checks do not eliminate handover races or verify upstream
 availability.
 
 `tunDns` is deprecated and ignored by the macOS manager; `dnsServers` remains the
-plain bootstrap DNS list for proxy server names and `dohDns` remains the primary
-encrypted upstream.
+plain DNS list for proxy server names and for non-A/AAAA queries, while `dohDns`
+remains the primary encrypted upstream for A/AAAA answers.
 
 Scoped/supplemental DNS (including corporate VPN and `/etc/resolver` rules),
 Bonjour/multicast DNS, application-owned encrypted DNS and Private Relay require
 separate policy. Captive portals and local-only names may require disconnecting or
 using an appropriate split-DNS configuration.
 
-This feature does not change Xray's shared DNS outbound. A/AAAA hijacking and the
-existing handling of other query types remain unchanged; in particular a direct
-fallback for HTTPS/SVCB, TXT, MX or SRV is not protected DoH forwarding.
+This feature does not change Xray's shared DNS outbound. A/AAAA queries are
+hijacked to the DoH-over-proxy policy; other query types (HTTPS/SVCB, TXT, MX,
+SRV and so on) are forwarded directly to the first configured `dnsServers`
+address and are not protected DoH forwarding.
 
 ## Verification
 
@@ -82,9 +83,9 @@ Compare `dig @127.0.0.1 example.com`, `dig @10.10.20.2 example.com`,
 `dig +tcp ...`, and a fresh lookup through `dns-sd -G v4v6 <hostname>` or an
 application using the system resolver. Cached answers produce no packets. Verify
 Xray's logs show `dns-out` and the intended DoH proxy route. With Tailscale
-running, verify `tailscale dns-osconfig` reports `127.0.0.1` as the base
-nameserver, MagicDNS names still resolve, and ordinary names still return the
-Masir answer.
+running, verify `tailscale dns status --json` reports `127.0.0.1` in
+`SystemDNS.Nameservers`, MagicDNS names still resolve, and ordinary names still
+return the Masir answer.
 
 Exercise automatic/manual DNS, Wi-Fi/Ethernet handover, network locations,
 sleep/wake, power-off, daemon restart and a killed-daemon recovery. On disconnect,

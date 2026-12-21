@@ -177,12 +177,16 @@ func Build(in Input) (Output, error) {
 		outbounds = append(outbounds, it.Config)
 		serverOutbounds = append(serverOutbounds, it.Config)
 	}
+	// Hijack A and AAAA so Xray's DNS answers them. Other query types are
+	// forwarded by dns-out; rewrite them to a real resolver instead of the
+	// TUN-internal endpoint the loopback resolver used as its upstream.
+	dnsOut := obj{"rules": []obj{{"action": "hijack", "qType": "1,28"}, {"action": "direct"}}}
+	if len(st.Settings.DNSServers) > 0 {
+		dnsOut["rewriteAddress"] = st.Settings.DNSServers[0]
+		dnsOut["rewritePort"] = 53
+	}
 	outbounds = append(outbounds,
-		// hijack A and AAAA so Xray's DNS answers them; other query types go out direct
-		obj{
-			"tag": "dns-out", "protocol": "dns",
-			"settings": obj{"rules": []obj{{"action": "hijack", "qType": "1,28"}, {"action": "direct"}}},
-		},
+		obj{"tag": "dns-out", "protocol": "dns", "settings": dnsOut},
 	)
 
 	// Inbounds.
@@ -260,12 +264,15 @@ func Build(in Input) (Output, error) {
 		upstream["domain"] = []string{"full:" + doh.host}
 	}
 	rules := []any{
+		// Bootstrap queries are Xray's own plain-DNS lookups for proxy server
+		// names; keep them on the explicit direct path before the hijack and
+		// its non-A/AAAA rewrite.
+		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
 		// Hijack DNS before the self-process anti-loop rule: Masir's own
 		// loopback resolver forwards through the TUN from the daemon process,
 		// and must reach dns-out rather than be sent direct.
 		obj{"ruleTag": "masir-dns-hijack", "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
 		obj{"ruleTag": "masir-anti-loop", "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
-		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
 		upstream,
 	}
 	userIPRules := false
@@ -364,9 +371,10 @@ func Build(in Input) (Output, error) {
 // goos is runtime.GOOS; tests set it to build another system's config.
 var goos = runtime.GOOS
 
-// TunName returns a free utunN on macOS, the only names it allows; elsewhere Xray picks.
+// TunName returns a free utunN on macOS and Linux, where the daemon needs the
+// actual interface name for route checks and system DNS. Elsewhere Xray picks.
 func TunName() string {
-	if runtime.GOOS != "darwin" {
+	if goos != "darwin" && goos != "linux" {
 		return ""
 	}
 	used := map[string]bool{}

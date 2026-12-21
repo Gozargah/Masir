@@ -18,6 +18,9 @@ func checkRoutes(ctx context.Context, name string, servers []string) error {
 }
 
 func checkRoutesWith(ctx context.Context, name string, servers []string, run func(context.Context, string, ...string) ([]byte, error)) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("TUN interface name is empty")
+	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	for _, server := range servers {

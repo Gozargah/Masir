@@ -5,6 +5,7 @@ package xray
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -114,21 +115,31 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
 	}
-	started := false
 	if m.startLocal != nil && m.server == nil {
 		srv, err := m.startLocal(localdns.ListenAddress(), upstream)
 		if err != nil {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
 		m.server = srv
-		started = true
 	}
 	// A failed Stop may have restored the OS DNS while keeping the journal, or
 	// left the override in place. Start retries the retained restore and then
 	// reinstalls DNS for the profile that is still running.
 	if err := m.manager.Start(ctx, name, []string{localdns.Address()}); err != nil {
-		if started && m.server != nil {
-			_ = m.server.Close()
+		// Restore the OS resolver before closing the listener: manager.Start
+		// may have changed it before failing, and its own rollback may fail.
+		if stopErr := m.manager.Stop(); stopErr != nil {
+			m.pending = true
+			log.Printf("system DNS: restore after failed start: %v", stopErr)
+			return errors.Join(fmt.Errorf("configure system DNS: %w", err), fmt.Errorf("restore system DNS: %w", stopErr))
+		}
+		m.active = ""
+		m.pending = false
+		if m.server != nil {
+			if cerr := m.server.Close(); cerr != nil {
+				m.pending = true
+				return errors.Join(fmt.Errorf("configure system DNS: %w", err), fmt.Errorf("close local DNS: %w", cerr))
+			}
 			m.server = nil
 		}
 		return fmt.Errorf("configure system DNS: %w", err)
