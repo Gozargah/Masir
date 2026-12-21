@@ -154,6 +154,31 @@ func TestMacDNSRetainsLocalDNSWhenStartRestoreFails(t *testing.T) {
 	}
 }
 
+func TestMacDNSRetriesPendingRestoreForTunlessProfile(t *testing.T) {
+	backend := &fakeMacManager{startFail: true, stopFail: true}
+	local := &fakeLocalServer{}
+	m := &macDNS{
+		manager: backend,
+		startLocal: func(string, string) (localServer, error) {
+			return local, nil
+		},
+	}
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	if err := m.after(context.Background(), tun); err == nil {
+		t.Fatal("expected joined Start/Stop failure")
+	}
+	if m.active != "" || !m.pending || local.closed {
+		t.Fatalf("active=%q pending=%v localClosed=%v, want pending restore", m.active, m.pending, local.closed)
+	}
+	proxyOnly := profile(t, socks(mustFreePort(t)), baseOutbounds, "")
+	if err := m.before(proxyOnly); err != nil {
+		t.Fatalf("before tunless profile: %v", err)
+	}
+	if !local.closed || m.server != nil || m.pending || backend.stops != 2 {
+		t.Fatalf("localClosed=%v server=%v pending=%v stops=%d, want pending restore retried", local.closed, m.server != nil, m.pending, backend.stops)
+	}
+}
+
 func TestMacDNSRetainsActiveUntilStopSucceeds(t *testing.T) {
 	ctx := context.Background()
 	backend := &fakeMacManager{stopFail: true}

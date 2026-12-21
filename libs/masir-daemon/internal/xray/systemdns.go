@@ -80,7 +80,7 @@ func (m *macDNS) before(p *Profile) error {
 	if err != nil {
 		return err
 	}
-	if (m.active != "" || m.pending) && raw != m.active {
+	if m.pending || (m.active != "" && raw != m.active) {
 		if err := m.close(); err != nil {
 			return err
 		} // restore before removing or replacing the inbound
