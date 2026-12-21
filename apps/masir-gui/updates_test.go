@@ -644,6 +644,43 @@ func TestAnIgnoredUpdateStaysHiddenAcrossChecks(t *testing.T) {
 	}
 }
 
+// An explicit check brings a dismissed update back, and dismissing it again hides it
+// until the next explicit check.
+func TestManualCheckRevealsDismissedUpdateUntilDismissedAgain(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	a.ignoreUpdate()
+	if a.hasUpdate() || a.updates.state.phase != updateIdle || !a.ignored("v0.2.0") {
+		t.Fatalf("after dismiss: hasUpdate=%v phase=%v ignored=%v", a.hasUpdate(), a.updates.state.phase, a.ignored("v0.2.0"))
+	}
+	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.refreshUI()
+	a.checkForUpdateOnForeground()
+	time.Sleep(20 * time.Millisecond)
+	if a.hasUpdate() || a.updates.state.phase == updateAvailable {
+		t.Fatalf("automatic check revealed dismissed update: phase=%v", a.updates.state.phase)
+	}
+
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.updates.state.phase != updateAvailable || a.ignored("v0.2.0") {
+		t.Fatalf("manual check did not reveal: hasUpdate=%v phase=%v ignored=%v", a.hasUpdate(), a.updates.state.phase, a.ignored("v0.2.0"))
+	}
+
+	a.ignoreUpdate()
+	if a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("second dismiss did not hide: hasUpdate=%v phase=%v", a.hasUpdate(), a.updates.state.phase)
+	}
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.updates.state.phase != updateAvailable {
+		t.Fatalf("later manual check did not reveal again: hasUpdate=%v phase=%v", a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
 // The control is 42 tw wide and the footer has no room to grow it, so a numbered label
 // must stay within what it already draws: "Paused 1/2 · 100%" is the longest label the
 // shipped control holds, at 100% of a download. The numbers are narrow, the words are
