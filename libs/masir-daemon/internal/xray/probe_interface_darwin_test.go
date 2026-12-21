@@ -1,5 +1,3 @@
-//go:build darwin || (linux && !android)
-
 package xray
 
 import (
@@ -40,46 +38,6 @@ func TestProbeRetriesWhenTunDisappears(t *testing.T) {
 	})
 	if err != nil || snapshots != 2 {
 		t.Fatalf("expected successful retry without TUN, snapshots=%d err=%v", snapshots, err)
-	}
-}
-
-func TestProbeBindingIgnoresEmptyTunName(t *testing.T) {
-	if err := configureProbeInterface(""); err != nil {
-		t.Fatalf("empty tun name must leave probes unbound: %v", err)
-	}
-}
-
-func TestProbeBindingReportsMissingTun(t *testing.T) {
-	if _, ok := any(new(tun.InterfaceUpdater)).(probeSocketBinder); !ok {
-		t.Skip("stock dependency build")
-	}
-	if err := configureProbeInterface("masir-test-interface-that-does-not-exist"); !errors.Is(err, errProbeTunMissing) {
-		t.Fatalf("missing TUN: got %v, want errProbeTunMissing", err)
-	}
-}
-
-func TestDirectControlSkipsMissingOrEmptyTun(t *testing.T) {
-	if control := DirectControl(""); control != nil {
-		t.Fatal("empty tun name must not install a control")
-	}
-	if control := DirectControl("masir-test-interface-that-does-not-exist"); control != nil {
-		t.Fatal("missing TUN must not install a control")
-	}
-}
-
-func TestMasirTunName(t *testing.T) {
-	for name, want := range map[string]bool{
-		"utun0":   true,
-		"utun852": true,
-		"tun0":    false,
-		"utun":    false,
-		"utunx":   false,
-		"en0":     false,
-		"":        false,
-	} {
-		if got := isMasirTunName(name); got != want {
-			t.Errorf("isMasirTunName(%q) = %v, want %v", name, got, want)
-		}
 	}
 }
 

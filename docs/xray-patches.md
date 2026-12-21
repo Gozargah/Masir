@@ -46,12 +46,11 @@ sh scripts/with-xray.sh go test ./libs/masir-daemon/internal/xray
 sh scripts/with-xray.sh go build -o dist/masir ./apps/masir
 ```
 
-On macOS, Linux and Windows the probe helper detects the added `BindSocket`
-API through a small interface. A prepared-build regression test requires that
-capability to exist. Stock Xray builds retain their no-op helper, while
-prepared builds install the binding regardless of caller-supplied build tags.
-The preparer does not inspect or modify `GOFLAGS` or `-tags`; Go handles their
-quoting and validation directly.
+On macOS the probe helper detects the added `BindSocket` API through a small
+interface. A prepared-build regression test requires that capability to exist.
+Stock Xray builds retain their no-op helper, while prepared builds install the
+binding regardless of caller-supplied build tags. The preparer does not inspect
+or modify `GOFLAGS` or `-tags`; Go handles their quoting and validation directly.
 
 `make test`/`make test-race` and CI also run the patched dependency's XICMP and
 TUN packages. ICMP integration tests skip only when socket support is denied or

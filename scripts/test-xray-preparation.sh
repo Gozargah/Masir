@@ -7,7 +7,7 @@ for flags in '-tags=desktop' "'-tags=desktop'" "'-tags=desktop extra'"; do
  actual=$(GOFLAGS="$flags" sh scripts/with-xray.sh go env GOFLAGS)
  [ "$actual" = "$flags" ] || { echo 'GOFLAGS was changed' >&2; exit 1; }
  files=$(GOOS=darwin GOFLAGS="$flags" sh scripts/with-xray.sh go list -f '{{join .GoFiles " "}}' ./libs/masir-daemon/internal/xray)
- case "$files" in *probe_interface_unix.go*) ;; *) echo 'tags disabled the Unix binding helper' >&2; exit 1 ;; esac
+ case "$files" in *probe_interface_darwin.go*) ;; *) echo 'tags disabled the Darwin binding helper' >&2; exit 1 ;; esac
  if [ "$(go env GOHOSTOS)" = darwin ]; then
   GOFLAGS="$flags" sh scripts/with-xray.sh go test -run '^TestPreparedProbeBindingAvailable$' ./libs/masir-daemon/internal/xray
  fi
@@ -19,7 +19,7 @@ for tags in 'desktop,xray_patched' 'desktop xray_patched' 'desktop,xray_patched 
  if native=$(go test "-tags=$tags" -run '^TestPreparedProbeBindingAvailable$' ./libs/masir-daemon/internal/xray 2>&1); then
   sh scripts/with-xray.sh go test "-tags=$tags" -run '^TestPreparedProbeBindingAvailable$' ./libs/masir-daemon/internal/xray
   files=$(GOOS=darwin sh scripts/with-xray.sh go list "-tags=$tags" -f '{{join .GoFiles " "}}' ./libs/masir-daemon/internal/xray)
-  case "$files" in *probe_interface_unix.go*) ;; *) echo 'explicit tags disabled the helper' >&2; exit 1 ;; esac
+  case "$files" in *probe_interface_darwin.go*) ;; *) echo 'explicit tags disabled the helper' >&2; exit 1 ;; esac
  else
   expected=$(printf '%s\n' "$native" | sed -n '/^go: -tags/p')
   [ -n "$expected" ] || { echo 'native Go test failed unexpectedly' >&2; exit 1; }

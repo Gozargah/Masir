@@ -194,22 +194,6 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 	return m, nil
 }
 
-// SetDirectDialer makes direct fetches use dial. The daemon installs a dialer
-// that keeps direct requests out of a running TUN.
-func (m *Manager) SetDirectDialer(dial func(ctx context.Context, network, addr string) (net.Conn, error)) {
-	if dial == nil {
-		return
-	}
-	tr, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		tr = &http.Transport{}
-	} else {
-		tr = tr.Clone()
-	}
-	tr.DialContext = dial
-	m.direct = &http.Client{Timeout: fetchTimeout, Transport: tr}
-}
-
 func (m *Manager) List() ([]Subscription, error) {
 	out, _, err := m.ListWithErrors()
 	return out, err
