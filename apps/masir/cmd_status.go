@@ -282,7 +282,9 @@ func probeInternetDirect() probeResult {
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	start := time.Now()
-	resp, err := http.DefaultClient.Do(req)
+	tr := &http.Transport{Proxy: nil}
+	defer tr.CloseIdleConnections()
+	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
 		cliDiagnostic("Probe internet", err)
 		return probeResult{Error: shortErr(err)}
