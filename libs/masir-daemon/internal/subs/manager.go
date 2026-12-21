@@ -195,14 +195,23 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 }
 
 func (m *Manager) List() ([]Subscription, error) {
+	out, _, err := m.ListWithErrors()
+	return out, err
+}
+
+// ListWithErrors returns the loadable subscriptions and the IDs of subscription
+// files that could not be loaded. A failed file is omitted from the list but
+// named in failedIDs, so callers do not mistake a load error for a removal.
+func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	out := make([]Subscription, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
+	var failed []string
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || !validID(id) {
@@ -212,6 +221,7 @@ func (m *Manager) List() ([]Subscription, error) {
 		cs, err := m.loadCached(id)
 		if err != nil {
 			m.log("warn", fmt.Sprintf("skipping subscription %s: %v", id, err))
+			failed = append(failed, id)
 			continue
 		}
 		out = append(out, *cloneSub(cs.sub))
@@ -222,7 +232,8 @@ func (m *Manager) List() ([]Subscription, error) {
 		}
 	}
 	slices.SortFunc(out, func(a, b Subscription) int { return a.CreatedAt.Compare(b.CreatedAt) })
-	return out, nil
+	slices.Sort(failed)
+	return out, failed, nil
 }
 
 func (m *Manager) Get(id string) (*Subscription, error) {

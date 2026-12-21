@@ -319,6 +319,7 @@ type guiSettings struct {
 	UpdateChannel          string   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string `json:"collapsed_subscriptions,omitempty"`
 	CollapsedRuleSections  []string `json:"collapsed_rule_sections,omitempty"`
+	FavouriteServers       []string `json:"favourite_servers,omitempty"`
 	ServerScrollKey        string   `json:"server_scroll_key,omitempty"`
 	ServerScrollRow        int      `json:"server_scroll_row,omitempty"`
 	RuleScrollKey          string   `json:"rule_scroll_key,omitempty"`
@@ -350,6 +351,13 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(collapsedRules)
+	favourites := make([]string, 0, len(a.favourites))
+	for id, on := range a.favourites {
+		if on {
+			favourites = append(favourites, id)
+		}
+	}
+	sort.Strings(favourites)
 	channel := ""
 	if a.rememberedChannel != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
 		channel = updateChannelString(a.rememberedChannel)
@@ -361,6 +369,7 @@ func (a *app) currentGUISettings() guiSettings {
 		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
 		CollapsedRuleSections:  collapsedRules,
+		FavouriteServers:       favourites,
 		ServerScrollKey:        a.serverScrollKey,
 		ServerScrollRow:        a.serverScrollRow,
 		RuleScrollKey:          a.ruleScrollKey,
@@ -428,6 +437,16 @@ func (a *app) loadGUISettings() {
 		for _, title := range s.CollapsedRuleSections {
 			a.collapsedRules[title] = true
 		}
+	}
+	a.favourites = map[string]bool{}
+	for _, id := range s.FavouriteServers {
+		if _, ok := parseFavouriteID(id); ok {
+			a.favourites[id] = true
+		}
+	}
+	a.favouritesRev++
+	if a.uiFavs != nil {
+		bump(a.uiFavs)
 	}
 	if s.ServerScrollKey != "" {
 		a.serverScrollKey = s.ServerScrollKey
