@@ -141,3 +141,54 @@ index 0000000..7641cb0
 +	kq, err := cloexecKqueue()
 +	requireCloexec(t, "kqueue", kq, err)
 +}
+diff --git a/proxy/tun/tun_linux.go b/proxy/tun/tun_linux.go
+index 970cb4c..1baa7cb 100644
+--- a/proxy/tun/tun_linux.go
++++ b/proxy/tun/tun_linux.go
+@@ -297,9 +297,15 @@ func openFromEnv(expectedName string) (int, int, netlink.Link, bool, error) {
+ 	return fd, vnet, tunLink, true, nil
+ }
+ 
++// cloexecOpen opens path close-on-exec so a child process cannot inherit the
++// descriptor and keep a TUN interface or its routes alive after the parent closes it.
++func cloexecOpen(path string, flags int) (int, error) {
++	return unix.Open(path, flags|unix.O_CLOEXEC, 0)
++}
++
+ // open the file that implements tun interface in the OS
+ func open(name string, features int) (int, error) {
+-	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR, 0)
++	fd, err := cloexecOpen("/dev/net/tun", unix.O_RDWR)
+ 	if err != nil {
+ 		return -1, err
+ 	}
+diff --git a/proxy/tun/tun_linux_cloexec_test.go b/proxy/tun/tun_linux_cloexec_test.go
+new file mode 100644
+index 0000000..fe9591a
+--- /dev/null
++++ b/proxy/tun/tun_linux_cloexec_test.go
+@@ -0,0 +1,24 @@
++//go:build linux && !android
++
++package tun
++
++import (
++	"testing"
++
++	"golang.org/x/sys/unix"
++)
++
++func TestTunOpenDescriptorsCloseOnExec(t *testing.T) {
++	fd, err := cloexecOpen("/dev/null", unix.O_RDONLY)
++	if err != nil {
++		t.Fatalf("open: %v", err)
++	}
++	defer unix.Close(fd)
++	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
++	if err != nil {
++		t.Fatalf("fcntl: %v", err)
++	}
++	if flags&unix.FD_CLOEXEC == 0 {
++		t.Fatalf("fd %d lacks FD_CLOEXEC", fd)
++	}
++}
