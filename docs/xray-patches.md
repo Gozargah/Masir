@@ -46,12 +46,11 @@ sh scripts/with-xray.sh go test ./libs/masir-daemon/internal/xray
 sh scripts/with-xray.sh go build -o dist/masir ./apps/masir
 ```
 
-On macOS, Linux and Windows the probe helper detects the added `BindSocket`
-API through a small interface. A prepared-build regression test requires that
-capability to exist. Stock Xray builds retain their no-op helper, while
-prepared builds install the binding regardless of caller-supplied build tags.
-The preparer does not inspect or modify `GOFLAGS` or `-tags`; Go handles their
-quoting and validation directly.
+On macOS the probe helper detects the added `BindSocket` API through a small
+interface. A prepared-build regression test requires that capability to exist.
+Stock Xray builds retain their no-op helper, while prepared builds install the
+binding regardless of caller-supplied build tags. The preparer does not inspect
+or modify `GOFLAGS` or `-tags`; Go handles their quoting and validation directly.
 
 `make test`/`make test-race` and CI also run the patched dependency's XICMP and
 TUN packages. ICMP integration tests skip only when socket support is denied or
@@ -68,13 +67,12 @@ probe with TUN enabled. Remove the patch and conditional API use when upstream
 provides the equivalent socket controller behavior and binding API.
 
 `patches/xray-tun-cloexec.patch` sets close-on-exec on the macOS TUN, kqueue and
-route sockets and on Linux's `/dev/net/tun` descriptor. Masir's latency probes
-run as child processes; an inherited utun or TUN descriptor kept the old
-interface and its routes alive after a quick disconnect, so the immediate
-reconnect picked a new interface name whose routes conflicted with the stale
-one and failed the macOS DNS check or left Linux's stale interface behind. The
-macOS sockets are created under `ForkLock` with `FD_CLOEXEC`; Linux opens the
-TUN with `O_CLOEXEC`. A probe spawned during setup cannot inherit them.
+route sockets Xray creates. Masir's latency probes run as child processes; an
+inherited utun descriptor kept the old interface and its routes alive after a
+quick disconnect, so the immediate reconnect picked a new interface name whose
+routes conflicted with the stale one and failed the macOS DNS check. The socket
+is created under `ForkLock` with `FD_CLOEXEC`, so a probe spawned during setup
+cannot inherit it.
 
 `patches/xray-balancer-observation-races.patch` makes Xray's standard
 observatory return a locked copy of its probe results. Routing can read these

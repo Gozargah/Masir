@@ -1,11 +1,9 @@
 package analytics
 
 import (
-	"context"
 	"errors"
 	"io/fs"
 	"log"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,11 +25,10 @@ var (
 
 // Options configure the daemon's analytics client.
 type Options struct {
-	Dir        string // config directory, for the install ID and spool
-	Version    string
-	Enabled    bool // the user's analytics setting
-	Proxy      Proxy
-	DirectDial func(ctx context.Context, network, addr string) (net.Conn, error)
+	Dir     string // config directory, for the install ID and spool
+	Version string
+	Enabled bool // the user's analytics setting
+	Proxy   Proxy
 }
 
 // ErrorOptions makes message retention and exception emission explicit rather than
@@ -66,7 +63,6 @@ type Client struct {
 	installID        string
 	runID            string
 	proxy            Proxy
-	directDial       func(ctx context.Context, network, addr string) (net.Conn, error)
 	desired          bool // the user's setting: on, once the notice has been shown
 	enabled          bool // the PostHog client is open
 	needsFreshID     bool // previous identity was forgotten; create a new one before enabling
@@ -88,7 +84,7 @@ var newPostHog = func(key string, cfg posthog.Config) (enqueuer, error) {
 // A missing key, DO_NOT_TRACK, MASIR_ANALYTICS=off, or a development build disables it.
 // No identity is created or loaded while disabled or before all gates allow sending.
 func New(opts Options) *Client {
-	c := &Client{dir: opts.Dir, version: opts.Version, proxy: opts.Proxy, directDial: opts.DirectDial, runID: coreanalytics.EventID(), desired: opts.Enabled}
+	c := &Client{dir: opts.Dir, version: opts.Version, proxy: opts.Proxy, runID: coreanalytics.EventID(), desired: opts.Enabled}
 	if explicitEnvOptOut() || !opts.Enabled {
 		c.needsFreshID = true
 		c.purgeDurable()
@@ -197,7 +193,7 @@ func (c *Client) syncLocked() {
 		log.Printf("analytics disabled: %v", err)
 		return
 	}
-	gate := newGateTransport(newTransport(c.proxy, c.directDial))
+	gate := newGateTransport(newTransport(c.proxy))
 	client, err := newPostHog(projectKey(), posthog.Config{
 		Endpoint:        endpoint(),
 		Callback:        c,

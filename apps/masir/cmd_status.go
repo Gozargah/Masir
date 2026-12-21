@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,7 +13,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
-	masird "github.com/Gozargah/Masir/libs/masir-daemon"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -284,11 +282,7 @@ func probeInternetDirect() probeResult {
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
 	start := time.Now()
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 8 * time.Second, Control: masird.DirectControl()}).DialContext,
-	}}
-	defer client.CloseIdleConnections()
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		cliDiagnostic("Probe internet", err)
 		return probeResult{Error: shortErr(err)}

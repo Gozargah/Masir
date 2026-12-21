@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -144,21 +145,25 @@ func privilegedUpdateDirs(uid int, target string) []string {
 	return []string{install, updates, user, filepath.Join(user, target)}
 }
 
-func (s *Server) clients() (update.Clients, func()) {
-	// No overall timeout: a download may rightly take long. Connecting and the first
-	// response byte are bounded instead.
-	directTr := &http.Transport{
-		DialContext:           s.directDial,
+var directUpdateClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		Proxy:                 nil,
-	}
+	},
+	CheckRedirect: update.CheckSecureRedirect,
+}
+
+func (s *Server) clients() (update.Clients, func()) {
+	// No overall timeout: a download may rightly take long. Connecting and the first
+	// response byte are bounded instead.
 	c := update.Clients{
-		Direct:    update.SecureHTTPClient(&http.Client{Transport: directTr}),
+		Direct:    directUpdateClient,
 		UserAgent: "masir/" + Version,
 	}
 	if !s.xray.Running() {
-		return c, directTr.CloseIdleConnections
+		return c, func() {}
 	}
 	proxyTr := &http.Transport{
 		DialContext:           s.xray.Dial,
@@ -167,10 +172,7 @@ func (s *Server) clients() (update.Clients, func()) {
 		Proxy:                 nil,
 	}
 	c.Proxy = update.SecureHTTPClient(&http.Client{Transport: proxyTr})
-	return c, func() {
-		directTr.CloseIdleConnections()
-		proxyTr.CloseIdleConnections()
-	}
+	return c, proxyTr.CloseIdleConnections
 }
 
 func (s *Server) runner(t pb.UpdateTarget) (*update.Runner, error) {
