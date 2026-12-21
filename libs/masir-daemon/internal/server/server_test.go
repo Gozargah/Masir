@@ -361,10 +361,16 @@ func TestTunNameIsKeptWhileTheTunRuns(t *testing.T) {
 	if got := s.tunName(); got != "utun42" {
 		t.Errorf("tunName while running = %q, want the one already in use", got)
 	}
+	if got := s.probeTunName(); got != "utun42" {
+		t.Errorf("probeTunName while running = %q, want the TUN to exclude from probes", got)
+	}
 
 	s.running = running{}
+	if s.probeTunName() != "" {
+		t.Errorf("probeTunName with no running TUN = %q, want empty", s.probeTunName())
+	}
 	got := s.tunName()
-	if runtime.GOOS != "darwin" {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		if got != "" {
 			t.Errorf("tunName = %q, want an interface picked by Xray", got)
 		}

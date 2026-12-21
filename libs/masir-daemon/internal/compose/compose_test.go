@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -1308,5 +1309,29 @@ func TestEscapedDialerProxyChainIsScoped(t *testing.T) {
 	}
 	if !strings.Contains(config, `"dialerProxy":"masir-profile/`) || !strings.Contains(config, `/helper"`) {
 		t.Fatalf("dialerProxy chain was not rewritten into profile scope: %s", config)
+	}
+}
+
+func TestTunNameFollowsPlatform(t *testing.T) {
+	old := goos
+	t.Cleanup(func() { goos = old })
+	used := map[string]bool{}
+	if ifs, err := net.Interfaces(); err == nil {
+		for _, i := range ifs {
+			used[i.Name] = true
+		}
+	}
+	for _, os := range []string{"darwin", "linux", "windows"} {
+		goos = os
+		got := TunName()
+		if !regexp.MustCompile(`^utun\d+$`).MatchString(got) || used[got] {
+			t.Errorf("%s: TunName = %q, want a free utunN", os, got)
+		}
+	}
+	for _, os := range []string{"freebsd"} {
+		goos = os
+		if got := TunName(); got != "" {
+			t.Errorf("%s: TunName = %q, want empty", os, got)
+		}
 	}
 }

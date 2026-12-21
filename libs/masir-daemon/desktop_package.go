@@ -10,6 +10,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/server"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
 var ErrPackageMismatch, ErrReleaseUnreachable = update.ErrPackageMismatch, update.ErrReleaseUnreachable
@@ -29,16 +30,17 @@ func VerifyDesktopPackage(list, signature []byte, path, arch string) (version, f
 // "http://127.0.0.1:<port>"; it is passed only when the proxy already runs.
 func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, proxyURL string, progress func(done, total int64)) (pkg, sums, sig string, err error) {
 	// No overall timeout: a download may rightly take long.
-	transport := func(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
+	directDial := &net.Dialer{Timeout: 15 * time.Second, Control: xray.AutoDirectControl()}
+	transport := func(proxy func(*http.Request) (*url.URL, error), dialer *net.Dialer) *http.Transport {
 		return &http.Transport{
-			DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+			DialContext:           dialer.DialContext,
 			TLSHandshakeTimeout:   15 * time.Second,
 			ResponseHeaderTimeout: 30 * time.Second,
 			Proxy:                 proxy,
 		}
 	}
 	c := update.Clients{
-		Direct:    update.SecureHTTPClient(&http.Client{Transport: transport(nil)}),
+		Direct:    update.SecureHTTPClient(&http.Client{Transport: transport(nil, directDial)}),
 		UserAgent: "masir/" + server.Version,
 	}
 	if proxyURL != "" {
@@ -49,7 +51,7 @@ func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, 
 		if ip := net.ParseIP(u.Hostname()); u.Scheme != "http" || ip == nil || !ip.IsLoopback() {
 			return "", "", "", fmt.Errorf("refusing proxy %s: it must be http on the loopback address", proxyURL)
 		}
-		c.Proxy = update.SecureHTTPClient(&http.Client{Transport: transport(http.ProxyURL(u))})
+		c.Proxy = update.SecureHTTPClient(&http.Client{Transport: transport(http.ProxyURL(u), &net.Dialer{Timeout: 15 * time.Second})})
 	}
 	f, err := update.FetchDesktopPackage(ctx, update.PackageRequest{
 		Base: base, Version: version, Format: format, Arch: arch, Dir: dir, Clients: c,

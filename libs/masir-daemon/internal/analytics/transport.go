@@ -105,11 +105,14 @@ type retryTransport struct {
 	core   Proxy
 }
 
-func newTransport(core Proxy) http.RoundTripper {
+func newTransport(core Proxy, directDial func(ctx context.Context, network, addr string) (net.Conn, error)) http.RoundTripper {
+	if directDial == nil {
+		directDial = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
+	}
 	t := &retryTransport{
 		direct: &http.Transport{
 			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			DialContext:           directDial,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 8 * time.Second,
 			ForceAttemptHTTP2:     true,
