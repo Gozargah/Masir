@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -344,9 +345,17 @@ func dnsQuery(ctx context.Context, server, host string) error {
 		return fmt.Errorf("invalid reply: %w", err)
 	}
 	if resp.Header.RCode != dnsmessage.RCodeSuccess {
-		return fmt.Errorf("server returned %s", resp.Header.RCode)
+		return &dnsRCodeError{rcode: resp.Header.RCode}
 	}
 	return nil
+}
+
+// dnsRCodeError means the server answered with a DNS error status such as
+// SERVFAIL or REFUSED, as opposed to not answering at all.
+type dnsRCodeError struct{ rcode dnsmessage.RCode }
+
+func (e *dnsRCodeError) Error() string {
+	return fmt.Sprintf("server returned %s", e.rcode)
 }
 
 func checkLocalDNS(ctx context.Context, env Env) Result {
@@ -410,6 +419,18 @@ func checkTailscaleDNS(ctx context.Context, env Env) Result {
 		return Result{State: Skip, Detail: "masir's own state is unknown, so the Tailscale DNS hand-off cannot be judged."}
 	}
 	if err := queryDNS(ctx, tailscaleResolver, dnsProbeHost); err != nil {
+		var rcode *dnsRCodeError
+		if errors.As(err, &rcode) {
+			// Tailscale's resolver is alive but declined this name. On Windows
+			// NRPT sends only tailnet zones to 100.100.100.100 and ordinary
+			// names go straight to Masir's loopback resolver, so a SERVFAIL
+			// here does not mean coexistence is broken.
+			return Result{
+				State:   OK,
+				Detail:  fmt.Sprintf("Tailscale is running and its resolver answers (%s); ordinary names use masir's local resolver directly.", rcode.rcode),
+				Summary: "coexisting",
+			}
+		}
 		return Result{
 			State:  Warn,
 			Detail: fmt.Sprintf("Tailscale is running, but its resolver at %s did not answer: %v.", tailscaleResolver, err),

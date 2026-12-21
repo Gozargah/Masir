@@ -272,6 +272,13 @@ func TestTailscaleDNS(t *testing.T) {
 	if r.State != OK || queried != tailscaleResolver || r.Summary == "" {
 		t.Fatalf("hand-off = %+v (queried %q), want OK", r, queried)
 	}
+	queryDNS = func(context.Context, string, string) error {
+		return &dnsRCodeError{rcode: dnsmessage.RCodeServerFailure}
+	}
+	r = checkTailscaleDNS(context.Background(), env)
+	if r.State != OK || r.Summary != "coexisting" || !strings.Contains(r.Detail, "answers") {
+		t.Fatalf("RCode reply = %+v, want OK: the resolver answered", r)
+	}
 	queryDNS = func(context.Context, string, string) error { return errors.New("i/o timeout") }
 	r = checkTailscaleDNS(context.Background(), env)
 	if r.State != Warn || !strings.Contains(r.Detail, "did not answer") || r.Fix == "" {
