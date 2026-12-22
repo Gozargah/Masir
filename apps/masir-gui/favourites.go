@@ -300,12 +300,6 @@ func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string
 	return out
 }
 
-// pruneFavourites drops stars whose subscription is gone or whose config vanished in a
-// complete provider refresh.
-func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]bool) {
-	a.reconcileFavourites(subs, incomplete, true)
-}
-
 // reconcileFavourites follows a missing favourite ID to the config's updated ID and
 // drops stars whose subscription is gone, or whose config vanished in a successful
 // listed refresh. Failed or empty refreshes keep the stars so offline starts do not
