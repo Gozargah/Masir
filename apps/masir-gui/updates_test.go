@@ -710,6 +710,43 @@ func TestPendingManualCheckDoesNotRevealNewDismissal(t *testing.T) {
 	}
 }
 
+func TestPendingManualCheckPreservesDismissalMadeDuringAppFeed(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	a.async = func(fn func()) {
+		go func() {
+			defer close(done)
+			fn()
+		}()
+	}
+	a.checkForUpdatesManual()
+	a.async = func(fn func()) { fn() }
+	<-started // the daemon answered before the dismissal, the app feed is pending
+
+	a.ignoreUpdate()
+	if !a.ignored("v0.2.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.2.0"), a.hasUpdate())
+	}
+	close(release)
+	<-done
+	if !a.ignored("v0.2.0") || a.hasUpdate() || a.updates.state.rel.GetIgnoredVersion() != "v0.2.0" || a.updates.state.phase != updateIdle {
+		t.Fatalf("older manual check undid dismissal: ignored=%v hasUpdate=%v rel=%+v phase=%v", a.ignored("v0.2.0"), a.hasUpdate(), a.updates.state.rel, a.updates.state.phase)
+	}
+}
+
 // The control is 42 tw wide and the footer has no room to grow it, so a numbered label
 // must stay within what it already draws: "Paused 1/2 · 100%" is the longest label the
 // shipped control holds, at 100% of a download. The numbers are narrow, the words are

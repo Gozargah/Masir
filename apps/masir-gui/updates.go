@@ -723,6 +723,14 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 			if rel != nil {
 				st.lastAttempt = time.Time{}
 				if st.rel.GetLatestVersion() == previous {
+					if st.dismissGen != dismissGen {
+						// An explicit dismissal completed while the app feed was
+						// still pending; keep it on this older daemon response.
+						if hidden := st.rel.GetIgnoredVersion(); hidden != "" {
+							rel = proto.Clone(rel).(*pb.ReleaseInfo)
+							rel.IgnoredVersion = hidden
+						}
+					}
 					a.applyRelease(rel)
 				} else {
 					staleDaemon = true
