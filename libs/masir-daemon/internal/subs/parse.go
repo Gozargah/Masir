@@ -20,17 +20,20 @@ type Config struct {
 	SourceRef string `json:"sourceRef,omitempty"`
 	// SourceJSON retains the complete imported entry before runtime normalization.
 	// Share links retain their converted outbound JSON. Older saved configs omit it.
-	SourceJSON json.RawMessage  `json:"sourceJson,omitempty"`
-	ID         string           `json:"id"`
-	Name       string           `json:"name"`
-	Protocol   string           `json:"protocol"`
-	Address    string           `json:"address,omitempty"`
-	Port       int              `json:"port,omitempty"`
-	Network    string           `json:"network,omitempty"`
-	Security   string           `json:"security,omitempty"`
-	Outbound   json.RawMessage  `json:"outbound"` // untagged; whoever uses it picks the tag
-	Profile    *OutboundProfile `json:"profile,omitempty"`
-	Latency    *Latency         `json:"latency,omitempty"`
+	SourceJSON json.RawMessage `json:"sourceJson,omitempty"`
+	// ID is the config's stable identity within its subscription. New entries start
+	// with a content hash; a refresh keeps the previous ID when the provider
+	// rotates the same logical entry's settings.
+	ID       string           `json:"id"`
+	Name     string           `json:"name"`
+	Protocol string           `json:"protocol"`
+	Address  string           `json:"address,omitempty"`
+	Port     int              `json:"port,omitempty"`
+	Network  string           `json:"network,omitempty"`
+	Security string           `json:"security,omitempty"`
+	Outbound json.RawMessage  `json:"outbound"` // untagged; whoever uses it picks the tag
+	Profile  *OutboundProfile `json:"profile,omitempty"`
+	Latency  *Latency         `json:"latency,omitempty"`
 }
 
 type balancerSummary struct {
@@ -351,8 +354,9 @@ func stripDialerProxy(o map[string]json.RawMessage) error {
 	return nil
 }
 
-// configID hashes the canonical outbound, so it survives refreshes and renames
-// and changes only when the server's settings do.
+// configID hashes the canonical content new entries are identified by. A refresh
+// preserves an earlier ID for the same logical entry (reconcileConfigIDs), so the
+// hash is a content fingerprint, not the identity once something refers to the ID.
 func configID(outbound json.RawMessage) string {
 	dec := json.NewDecoder(bytes.NewReader(outbound))
 	dec.UseNumber()
@@ -361,6 +365,17 @@ func configID(outbound json.RawMessage) string {
 	canon, _ := json.Marshal(v) // map keys marshal sorted
 	sum := sha256.Sum256(canon)
 	return hex.EncodeToString(sum[:6])
+}
+
+// configContentID is the content fingerprint of an existing config, recomputed
+// without trusting its stable assigned ID.
+func configContentID(c Config) string {
+	if c.Profile != nil {
+		if encoded, err := json.Marshal(c.Profile); err == nil {
+			return configID(encoded)
+		}
+	}
+	return configID(c.Outbound)
 }
 
 // serverAddress finds the server in the shapes Xray accepts: vnext, servers, or flat.

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,6 +43,13 @@ func newProvider(t *testing.T, body string) *provider {
 	}))
 	t.Cleanup(p.srv.Close)
 	return p
+}
+
+func balancedProfile(remarks, first, second string) string {
+	return `{"remarks":` + strconv.Quote(remarks) + `,"outbounds":[` +
+		`{"tag":"proxy-a","protocol":"vless","settings":{"address":` + strconv.Quote(first) + `,"port":443,"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},"streamSettings":{"security":"tls"}},` +
+		`{"tag":"proxy-b","protocol":"vless","settings":{"address":` + strconv.Quote(second) + `,"port":443,"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},"streamSettings":{"security":"tls"}}` +
+		`],"routing":{"rules":[{"type":"field","network":"tcp,udp","balancerTag":"pool"}],"balancers":[{"tag":"pool","selector":["proxy-"],"strategy":{"type":"leastPing"}}]}}`
 }
 
 func (p *provider) set(body string, status int) {
@@ -535,6 +543,102 @@ func TestTestLatency(t *testing.T) {
 func sameJSON(a, b []byte) bool {
 	var ca, cb bytes.Buffer
 	return json.Compact(&ca, a) == nil && json.Compact(&cb, b) == nil && bytes.Equal(ca.Bytes(), cb.Bytes())
+}
+
+// A balanced profile's member addresses changing must not change the profile's
+// identity: favourites, active selection, rules and history refer to it by ID.
+func TestUpdatePreservesConfigIDWhenProfileRotates(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, balancedProfile("Pool", "a.example.com", "b.example.com"))
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := s.Configs[0]
+	if err := m.SetActive(old.Active(s.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	p.set(balancedProfile("Pool", "a-new.example.com", "b-new.example.com"), http.StatusOK)
+	u, err := m.Update(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := u.Configs[0]
+	if got.ID != old.ID {
+		t.Fatalf("profile ID changed from %q to %q when its members rotated", old.ID, got.ID)
+	}
+	if got.Profile == nil || !bytes.Contains(got.Profile.Outbounds[1], []byte("b-new.example.com")) {
+		t.Fatalf("profile content did not update: %+v", got.Profile)
+	}
+	if c, ok := m.Find(s.ID, old.ID, ""); !ok || c.ID != old.ID || !bytes.Contains(c.Profile.Outbounds[1], []byte("b-new.example.com")) {
+		t.Fatalf("Find by the old ID did not follow the rotated profile: %+v, %v", c, ok)
+	}
+	a, err := m.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ConfigID != old.ID || a.Profile == nil || !bytes.Contains(a.Profile.Outbounds[1], []byte("b-new.example.com")) {
+		t.Fatalf("active selection kept stale profile content: %+v", a)
+	}
+}
+
+// Duplicate remarks keep each entry's occurrence slot when every balanced profile's
+// members change together.
+func TestUpdatePreservesDuplicateNameSlotsInOrder(t *testing.T) {
+	ctx := context.Background()
+	body := func(first, second string) string {
+		return "[" + balancedProfile("Pool", first+"-a.example.com", first+"-b.example.com") + "," +
+			balancedProfile("Pool", second+"-a.example.com", second+"-b.example.com") + "]"
+	}
+	p := newProvider(t, body("one", "two"))
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Configs) != 2 {
+		t.Fatalf("configs = %d, want 2", len(s.Configs))
+	}
+	oldIDs := []string{s.Configs[0].ID, s.Configs[1].ID}
+
+	p.set(body("one-new", "two-new"), http.StatusOK)
+	u, err := m.Update(ctx, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Configs) != 2 {
+		t.Fatalf("configs = %d, want 2", len(u.Configs))
+	}
+	for i, want := range oldIDs {
+		if u.Configs[i].ID != want {
+			t.Errorf("config %d ID = %q, want %q", i, u.Configs[i].ID, want)
+		}
+	}
+	if !bytes.Contains(u.Configs[1].Profile.Outbounds[1], []byte("two-new-b.example.com")) {
+		t.Fatalf("second profile did not rotate: %+v", u.Configs[1].Profile)
+	}
+}
+
+func TestReconcileConfigIDsAvoidsReusingOldIDForNewConfig(t *testing.T) {
+	x := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"x.example.com","port":443}]}}`)
+	y := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"y.example.com","port":443}]}}`)
+	old := []Config{
+		{ID: configID(x), Name: "A", Outbound: x},
+		{ID: configID(y), Name: "B", Outbound: y},
+	}
+	next := []Config{
+		{ID: configID(y), Name: "A", Outbound: y}, // matched by name, keeps old A ID
+		{ID: configID(x), Name: "C", Outbound: x}, // new config whose content hash equals old A ID
+	}
+	got := reconcileConfigIDs(old, next)
+	if got[0].ID != old[0].ID {
+		t.Fatalf("matched config ID = %q, want %q", got[0].ID, old[0].ID)
+	}
+	if got[1].ID == old[0].ID || got[1].ID == got[0].ID || got[1].ID == "" {
+		t.Fatalf("new config reused an existing ID: %q (old A %q)", got[1].ID, old[0].ID)
+	}
 }
 
 func TestBackgroundRefreshIsParallelWithATimeoutEach(t *testing.T) {

@@ -88,10 +88,150 @@ func (a *app) removeFavouritesForSubscription(subID string) {
 	}
 }
 
+// endpointKey is the visible connection target of a config, excluding rotatable
+// credentials and balanced-profile members.
+type uiEndpointKey struct {
+	protocol, address, network, security string
+	port                                 uint32
+}
+
+func uiEndpoint(c *pb.SubscriptionConfig) (uiEndpointKey, bool) {
+	if c.GetAddress() == "" {
+		return uiEndpointKey{}, false
+	}
+	network := strings.ToLower(c.GetNetwork())
+	switch network {
+	case "", "raw", "tcp":
+		network = "tcp"
+	case "ws", "websocket":
+		network = "ws"
+	}
+	return uiEndpointKey{
+		protocol: strings.ToLower(c.GetProtocol()),
+		address:  c.GetAddress(),
+		port:     c.GetPort(),
+		network:  network,
+		security: strings.ToLower(c.GetSecurity()),
+	}, true
+}
+
+// favouriteReplacements maps an old config ID to the new ID of the same logical
+// entry after an update. This lets favourites follow a config even when a daemon
+// stays with content-hash IDs across settings rotations.
+func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string {
+	if len(old) == 0 || len(next) == 0 {
+		return nil
+	}
+	usedOld := make([]bool, len(old))
+	owner := make([]int, len(next))
+	for i := range owner {
+		owner[i] = -1
+	}
+	assign := func(oi, ni int) {
+		owner[ni] = oi
+		usedOld[oi] = true
+	}
+	oldByName := map[string][]int{}
+	for j, c := range old {
+		if name := c.GetName(); name != "" {
+			oldByName[name] = append(oldByName[name], j)
+		}
+	}
+	nextByName := map[string][]int{}
+	for i, c := range next {
+		if name := c.GetName(); name != "" {
+			nextByName[name] = append(nextByName[name], i)
+		}
+	}
+	for i, c := range next {
+		name := c.GetName()
+		if name == "" || owner[i] >= 0 {
+			continue
+		}
+		oi, ni := oldByName[name], nextByName[name]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] {
+			assign(oi[0], i)
+		}
+	}
+	oldByEndpoint := map[uiEndpointKey][]int{}
+	for j, c := range old {
+		if usedOld[j] {
+			continue
+		}
+		if k, ok := uiEndpoint(c); ok {
+			oldByEndpoint[k] = append(oldByEndpoint[k], j)
+		}
+	}
+	nextByEndpoint := map[uiEndpointKey][]int{}
+	for i, c := range next {
+		if owner[i] >= 0 {
+			continue
+		}
+		if k, ok := uiEndpoint(c); ok {
+			nextByEndpoint[k] = append(nextByEndpoint[k], i)
+		}
+	}
+	for k, oi := range oldByEndpoint {
+		ni := nextByEndpoint[k]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+	oldByContent := map[string][]int{}
+	for j, c := range old {
+		if usedOld[j] || c.GetOutboundJson() == "" {
+			continue
+		}
+		oldByContent[c.GetOutboundJson()] = append(oldByContent[c.GetOutboundJson()], j)
+	}
+	nextByContent := map[string][]int{}
+	for i, c := range next {
+		if owner[i] >= 0 || c.GetOutboundJson() == "" {
+			continue
+		}
+		nextByContent[c.GetOutboundJson()] = append(nextByContent[c.GetOutboundJson()], i)
+	}
+	for id, oi := range oldByContent {
+		ni := nextByContent[id]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+	oldRemaining := map[string][]int{}
+	for j, c := range old {
+		if !usedOld[j] && c.GetName() != "" {
+			oldRemaining[c.GetName()] = append(oldRemaining[c.GetName()], j)
+		}
+	}
+	nextRemaining := map[string][]int{}
+	for i, c := range next {
+		if owner[i] < 0 && c.GetName() != "" {
+			nextRemaining[c.GetName()] = append(nextRemaining[c.GetName()], i)
+		}
+	}
+	for name, oi := range oldRemaining {
+		ni := nextRemaining[name]
+		for k := 0; k < min(len(oi), len(ni)); k++ {
+			assign(oi[k], ni[k])
+		}
+	}
+	out := map[string]string{}
+	for i, oi := range owner {
+		if oi < 0 {
+			continue
+		}
+		if oldID, newID := old[oi].GetId(), next[i].GetId(); oldID != "" && newID != "" && oldID != newID {
+			out[oldID] = newID
+		}
+	}
+	return out
+}
+
 // pruneFavourites drops stars whose subscription is gone, or whose config vanished in a
-// successful provider refresh. Failed or empty refreshes keep the stars so offline
-// starts do not lose them; subscription files that failed to load are named in
-// incomplete and are not treated as removed.
+// successful provider refresh. Before dropping a missing ID it follows the same remark
+// to the config's updated ID, so an update that rotates settings keeps the star. Failed
+// or empty refreshes keep the stars so offline starts do not lose them; subscription
+// files that failed to load are named in incomplete and are not treated as removed.
 func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]bool) {
 	if len(a.favourites) == 0 {
 		return
@@ -99,6 +239,26 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 	byID := make(map[string]*pb.Subscription, len(subs))
 	for _, s := range subs {
 		byID[s.Id] = s
+	}
+	oldBySub := map[string][]*pb.SubscriptionConfig{}
+	for _, srv := range a.subscriptions.servers {
+		if srv.key.sub != "" && srv.cfg != nil {
+			oldBySub[srv.key.sub] = append(oldBySub[srv.key.sub], srv.cfg)
+		}
+	}
+	newIDs := map[string]map[string]bool{}
+	replacements := map[string]map[string]string{}
+	resolve := func(subID string, sub *pb.Subscription) map[string]bool {
+		if ids, ok := newIDs[subID]; ok {
+			return ids
+		}
+		ids := make(map[string]bool, len(sub.GetConfigs()))
+		for _, cfg := range sub.GetConfigs() {
+			ids[cfg.GetId()] = true
+		}
+		newIDs[subID] = ids
+		replacements[subID] = favouriteReplacements(oldBySub[subID], sub.GetConfigs())
+		return ids
 	}
 	changed := false
 	for id := range a.favourites {
@@ -120,17 +280,18 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 		if sub.GetLastError() != "" || len(sub.GetConfigs()) == 0 {
 			continue
 		}
-		found := false
-		for _, cfg := range sub.GetConfigs() {
-			if cfg.Id == k.cfg {
-				found = true
-				break
-			}
+		ids := resolve(k.sub, sub)
+		if ids[k.cfg] {
+			continue
 		}
-		if !found {
+		if nextID := replacements[k.sub][k.cfg]; nextID != "" && ids[nextID] {
 			delete(a.favourites, id)
+			a.favourites[favouriteID(serverKey{sub: k.sub, cfg: nextID})] = true
 			changed = true
+			continue
 		}
+		delete(a.favourites, id)
+		changed = true
 	}
 	if changed {
 		a.favouritesChanged()

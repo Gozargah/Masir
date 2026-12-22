@@ -498,6 +498,10 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 	defer cancel()
 	var saveErr error
 	opt := xray.LatencyOptions{URL: probeURL, Timeout: latencyTimeout, CurrentTunName: currentTunName}
+	expectedContent := make(map[string]string, len(configs))
+	for _, c := range configs {
+		expectedContent[c.ID] = configContentID(c)
+	}
 	saveResult := func(id string, d time.Duration, err error) {
 		if saveErr != nil {
 			return
@@ -510,7 +514,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 			l = Latency{Error: err.Error(), TestedAt: l.TestedAt}
 		}
 		var saved bool
-		saved, saveErr = m.saveLatency(subID, id, l)
+		saved, saveErr = m.saveLatency(subID, id, expectedContent[id], l)
 		if saveErr != nil {
 			cancel()
 		} else if saved {
@@ -545,7 +549,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 	return saveErr
 }
 
-func (m *Manager) saveLatency(subID, configID string, result Latency) (bool, error) {
+func (m *Manager) saveLatency(subID, configID, contentID string, result Latency) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cs, err := m.loadCached(subID)
@@ -555,6 +559,9 @@ func (m *Manager) saveLatency(subID, configID string, result Latency) (bool, err
 	idx, ok := cs.byID[configID]
 	if !ok {
 		return false, nil // the provider dropped or replaced this config during the probe
+	}
+	if configContentID(cs.sub.Configs[idx]) != contentID {
+		return false, nil // the config's settings changed while its probe ran
 	}
 	cur := cloneSub(cs.sub)
 	cfg := &cur.Configs[idx]
@@ -664,54 +671,248 @@ func (m *Manager) refreshDue(ctx context.Context) {
 	}
 }
 
+// endpointShape is the part of an outbound that names the remote endpoint.
+// Credentials, UUIDs and other rotatable settings are deliberately excluded.
+type streamShape struct {
+	Network     string
+	Security    string
+	TLSSettings struct {
+		ServerName string
+	}
+	WSSettings struct {
+		Path    string
+		Host    string
+		Headers struct {
+			Host string
+		}
+	}
+}
+
+type endpointShape struct {
+	Protocol       string
+	Settings       json.RawMessage
+	StreamSettings streamShape
+}
+
+type endpointKey struct {
+	Protocol string
+	Address  string
+	Port     int
+	Stream   streamShape
+}
+
+func normalizedEndpoint(raw json.RawMessage) (endpointShape, bool) {
+	var e endpointShape
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return endpointShape{}, false
+	}
+	e.StreamSettings.Security = strings.ToLower(e.StreamSettings.Security)
+	switch e.StreamSettings.Network {
+	case "", "raw", "tcp":
+		e.StreamSettings.Network = "tcp"
+	case "ws", "websocket":
+		e.StreamSettings.Network = "ws"
+	}
+	serverName := e.StreamSettings.TLSSettings.ServerName
+	e.StreamSettings.TLSSettings.ServerName = ""
+	if e.StreamSettings.Network != "ws" {
+		return e, true
+	}
+	ws := &e.StreamSettings.WSSettings
+	if ws.Host == "" {
+		ws.Host = ws.Headers.Host
+	}
+	if ws.Host == "" && e.StreamSettings.Security == "tls" {
+		ws.Host = serverName
+	}
+	if ws.Host == "" {
+		ws.Host, _ = serverAddress(e.Settings)
+	}
+	if !strings.HasPrefix(ws.Path, "/") {
+		ws.Path = "/" + ws.Path
+	}
+	ws.Headers.Host = ""
+	return e, true
+}
+
+func configEndpointKey(c Config) (endpointKey, bool) {
+	shape, ok := normalizedEndpoint(c.Outbound)
+	if !ok {
+		return endpointKey{}, false
+	}
+	address, port := c.Address, c.Port
+	if address == "" || port == 0 {
+		sa, sp := serverAddress(shape.Settings)
+		if address == "" {
+			address = sa
+		}
+		if port == 0 {
+			port = sp
+		}
+	}
+	return endpointKey{Protocol: shape.Protocol, Address: address, Port: port, Stream: shape.StreamSettings}, true
+}
+
+func activeContentID(a Active) string {
+	return configContentID(Config{Outbound: a.Outbound, Profile: a.Profile})
+}
+
+// reconcileConfigIDs keeps the previous stable ID for a provider entry whose
+// settings rotated. Unique names, unique normalized endpoints, exact content,
+// and finally each duplicate name's order cover ordinary subscription updates
+// without tying identity to credentials or the contents of balanced profiles.
+func reconcileConfigIDs(old, next []Config) []Config {
+	if len(old) == 0 || len(next) == 0 {
+		return next
+	}
+	usedOld := make([]bool, len(old))
+	owner := make([]int, len(next))
+	for i := range owner {
+		owner[i] = -1
+	}
+	assign := func(oi, ni int) {
+		owner[ni] = oi
+		usedOld[oi] = true
+	}
+
+	oldByName := make(map[string][]int)
+	for j := range old {
+		if name := old[j].Name; name != "" {
+			oldByName[name] = append(oldByName[name], j)
+		}
+	}
+	nextByName := make(map[string][]int)
+	for i := range next {
+		if name := next[i].Name; name != "" {
+			nextByName[name] = append(nextByName[name], i)
+		}
+	}
+	// 1. A display name present once on each side identifies the entry even
+	// when the provider rotated its settings or reordered the list.
+	for i := range next {
+		name := next[i].Name
+		if name == "" || owner[i] >= 0 {
+			continue
+		}
+		oi, ni := oldByName[name], nextByName[name]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] {
+			assign(oi[0], i)
+		}
+	}
+
+	// 2. A unique endpoint follows an entry whose name was also edited.
+	oldByEndpoint := make(map[endpointKey][]int)
+	for j := range old {
+		if usedOld[j] {
+			continue
+		}
+		if k, ok := configEndpointKey(old[j]); ok {
+			oldByEndpoint[k] = append(oldByEndpoint[k], j)
+		}
+	}
+	nextByEndpoint := make(map[endpointKey][]int)
+	for i := range next {
+		if owner[i] >= 0 {
+			continue
+		}
+		if k, ok := configEndpointKey(next[i]); ok {
+			nextByEndpoint[k] = append(nextByEndpoint[k], i)
+		}
+	}
+	for k, oi := range oldByEndpoint {
+		ni := nextByEndpoint[k]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+
+	// 3. Unchanged content follows a renamed entry.
+	oldByContent := make(map[string][]int)
+	for j := range old {
+		if usedOld[j] {
+			continue
+		}
+		id := configContentID(old[j])
+		oldByContent[id] = append(oldByContent[id], j)
+	}
+	nextByContent := make(map[string][]int)
+	for i := range next {
+		if owner[i] >= 0 {
+			continue
+		}
+		id := configContentID(next[i])
+		nextByContent[id] = append(nextByContent[id], i)
+	}
+	for id, oi := range oldByContent {
+		ni := nextByContent[id]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+
+	// 4. Remaining same-name entries keep their occurrence order, so a provider
+	// changing every member of duplicate-name profiles preserves each slot.
+	oldRemaining := make(map[string][]int)
+	for j := range old {
+		if !usedOld[j] && old[j].Name != "" {
+			oldRemaining[old[j].Name] = append(oldRemaining[old[j].Name], j)
+		}
+	}
+	nextRemaining := make(map[string][]int)
+	for i := range next {
+		if owner[i] < 0 && next[i].Name != "" {
+			nextRemaining[next[i].Name] = append(nextRemaining[next[i].Name], i)
+		}
+	}
+	for name, oi := range oldRemaining {
+		ni := nextRemaining[name]
+		for k := 0; k < min(len(oi), len(ni)); k++ {
+			assign(oi[k], ni[k])
+		}
+	}
+
+	out := slices.Clone(next)
+	usedIDs := make(map[string]bool, len(out))
+	for i, oi := range owner {
+		if oi >= 0 {
+			out[i].ID = old[oi].ID
+			usedIDs[out[i].ID] = true
+		}
+	}
+	for i, oi := range owner {
+		if oi >= 0 {
+			continue
+		}
+		id := out[i].ID
+		if id == "" {
+			id = configContentID(out[i])
+		}
+		if usedIDs[id] {
+			base := id
+			for salt := 1; ; salt++ {
+				raw, _ := json.Marshal(struct {
+					Base string
+					Salt int
+				}{base, salt})
+				id = configID(raw)
+				if !usedIDs[id] {
+					break
+				}
+			}
+		}
+		out[i].ID = id
+		usedIDs[id] = true
+	}
+	return out
+}
+
 // activeReplacement follows rotated settings without confusing servers that share a
 // display name. Ambiguous replacements keep the saved copy running.
 func activeReplacement(a Active, configs []Config) (Config, bool) {
-	type endpoint struct {
-		Protocol       string
-		Settings       json.RawMessage
-		StreamSettings struct {
-			Network, Security string
-			TLSSettings       struct{ ServerName string }
-			WSSettings        struct {
-				Path, Host string
-				Headers    struct{ Host string }
-			}
-		}
-	}
-	normalize := func(e *endpoint) {
-		e.StreamSettings.Security = strings.ToLower(e.StreamSettings.Security)
-		switch e.StreamSettings.Network {
-		case "", "raw", "tcp":
-			e.StreamSettings.Network = "tcp"
-		case "ws", "websocket":
-			e.StreamSettings.Network = "ws"
-		}
-		serverName := e.StreamSettings.TLSSettings.ServerName
-		e.StreamSettings.TLSSettings.ServerName = ""
-		if e.StreamSettings.Network != "ws" {
-			return
-		}
-		ws := &e.StreamSettings.WSSettings
-		if ws.Host == "" {
-			ws.Host = ws.Headers.Host
-		}
-		if ws.Host == "" && e.StreamSettings.Security == "tls" {
-			ws.Host = serverName
-		}
-		if ws.Host == "" {
-			ws.Host, _ = serverAddress(e.Settings)
-		}
-		if !strings.HasPrefix(ws.Path, "/") {
-			ws.Path = "/" + ws.Path
-		}
-		ws.Headers.Host = ""
-	}
-	var old endpoint
-	if err := json.Unmarshal(a.Outbound, &old); err != nil {
+	old, ok := normalizedEndpoint(a.Outbound)
+	if !ok {
 		return Config{}, false
 	}
-	normalize(&old)
 	address, port := serverAddress(old.Settings)
 	var named, matched []Config
 	for _, c := range configs {
@@ -719,11 +920,10 @@ func activeReplacement(a Active, configs []Config) (Config, bool) {
 			continue
 		}
 		named = append(named, c)
-		var next endpoint
-		if json.Unmarshal(c.Outbound, &next) != nil {
+		next, ok := normalizedEndpoint(c.Outbound)
+		if !ok {
 			continue
 		}
-		normalize(&next)
 		if address != "" && c.Address == address && c.Port == port && next.Protocol == old.Protocol && next.StreamSettings == old.StreamSettings {
 			matched = append(matched, c)
 		}
@@ -744,7 +944,15 @@ func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bo
 	m.mu.Lock()
 	a, err := m.readActive()
 	if err == nil && a.SubscriptionID == s.ID && a.ConfigID != "" {
-		if _, ok := s.config(a.ConfigID); !ok {
+		if c, ok := s.config(a.ConfigID); ok {
+			if a.Name != c.Name || activeContentID(a) != configContentID(c) {
+				if err := m.writeActive(c.Active(s.ID)); err != nil {
+					m.log("error", "save selection: "+err.Error())
+				} else {
+					m.log("info", fmt.Sprintf("active config %q updated from subscription", c.Name))
+				}
+			}
+		} else {
 			moved := false
 			if c, ok := activeReplacement(a, s.Configs); ok {
 				err = m.writeActive(c.Active(s.ID))
@@ -822,20 +1030,23 @@ func wrapFetch(err error) error {
 	return fmt.Errorf("%w: %v", ErrFetch, err)
 }
 
-// applyFetch replaces the configs, keeping latency results for configs that didn't change.
+// applyFetch replaces the configs, preserving stable IDs and keeping latency results
+// only for configs whose settings did not change.
 func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
+	configs = reconcileConfigIDs(s.Configs, configs)
 	if len(s.Configs) > 0 {
 		latencies := make(map[string]*Latency, len(s.Configs))
 		for i := range s.Configs {
 			if s.Configs[i].Latency != nil {
-				if _, exists := latencies[s.Configs[i].ID]; !exists {
-					latencies[s.Configs[i].ID] = s.Configs[i].Latency
+				id := configContentID(s.Configs[i])
+				if _, exists := latencies[id]; !exists {
+					latencies[id] = s.Configs[i].Latency
 				}
 			}
 		}
 		if len(latencies) > 0 {
 			for i := range configs {
-				if lat, ok := latencies[configs[i].ID]; ok {
+				if lat, ok := latencies[configContentID(configs[i])]; ok {
 					configs[i].Latency = lat
 				}
 			}

@@ -307,6 +307,42 @@ func TestFavouriteGroupInRuleDestination(t *testing.T) {
 	}
 }
 
+// A config updated with a new content-derived ID keeps its star when its remark
+// and position still identify the same entry.
+func TestFavouriteFollowsUpdatedConfigIDByRemarkAndIndex(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	settings := filepath.Join(t.TempDir(), "gui-settings.json")
+	a.guiSettingsFile = settings
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", Address: "uk.example.com", Port: 443},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443, OutboundJson: `{"protocol":"trojan"}`},
+	}
+	a.refreshLists()
+
+	updated := serverKey{"s1", "c9"}
+	if !a.isFavourite(updated) {
+		t.Fatal("favourite was dropped when its config ID changed")
+	}
+	if a.isFavourite(key) {
+		t.Fatal("old favourite ID stayed after remapping")
+	}
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved guiSettings
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.FavouriteServers) != 1 || saved.FavouriteServers[0] != "s1/c9" {
+		t.Fatalf("saved favourites = %v, want [s1/c9]", saved.FavouriteServers)
+	}
+}
+
 func TestFavouritesPruneOnConfirmedRefreshAndKeepOnFailure(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
