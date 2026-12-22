@@ -844,7 +844,7 @@ func TestManualUpdateCheck(t *testing.T) {
 		}
 	})
 
-	t.Run("ignored update", func(t *testing.T) {
+	t.Run("dismissed update is offered again by a manual check", func(t *testing.T) {
 		f := ukServers()
 		rel := releaseInfo("0.1.0", "v0.2.0")
 		rel.IgnoredVersion = "v0.2.0"
@@ -853,7 +853,10 @@ func TestManualUpdateCheck(t *testing.T) {
 		appUpdatesEnabled = func() bool { return false }
 
 		a.checkForUpdatesManual()
-		if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "previously dismissed") {
+		if a.updates.state.phase != updateAvailable || a.ignored("v0.2.0") {
+			t.Fatalf("phase = %v, ignored = %v", a.updates.state.phase, a.ignored("v0.2.0"))
+		}
+		if len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Update available" {
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})

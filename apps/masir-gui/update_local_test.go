@@ -182,6 +182,43 @@ func TestDismissLocalDaemonOfferStaysDismissed(t *testing.T) {
 	}
 }
 
+func TestManualCheckReOffersDismissedLocalDaemonOffer(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	a, f := localUpdateApp(t)
+	f.releaseErr = nil
+	f.release = releaseInfo("1.2.0", "1.2.0")
+	a.observeUpdates(f.status)
+	a.ignoreUpdate()
+	if a.updates.state.bundleOffer || a.updates.state.phase != updateIdle {
+		t.Fatalf("dismissed offer still shown: %+v", a.updates.state)
+	}
+	a.checkForUpdatesManual()
+	if !a.updates.state.bundleOffer || a.updates.state.phase != updateAvailable || a.updateLabel() != "Finish Update" {
+		t.Fatalf("manual check did not re-offer Finish Update: %+v label=%q", a.updates.state, a.updateLabel())
+	}
+}
+
+func TestManualCheckReOffersLocalOfferWhenDaemonCheckFails(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	a, f := localUpdateApp(t)
+	a.observeUpdates(f.status)
+	a.ignoreUpdate()
+	if a.updates.state.bundleOffer || a.updates.state.phase != updateIdle {
+		t.Fatalf("dismissed offer still shown: %+v", a.updates.state)
+	}
+	a.checkForUpdatesManual()
+	if !a.updates.state.bundleOffer || a.updates.state.phase != updateAvailable || a.updateLabel() != "Finish Update" {
+		t.Fatalf("daemon check failure hid local offer: %+v label=%q", a.updates.state, a.updateLabel())
+	}
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Couldn't check for updates") {
+		t.Fatalf("remote check error was not reported: %v", a.notices)
+	}
+}
+
 func TestDaemonUpdateControlInvokesHelperOnlyOnClick(t *testing.T) {
 	a, f := localUpdateApp(t)
 	a.observeUpdates(f.status)

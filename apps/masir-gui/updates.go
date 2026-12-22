@@ -133,6 +133,12 @@ type updateState struct {
 	// relaunching says the quit now starting is an update's relaunch, not the person
 	// leaving: the app comes back, so masir stays on (see disconnectOnQuit).
 	relaunching bool
+	// revealedVersion is the dismissed release the person asked to see again by
+	// checking manually; an explicit dismiss clears it.
+	revealedVersion string
+	// dismissGen increments on every explicit dismissal, so a manual check that
+	// was already running can't reveal a release the person dismissed meanwhile.
+	dismissGen uint64
 	// channelSynced/channel keep MyGo's prereleases feed and cached check state aligned
 	// with the saved update channel; generations discard stale in-flight check answers.
 	channelSynced  bool
@@ -214,6 +220,7 @@ func (a *app) observeUpdates(st *pb.Status) {
 func (a *app) resetDaemonReleaseCache() {
 	st := &a.updates.state
 	st.rel = nil
+	st.revealedVersion = ""
 	st.app = nil
 	st.appCheckedVersion = ""
 	st.appCheckedAt = time.Time{}
@@ -289,6 +296,7 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 		return
 	}
 	st.channel = ch
+	st.revealedVersion = ""
 	setAppPrereleases(ch == pb.UpdateChannel_UPDATE_CHANNEL_BETA)
 	st.daemonCheckGen++
 	st.appCheckGen++
@@ -315,6 +323,7 @@ func (a *app) resetChannelCache(forceCheck bool) {
 	st := &a.updates.state
 	st.channelDirty = false
 	st.rel = nil
+	st.revealedVersion = ""
 	st.app = nil
 	st.appCheckedVersion = ""
 	st.appCheckedAt = time.Time{}
@@ -612,8 +621,12 @@ func (a *app) completeAppCheck(key string, u *mygo.Update, err error) {
 	}
 }
 
-// ignored reports whether this version is hidden by the daemon's ignore.
+// ignored reports whether this version is hidden by the daemon's ignore, unless a
+// manual check asked to see it again.
 func (a *app) ignored(version string) bool {
+	if a.updates.state.revealedVersion != "" && sameVersion(a.updates.state.revealedVersion, version) {
+		return false
+	}
 	hidden := a.updates.state.rel.GetIgnoredVersion()
 	return hidden != "" && sameVersion(hidden, version)
 }
@@ -666,6 +679,7 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 		st.appAttempt = time.Now()
 	}
 	dGen, aGen, iGen := st.daemonCheckGen, st.appCheckGen, st.installGen
+	dismissGen := st.dismissGen
 	previous := st.rel.GetLatestVersion()
 	a.async(func() {
 		var rel *pb.ReleaseInfo
@@ -709,6 +723,14 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 			if rel != nil {
 				st.lastAttempt = time.Time{}
 				if st.rel.GetLatestVersion() == previous {
+					if st.dismissGen != dismissGen {
+						// An explicit dismissal completed while the app feed was
+						// still pending; keep it on this older daemon response.
+						if hidden := st.rel.GetIgnoredVersion(); hidden != "" {
+							rel = proto.Clone(rel).(*pb.ReleaseInfo)
+							rel.IgnoredVersion = hidden
+						}
+					}
 					a.applyRelease(rel)
 				} else {
 					staleDaemon = true
@@ -721,17 +743,37 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 					return // installation progress or a retryable error owns the UI
 				}
 			}
+			if st.dismissGen == dismissGen {
+				// An explicit check brings a dismissed release back, for the daemon,
+				// the desktop app and a packaged install alike. The next explicit
+				// dismiss hides it again.
+				if rel != nil && !staleDaemon {
+					if r := st.rel; r.GetAvailable() && a.ignored(r.GetLatestVersion()) {
+						st.revealedVersion = r.GetLatestVersion()
+					}
+					if v := packageTargetVersion(st.rel); st.block != blockNone && newerRelease(v, a.version) && a.ignored(v) {
+						st.revealedVersion = v
+					}
+				}
+				if appErr == nil && appUpd != nil && a.ignored(appUpd.Version) {
+					st.revealedVersion = appUpd.Version
+				}
+				// A dismissed "Finish Update" offer is shown again by a manual check.
+				st.bundleGap = ""
+				st.gapSeen = ""
+			}
+			offer := a.offerBundledDaemonUpdate(a.status) || a.hasUpdate()
+			if offer && (st.phase == updateIdle || st.phase == updateFailed) {
+				st.phase, st.err = updateAvailable, ""
+			}
 			if err := errors.Join(dErr, appErr); err != nil {
 				a.retryFailure("Couldn't check for updates", err, a.checkForUpdatesManual)
 				return
 			}
-			if a.offerBundledDaemonUpdate(a.status) || a.hasUpdate() {
-				if st.phase == updateIdle || st.phase == updateFailed {
-					st.phase, st.err = updateAvailable, ""
-				}
+			if offer {
 				a.notify("Update available")
 			} else if staleDaemon {
-				if allowRetry && a.reachable && !a.busyUpdate() && !st.restarting {
+				if allowRetry && st.dismissGen == dismissGen && a.reachable && !a.busyUpdate() && !st.restarting {
 					a.checkForUpdatesManualAttempt(false)
 					return
 				}
@@ -1558,6 +1600,8 @@ func (a *app) ignoreUpdate() {
 	if a.updates.state.bundleOffer {
 		a.updates.state.bundleOffer = false
 		a.updates.state.gapSeen = a.updates.state.bundleGap
+		a.updates.state.revealedVersion = ""
+		a.updates.state.dismissGen++
 		a.updates.state.phase = updateIdle
 		return
 	}
@@ -1567,6 +1611,8 @@ func (a *app) ignoreUpdate() {
 		}
 		a.updates.state.bundleSync = false
 		a.updates.state.gapSeen = a.updates.state.bundleGap
+		a.updates.state.revealedVersion = ""
+		a.updates.state.dismissGen++
 		a.updates.state.phase = updateIdle
 		a.updates.state.err = ""
 		return
@@ -1605,6 +1651,8 @@ func (a *app) ignoreUpdate() {
 				a.fail("Couldn't ignore the update: ", err)
 				return
 			}
+			a.updates.state.revealedVersion = ""
+			a.updates.state.dismissGen++
 			if res.GetRelease() != nil {
 				a.applyRelease(res.GetRelease())
 			}

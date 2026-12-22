@@ -550,6 +550,19 @@ func TestIgnoringAPackageUpdateHidesIt(t *testing.T) {
 	}
 }
 
+func TestManualCheckReOffersDismissedPackageUpdate(t *testing.T) {
+	a, f, _ := packageApp(t, blockPackageDeb)
+	f.release = releaseInfo("0.1.7", "0.1.7")
+	a.ignoreUpdate()
+	if a.packageUpdateAvailable() || a.updates.state.phase != updateIdle {
+		t.Fatalf("dismissal did not hide package update: available=%v phase=%v", a.packageUpdateAvailable(), a.updates.state.phase)
+	}
+	a.checkForUpdatesManual()
+	if !a.packageUpdateAvailable() || a.updates.state.phase != updateAvailable {
+		t.Fatalf("manual check did not re-offer package update: available=%v phase=%v", a.packageUpdateAvailable(), a.updates.state.phase)
+	}
+}
+
 func TestReadOnlyInstallExplainsItself(t *testing.T) {
 	a, _, p := packageApp(t, blockReadOnly)
 	if a.updateLabel() != "New Update" || a.updateTooltip() != "Masir can't update itself here: its folder isn't writable. Download the new version from the release page." {

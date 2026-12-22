@@ -644,6 +644,173 @@ func TestAnIgnoredUpdateStaysHiddenAcrossChecks(t *testing.T) {
 	}
 }
 
+// An explicit check brings a dismissed update back, and dismissing it again hides it
+// until the next explicit check.
+func TestManualCheckRevealsDismissedUpdateUntilDismissedAgain(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	a.ignoreUpdate()
+	if a.hasUpdate() || a.updates.state.phase != updateIdle || !a.ignored("v0.2.0") {
+		t.Fatalf("after dismiss: hasUpdate=%v phase=%v ignored=%v", a.hasUpdate(), a.updates.state.phase, a.ignored("v0.2.0"))
+	}
+	a.updates.state.rel.CheckedAtMs = time.Now().Add(-11 * time.Minute).UnixMilli()
+	a.refreshUI()
+	a.checkForUpdateOnForeground()
+	time.Sleep(20 * time.Millisecond)
+	if a.hasUpdate() || a.updates.state.phase == updateAvailable {
+		t.Fatalf("automatic check revealed dismissed update: phase=%v", a.updates.state.phase)
+	}
+
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.updates.state.phase != updateAvailable || a.ignored("v0.2.0") {
+		t.Fatalf("manual check did not reveal: hasUpdate=%v phase=%v ignored=%v", a.hasUpdate(), a.updates.state.phase, a.ignored("v0.2.0"))
+	}
+
+	a.ignoreUpdate()
+	if a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("second dismiss did not hide: hasUpdate=%v phase=%v", a.hasUpdate(), a.updates.state.phase)
+	}
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.updates.state.phase != updateAvailable {
+		t.Fatalf("later manual check did not reveal again: hasUpdate=%v phase=%v", a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
+// A dismissal made while a manual check is in flight wins over that older check.
+func TestPendingManualCheckDoesNotRevealNewDismissal(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("manual check work = %d, want 1", len(work))
+	}
+	a.ignoreUpdate()
+	if len(work) != 2 {
+		t.Fatalf("dismiss work = %d, want 2", len(work))
+	}
+	work[1]() // dismissal completes while the manual check is still pending
+	if !a.ignored("v0.2.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.2.0"), a.hasUpdate())
+	}
+	work[0]() // older manual check now answers with the preserved dismissal
+	if !a.ignored("v0.2.0") || a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("older manual check undid dismissal: ignored=%v hasUpdate=%v phase=%v", a.ignored("v0.2.0"), a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
+func TestPendingManualCheckPreservesDismissalMadeDuringAppFeed(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	a.async = func(fn func()) {
+		go func() {
+			defer close(done)
+			fn()
+		}()
+	}
+	a.checkForUpdatesManual()
+	a.async = func(fn func()) { fn() }
+	<-started // the daemon answered before the dismissal, the app feed is pending
+
+	a.ignoreUpdate()
+	if !a.ignored("v0.2.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.2.0"), a.hasUpdate())
+	}
+	close(release)
+	<-done
+	if !a.ignored("v0.2.0") || a.hasUpdate() || a.updates.state.rel.GetIgnoredVersion() != "v0.2.0" || a.updates.state.phase != updateIdle {
+		t.Fatalf("older manual check undid dismissal: ignored=%v hasUpdate=%v rel=%+v phase=%v", a.ignored("v0.2.0"), a.hasUpdate(), a.updates.state.rel, a.updates.state.phase)
+	}
+}
+
+func TestPendingManualCheckDoesNotAutoRetryAfterNewerDismissal(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	a.async = func(fn func()) {
+		go func() {
+			defer close(done)
+			fn()
+		}()
+	}
+	a.checkForUpdatesManual()
+	a.async = func(fn func()) { fn() }
+	<-started
+
+	v2 := releaseInfo("0.1.0", "v0.3.0")
+	a.applyRelease(v2)
+	f.release = v2
+	a.ignoreUpdate()
+	if !a.ignored("v0.3.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.3.0"), a.hasUpdate())
+	}
+	checks := f.count("check update force")
+	close(release)
+	<-done
+	if got := f.count("check update force"); got != checks {
+		t.Fatalf("stale manual check retried after dismissal: %d -> %d", checks, got)
+	}
+	if !a.ignored("v0.3.0") || a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("auto-retry undid newer dismissal: ignored=%v hasUpdate=%v phase=%v", a.ignored("v0.3.0"), a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
+func TestManualCheckOffersAvailableUpdateWhenAppFeedFails(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	rel := releaseInfo("0.1.0", "v0.2.0")
+	rel.IgnoredVersion = "v0.2.0"
+	f.release = rel
+	a := newTestApp(f)
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("feed unavailable") }
+
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.ignored("v0.2.0") || a.updates.state.phase != updateAvailable {
+		t.Fatalf("available daemon update stayed hidden on app feed error: hasUpdate=%v ignored=%v phase=%v", a.hasUpdate(), a.ignored("v0.2.0"), a.updates.state.phase)
+	}
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Couldn't check for updates") {
+		t.Fatalf("app feed error was not reported: %v", a.notices)
+	}
+}
+
 // The control is 42 tw wide and the footer has no room to grow it, so a numbered label
 // must stay within what it already draws: "Paused 1/2 · 100%" is the longest label the
 // shipped control holds, at 100% of a download. The numbers are narrow, the words are
