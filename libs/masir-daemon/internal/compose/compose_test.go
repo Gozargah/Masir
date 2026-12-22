@@ -519,7 +519,11 @@ func TestBalancedProfileRoutesThroughProviderBalancer(t *testing.T) {
 		t.Fatalf("unexpected default balancer %q", active)
 	}
 	activeMembers := strings.TrimPrefix(active, "masir-profile-route/") + "member-"
-	pinned := "masir-profile-route/masir-profile/feed/" + entry.ID + "/pinned/"
+	digest, err := profileDigest(entry.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := "masir-profile-route/masir-profile/feed/" + entry.ID + "/pinned-" + digest + "/"
 	for tag, want := range map[string]string{
 		"masir-default-route": active,
 		"masir-dns-upstream":  active,
@@ -556,7 +560,7 @@ func TestBalancedProfileRoutesThroughProviderBalancer(t *testing.T) {
 	for domain, prefix := range map[string]string{
 		"public.example":   activeMembers,
 		"selected.example": activeMembers,
-		"pinned.example":   "masir-profile/feed/" + entry.ID + "/pinned/member-",
+		"pinned.example":   "masir-profile/feed/" + entry.ID + "/pinned-" + digest + "/member-",
 	} {
 		got, err := engine.TestRoute(context.Background(), xray.RouteQuery{Domain: domain, Port: 443})
 		if got.RuleTag != wantRule[domain] {
@@ -1031,6 +1035,49 @@ func TestFullSubscriptionConfigIsCompositionBaseline(t *testing.T) {
 	route, err = engine.TestRoute(context.Background(), xray.RouteQuery{IP: "192.0.2.2", Port: 443})
 	if err != nil || !strings.HasSuffix(route.OutboundTag, "/first") {
 		t.Fatalf("provider first outbound must be default: %+v, %v", route, err)
+	}
+}
+
+func TestPinnedProfileNamespaceTracksRotatedMembers(t *testing.T) {
+	parse := func(address string) subs.Config {
+		t.Helper()
+		cs, err := subs.Parse([]byte(`{"remarks":"Pinned","outbounds":[
+			{"tag":"proxy-a","protocol":"vless","settings":{"address":"` + address + `","port":443,"id":"00000000-0000-4000-8000-000000000001","encryption":"none"},"streamSettings":{"security":"tls"}},
+			{"tag":"helper","protocol":"freedom"}],
+			"routing":{"rules":[{"type":"field","network":"tcp,udp","balancerTag":"pool"}],"balancers":[{"tag":"pool","selector":["proxy-"],"strategy":{"type":"leastPing"}}]},
+			"observatory":{"subjectSelector":["proxy-"],"probeUrl":"http://probe.example"}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cs[0]
+	}
+	current := parse("a.example.com")
+	st := testState(t)
+	st.Settings.RulesEnabled = true
+	st.Rules = []store.Rule{{Tag: "pin", Match: json.RawMessage(`{"domain":["full:pinned.example"]}`), Target: store.Target{Kind: store.TargetConfig, SubscriptionID: "feed", ConfigID: "c1"}}}
+	in := Input{State: st, Resolve: func(store.Target) (subs.Config, bool) { return current, true }}
+	first, _ := build(t, in)
+	firstDigest, err := profileDigest(current.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(first.Config), "/pinned-"+firstDigest+"/") {
+		t.Fatalf("pinned profile namespace lacks its content digest: %s", first.Config)
+	}
+
+	rotated := parse("b.example.com")
+	rotated.ID = current.ID
+	current = rotated
+	second, _ := build(t, in)
+	secondDigest, err := profileDigest(current.Profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstDigest == secondDigest {
+		t.Fatal("test profile did not rotate")
+	}
+	if strings.Contains(string(second.Config), firstDigest) || !strings.Contains(string(second.Config), "/pinned-"+secondDigest+"/") {
+		t.Fatalf("pinned profile kept the previous observer namespace: %s", second.Config)
 	}
 }
 

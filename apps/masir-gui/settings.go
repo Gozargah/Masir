@@ -313,22 +313,23 @@ func guiSettingsFile() string {
 
 // guiSettings holds GUI-only preferences that are not managed by the daemon.
 type guiSettings struct {
-	UnitPending            bool     `json:"unit_pending,omitempty"`
-	DisconnectOnQuit       *bool    `json:"disconnect_on_quit,omitempty"`
-	ConnectOnLaunch        *bool    `json:"connect_on_launch,omitempty"`
-	UpdateChannel          string   `json:"update_channel,omitempty"`
-	CollapsedSubscriptions []string `json:"collapsed_subscriptions,omitempty"`
-	CollapsedRuleSections  []string `json:"collapsed_rule_sections,omitempty"`
-	FavouriteServers       []string `json:"favourite_servers,omitempty"`
-	ServerScrollKey        string   `json:"server_scroll_key,omitempty"`
-	ServerScrollRow        int      `json:"server_scroll_row,omitempty"`
-	RuleScrollKey          string   `json:"rule_scroll_key,omitempty"`
-	RuleScrollRow          int      `json:"rule_scroll_row,omitempty"`
-	OnboardingDone         *bool    `json:"onboarding_done,omitempty"`
-	OnboardingStep         int      `json:"onboarding_step,omitempty"`
-	PendingAnalytics       *bool    `json:"pending_analytics,omitempty"`
-	StarConnectedSeconds   int64    `json:"star_connected_seconds,omitempty"`
-	StarPromptUpgrade      bool     `json:"star_prompt_upgrade,omitempty"`
+	UnitPending            bool                     `json:"unit_pending,omitempty"`
+	DisconnectOnQuit       *bool                    `json:"disconnect_on_quit,omitempty"`
+	ConnectOnLaunch        *bool                    `json:"connect_on_launch,omitempty"`
+	UpdateChannel          string                   `json:"update_channel,omitempty"`
+	CollapsedSubscriptions []string                 `json:"collapsed_subscriptions,omitempty"`
+	CollapsedRuleSections  []string                 `json:"collapsed_rule_sections,omitempty"`
+	FavouriteServers       []string                 `json:"favourite_servers,omitempty"`
+	FavouriteConfigs       map[string]favouriteMeta `json:"favourite_configs,omitempty"`
+	ServerScrollKey        string                   `json:"server_scroll_key,omitempty"`
+	ServerScrollRow        int                      `json:"server_scroll_row,omitempty"`
+	RuleScrollKey          string                   `json:"rule_scroll_key,omitempty"`
+	RuleScrollRow          int                      `json:"rule_scroll_row,omitempty"`
+	OnboardingDone         *bool                    `json:"onboarding_done,omitempty"`
+	OnboardingStep         int                      `json:"onboarding_step,omitempty"`
+	PendingAnalytics       *bool                    `json:"pending_analytics,omitempty"`
+	StarConnectedSeconds   int64                    `json:"star_connected_seconds,omitempty"`
+	StarPromptUpgrade      bool                     `json:"star_prompt_upgrade,omitempty"`
 	invitation.History
 }
 
@@ -352,9 +353,16 @@ func (a *app) currentGUISettings() guiSettings {
 	}
 	sort.Strings(collapsedRules)
 	favourites := make([]string, 0, len(a.favourites))
+	var favouriteConfigs map[string]favouriteMeta
 	for id, on := range a.favourites {
 		if on {
 			favourites = append(favourites, id)
+			if m, ok := a.favouriteMeta[id]; ok {
+				if favouriteConfigs == nil {
+					favouriteConfigs = map[string]favouriteMeta{}
+				}
+				favouriteConfigs[id] = m
+			}
 		}
 	}
 	sort.Strings(favourites)
@@ -370,6 +378,7 @@ func (a *app) currentGUISettings() guiSettings {
 		CollapsedSubscriptions: collapsed,
 		CollapsedRuleSections:  collapsedRules,
 		FavouriteServers:       favourites,
+		FavouriteConfigs:       favouriteConfigs,
 		ServerScrollKey:        a.serverScrollKey,
 		ServerScrollRow:        a.serverScrollRow,
 		RuleScrollKey:          a.ruleScrollKey,
@@ -439,9 +448,13 @@ func (a *app) loadGUISettings() {
 		}
 	}
 	a.favourites = map[string]bool{}
+	a.favouriteMeta = map[string]favouriteMeta{}
 	for _, id := range s.FavouriteServers {
 		if _, ok := parseFavouriteID(id); ok {
 			a.favourites[id] = true
+			if m, ok := s.FavouriteConfigs[id]; ok {
+				a.favouriteMeta[id] = m
+			}
 		}
 	}
 	a.favouritesRev++

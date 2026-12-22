@@ -447,7 +447,7 @@ message Usage {
 }
 
 message SubscriptionConfig {
-  string id = 1; // stable across refreshes while the server's settings don't change
+  string id = 1; // stable identity for the same logical entry across refreshes
   string name = 2;
   string protocol = 3;
   string address = 4;
@@ -463,6 +463,9 @@ message SubscriptionConfig {
   // Set for a provider's default balancer. Zero members indicates a single outbound.
   uint32 balancer_members = 12;
   string balancer_strategy = 13;
+  // Changes whenever this config's runtime settings change, even when its stable ID
+  // stays the same across a rotation.
+  string content_id = 14;
 }
 
 message LatencyResult {

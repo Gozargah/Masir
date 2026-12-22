@@ -92,6 +92,7 @@ type app struct {
 	// stores
 	subscriptions        subscriptionStore
 	favourites           map[string]bool
+	favouriteMeta        map[string]favouriteMeta
 	favouritesRev        uint64
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds
@@ -120,6 +121,9 @@ type app struct {
 	latency   map[serverKey]int64
 	latencyAt map[serverKey]int64
 	testing   map[serverKey]bool
+	// latencyGen advances when config content rotates, so delayed probe results
+	// from the previous content cannot be recorded under the same key.
+	latencyGen map[serverKey]uint64
 
 	// What the person is doing.
 	path                   pagePath
@@ -323,7 +327,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		latency:        map[serverKey]int64{},
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
+		latencyGen:     map[serverKey]uint64{},
 		favourites:     map[string]bool{},
+		favouriteMeta:  map[string]favouriteMeta{},
 		collapsedSubs:  map[string]bool{},
 		collapsedRules: map[string]bool{},
 		rulesMetas:     map[string]ruleMeta{},
@@ -548,13 +554,30 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
-			if reportsFailedSubs {
-				a.pruneFavourites(subs, incompleteSubs)
-			}
+			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
 				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
+				previousConnection := a.connectionIdentity()
+				rotatedContent := false
+				for _, s := range servers {
+					old, ok := a.subscriptions.byKey[s.key]
+					if !ok {
+						continue
+					}
+					oldContent, newContent := old.cfg.GetContentId(), s.cfg.GetContentId()
+					if oldContent == "" || newContent == "" || oldContent == newContent {
+						continue
+					}
+					delete(a.latency, s.key)
+					delete(a.latencyAt, s.key)
+					if a.latencyGen == nil {
+						a.latencyGen = map[serverKey]uint64{}
+					}
+					a.latencyGen[s.key]++
+					rotatedContent = true
+				}
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
@@ -575,6 +598,14 @@ func (a *app) refreshLists() {
 					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
 						a.recordLatency(s.key, r)
 					}
+				}
+				if rotatedContent {
+					bump(a.uiLatency)
+				}
+				if previousConnection != a.connectionIdentity() {
+					a.connection.checked = false
+					a.connection.generation++
+					a.refreshStatus()
 				}
 				a.trackStarConnection()
 				bump(a.uiSubs)

@@ -24,6 +24,66 @@ func parseFavouriteID(id string) (serverKey, bool) {
 	return serverKey{sub: sub, cfg: cfg}, true
 }
 
+// favouriteMeta remembers the remark and duplicate-remark occurrence of a starred
+// config, so the star can follow it when a daemon reports a new config ID while the
+// GUI has no pre-refresh server snapshot (for example after an offline update).
+type favouriteMeta struct {
+	Name      string `json:"name,omitempty"`
+	NameCount int    `json:"name_count,omitempty"`
+	NameIndex int    `json:"name_index,omitempty"`
+}
+
+func favouriteMetaIn(configs []*pb.SubscriptionConfig, cfgID string) (favouriteMeta, bool) {
+	var name string
+	for _, cfg := range configs {
+		if cfg.GetId() == cfgID {
+			name = cfg.GetName()
+			break
+		}
+	}
+	if name == "" {
+		return favouriteMeta{}, false
+	}
+	meta := favouriteMeta{Name: name}
+	for _, cfg := range configs {
+		if cfg.GetName() != name {
+			continue
+		}
+		if cfg.GetId() == cfgID {
+			meta.NameIndex = meta.NameCount
+		}
+		meta.NameCount++
+	}
+	return meta, true
+}
+
+func favouriteReplacementFromMeta(meta favouriteMeta, configs []*pb.SubscriptionConfig) string {
+	if meta.Name == "" || meta.NameCount <= 0 {
+		return ""
+	}
+	var matches []*pb.SubscriptionConfig
+	for _, cfg := range configs {
+		if cfg.GetName() == meta.Name {
+			matches = append(matches, cfg)
+		}
+	}
+	// A changed duplicate-remark count cannot identify which occurrence survived.
+	if len(matches) != meta.NameCount || meta.NameIndex < 0 || meta.NameIndex >= len(matches) {
+		return ""
+	}
+	return matches[meta.NameIndex].GetId()
+}
+
+func (a *app) favouriteMetaFor(k serverKey) (favouriteMeta, bool) {
+	var configs []*pb.SubscriptionConfig
+	for _, srv := range a.subscriptions.servers {
+		if srv.key.sub == k.sub && srv.cfg != nil {
+			configs = append(configs, srv.cfg)
+		}
+	}
+	return favouriteMetaIn(configs, k.cfg)
+}
+
 func (a *app) isFavourite(k serverKey) bool {
 	return a.favourites[favouriteID(k)]
 }
@@ -43,8 +103,15 @@ func (a *app) toggleFavourite(k serverKey) {
 	}
 	if a.favourites[id] {
 		delete(a.favourites, id)
+		delete(a.favouriteMeta, id)
 	} else {
 		a.favourites[id] = true
+		if meta, ok := a.favouriteMetaFor(k); ok {
+			if a.favouriteMeta == nil {
+				a.favouriteMeta = map[string]favouriteMeta{}
+			}
+			a.favouriteMeta[id] = meta
+		}
 	}
 	a.favouritesChanged()
 }
@@ -80,6 +147,7 @@ func (a *app) removeFavouritesForSubscription(subID string) {
 	for id := range a.favourites {
 		if k, ok := parseFavouriteID(id); ok && k.sub == subID {
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 		}
 	}
@@ -88,11 +156,157 @@ func (a *app) removeFavouritesForSubscription(subID string) {
 	}
 }
 
-// pruneFavourites drops stars whose subscription is gone, or whose config vanished in a
-// successful provider refresh. Failed or empty refreshes keep the stars so offline
-// starts do not lose them; subscription files that failed to load are named in
-// incomplete and are not treated as removed.
-func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]bool) {
+// endpointKey is the visible connection target of a config, excluding rotatable
+// credentials and balanced-profile members.
+type uiEndpointKey struct {
+	protocol, address, network, security string
+	port                                 uint32
+}
+
+func uiEndpoint(c *pb.SubscriptionConfig) (uiEndpointKey, bool) {
+	if c.GetAddress() == "" {
+		return uiEndpointKey{}, false
+	}
+	network := strings.ToLower(c.GetNetwork())
+	switch network {
+	case "", "raw", "tcp":
+		network = "tcp"
+	case "ws", "websocket":
+		network = "ws"
+	}
+	return uiEndpointKey{
+		protocol: strings.ToLower(c.GetProtocol()),
+		address:  c.GetAddress(),
+		port:     c.GetPort(),
+		network:  network,
+		security: strings.ToLower(c.GetSecurity()),
+	}, true
+}
+
+// favouriteReplacements maps an old config ID to the new ID of the same logical
+// entry after an update. This lets favourites follow a config even when a daemon
+// stays with content-hash IDs across settings rotations.
+func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string {
+	if len(old) == 0 || len(next) == 0 {
+		return nil
+	}
+	usedOld := make([]bool, len(old))
+	owner := make([]int, len(next))
+	for i := range owner {
+		owner[i] = -1
+	}
+	assign := func(oi, ni int) {
+		owner[ni] = oi
+		usedOld[oi] = true
+	}
+	oldByContent := map[string][]int{}
+	for j, c := range old {
+		if c.GetOutboundJson() == "" {
+			continue
+		}
+		oldByContent[c.GetOutboundJson()] = append(oldByContent[c.GetOutboundJson()], j)
+	}
+	nextByContent := map[string][]int{}
+	for i, c := range next {
+		if c.GetOutboundJson() == "" {
+			continue
+		}
+		nextByContent[c.GetOutboundJson()] = append(nextByContent[c.GetOutboundJson()], i)
+	}
+	for id, oi := range oldByContent {
+		ni := nextByContent[id]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+	oldByName := map[string][]int{}
+	for j, c := range old {
+		if usedOld[j] {
+			continue
+		}
+		if name := c.GetName(); name != "" {
+			oldByName[name] = append(oldByName[name], j)
+		}
+	}
+	nextByName := map[string][]int{}
+	for i, c := range next {
+		if owner[i] >= 0 {
+			continue
+		}
+		if name := c.GetName(); name != "" {
+			nextByName[name] = append(nextByName[name], i)
+		}
+	}
+	for name, oi := range oldByName {
+		ni := nextByName[name]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+	oldByEndpoint := map[uiEndpointKey][]int{}
+	for j, c := range old {
+		if usedOld[j] {
+			continue
+		}
+		if k, ok := uiEndpoint(c); ok {
+			oldByEndpoint[k] = append(oldByEndpoint[k], j)
+		}
+	}
+	nextByEndpoint := map[uiEndpointKey][]int{}
+	for i, c := range next {
+		if owner[i] >= 0 {
+			continue
+		}
+		if k, ok := uiEndpoint(c); ok {
+			nextByEndpoint[k] = append(nextByEndpoint[k], i)
+		}
+	}
+	for k, oi := range oldByEndpoint {
+		ni := nextByEndpoint[k]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+	oldRemaining := map[string][]int{}
+	for j, c := range old {
+		if !usedOld[j] && c.GetName() != "" {
+			oldRemaining[c.GetName()] = append(oldRemaining[c.GetName()], j)
+		}
+	}
+	nextRemaining := map[string][]int{}
+	for i, c := range next {
+		if owner[i] < 0 && c.GetName() != "" {
+			nextRemaining[c.GetName()] = append(nextRemaining[c.GetName()], i)
+		}
+	}
+	for name, oi := range oldRemaining {
+		ni := nextRemaining[name]
+		if len(oi) != len(ni) {
+			continue
+		}
+		for k := range oi {
+			assign(oi[k], ni[k])
+		}
+	}
+	out := map[string]string{}
+	for i, oi := range owner {
+		if oi < 0 {
+			continue
+		}
+		if oldID, newID := old[oi].GetId(), next[i].GetId(); oldID != "" && newID != "" && oldID != newID {
+			out[oldID] = newID
+		}
+	}
+	return out
+}
+
+// reconcileFavourites follows a missing favourite ID to the config's updated ID and
+// drops stars whose subscription is gone, or whose config vanished in a successful
+// listed refresh. Failed or empty refreshes keep the stars so offline starts do not
+// lose them; subscription files that failed to load are named in incomplete and are
+// not treated as removed. reportsFailed distinguishes a missing subscription from an
+// older daemon that omits unreadable files without naming them.
+func (a *app) reconcileFavourites(subs []*pb.Subscription, incomplete map[string]bool, reportsFailed bool) {
 	if len(a.favourites) == 0 {
 		return
 	}
@@ -100,37 +314,85 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 	for _, s := range subs {
 		byID[s.Id] = s
 	}
+	oldBySub := map[string][]*pb.SubscriptionConfig{}
+	for _, srv := range a.subscriptions.servers {
+		if srv.key.sub != "" && srv.cfg != nil {
+			oldBySub[srv.key.sub] = append(oldBySub[srv.key.sub], srv.cfg)
+		}
+	}
+	newIDs := map[string]map[string]bool{}
+	replacements := map[string]map[string]string{}
+	resolve := func(subID string, sub *pb.Subscription) map[string]bool {
+		if ids, ok := newIDs[subID]; ok {
+			return ids
+		}
+		ids := make(map[string]bool, len(sub.GetConfigs()))
+		for _, cfg := range sub.GetConfigs() {
+			ids[cfg.GetId()] = true
+		}
+		newIDs[subID] = ids
+		replacements[subID] = favouriteReplacements(oldBySub[subID], sub.GetConfigs())
+		return ids
+	}
 	changed := false
+	remap := func(oldID string, k serverKey, sub *pb.Subscription, nextID string) {
+		delete(a.favourites, oldID)
+		delete(a.favouriteMeta, oldID)
+		newKey := serverKey{sub: k.sub, cfg: nextID}
+		newID := favouriteID(newKey)
+		a.favourites[newID] = true
+		if meta, ok := favouriteMetaIn(sub.GetConfigs(), nextID); ok {
+			if a.favouriteMeta == nil {
+				a.favouriteMeta = map[string]favouriteMeta{}
+			}
+			a.favouriteMeta[newID] = meta
+		}
+		changed = true
+	}
 	for id := range a.favourites {
 		k, ok := parseFavouriteID(id)
 		if !ok {
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 			continue
 		}
 		sub := byID[k.sub]
 		if sub == nil {
-			if incomplete[k.sub] {
+			if !reportsFailed || incomplete[k.sub] {
 				continue
 			}
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 			continue
 		}
 		if sub.GetLastError() != "" || len(sub.GetConfigs()) == 0 {
 			continue
 		}
-		found := false
-		for _, cfg := range sub.GetConfigs() {
-			if cfg.Id == k.cfg {
-				found = true
-				break
+		ids := resolve(k.sub, sub)
+		if ids[k.cfg] {
+			// Refresh the remembered remark/occurrence after renames or reordering.
+			if meta, ok := favouriteMetaIn(sub.GetConfigs(), k.cfg); ok && a.favouriteMeta[id] != meta {
+				if a.favouriteMeta == nil {
+					a.favouriteMeta = map[string]favouriteMeta{}
+				}
+				a.favouriteMeta[id] = meta
+				changed = true
 			}
+			continue
 		}
-		if !found {
-			delete(a.favourites, id)
-			changed = true
+		nextID := replacements[k.sub][k.cfg]
+		if nextID == "" {
+			nextID = favouriteReplacementFromMeta(a.favouriteMeta[id], sub.GetConfigs())
 		}
+		if nextID != "" && nextID != k.cfg && ids[nextID] {
+			remap(id, k, sub, nextID)
+			continue
+		}
+		delete(a.favourites, id)
+		delete(a.favouriteMeta, id)
+		changed = true
 	}
 	if changed {
 		a.favouritesChanged()

@@ -4470,7 +4470,7 @@ func (x *Usage) GetExpireAtMs() int64 {
 
 type SubscriptionConfig struct {
 	state        protoimpl.MessageState `protogen:"open.v1"`
-	Id           string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // stable across refreshes while the server's settings don't change
+	Id           string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"` // stable identity for the same logical entry across refreshes
 	Name         string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Protocol     string                 `protobuf:"bytes,3,opt,name=protocol,proto3" json:"protocol,omitempty"`
 	Address      string                 `protobuf:"bytes,4,opt,name=address,proto3" json:"address,omitempty"`
@@ -4486,8 +4486,11 @@ type SubscriptionConfig struct {
 	// Set for a provider's default balancer. Zero members indicates a single outbound.
 	BalancerMembers  uint32 `protobuf:"varint,12,opt,name=balancer_members,json=balancerMembers,proto3" json:"balancer_members,omitempty"`
 	BalancerStrategy string `protobuf:"bytes,13,opt,name=balancer_strategy,json=balancerStrategy,proto3" json:"balancer_strategy,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// Changes whenever this config's runtime settings change, even when its stable ID
+	// stays the same across a rotation.
+	ContentId     string `protobuf:"bytes,14,opt,name=content_id,json=contentId,proto3" json:"content_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SubscriptionConfig) Reset() {
@@ -4607,6 +4610,13 @@ func (x *SubscriptionConfig) GetBalancerMembers() uint32 {
 func (x *SubscriptionConfig) GetBalancerStrategy() string {
 	if x != nil {
 		return x.BalancerStrategy
+	}
+	return ""
+}
+
+func (x *SubscriptionConfig) GetContentId() string {
+	if x != nil {
+		return x.ContentId
 	}
 	return ""
 }
@@ -7158,7 +7168,7 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\vtotal_bytes\x18\x03 \x01(\x03R\n" +
 	"totalBytes\x12 \n" +
 	"\fexpire_at_ms\x18\x04 \x01(\x03R\n" +
-	"expireAtMs\"\xb9\x03\n" +
+	"expireAtMs\"\xd8\x03\n" +
 	"\x12SubscriptionConfig\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1a\n" +
@@ -7173,7 +7183,9 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	" \x01(\x04R\vuploadBytes\x12%\n" +
 	"\x0edownload_bytes\x18\v \x01(\x04R\rdownloadBytes\x12)\n" +
 	"\x10balancer_members\x18\f \x01(\rR\x0fbalancerMembers\x12+\n" +
-	"\x11balancer_strategy\x18\r \x01(\tR\x10balancerStrategy\"f\n" +
+	"\x11balancer_strategy\x18\r \x01(\tR\x10balancerStrategy\x12\x1d\n" +
+	"\n" +
+	"content_id\x18\x0e \x01(\tR\tcontentId\"f\n" +
 	"\rLatencyResult\x12\x1d\n" +
 	"\n" +
 	"latency_ms\x18\x01 \x01(\x03R\tlatencyMs\x12\x14\n" +

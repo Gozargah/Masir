@@ -307,6 +307,157 @@ func TestFavouriteGroupInRuleDestination(t *testing.T) {
 	}
 }
 
+// A config updated with a new content-derived ID keeps its star when its remark
+// and position still identify the same entry.
+func TestFavouriteFollowsUpdatedConfigIDByRemarkAndIndex(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	settings := filepath.Join(t.TempDir(), "gui-settings.json")
+	a.guiSettingsFile = settings
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", Address: "uk.example.com", Port: 443},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443, OutboundJson: `{"protocol":"trojan"}`},
+	}
+	a.refreshLists()
+
+	updated := serverKey{"s1", "c9"}
+	if !a.isFavourite(updated) {
+		t.Fatal("favourite was dropped when its config ID changed")
+	}
+	if a.isFavourite(key) {
+		t.Fatal("old favourite ID stayed after remapping")
+	}
+	data, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved guiSettings
+	if err := json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.FavouriteServers) != 1 || saved.FavouriteServers[0] != "s1/c9" {
+		t.Fatalf("saved favourites = %v, want [s1/c9]", saved.FavouriteServers)
+	}
+}
+
+// A favourite can follow a config ID change without an old server snapshot by
+// using the remark/occurrence metadata saved with it.
+func TestFavouriteMetaRemapsWithoutPreviousServerSnapshot(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	settings := filepath.Join(t.TempDir(), "gui-settings.json")
+	a.guiSettingsFile = settings
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	updated := ukServers()
+	updated.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless"},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443},
+	}
+	b := newTestApp(updated)
+	b.guiSettingsFile = settings
+	b.loadGUISettings()
+	// Simulate the first list after an offline update: no pre-refresh snapshot.
+	b.subscriptions = subscriptionStore{}
+	b.refreshLists()
+
+	if !b.isFavourite(serverKey{"s1", "c9"}) {
+		t.Fatal("saved favourite metadata did not follow the updated config ID")
+	}
+	if b.isFavourite(key) {
+		t.Fatal("old favourite ID stayed after metadata remap")
+	}
+}
+
+// A removed duplicate remark is not transferred to a surviving entry.
+func TestFavouriteDuplicateRemarkNotRemappedWhenCountChanges(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "p1", Name: "Pool", Protocol: "vless", Address: "a.example.com", Port: 443},
+		{Id: "p2", Name: "Pool", Protocol: "vless", Address: "b.example.com", Port: 443},
+	}
+	a := newTestApp(f)
+	key := serverKey{"s1", "p2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "p9", Name: "Pool", Protocol: "vless", Address: "c.example.com", Port: 443},
+	}
+	a.refreshLists()
+
+	if a.isFavourite(key) || a.isFavourite(serverKey{"s1", "p9"}) {
+		t.Fatal("removed duplicate remark transferred its favourite to the survivor")
+	}
+}
+
+// A content rotation under a stable ID clears the old latency badge and invalidates
+// a stored connection-check result.
+func TestRotatedConfigContentResetsGUICaches(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v1", Latency: &pb.LatencyResult{LatencyMs: 2048, TestedAtMs: 1}},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a := newTestApp(f)
+	key := serverKey{"s1", "c1"}
+	if got := a.latency[key]; got != 2048 {
+		t.Fatalf("initial latency = %d, want 2048", got)
+	}
+	a.connection = connectionState{checked: true, internetOK: true, proxyOK: true, proxyTested: true, identity: a.connectionIdentity()}
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v2"},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a.refreshLists()
+
+	if _, ok := a.latency[key]; ok {
+		t.Fatalf("rotated config kept old latency %d ms", a.latency[key])
+	}
+	if a.connection.checked {
+		t.Fatal("rotated active config kept its connection-check result")
+	}
+}
+
+// An older daemon may omit failed-subscription completeness reporting, but a listed
+// successful subscription can still remap its changed config ID.
+func TestFavouriteRemapsWhenOlderDaemonOmitsCompletenessReport(t *testing.T) {
+	f := ukServers()
+	f.omitsFailedReport = true
+	a := newTestApp(f)
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless"},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443},
+	}
+	a.refreshLists()
+
+	if !a.isFavourite(serverKey{"s1", "c9"}) {
+		t.Fatal("listed subscription favourite was not remapped without completeness reporting")
+	}
+}
+
+// Unchanged outbound content takes precedence over a swapped remark when matching
+// favourite IDs.
+func TestFavouriteReplacementsFollowUnchangedOutboundOverRemarkSwap(t *testing.T) {
+	x := &pb.SubscriptionConfig{Id: "x-old", Name: "A", Protocol: "trojan", Address: "x.example.com", Port: 443, OutboundJson: `{"protocol":"trojan","x":1}`}
+	y := &pb.SubscriptionConfig{Id: "y-old", Name: "B", Protocol: "trojan", Address: "y.example.com", Port: 443, OutboundJson: `{"protocol":"trojan","y":1}`}
+	next := []*pb.SubscriptionConfig{
+		{Id: "x-new", Name: "A", Protocol: "trojan", Address: "y.example.com", Port: 443, OutboundJson: y.OutboundJson},
+		{Id: "y-new", Name: "B", Protocol: "trojan", Address: "x.example.com", Port: 443, OutboundJson: x.OutboundJson},
+	}
+	got := favouriteReplacements([]*pb.SubscriptionConfig{x, y}, next)
+	if got[x.Id] != "y-new" || got[y.Id] != "x-new" {
+		t.Fatalf("swapped remarks changed favourite content identities: %v", got)
+	}
+}
+
 func TestFavouritesPruneOnConfirmedRefreshAndKeepOnFailure(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)

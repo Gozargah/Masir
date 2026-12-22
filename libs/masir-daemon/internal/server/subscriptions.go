@@ -173,6 +173,7 @@ func (s *Server) toPBConfig(subID string, c *subs.Config) *pb.SubscriptionConfig
 		DownloadBytes:    down,
 		BalancerStrategy: strategy,
 		BalancerMembers:  members,
+		ContentId:        c.ContentID(),
 	}
 }
 
