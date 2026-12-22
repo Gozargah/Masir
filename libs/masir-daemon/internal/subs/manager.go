@@ -866,7 +866,12 @@ func reconcileConfigIDs(old, next []Config) []Config {
 	}
 	for name, oi := range oldRemaining {
 		ni := nextRemaining[name]
-		for k := 0; k < min(len(oi), len(ni)); k++ {
+		// With a different count, occurrence order cannot tell which entry
+		// survived; assigning an old ID would move its references to a stranger.
+		if len(oi) != len(ni) {
+			continue
+		}
+		for k := range oi {
 			assign(oi[k], ni[k])
 		}
 	}

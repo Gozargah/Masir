@@ -26,13 +26,35 @@ type connectionState struct {
 type connectionIdentity struct {
 	startedAt            int64
 	sub, config, address string
+	content              string
 	power, tun, proxy    bool
 	fallback             pb.Fallback
 }
 
+func (a *app) activeConfigContentID() string {
+	k, ok := a.activeKey()
+	if !ok {
+		return ""
+	}
+	if srv, found := a.subscriptions.byKey[k]; found {
+		return srv.cfg.GetContentId()
+	}
+	return ""
+}
+
 func (a *app) connectionIdentity() connectionIdentity {
 	st := a.status
-	return connectionIdentity{st.GetStartedAtMs(), st.GetActiveSubscriptionId(), st.GetActiveConfigId(), st.GetProxyAddress(), st.GetSettings().GetPower(), st.GetTunRunning(), st.GetProxyRunning(), st.GetSettings().GetFallback()}
+	return connectionIdentity{
+		startedAt: st.GetStartedAtMs(),
+		sub:       st.GetActiveSubscriptionId(),
+		config:    st.GetActiveConfigId(),
+		address:   st.GetProxyAddress(),
+		content:   a.activeConfigContentID(),
+		power:     st.GetSettings().GetPower(),
+		tun:       st.GetTunRunning(),
+		proxy:     st.GetProxyRunning(),
+		fallback:  st.GetSettings().GetFallback(),
+	}
 }
 
 func (a *app) connectionWarnings(p palette) {

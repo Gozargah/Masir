@@ -569,6 +569,9 @@ func TestUpdatePreservesConfigIDWhenProfileRotates(t *testing.T) {
 	if got.ID != old.ID {
 		t.Fatalf("profile ID changed from %q to %q when its members rotated", old.ID, got.ID)
 	}
+	if got.ContentID() == old.ContentID() {
+		t.Fatal("rotated profile kept its old content fingerprint")
+	}
 	if got.Profile == nil || !bytes.Contains(got.Profile.Outbounds[1], []byte("b-new.example.com")) {
 		t.Fatalf("profile content did not update: %+v", got.Profile)
 	}
@@ -638,6 +641,29 @@ func TestReconcileConfigIDsAvoidsReusingOldIDForNewConfig(t *testing.T) {
 	}
 	if got[1].ID == old[0].ID || got[1].ID == got[0].ID || got[1].ID == "" {
 		t.Fatalf("new config reused an existing ID: %q (old A %q)", got[1].ID, old[0].ID)
+	}
+}
+
+func TestReconcileConfigIDsDoesNotPairDuplicateNamesWhenCountChanges(t *testing.T) {
+	outbound := func(address string) json.RawMessage {
+		return json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"` + address + `.example.com","port":443}]}}`)
+	}
+	first, second := outbound("first"), outbound("second")
+	survivor := outbound("survivor")
+	old := []Config{
+		{ID: "aaaaaaaaaaaa", Name: "Pool", Address: "first.example.com", Port: 443, Outbound: first},
+		{ID: "bbbbbbbbbbbb", Name: "Pool", Address: "second.example.com", Port: 443, Outbound: second},
+	}
+	nextID := configID(survivor)
+	next := []Config{
+		{ID: nextID, Name: "Pool", Address: "survivor.example.com", Port: 443, Outbound: survivor},
+	}
+	got := reconcileConfigIDs(old, next)
+	if got[0].ID != nextID {
+		t.Fatalf("survivor ID = %q, want new content ID %q (neither removed entry's ID)", got[0].ID, nextID)
+	}
+	if got[0].ID == "aaaaaaaaaaaa" || got[0].ID == "bbbbbbbbbbbb" {
+		t.Fatalf("removed duplicate entry's ID moved to the survivor: %q", got[0].ID)
 	}
 }
 

@@ -72,6 +72,15 @@ type Output struct {
 	Rules  []ResolvedRule
 }
 
+func profileDigest(p *subs.OutboundProfile) (string, error) {
+	revision, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(revision)
+	return fmt.Sprintf("%x", digest[:8]), nil
+}
+
 func Build(in Input) (Output, error) {
 	st := in.State
 	hasProxy := len(in.Active) > 0 || in.ActiveProfile != nil
@@ -90,15 +99,14 @@ func Build(in Input) (Output, error) {
 	serverOutbounds := []json.RawMessage{}
 	if in.ActiveProfile != nil {
 		profiles = append(profiles, in.ActiveProfile)
-		var members []json.RawMessage
-		revision, err := json.Marshal(in.ActiveProfile)
+		digest, err := profileDigest(in.ActiveProfile)
 		if err != nil {
 			return Output{}, fmt.Errorf("selected profile revision: %w", err)
 		}
-		digest := sha256.Sum256(revision)
-		namespace := fmt.Sprintf("masir-profile/active-%x", digest[:8])
+		var members []json.RawMessage
+		namespace := "masir-profile/active-" + digest
 		if in.ActiveSubscriptionID != "" && in.ActiveID != "" {
-			namespace = fmt.Sprintf("masir-profile/%s/%s/active-%x", in.ActiveSubscriptionID, in.ActiveID, digest[:8])
+			namespace = fmt.Sprintf("masir-profile/%s/%s/active-%s", in.ActiveSubscriptionID, in.ActiveID, digest)
 		}
 		proxy, members, err = graph.add(in.ActiveProfile, namespace)
 		if err != nil {
@@ -147,7 +155,12 @@ func Build(in Input) (Output, error) {
 			if !exists {
 				if c.Profile != nil {
 					profiles = append(profiles, c.Profile)
-					balancer, members, err := graph.add(c.Profile, "masir-profile/"+r.Target.SubscriptionID+"/"+c.ID+"/pinned")
+					digest, err := profileDigest(c.Profile)
+					if err != nil {
+						return Output{}, fmt.Errorf("pinned config %s revision: %w", c.Name, err)
+					}
+					namespace := fmt.Sprintf("masir-profile/%s/%s/pinned-%s", r.Target.SubscriptionID, c.ID, digest)
+					balancer, members, err := graph.add(c.Profile, namespace)
 					if err != nil {
 						return Output{}, fmt.Errorf("pinned config %s: %w", c.Name, err)
 					}

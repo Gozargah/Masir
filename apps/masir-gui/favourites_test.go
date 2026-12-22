@@ -343,6 +343,86 @@ func TestFavouriteFollowsUpdatedConfigIDByRemarkAndIndex(t *testing.T) {
 	}
 }
 
+// A favourite can follow a config ID change without an old server snapshot by
+// using the remark/occurrence metadata saved with it.
+func TestFavouriteMetaRemapsWithoutPreviousServerSnapshot(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	settings := filepath.Join(t.TempDir(), "gui-settings.json")
+	a.guiSettingsFile = settings
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	updated := ukServers()
+	updated.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless"},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443},
+	}
+	b := newTestApp(updated)
+	b.guiSettingsFile = settings
+	b.loadGUISettings()
+	// Simulate the first list after an offline update: no pre-refresh snapshot.
+	b.subscriptions = subscriptionStore{}
+	b.refreshLists()
+
+	if !b.isFavourite(serverKey{"s1", "c9"}) {
+		t.Fatal("saved favourite metadata did not follow the updated config ID")
+	}
+	if b.isFavourite(key) {
+		t.Fatal("old favourite ID stayed after metadata remap")
+	}
+}
+
+// A removed duplicate remark is not transferred to a surviving entry.
+func TestFavouriteDuplicateRemarkNotRemappedWhenCountChanges(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "p1", Name: "Pool", Protocol: "vless", Address: "a.example.com", Port: 443},
+		{Id: "p2", Name: "Pool", Protocol: "vless", Address: "b.example.com", Port: 443},
+	}
+	a := newTestApp(f)
+	key := serverKey{"s1", "p2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "p9", Name: "Pool", Protocol: "vless", Address: "c.example.com", Port: 443},
+	}
+	a.refreshLists()
+
+	if a.isFavourite(key) || a.isFavourite(serverKey{"s1", "p9"}) {
+		t.Fatal("removed duplicate remark transferred its favourite to the survivor")
+	}
+}
+
+// A content rotation under a stable ID clears the old latency badge and invalidates
+// a stored connection-check result.
+func TestRotatedConfigContentResetsGUICaches(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v1", Latency: &pb.LatencyResult{LatencyMs: 2048, TestedAtMs: 1}},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a := newTestApp(f)
+	key := serverKey{"s1", "c1"}
+	if got := a.latency[key]; got != 2048 {
+		t.Fatalf("initial latency = %d, want 2048", got)
+	}
+	a.connection = connectionState{checked: true, internetOK: true, proxyOK: true, proxyTested: true, identity: a.connectionIdentity()}
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v2"},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a.refreshLists()
+
+	if _, ok := a.latency[key]; ok {
+		t.Fatalf("rotated config kept old latency %d ms", a.latency[key])
+	}
+	if a.connection.checked {
+		t.Fatal("rotated active config kept its connection-check result")
+	}
+}
+
 func TestFavouritesPruneOnConfirmedRefreshAndKeepOnFailure(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)

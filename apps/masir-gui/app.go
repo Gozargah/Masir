@@ -92,6 +92,7 @@ type app struct {
 	// stores
 	subscriptions        subscriptionStore
 	favourites           map[string]bool
+	favouriteMeta        map[string]favouriteMeta
 	favouritesRev        uint64
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds
@@ -324,6 +325,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
 		favourites:     map[string]bool{},
+		favouriteMeta:  map[string]favouriteMeta{},
 		collapsedSubs:  map[string]bool{},
 		collapsedRules: map[string]bool{},
 		rulesMetas:     map[string]ruleMeta{},
@@ -555,6 +557,21 @@ func (a *app) refreshLists() {
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
 				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
+				previousConnection := a.connectionIdentity()
+				rotatedContent := false
+				for _, s := range servers {
+					old, ok := a.subscriptions.byKey[s.key]
+					if !ok {
+						continue
+					}
+					oldContent, newContent := old.cfg.GetContentId(), s.cfg.GetContentId()
+					if oldContent == "" || newContent == "" || oldContent == newContent {
+						continue
+					}
+					delete(a.latency, s.key)
+					delete(a.latencyAt, s.key)
+					rotatedContent = true
+				}
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
@@ -575,6 +592,14 @@ func (a *app) refreshLists() {
 					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
 						a.recordLatency(s.key, r)
 					}
+				}
+				if rotatedContent {
+					bump(a.uiLatency)
+				}
+				if previousConnection != a.connectionIdentity() {
+					a.connection.checked = false
+					a.connection.generation++
+					a.refreshStatus()
 				}
 				a.trackStarConnection()
 				bump(a.uiSubs)

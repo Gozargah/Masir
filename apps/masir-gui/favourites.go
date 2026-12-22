@@ -24,6 +24,66 @@ func parseFavouriteID(id string) (serverKey, bool) {
 	return serverKey{sub: sub, cfg: cfg}, true
 }
 
+// favouriteMeta remembers the remark and duplicate-remark occurrence of a starred
+// config, so the star can follow it when a daemon reports a new config ID while the
+// GUI has no pre-refresh server snapshot (for example after an offline update).
+type favouriteMeta struct {
+	Name      string `json:"name,omitempty"`
+	NameCount int    `json:"name_count,omitempty"`
+	NameIndex int    `json:"name_index,omitempty"`
+}
+
+func favouriteMetaIn(configs []*pb.SubscriptionConfig, cfgID string) (favouriteMeta, bool) {
+	var name string
+	for _, cfg := range configs {
+		if cfg.GetId() == cfgID {
+			name = cfg.GetName()
+			break
+		}
+	}
+	if name == "" {
+		return favouriteMeta{}, false
+	}
+	meta := favouriteMeta{Name: name}
+	for _, cfg := range configs {
+		if cfg.GetName() != name {
+			continue
+		}
+		if cfg.GetId() == cfgID {
+			meta.NameIndex = meta.NameCount
+		}
+		meta.NameCount++
+	}
+	return meta, true
+}
+
+func favouriteReplacementFromMeta(meta favouriteMeta, configs []*pb.SubscriptionConfig) string {
+	if meta.Name == "" || meta.NameCount <= 0 {
+		return ""
+	}
+	var matches []*pb.SubscriptionConfig
+	for _, cfg := range configs {
+		if cfg.GetName() == meta.Name {
+			matches = append(matches, cfg)
+		}
+	}
+	// A changed duplicate-remark count cannot identify which occurrence survived.
+	if len(matches) != meta.NameCount || meta.NameIndex < 0 || meta.NameIndex >= len(matches) {
+		return ""
+	}
+	return matches[meta.NameIndex].GetId()
+}
+
+func (a *app) favouriteMetaFor(k serverKey) (favouriteMeta, bool) {
+	var configs []*pb.SubscriptionConfig
+	for _, srv := range a.subscriptions.servers {
+		if srv.key.sub == k.sub && srv.cfg != nil {
+			configs = append(configs, srv.cfg)
+		}
+	}
+	return favouriteMetaIn(configs, k.cfg)
+}
+
 func (a *app) isFavourite(k serverKey) bool {
 	return a.favourites[favouriteID(k)]
 }
@@ -43,8 +103,15 @@ func (a *app) toggleFavourite(k serverKey) {
 	}
 	if a.favourites[id] {
 		delete(a.favourites, id)
+		delete(a.favouriteMeta, id)
 	} else {
 		a.favourites[id] = true
+		if meta, ok := a.favouriteMetaFor(k); ok {
+			if a.favouriteMeta == nil {
+				a.favouriteMeta = map[string]favouriteMeta{}
+			}
+			a.favouriteMeta[id] = meta
+		}
 	}
 	a.favouritesChanged()
 }
@@ -80,6 +147,7 @@ func (a *app) removeFavouritesForSubscription(subID string) {
 	for id := range a.favourites {
 		if k, ok := parseFavouriteID(id); ok && k.sub == subID {
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 		}
 	}
@@ -211,7 +279,10 @@ func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string
 	}
 	for name, oi := range oldRemaining {
 		ni := nextRemaining[name]
-		for k := 0; k < min(len(oi), len(ni)); k++ {
+		if len(oi) != len(ni) {
+			continue
+		}
+		for k := range oi {
 			assign(oi[k], ni[k])
 		}
 	}
@@ -261,10 +332,25 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 		return ids
 	}
 	changed := false
+	remap := func(oldID string, k serverKey, sub *pb.Subscription, nextID string) {
+		delete(a.favourites, oldID)
+		delete(a.favouriteMeta, oldID)
+		newKey := serverKey{sub: k.sub, cfg: nextID}
+		newID := favouriteID(newKey)
+		a.favourites[newID] = true
+		if meta, ok := favouriteMetaIn(sub.GetConfigs(), nextID); ok {
+			if a.favouriteMeta == nil {
+				a.favouriteMeta = map[string]favouriteMeta{}
+			}
+			a.favouriteMeta[newID] = meta
+		}
+		changed = true
+	}
 	for id := range a.favourites {
 		k, ok := parseFavouriteID(id)
 		if !ok {
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 			continue
 		}
@@ -274,6 +360,7 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 				continue
 			}
 			delete(a.favourites, id)
+			delete(a.favouriteMeta, id)
 			changed = true
 			continue
 		}
@@ -282,15 +369,26 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 		}
 		ids := resolve(k.sub, sub)
 		if ids[k.cfg] {
+			// Refresh the remembered remark/occurrence after renames or reordering.
+			if meta, ok := favouriteMetaIn(sub.GetConfigs(), k.cfg); ok && a.favouriteMeta[id] != meta {
+				if a.favouriteMeta == nil {
+					a.favouriteMeta = map[string]favouriteMeta{}
+				}
+				a.favouriteMeta[id] = meta
+				changed = true
+			}
 			continue
 		}
-		if nextID := replacements[k.sub][k.cfg]; nextID != "" && ids[nextID] {
-			delete(a.favourites, id)
-			a.favourites[favouriteID(serverKey{sub: k.sub, cfg: nextID})] = true
-			changed = true
+		nextID := replacements[k.sub][k.cfg]
+		if nextID == "" {
+			nextID = favouriteReplacementFromMeta(a.favouriteMeta[id], sub.GetConfigs())
+		}
+		if nextID != "" && nextID != k.cfg && ids[nextID] {
+			remap(id, k, sub, nextID)
 			continue
 		}
 		delete(a.favourites, id)
+		delete(a.favouriteMeta, id)
 		changed = true
 	}
 	if changed {

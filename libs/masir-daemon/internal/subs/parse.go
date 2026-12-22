@@ -378,6 +378,9 @@ func configContentID(c Config) string {
 	return configID(c.Outbound)
 }
 
+// ContentID returns the config's current runtime-settings fingerprint.
+func (c Config) ContentID() string { return configContentID(c) }
+
 // serverAddress finds the server in the shapes Xray accepts: vnext, servers, or flat.
 func serverAddress(settings json.RawMessage) (string, int) {
 	var s struct {
