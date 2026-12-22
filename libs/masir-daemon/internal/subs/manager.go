@@ -575,27 +575,40 @@ func (m *Manager) saveLatency(subID, configID, contentID string, result Latency)
 	return true, nil
 }
 
+func sameActive(a, b Active) bool {
+	return a.SubscriptionID == b.SubscriptionID && a.ConfigID == b.ConfigID &&
+		a.Name == b.Name && activeContentID(a) == activeContentID(b)
+}
+
+// Active returns the selected config. The subscription's current config with the
+// same ID wins over the saved copy, and repairs the copy when possible; the copy is
+// only the fallback while the config is missing or its subscription is removed.
 func (m *Manager) Active() (Active, error) {
-	fi, err := os.Stat(m.activePath)
-	if err == nil {
-		m.mu.RLock()
-		if m.activeKnown && sameFileStat(m.activeFI, fi) {
-			a := m.activeCache
-			m.mu.RUnlock()
-			return a, nil
-		}
-		m.mu.RUnlock()
-	} else if errors.Is(err, fs.ErrNotExist) {
-		m.mu.RLock()
-		if m.activeKnown && m.activeFI == nil {
-			m.mu.RUnlock()
-			return Active{}, nil
-		}
-		m.mu.RUnlock()
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.readActive()
+	a, err := m.readActive()
+	if err != nil {
+		return Active{}, err
+	}
+	if a.SubscriptionID == "" || a.ConfigID == "" {
+		return a, nil
+	}
+	cs, err := m.loadCached(a.SubscriptionID)
+	if err != nil {
+		return a, nil
+	}
+	idx, ok := cs.byID[a.ConfigID]
+	if !ok {
+		return a, nil
+	}
+	fresh := cs.sub.Configs[idx].Active(a.SubscriptionID)
+	if sameActive(a, fresh) {
+		return a, nil
+	}
+	if err := m.writeActive(fresh); err != nil {
+		m.log("error", "save selection: "+err.Error())
+	}
+	return fresh, nil
 }
 
 func (m *Manager) SetActive(a Active) error {
@@ -758,7 +771,7 @@ func activeContentID(a Active) string {
 }
 
 // reconcileConfigIDs keeps the previous stable ID for a provider entry whose
-// settings rotated. Unique names, unique normalized endpoints, exact content,
+// settings rotated. Exact content, unique names, unique normalized endpoints,
 // and finally each duplicate name's order cover ordinary subscription updates
 // without tying identity to credentials or the contents of balanced profiles.
 func reconcileConfigIDs(old, next []Config) []Config {
@@ -775,32 +788,52 @@ func reconcileConfigIDs(old, next []Config) []Config {
 		usedOld[oi] = true
 	}
 
+	// 1. Unchanged content keeps its identity, even when the provider swapped
+	// remarks between entries or renamed them.
+	oldByContent := make(map[string][]int)
+	for j := range old {
+		id := configContentID(old[j])
+		oldByContent[id] = append(oldByContent[id], j)
+	}
+	nextByContent := make(map[string][]int)
+	for i := range next {
+		id := configContentID(next[i])
+		nextByContent[id] = append(nextByContent[id], i)
+	}
+	for id, oi := range oldByContent {
+		ni := nextByContent[id]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
+
+	// 2. A display name present once on each side follows a rotated entry.
 	oldByName := make(map[string][]int)
 	for j := range old {
+		if usedOld[j] {
+			continue
+		}
 		if name := old[j].Name; name != "" {
 			oldByName[name] = append(oldByName[name], j)
 		}
 	}
 	nextByName := make(map[string][]int)
 	for i := range next {
+		if owner[i] >= 0 {
+			continue
+		}
 		if name := next[i].Name; name != "" {
 			nextByName[name] = append(nextByName[name], i)
 		}
 	}
-	// 1. A display name present once on each side identifies the entry even
-	// when the provider rotated its settings or reordered the list.
-	for i := range next {
-		name := next[i].Name
-		if name == "" || owner[i] >= 0 {
-			continue
-		}
-		oi, ni := oldByName[name], nextByName[name]
-		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] {
-			assign(oi[0], i)
+	for name, oi := range oldByName {
+		ni := nextByName[name]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
 		}
 	}
 
-	// 2. A unique endpoint follows an entry whose name was also edited.
+	// 3. A unique endpoint follows an entry whose name was also edited.
 	oldByEndpoint := make(map[endpointKey][]int)
 	for j := range old {
 		if usedOld[j] {
@@ -821,30 +854,6 @@ func reconcileConfigIDs(old, next []Config) []Config {
 	}
 	for k, oi := range oldByEndpoint {
 		ni := nextByEndpoint[k]
-		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
-			assign(oi[0], ni[0])
-		}
-	}
-
-	// 3. Unchanged content follows a renamed entry.
-	oldByContent := make(map[string][]int)
-	for j := range old {
-		if usedOld[j] {
-			continue
-		}
-		id := configContentID(old[j])
-		oldByContent[id] = append(oldByContent[id], j)
-	}
-	nextByContent := make(map[string][]int)
-	for i := range next {
-		if owner[i] >= 0 {
-			continue
-		}
-		id := configContentID(next[i])
-		nextByContent[id] = append(nextByContent[id], i)
-	}
-	for id, oi := range oldByContent {
-		ni := nextByContent[id]
 		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
 			assign(oi[0], ni[0])
 		}
@@ -877,11 +886,17 @@ func reconcileConfigIDs(old, next []Config) []Config {
 	}
 
 	out := slices.Clone(next)
-	usedIDs := make(map[string]bool, len(out))
+	// Reserve every previous ID, including removed entries, so a fresh config
+	// whose content hash happens to equal an old ID cannot inherit saved references.
+	usedIDs := make(map[string]bool, len(old)+len(out))
+	for j := range old {
+		if old[j].ID != "" {
+			usedIDs[old[j].ID] = true
+		}
+	}
 	for i, oi := range owner {
 		if oi >= 0 {
 			out[i].ID = old[oi].ID
-			usedIDs[out[i].ID] = true
 		}
 	}
 	for i, oi := range owner {
@@ -947,10 +962,20 @@ func activeReplacement(a Active, configs []Config) (Config, bool) {
 // copy keeps running. Then OnChange lets pinned rules re-resolve.
 func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bool) {
 	m.mu.Lock()
+	cur, loadErr := m.load(s.ID)
+	if loadErr != nil || cur.revision != s.revision {
+		// A newer refresh or removal owns active-copy reconciliation now.
+		m.mu.Unlock()
+		if notify {
+			m.changed(ctx)
+		}
+		return
+	}
+	s = cur
 	a, err := m.readActive()
 	if err == nil && a.SubscriptionID == s.ID && a.ConfigID != "" {
 		if c, ok := s.config(a.ConfigID); ok {
-			if a.Name != c.Name || activeContentID(a) != configContentID(c) {
+			if !sameActive(a, c.Active(s.ID)) {
 				if err := m.writeActive(c.Active(s.ID)); err != nil {
 					m.log("error", "save selection: "+err.Error())
 				} else {

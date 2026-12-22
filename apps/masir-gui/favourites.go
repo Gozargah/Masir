@@ -199,26 +199,48 @@ func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string
 		owner[ni] = oi
 		usedOld[oi] = true
 	}
+	oldByContent := map[string][]int{}
+	for j, c := range old {
+		if c.GetOutboundJson() == "" {
+			continue
+		}
+		oldByContent[c.GetOutboundJson()] = append(oldByContent[c.GetOutboundJson()], j)
+	}
+	nextByContent := map[string][]int{}
+	for i, c := range next {
+		if c.GetOutboundJson() == "" {
+			continue
+		}
+		nextByContent[c.GetOutboundJson()] = append(nextByContent[c.GetOutboundJson()], i)
+	}
+	for id, oi := range oldByContent {
+		ni := nextByContent[id]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
+		}
+	}
 	oldByName := map[string][]int{}
 	for j, c := range old {
+		if usedOld[j] {
+			continue
+		}
 		if name := c.GetName(); name != "" {
 			oldByName[name] = append(oldByName[name], j)
 		}
 	}
 	nextByName := map[string][]int{}
 	for i, c := range next {
+		if owner[i] >= 0 {
+			continue
+		}
 		if name := c.GetName(); name != "" {
 			nextByName[name] = append(nextByName[name], i)
 		}
 	}
-	for i, c := range next {
-		name := c.GetName()
-		if name == "" || owner[i] >= 0 {
-			continue
-		}
-		oi, ni := oldByName[name], nextByName[name]
-		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] {
-			assign(oi[0], i)
+	for name, oi := range oldByName {
+		ni := nextByName[name]
+		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
+			assign(oi[0], ni[0])
 		}
 	}
 	oldByEndpoint := map[uiEndpointKey][]int{}
@@ -241,26 +263,6 @@ func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string
 	}
 	for k, oi := range oldByEndpoint {
 		ni := nextByEndpoint[k]
-		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
-			assign(oi[0], ni[0])
-		}
-	}
-	oldByContent := map[string][]int{}
-	for j, c := range old {
-		if usedOld[j] || c.GetOutboundJson() == "" {
-			continue
-		}
-		oldByContent[c.GetOutboundJson()] = append(oldByContent[c.GetOutboundJson()], j)
-	}
-	nextByContent := map[string][]int{}
-	for i, c := range next {
-		if owner[i] >= 0 || c.GetOutboundJson() == "" {
-			continue
-		}
-		nextByContent[c.GetOutboundJson()] = append(nextByContent[c.GetOutboundJson()], i)
-	}
-	for id, oi := range oldByContent {
-		ni := nextByContent[id]
 		if len(oi) == 1 && len(ni) == 1 && !usedOld[oi[0]] && owner[ni[0]] < 0 {
 			assign(oi[0], ni[0])
 		}
@@ -298,12 +300,19 @@ func favouriteReplacements(old, next []*pb.SubscriptionConfig) map[string]string
 	return out
 }
 
-// pruneFavourites drops stars whose subscription is gone, or whose config vanished in a
-// successful provider refresh. Before dropping a missing ID it follows the same remark
-// to the config's updated ID, so an update that rotates settings keeps the star. Failed
-// or empty refreshes keep the stars so offline starts do not lose them; subscription
-// files that failed to load are named in incomplete and are not treated as removed.
+// pruneFavourites drops stars whose subscription is gone or whose config vanished in a
+// complete provider refresh.
 func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]bool) {
+	a.reconcileFavourites(subs, incomplete, true)
+}
+
+// reconcileFavourites follows a missing favourite ID to the config's updated ID and
+// drops stars whose subscription is gone, or whose config vanished in a successful
+// listed refresh. Failed or empty refreshes keep the stars so offline starts do not
+// lose them; subscription files that failed to load are named in incomplete and are
+// not treated as removed. reportsFailed distinguishes a missing subscription from an
+// older daemon that omits unreadable files without naming them.
+func (a *app) reconcileFavourites(subs []*pb.Subscription, incomplete map[string]bool, reportsFailed bool) {
 	if len(a.favourites) == 0 {
 		return
 	}
@@ -356,7 +365,7 @@ func (a *app) pruneFavourites(subs []*pb.Subscription, incomplete map[string]boo
 		}
 		sub := byID[k.sub]
 		if sub == nil {
-			if incomplete[k.sub] {
+			if !reportsFailed || incomplete[k.sub] {
 				continue
 			}
 			delete(a.favourites, id)

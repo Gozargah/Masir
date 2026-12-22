@@ -143,12 +143,14 @@ func (a *app) testServers(only ...server) {
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
+	generation := make(map[serverKey]uint64, len(targets))
 	started := false
 	for _, s := range targets {
 		if a.testing[s.key] {
 			continue
 		}
 		a.testing[s.key] = true
+		generation[s.key] = a.latencyGen[s.key]
 		started = true
 		bySub[s.key.sub] = append(bySub[s.key.sub], s.key.cfg)
 	}
@@ -178,7 +180,9 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
 					a.post(func() {
-						a.recordLatency(k, res.Result)
+						if a.latencyGen[k] == generation[k] {
+							a.recordLatency(k, res.Result)
+						}
 						delete(a.testing, k)
 						bump(a.uiLatency)
 					})
@@ -191,8 +195,10 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
-						if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
-							a.recordLatency(key, result)
+						if a.latencyGen[key] == generation[key] {
+							if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
+								a.recordLatency(key, result)
+							}
 						}
 						delete(a.testing, key)
 					}

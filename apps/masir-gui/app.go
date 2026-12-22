@@ -121,6 +121,9 @@ type app struct {
 	latency   map[serverKey]int64
 	latencyAt map[serverKey]int64
 	testing   map[serverKey]bool
+	// latencyGen advances when config content rotates, so delayed probe results
+	// from the previous content cannot be recorded under the same key.
+	latencyGen map[serverKey]uint64
 
 	// What the person is doing.
 	path                   pagePath
@@ -324,6 +327,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		latency:        map[serverKey]int64{},
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
+		latencyGen:     map[serverKey]uint64{},
 		favourites:     map[string]bool{},
 		favouriteMeta:  map[string]favouriteMeta{},
 		collapsedSubs:  map[string]bool{},
@@ -550,9 +554,7 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
-			if reportsFailedSubs {
-				a.pruneFavourites(subs, incompleteSubs)
-			}
+			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
 			if !sameSubscriptions(a.subscriptions.subscriptions, subs, a.subscriptions.errors, subErrors) {
@@ -570,6 +572,10 @@ func (a *app) refreshLists() {
 					}
 					delete(a.latency, s.key)
 					delete(a.latencyAt, s.key)
+					if a.latencyGen == nil {
+						a.latencyGen = map[serverKey]uint64{}
+					}
+					a.latencyGen[s.key]++
 					rotatedContent = true
 				}
 				a.subscriptions.subscriptions = subs

@@ -268,6 +268,41 @@ func TestDelayedListsKeepNewerActiveLatency(t *testing.T) {
 	}
 }
 
+func TestDelayedLatencyResultAfterContentRotation(t *testing.T) {
+	f := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v1"},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.refreshUI()
+	key := serverKey{"s1", "c1"}
+	post := a.post
+	var delayed []func()
+	a.post = func(fn func()) { delayed = append(delayed, fn) }
+	a.probeServers(context.Background(), true, []server{{key: key}})
+	a.post = post
+	if len(delayed) == 0 {
+		t.Fatal("probe did not schedule a result callback")
+	}
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless", ContentId: "v2"},
+		{Id: "c2", Name: "🇩🇪 Deutschland", Protocol: "trojan", ContentId: "v1"},
+	}
+	a.refreshLists()
+	for _, fn := range delayed {
+		fn()
+	}
+	if ms, ok := a.latency[key]; ok {
+		t.Fatalf("delayed probe restored %d ms after content rotation", ms)
+	}
+	if a.testing[key] {
+		t.Fatal("rotated config stayed marked testing")
+	}
+}
+
 type missedLatencyDaemon struct{ *fakeDaemon }
 
 func (d *missedLatencyDaemon) TestSubscriptionLatency(_ context.Context, _ *pb.TestSubscriptionLatencyRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.TestSubscriptionLatencyResponse], error) {

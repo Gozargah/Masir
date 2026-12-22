@@ -423,6 +423,41 @@ func TestRotatedConfigContentResetsGUICaches(t *testing.T) {
 	}
 }
 
+// An older daemon may omit failed-subscription completeness reporting, but a listed
+// successful subscription can still remap its changed config ID.
+func TestFavouriteRemapsWhenOlderDaemonOmitsCompletenessReport(t *testing.T) {
+	f := ukServers()
+	f.omitsFailedReport = true
+	a := newTestApp(f)
+	key := serverKey{"s1", "c2"}
+	a.toggleFavourite(key)
+
+	f.configs["s1"] = []*pb.SubscriptionConfig{
+		{Id: "c1", Name: "🇬🇧 England", Protocol: "vless"},
+		{Id: "c9", Name: "🇩🇪 Deutschland", Protocol: "trojan", Address: "de-new.example.com", Port: 443},
+	}
+	a.refreshLists()
+
+	if !a.isFavourite(serverKey{"s1", "c9"}) {
+		t.Fatal("listed subscription favourite was not remapped without completeness reporting")
+	}
+}
+
+// Unchanged outbound content takes precedence over a swapped remark when matching
+// favourite IDs.
+func TestFavouriteReplacementsFollowUnchangedOutboundOverRemarkSwap(t *testing.T) {
+	x := &pb.SubscriptionConfig{Id: "x-old", Name: "A", Protocol: "trojan", Address: "x.example.com", Port: 443, OutboundJson: `{"protocol":"trojan","x":1}`}
+	y := &pb.SubscriptionConfig{Id: "y-old", Name: "B", Protocol: "trojan", Address: "y.example.com", Port: 443, OutboundJson: `{"protocol":"trojan","y":1}`}
+	next := []*pb.SubscriptionConfig{
+		{Id: "x-new", Name: "A", Protocol: "trojan", Address: "y.example.com", Port: 443, OutboundJson: y.OutboundJson},
+		{Id: "y-new", Name: "B", Protocol: "trojan", Address: "x.example.com", Port: 443, OutboundJson: x.OutboundJson},
+	}
+	got := favouriteReplacements([]*pb.SubscriptionConfig{x, y}, next)
+	if got[x.Id] != "y-new" || got[y.Id] != "x-new" {
+		t.Fatalf("swapped remarks changed favourite content identities: %v", got)
+	}
+}
+
 func TestFavouritesPruneOnConfirmedRefreshAndKeepOnFailure(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)

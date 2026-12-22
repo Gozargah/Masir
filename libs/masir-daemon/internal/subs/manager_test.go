@@ -624,23 +624,38 @@ func TestUpdatePreservesDuplicateNameSlotsInOrder(t *testing.T) {
 	}
 }
 
-func TestReconcileConfigIDsAvoidsReusingOldIDForNewConfig(t *testing.T) {
+func TestReconcileConfigIDsFollowsContentOverRemarkSwap(t *testing.T) {
+	x := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"x.example.com","port":443}]}}`)
+	y := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"y.example.com","port":443}]}}`)
+	xID, yID := configID(x), configID(y)
+	old := []Config{
+		{ID: xID, Name: "A", Address: "x.example.com", Port: 443, Outbound: x},
+		{ID: yID, Name: "B", Address: "y.example.com", Port: 443, Outbound: y},
+	}
+	next := []Config{
+		{ID: yID, Name: "A", Address: "y.example.com", Port: 443, Outbound: y},
+		{ID: xID, Name: "B", Address: "x.example.com", Port: 443, Outbound: x},
+	}
+	got := reconcileConfigIDs(old, next)
+	if got[0].ID != yID || got[1].ID != xID {
+		t.Fatalf("swapped remarks changed content identities: got [%q %q], want [%q %q]", got[0].ID, got[1].ID, yID, xID)
+	}
+}
+
+func TestReconcileConfigIDsReservesPreviousIDs(t *testing.T) {
 	x := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"x.example.com","port":443}]}}`)
 	y := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"y.example.com","port":443}]}}`)
 	old := []Config{
-		{ID: configID(x), Name: "A", Outbound: x},
-		{ID: configID(y), Name: "B", Outbound: y},
+		// Rotated from content x to y while keeping the ID originally derived from x.
+		{ID: configID(x), Name: "A", Address: "y.example.com", Port: 443, Outbound: y},
 	}
 	next := []Config{
-		{ID: configID(y), Name: "A", Outbound: y}, // matched by name, keeps old A ID
-		{ID: configID(x), Name: "C", Outbound: x}, // new config whose content hash equals old A ID
+		// New entry whose fresh content hash would equal the removed entry's stale ID.
+		{ID: configID(x), Name: "C", Address: "x.example.com", Port: 443, Outbound: x},
 	}
 	got := reconcileConfigIDs(old, next)
-	if got[0].ID != old[0].ID {
-		t.Fatalf("matched config ID = %q, want %q", got[0].ID, old[0].ID)
-	}
-	if got[1].ID == old[0].ID || got[1].ID == got[0].ID || got[1].ID == "" {
-		t.Fatalf("new config reused an existing ID: %q (old A %q)", got[1].ID, old[0].ID)
+	if got[0].ID == old[0].ID || got[0].ID == "" {
+		t.Fatalf("new config inherited a reserved old ID: %q", got[0].ID)
 	}
 }
 
@@ -1075,5 +1090,120 @@ func TestStaleRefreshFailureDoesNotMarkNewURL(t *testing.T) {
 	}
 	if got.LastError != "" || got.URL != newURL || len(got.Configs) == 0 || got.Configs[0].Protocol == "trojan" {
 		t.Fatalf("stale failed refresh polluted newer subscription: %+v", got)
+	}
+}
+
+func TestActiveUsesSubscriptionConfigWhenActiveCopyCannotBeWritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory permissions do not block writes the same way")
+	}
+	dir := t.TempDir()
+	activeDir := filepath.Join(dir, "active")
+	if err := os.MkdirAll(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewManager(filepath.Join(dir, "subscriptions"), filepath.Join(activeDir, "active.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldOut := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"old.example.com","port":443,"password":"x"}]}}`)
+	newOut := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"new.example.com","port":443,"password":"x"}]}}`)
+	s := &Subscription{ID: newID(), Name: "feed", Configs: []Config{{ID: "aaaaaaaaaaaa", Name: "Node", Outbound: oldOut}}}
+	m.mu.Lock()
+	err = m.save(s)
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetActive(s.Configs[0].Active(s.ID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(activeDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(activeDir, 0o700) })
+
+	// The subscription has rotated its settings while the active copy write fails.
+	s.Configs[0].Outbound = newOut
+	s.revision++
+	m.mu.Lock()
+	err = m.save(s)
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, err := m.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(active.Outbound, newOut) {
+		t.Fatalf("Active used stale saved copy: %s", active.Outbound)
+	}
+	m.mu.Lock()
+	disk, err := m.readActive()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(disk.Outbound, oldOut) {
+		t.Fatal("test fixture did not keep the on-disk active copy stale")
+	}
+
+	if err := os.Chmod(activeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Active(); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	disk, err = m.readActive()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(disk.Outbound, newOut) {
+		t.Fatalf("Active did not persist the repaired copy: %s", disk.Outbound)
+	}
+}
+
+func TestConfigsChangedIgnoresStaleSnapshot(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, nil)
+	oldOut := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"old.example.com","port":443,"password":"x"}]}}`)
+	newOut := json.RawMessage(`{"protocol":"trojan","settings":{"servers":[{"address":"new.example.com","port":443,"password":"x"}]}}`)
+	s := &Subscription{ID: newID(), Name: "feed", Configs: []Config{{ID: "aaaaaaaaaaaa", Name: "Node", Outbound: oldOut}}}
+	m.mu.Lock()
+	err := m.save(s)
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetActive(s.Configs[0].Active(s.ID)); err != nil {
+		t.Fatal(err)
+	}
+	stale := cloneSub(s)
+
+	newer := cloneSub(s)
+	newer.revision++
+	newer.Configs[0].Outbound = newOut
+	m.mu.Lock()
+	err = m.save(newer)
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetActive(newer.Configs[0].Active(s.ID)); err != nil {
+		t.Fatal(err)
+	}
+
+	m.configsChanged(ctx, stale, false)
+	m.mu.Lock()
+	active, err := m.readActive()
+	m.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameJSON(active.Outbound, newOut) {
+		t.Fatalf("stale configsChanged overwrote newer active copy: %s", active.Outbound)
 	}
 }
