@@ -681,6 +681,35 @@ func TestManualCheckRevealsDismissedUpdateUntilDismissedAgain(t *testing.T) {
 	}
 }
 
+// A dismissal made while a manual check is in flight wins over that older check.
+func TestPendingManualCheckDoesNotRevealNewDismissal(t *testing.T) {
+	oldEnabled := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = oldEnabled })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+
+	a.checkForUpdatesManual()
+	if len(work) != 1 {
+		t.Fatalf("manual check work = %d, want 1", len(work))
+	}
+	a.ignoreUpdate()
+	if len(work) != 2 {
+		t.Fatalf("dismiss work = %d, want 2", len(work))
+	}
+	work[1]() // dismissal completes while the manual check is still pending
+	if !a.ignored("v0.2.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.2.0"), a.hasUpdate())
+	}
+	work[0]() // older manual check now answers with the preserved dismissal
+	if !a.ignored("v0.2.0") || a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("older manual check undid dismissal: ignored=%v hasUpdate=%v phase=%v", a.ignored("v0.2.0"), a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
 // The control is 42 tw wide and the footer has no room to grow it, so a numbered label
 // must stay within what it already draws: "Paused 1/2 · 100%" is the longest label the
 // shipped control holds, at 100% of a download. The numbers are narrow, the words are
