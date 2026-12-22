@@ -747,6 +747,70 @@ func TestPendingManualCheckPreservesDismissalMadeDuringAppFeed(t *testing.T) {
 	}
 }
 
+func TestPendingManualCheckDoesNotAutoRetryAfterNewerDismissal(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "v0.2.0")
+	a := newTestApp(f)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) {
+		close(started)
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	a.async = func(fn func()) {
+		go func() {
+			defer close(done)
+			fn()
+		}()
+	}
+	a.checkForUpdatesManual()
+	a.async = func(fn func()) { fn() }
+	<-started
+
+	v2 := releaseInfo("0.1.0", "v0.3.0")
+	a.applyRelease(v2)
+	f.release = v2
+	a.ignoreUpdate()
+	if !a.ignored("v0.3.0") || a.hasUpdate() {
+		t.Fatalf("dismissal did not take effect: ignored=%v hasUpdate=%v", a.ignored("v0.3.0"), a.hasUpdate())
+	}
+	checks := f.count("check update force")
+	close(release)
+	<-done
+	if got := f.count("check update force"); got != checks {
+		t.Fatalf("stale manual check retried after dismissal: %d -> %d", checks, got)
+	}
+	if !a.ignored("v0.3.0") || a.hasUpdate() || a.updates.state.phase != updateIdle {
+		t.Fatalf("auto-retry undid newer dismissal: ignored=%v hasUpdate=%v phase=%v", a.ignored("v0.3.0"), a.hasUpdate(), a.updates.state.phase)
+	}
+}
+
+func TestManualCheckOffersAvailableUpdateWhenAppFeedFails(t *testing.T) {
+	oldEnabled, oldCheck := appUpdatesEnabled, checkAppUpdate
+	t.Cleanup(func() { appUpdatesEnabled, checkAppUpdate = oldEnabled, oldCheck })
+	appUpdatesEnabled = func() bool { return true }
+	f := ukServers()
+	rel := releaseInfo("0.1.0", "v0.2.0")
+	rel.IgnoredVersion = "v0.2.0"
+	f.release = rel
+	a := newTestApp(f)
+	checkAppUpdate = func(context.Context) (*mygo.Update, error) { return nil, errors.New("feed unavailable") }
+
+	a.checkForUpdatesManual()
+	if !a.hasUpdate() || a.ignored("v0.2.0") || a.updates.state.phase != updateAvailable {
+		t.Fatalf("available daemon update stayed hidden on app feed error: hasUpdate=%v ignored=%v phase=%v", a.hasUpdate(), a.ignored("v0.2.0"), a.updates.state.phase)
+	}
+	if len(a.notices) == 0 || !strings.Contains(a.notices[len(a.notices)-1], "Couldn't check for updates") {
+		t.Fatalf("app feed error was not reported: %v", a.notices)
+	}
+}
+
 // The control is 42 tw wide and the footer has no room to grow it, so a numbered label
 // must stay within what it already draws: "Paused 1/2 · 100%" is the longest label the
 // shipped control holds, at 100% of a download. The numbers are narrow, the words are

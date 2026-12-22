@@ -743,36 +743,37 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 					return // installation progress or a retryable error owns the UI
 				}
 			}
-			if err := errors.Join(dErr, appErr); err != nil {
-				a.retryFailure("Couldn't check for updates", err, a.checkForUpdatesManual)
-				return
-			}
 			if st.dismissGen == dismissGen {
-				if !staleDaemon {
-					// An explicit check brings a dismissed release back, for the daemon,
-					// the desktop app and a packaged install alike. The next explicit
-					// dismiss hides it again.
+				// An explicit check brings a dismissed release back, for the daemon,
+				// the desktop app and a packaged install alike. The next explicit
+				// dismiss hides it again.
+				if rel != nil && !staleDaemon {
 					if r := st.rel; r.GetAvailable() && a.ignored(r.GetLatestVersion()) {
 						st.revealedVersion = r.GetLatestVersion()
-					}
-					if appUpd != nil && a.ignored(appUpd.Version) {
-						st.revealedVersion = appUpd.Version
 					}
 					if v := packageTargetVersion(st.rel); st.block != blockNone && newerRelease(v, a.version) && a.ignored(v) {
 						st.revealedVersion = v
 					}
 				}
+				if appErr == nil && appUpd != nil && a.ignored(appUpd.Version) {
+					st.revealedVersion = appUpd.Version
+				}
 				// A dismissed "Finish Update" offer is shown again by a manual check.
 				st.bundleGap = ""
 				st.gapSeen = ""
 			}
-			if a.offerBundledDaemonUpdate(a.status) || a.hasUpdate() {
-				if st.phase == updateIdle || st.phase == updateFailed {
-					st.phase, st.err = updateAvailable, ""
-				}
+			offer := a.offerBundledDaemonUpdate(a.status) || a.hasUpdate()
+			if offer && (st.phase == updateIdle || st.phase == updateFailed) {
+				st.phase, st.err = updateAvailable, ""
+			}
+			if err := errors.Join(dErr, appErr); err != nil {
+				a.retryFailure("Couldn't check for updates", err, a.checkForUpdatesManual)
+				return
+			}
+			if offer {
 				a.notify("Update available")
 			} else if staleDaemon {
-				if allowRetry && a.reachable && !a.busyUpdate() && !st.restarting {
+				if allowRetry && st.dismissGen == dismissGen && a.reachable && !a.busyUpdate() && !st.restarting {
 					a.checkForUpdatesManualAttempt(false)
 					return
 				}
