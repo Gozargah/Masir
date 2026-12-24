@@ -2,8 +2,6 @@ package xray
 
 import (
 	"bytes"
-	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,13 +10,9 @@ import (
 	"sync/atomic"
 
 	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
-	xserial "github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/infra/conf"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 type scopedRouter struct {
@@ -41,37 +35,6 @@ type routeTable struct {
 
 // This bit prevents reader registration while retired routing state is closed.
 const cleaningRoutes = 1 << 62
-
-var registerScopedRouter = sync.OnceFunc(func() {
-	common.Must(common.RegisterConfig((*wrapperspb.StringValue)(nil), func(ctx context.Context, value interface{}) (interface{}, error) {
-		raw, err := base64.StdEncoding.DecodeString(value.(*wrapperspb.StringValue).Value)
-		if err != nil {
-			return nil, err
-		}
-		cfg := new(router.Config)
-		if err := proto.Unmarshal(raw, cfg); err != nil {
-			return nil, err
-		}
-		native, err := common.CreateObject(ctx, cfg)
-		if err != nil {
-			return nil, err
-		}
-		r := &scopedRouter{Router: native.(*router.Router)}
-		r.publishTable()
-		return r, nil
-	}))
-})
-
-func installScopedRouter(cfg *core.Config) {
-	registerScopedRouter()
-	name := string((&router.Config{}).ProtoReflect().Descriptor().FullName())
-	for i, app := range cfg.App {
-		if app.Type == name {
-			cfg.App[i] = xserial.ToTypedMessage(wrapperspb.String(base64.StdEncoding.EncodeToString(app.Value)))
-			return
-		}
-	}
-}
 
 func (r *scopedRouter) PickRoute(ctx routing.Context) (routing.Route, error) {
 	for r.readers.Add(1) >= cleaningRoutes {
@@ -209,7 +172,7 @@ func (p *profileRouter) pick(ctx routing.Context) routing.Route {
 	return &localRoute{Context: ctx, tag: "block"}
 }
 
-func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
+func (r *scopedRouter) configureScopes(inst *instance, p *Profile) error {
 	next := make(map[string]*profileRouter, len(p.scopes))
 	var created []*profileRouter
 	closeCreated := func() {
@@ -242,12 +205,11 @@ func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
 			closeCreated()
 			return err
 		}
-		obj, err := core.CreateObject(inst, cfg)
+		scope, err := inst.newRouter(cfg)
 		if err != nil {
 			closeCreated()
 			return fmt.Errorf("prepare provider routing: %w", err)
 		}
-		scope := obj.(*router.Router)
 		if err := startProfileRouter(scope); err != nil {
 			_ = closeProfileRouter(scope)
 			closeCreated()

@@ -1,13 +1,14 @@
 package xray
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"sync/atomic"
 	"testing"
 
 	appdns "github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/features/dns"
+	"github.com/xtls/xray-core/app/dns/types"
 )
 
 func bootstrapDNSProfile(t *testing.T, leave bool) *Profile {
@@ -49,8 +50,8 @@ func TestSupersededLiveDNSClientIsClosed(t *testing.T) {
 		t.Fatal("superseded DNS client was not closed after bootstrap domain refresh")
 	}
 	// The new client remains active and can answer lookups through its hosts list.
-	slot := c.inst.GetFeature(dns.ClientType()).(*liveDNS)
-	if _, _, err := slot.LookupIP("leave.example.com", dns.IPOption{IPv4Enable: true, IPv6Enable: true}); err != nil && errors.Is(err, errLiveDNSClosed) {
+	slot := c.inst.dns
+	if _, _, err := slot.LookupIP(context.Background(), "leave.example.com", dns.IPOption{IPv4Enable: true, IPv6Enable: true}); err != nil && errors.Is(err, errLiveDNSClosed) {
 		t.Fatalf("published DNS client was closed: %v", err)
 	}
 }
@@ -60,7 +61,7 @@ func TestLiveDNSCloseRejectsLaterLookups(t *testing.T) {
 	if err := slot.Start(); err != nil {
 		t.Fatalf("nil start: %v", err)
 	}
-	if _, _, err := slot.LookupIP("example.com", dns.IPOption{}); !errors.Is(err, errLiveDNSClosed) {
+	if _, _, err := slot.LookupIP(context.Background(), "example.com", dns.IPOption{}); !errors.Is(err, errLiveDNSClosed) {
 		t.Fatalf("lookup err = %v, want errLiveDNSClosed", err)
 	}
 	if err := slot.Close(); err != nil {

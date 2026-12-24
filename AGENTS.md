@@ -1,6 +1,6 @@
 # Working in this repository
 
-Masir is a Go workspace (`go.work`, Go 1.27.3). The desktop app is native MyGo, not a web
+Masir is a Go workspace (`go.work`, Go 1.27.5). The desktop app is native MyGo, not a web
 page. macOS arm64 is the primary development machine; Windows and Linux have their own
 window implementation.
 

@@ -1,6 +1,6 @@
 module github.com/Gozargah/Masir/libs/masir-proto
 
-go 1.27.3
+go 1.27.5
 
 require (
 	google.golang.org/grpc v1.85.0

@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/xtls/xray-core/core"
-	"google.golang.org/protobuf/proto"
+	"io"
 	"net"
-	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 )
 
 func TestBootstrapPreservesPolicy(t *testing.T) {
@@ -278,7 +278,7 @@ func TestOutboundReplaceAndRemoveApplyLive(t *testing.T) {
 	inst := c.inst
 	for _, protocol := range []string{"freedom", "blackhole"} {
 		apply(t, c, profile(t, "", baseOutbounds+fmt.Sprintf(`,{"tag":"extra","protocol":%q}`, protocol), ""))
-		handler := c.outbounds.GetHandler("extra")
+		handler := c.inst.Outbound.GetHandler("extra")
 		want, err := buildOutbound(json.RawMessage(fmt.Sprintf(`{"tag":"extra","protocol":%q}`, protocol)))
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +288,7 @@ func TestOutboundReplaceAndRemoveApplyLive(t *testing.T) {
 		}
 	}
 	apply(t, c, profile(t, "", baseOutbounds, ""))
-	if c.outbounds.GetHandler("extra") != nil || c.inst != inst {
+	if c.inst.Outbound.GetHandler("extra") != nil || c.inst != inst {
 		t.Fatal("outbound removal failed or restarted instance")
 	}
 }
@@ -321,16 +321,6 @@ func TestBootstrapHasNoControlAPI(t *testing.T) {
 	}
 }
 
-func TestMissingFeaturesReturnActionableError(t *testing.T) {
-	c := New("")
-	if err := c.bindFeatures(new(core.Instance)); err == nil || !strings.Contains(err.Error(), "inbound manager unavailable") {
-		t.Fatalf("bindFeatures: %v", err)
-	}
-	if c.inbounds != nil || c.outbounds != nil || c.routing != nil || c.stats != nil {
-		t.Fatal("failed binding published features")
-	}
-}
-
 func TestFailedLiveOutboundAndRuleRestorePrevious(t *testing.T) {
 	for _, kind := range []string{"outbound", "rule"} {
 		t.Run(kind, func(t *testing.T) {
@@ -346,10 +336,57 @@ func TestFailedLiveOutboundAndRuleRestorePrevious(t *testing.T) {
 			if err := c.Apply(context.Background(), bad); err == nil {
 				t.Fatal("accepted invalid live change")
 			}
-			if !c.Running() || c.cur != previous || c.outbounds.GetHandler("extra") == nil {
+			if !c.Running() || c.cur != previous || c.inst.Outbound.GetHandler("extra") == nil {
 				t.Fatal("previous profile not restored")
 			}
 			wantRoute(t, c, "example.com", "block", true)
 		})
 	}
+}
+
+// Changing the selected server replaces its outbound. What is open keeps the old one.
+func TestReplacedOutboundKeepsItsConnections(t *testing.T) {
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = echo.Close() })
+	go func() {
+		for {
+			conn, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	outs := func(redirect string) string {
+		return baseOutbounds + fmt.Sprintf(`,{"tag":"proxy","protocol":"freedom","settings":{"redirect":%q}}`, redirect)
+	}
+	rule := `{"ruleTag":"all","network":"tcp","outboundTag":"proxy"}`
+	c := startCore(t, profile(t, "", outs(echo.Addr().String()), rule))
+	conn, err := c.Dial(context.Background(), "tcp", "192.0.2.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exchange := func(when string) {
+		t.Helper()
+		if _, err := io.WriteString(conn, "ping"); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		got := make(chan error, 1)
+		go func() { _, err := io.ReadFull(conn, make([]byte, 4)); got <- err }()
+		select {
+		case err := <-got:
+			if err != nil {
+				t.Fatalf("%s: %v", when, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: no answer", when)
+		}
+	}
+	exchange("before")
+	apply(t, c, profile(t, "", outs("127.0.0.1:1"), rule))
+	exchange("after its outbound was replaced")
 }

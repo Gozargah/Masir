@@ -111,7 +111,7 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, bo
 	hasLegacyUser := false
 	_, address, hasAddress := lookupField(settings, "address")
 	if !hasAddress || len(address) == 0 || string(address) == "null" {
-		keyName, raw, ok := lookupField(settings, key)
+		_, raw, ok := lookupField(settings, key)
 		if !ok {
 			return nil, false, nil
 		}
@@ -161,14 +161,23 @@ func flattenOutbound(out *conf.OutboundDetourConfig) (*outboundAccountCompat, bo
 				settings[k] = v
 			}
 		}
-		delete(settings, keyName)
+		changed = true
+	}
+	// Xray refuses the old field even beside the flat ones, which some providers send for
+	// older apps.
+	for k := range settings {
+		if strings.EqualFold(k, key) {
+			delete(settings, k)
+			changed = true
+		}
+	}
+	if changed {
 		converted, err := json.Marshal(settings)
 		if err != nil {
 			return nil, false, err
 		}
 		convertedRaw := json.RawMessage(converted)
 		out.Settings = &convertedRaw
-		changed = true
 	}
 	if protoName == "http" || protoName == "socks" {
 		var creds struct {

@@ -10,11 +10,11 @@ import (
 	"strings"
 
 	"github.com/xtls/xray-core/app/router"
+	routingsession "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common"
 	corenet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/reflect"
 	"github.com/xtls/xray-core/core"
-	routingsession "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/infra/conf"
 )
 
@@ -67,13 +67,13 @@ func (c *Core) TestRoute(ctx context.Context, q RouteQuery) (RouteResult, error)
 
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	if c.routing == nil {
+	if c.inst == nil {
 		return RouteResult{}, ErrNotRunning
 	}
 	if err := ctx.Err(); err != nil {
 		return RouteResult{}, err
 	}
-	res, err := c.routing.PickRoute(rc)
+	res, err := c.inst.routes.PickRoute(rc)
 	if err != nil {
 		if errors.Is(err, common.ErrNoClue) {
 			return RouteResult{OutboundTag: firstTag(c.cur.outbounds)}, nil

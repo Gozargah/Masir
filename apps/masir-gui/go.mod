@@ -1,6 +1,6 @@
 module github.com/Gozargah/Masir/apps/masir-gui
 
-go 1.27.3
+go 1.27.5
 
 require (
 	github.com/Gozargah/Masir/libs/masir-core v0.0.0

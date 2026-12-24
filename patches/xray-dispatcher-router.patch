@@ -1,0 +1,35 @@
+diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
+index f7811ab..ced615c 100644
+--- a/app/dispatcher/default.go
++++ b/app/dispatcher/default.go
+@@ -11,6 +11,7 @@ import (
+ 	"github.com/xtls/xray-core/app/policy"
+ 	"github.com/xtls/xray-core/app/router"
+ 	routing_session "github.com/xtls/xray-core/app/router/session"
++	"github.com/xtls/xray-core/app/routing"
+ 	"github.com/xtls/xray-core/app/stats"
+ 	"github.com/xtls/xray-core/common"
+ 	"github.com/xtls/xray-core/common/buf"
+@@ -97,12 +98,21 @@ func (r *cachedReader) Interrupt() {
+ // DefaultDispatcher is a default implementation of Dispatcher.
+ type DefaultDispatcher struct {
+ 	ohm    outbound.Manager
+-	router *router.Router
++	router interface {
++		PickRoute(ctx routing.Context) (routing.Route, error)
++	}
+ 	policy *policy.Instance
+ 	stats  *stats.Instance
+ 	fdns   dns.FakeDNSEngine
+ }
+ 
++// SetRouter puts another router in front of Xray's. Call it before the first connection.
++func (d *DefaultDispatcher) SetRouter(router interface {
++	PickRoute(ctx routing.Context) (routing.Route, error)
++}) {
++	d.router = router
++}
++
+ // Init initializes DefaultDispatcher.
+ func (d *DefaultDispatcher) Init(om outbound.Manager, router *router.Router, pm *policy.Instance, sm *stats.Instance, fakeDNS dns.FakeDNSEngine) {
+ 	d.ohm = om

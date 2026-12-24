@@ -1,0 +1,136 @@
+package xray
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/xtls/xray-core/app/dispatcher"
+	appdns "github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/router"
+	"github.com/xtls/xray-core/app/routing"
+	clog "github.com/xtls/xray-core/common/log"
+	xserial "github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/transport/internet"
+)
+
+// instance is an Xray whose DNS client, router and observers can be replaced while it runs.
+type instance struct {
+	*core.Instance
+	routes    *scopedRouter
+	observers *liveObservatory
+	dns       *liveDNS // nil when the config has no DNS section
+}
+
+// routerSetter is supplied by the patched dependency. Stock Xray routes with its own router,
+// which knows neither provider rules nor a router replaced while it runs.
+type routerSetter interface {
+	SetRouter(interface {
+		PickRoute(routing.Context) (routing.Route, error)
+	})
+}
+
+// newInstance builds cfg around Masir's own parts. Handlers keep the DNS client and the
+// dispatcher they were built with, so those parts go in before any handler does.
+func newInstance(cfg *core.Config) (*instance, error) {
+	var routes *router.Config
+	var dns *appdns.Config
+	for _, app := range cfg.App {
+		settings, err := app.GetInstance()
+		if err != nil {
+			return nil, err
+		}
+		switch settings := settings.(type) {
+		case *router.Config:
+			routes = settings
+		case *appdns.Config:
+			dns = settings
+		}
+	}
+	base := &core.Config{Extension: cfg.Extension}
+	base.App = slices.DeleteFunc(slices.Clone(cfg.App), func(app *xserial.TypedMessage) bool {
+		return app.Type == routerConfigType || app.Type == dnsConfigType
+	})
+	errorLog, err := takeErrorLog(base)
+	if err != nil {
+		return nil, err
+	}
+	inst, err := core.New(base)
+	if err != nil {
+		return nil, err
+	}
+	if errorLog != nil {
+		tee, err := newErrorLog(errorLog, inst.Logger)
+		if err != nil {
+			_ = inst.Close()
+			return nil, err
+		}
+		inst.AddComponents(tee)
+		clog.RegisterHandler(tee)
+	}
+	i := &instance{Instance: inst, observers: new(liveObservatory), routes: &scopedRouter{Router: inst.Router}}
+	if err := i.assemble(cfg, routes, dns); err != nil {
+		_ = inst.Close()
+		return nil, err
+	}
+	return i, nil
+}
+
+func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns.Config) error {
+	dispatch, ok := i.Dispatcher.(*dispatcher.DefaultDispatcher)
+	if !ok {
+		return fmt.Errorf("unexpected Xray dispatcher %T", i.Dispatcher)
+	}
+	if dns != nil {
+		client, err := i.newDNS(dns)
+		if err != nil {
+			return err
+		}
+		i.dns = &liveDNS{current: client}
+		i.DNS = i.dns
+		i.AddComponents(i.dns)
+	}
+	i.Observatory = i.observers
+	i.AddComponents(i.observers)
+	if routes != nil {
+		if err := i.Router.Init(i.Ctx, routes, i.DNS, i.Outbound, i.observers); err != nil {
+			return err
+		}
+	}
+	i.routes.publishTable()
+	i.AddComponents(i.routes)
+	dispatch.Init(i.Outbound, i.Router, i.Policy, i.Stats, i.FakeDNS)
+	if custom, ok := any(dispatch).(routerSetter); ok {
+		custom.SetRouter(i.routes)
+	}
+	internet.InitSystemDialer(i.DNS, i.Outbound)
+
+	for _, in := range cfg.Inbound {
+		if err := core.AddInboundHandler(i.Instance, in); err != nil {
+			return err
+		}
+	}
+	for _, out := range cfg.Outbound {
+		if err := core.AddOutboundHandler(i.Instance, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (i *instance) newDNS(cfg *appdns.Config) (*appdns.DNS, error) {
+	return appdns.New(i.Ctx, cfg, i.Dispatcher, i.FakeDNS)
+}
+
+func (i *instance) newRouter(cfg *router.Config) (*router.Router, error) {
+	r := new(router.Router)
+	if err := r.Init(i.Ctx, cfg, i.DNS, i.Outbound, i.observers); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+var (
+	routerConfigType = xserial.GetMessageType(new(router.Config))
+	dnsConfigType    = xserial.GetMessageType(new(appdns.Config))
+)

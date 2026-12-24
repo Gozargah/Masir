@@ -695,6 +695,9 @@ func TestProviderDestinationRuleStaysInsideProfile(t *testing.T) {
 }
 
 func TestProfileSwitchKeepsOpenTCPAndUDPFlows(t *testing.T) {
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

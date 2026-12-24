@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/app/stats"
 )
 
 // Inbounds the daemon adds for itself; their bytes aren't an app's traffic.
@@ -39,14 +39,13 @@ func cutCounter(name string) (kind, tag, dir string, ok bool) {
 func (c *Core) Traffic(ctx context.Context) (t Traffic, ok bool, err error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	mgr := c.stats
-	if mgr == nil {
+	if c.inst == nil {
 		return Traffic{}, false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return Traffic{}, false, err
 	}
-	mgr.VisitCounters(func(name string, counter stats.Counter) bool {
+	c.inst.Stats.VisitCounters(func(name string, counter stats.Counter) bool {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -106,17 +105,16 @@ func (c *Core) TrafficSnapshot(ctx context.Context) (in Traffic, out map[string]
 
 func (c *Core) trafficSnapshot(ctx context.Context, wantInbound bool) (in Traffic, out map[string]Traffic, gen uint64, ok bool, err error) {
 	c.mu.RLock()
-	mgr := c.stats
 	gen = c.generation
 	defer c.mu.RUnlock()
-	if mgr == nil {
+	if c.inst == nil {
 		return Traffic{}, nil, 0, false, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return Traffic{}, nil, 0, false, err
 	}
 	out = make(map[string]Traffic)
-	mgr.VisitCounters(func(name string, counter stats.Counter) bool {
+	c.inst.Stats.VisitCounters(func(name string, counter stats.Counter) bool {
 		if ctx.Err() != nil {
 			return false
 		}

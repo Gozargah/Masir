@@ -1,6 +1,6 @@
 diff --git a/app/dns/raw.go b/app/dns/raw.go
 new file mode 100644
-index 0000000..24a4c54
+index 00000000..24a4c54d
 --- /dev/null
 +++ b/app/dns/raw.go
 @@ -0,0 +1,45 @@
@@ -50,7 +50,7 @@ index 0000000..24a4c54
 +	return nil, errors.New("no DNS over HTTPS server")
 +}
 diff --git a/proxy/dns/dns.go b/proxy/dns/dns.go
-index 712197b..a67e4d0 100644
+index db914ba9..3b57cc28 100644
 --- a/proxy/dns/dns.go
 +++ b/proxy/dns/dns.go
 @@ -1,6 +1,7 @@
@@ -61,7 +61,7 @@ index 712197b..a67e4d0 100644
  	"context"
  	go_errors "errors"
  	"io"
-@@ -71,6 +72,11 @@ type ownLinkVerifier interface {
+@@ -67,6 +68,11 @@ type ownLinkVerifier interface {
  	IsOwnLink(ctx context.Context) bool
  }
  
@@ -71,9 +71,9 @@ index 712197b..a67e4d0 100644
 +}
 +
  type Handler struct {
+ 	parent          *proxyman.Handler
  	client          dns.Client
- 	fdns            dns.FakeDNSEngine
-@@ -264,6 +270,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
+@@ -267,6 +273,12 @@ func (h *Handler) Process(ctx context.Context, link *buf.Link) error {
  					return err
  				}
  			case RuleAction_Hijack:
@@ -86,7 +86,7 @@ index 712197b..a67e4d0 100644
  				b.Release()
  				if qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
  					errors.LogError(ctx, "can only hijack A/AAAA records")
-@@ -440,6 +452,75 @@ func (h *Handler) rejectNonIPQuery(id uint16, qType dnsmessage.Type, domain stri
+@@ -443,6 +455,75 @@ func (h *Handler) rejectNonIPQuery(id uint16, qType dnsmessage.Type, domain stri
  	return nil
  }
  
@@ -164,7 +164,7 @@ index 712197b..a67e4d0 100644
  	dialer func() (stat.Connection, error)
 diff --git a/proxy/dns/raw_test.go b/proxy/dns/raw_test.go
 new file mode 100644
-index 0000000..b8d6329
+index 00000000..b8d6329a
 --- /dev/null
 +++ b/proxy/dns/raw_test.go
 @@ -0,0 +1,52 @@

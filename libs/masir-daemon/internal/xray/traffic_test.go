@@ -136,7 +136,7 @@ func TestDirectCountersCumulativeAndGeneration(t *testing.T) {
 		"inbound>>>dns-bootstrap>>>traffic>>>uplink": 999,
 		"outbound>>>direct>>>traffic>>>downlink":     456,
 	} {
-		counter, err := c.stats.GetOrRegisterCounter(name)
+		counter, err := c.inst.Stats.GetOrRegisterCounter(name)
 		if err != nil {
 			t.Fatal(err)
 		}

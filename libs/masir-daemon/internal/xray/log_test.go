@@ -17,7 +17,7 @@ import (
 
 func TestLogSinkLevels(t *testing.T) {
 	var gotLevel, gotMsg string
-	h := &teeHandler{sink: func(level, msg string) {
+	h := &teeHandler{level: clog.Severity_Warning, sink: func(level, msg string) {
 		gotLevel, gotMsg = level, msg
 	}}
 	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "there is a problem"})
@@ -27,6 +27,10 @@ func TestLogSinkLevels(t *testing.T) {
 	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Error, Content: "it failed"})
 	if gotLevel != "error" || gotMsg != "it failed" {
 		t.Fatalf("error = %q %q", gotLevel, gotMsg)
+	}
+	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Info, Content: "a detail"})
+	if gotMsg != "it failed" {
+		t.Fatalf("a message below the level got through: %q", gotMsg)
 	}
 }
 

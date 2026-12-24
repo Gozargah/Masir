@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/xtls/xray-core/app/router"
-	"github.com/xtls/xray-core/features/routing"
 )
 
 func scopeProfile(t *testing.T, target string) *Profile {
@@ -38,7 +37,7 @@ func TestScopeRoutingUpdatesSameTagAndRetiresOldRouter(t *testing.T) {
 
 	c := startCore(t, scopeProfile(t, "p/a"))
 	wantRoute(t, c, "test.example", "p/a", true)
-	sr := c.inst.GetFeature(routing.RouterType()).(*scopedRouter)
+	sr := c.inst.routes
 	sr.publication.Lock()
 	old := sr.profiles["masir-profile-route/p/"]
 	sr.publication.Unlock()
@@ -73,7 +72,7 @@ func TestRemovedScopeRouterIsClosed(t *testing.T) {
 	t.Cleanup(func() { closeProfileRouter = orig })
 
 	c := startCore(t, scopeProfile(t, "p/a"))
-	sr := c.inst.GetFeature(routing.RouterType()).(*scopedRouter)
+	sr := c.inst.routes
 	sr.publication.Lock()
 	old := sr.profiles["masir-profile-route/p/"]
 	sr.publication.Unlock()
@@ -95,7 +94,7 @@ func TestRemovedScopeRouterIsClosed(t *testing.T) {
 
 func TestFailedScopeConfigureClosesStartedRouters(t *testing.T) {
 	c := startCore(t, scopeProfile(t, "p/a"))
-	sr := c.inst.GetFeature(routing.RouterType()).(*scopedRouter)
+	sr := c.inst.routes
 
 	origStart, origClose := startProfileRouter, closeProfileRouter
 	t.Cleanup(func() {

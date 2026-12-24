@@ -10,29 +10,25 @@ import (
 	"time"
 
 	"github.com/xtls/xray-core/app/observatory"
+	"github.com/xtls/xray-core/app/observatory/burst"
 	"github.com/xtls/xray-core/common"
-	xserial "github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
-// liveObservatory is the Xray feature referenced by every native balancer.
+// observer is one of Xray's own observatories.
+type observer interface {
+	common.Runnable
+	observatory.Observatory
+}
+
+// liveObservatory is the observatory every native balancer refers to.
 // Individual native observers can be started and replaced behind it.
 type liveObservatory struct {
 	mu      sync.RWMutex
-	current map[string]extension.Observatory
+	current map[string]observer
 }
 
-var registerLiveObservatory = sync.OnceFunc(func() {
-	common.Must(common.RegisterConfig((*wrapperspb.BoolValue)(nil), func(context.Context, interface{}) (interface{}, error) {
-		return new(liveObservatory), nil
-	}))
-})
-
-func (*liveObservatory) Type() interface{} { return extension.ObservatoryType() }
-func (*liveObservatory) Start() error      { return nil }
+func (*liveObservatory) Start() error { return nil }
 
 func (o *liveObservatory) Close() error {
 	o.mu.Lock()
@@ -62,9 +58,9 @@ func (o *liveObservatory) GetObservation(ctx context.Context) (proto.Message, er
 }
 
 // configure runs under Core.mu. Keep unchanged observers and their probe history.
-func (o *liveObservatory) configure(inst *core.Instance, p *Profile) error {
-	next := make(map[string]extension.Observatory, len(p.observers))
-	var started []extension.Observatory
+func (o *liveObservatory) configure(inst *instance, p *Profile) error {
+	next := make(map[string]observer, len(p.observers))
+	var started []observer
 	for _, spec := range p.observers {
 		raw, err := json.Marshal(spec)
 		if err != nil {
@@ -104,7 +100,7 @@ func (o *liveObservatory) retain(p *Profile) {
 	for _, spec := range p.observers {
 		keep[string(marshal(spec))] = true
 	}
-	var removed []extension.Observatory
+	var removed []observer
 	o.mu.Lock()
 	for key, observer := range o.current {
 		if !keep[key] {
@@ -118,38 +114,34 @@ func (o *liveObservatory) retain(p *Profile) {
 	}
 }
 
-func startObserver(inst *core.Instance, raw []byte) (extension.Observatory, error) {
+func startObserver(inst *instance, raw []byte) (observer, error) {
 	cfg, err := loadConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	for _, app := range cfg.App {
-		switch app.Type {
-		case "xray.core.app.observatory.Config", "xray.core.app.observatory.burst.Config":
-			settings, err := app.GetInstance()
-			if err != nil {
-				return nil, err
-			}
-			if probe, ok := settings.(*observatory.Config); ok && probe.ProbeInterval != 0 {
-				// Xray uses zero for its default and waits for positive intervals.
-				probe.ProbeInterval = max(probe.ProbeInterval, int64(time.Second))
-			}
-			obj, err := core.CreateObject(inst, settings)
-			if err != nil {
-				return nil, err
-			}
-			observer := obj.(extension.Observatory)
-			if err := observer.Start(); err != nil {
-				_ = observer.Close()
-				return nil, err
-			}
-			return observer, nil
+		settings, err := app.GetInstance()
+		if err != nil {
+			return nil, err
 		}
+		var o observer
+		switch settings := settings.(type) {
+		case *observatory.Config:
+			if settings.ProbeInterval != 0 {
+				// Xray uses zero for its default and waits for positive intervals.
+				settings.ProbeInterval = max(settings.ProbeInterval, int64(time.Second))
+			}
+			o = observatory.New(inst.Ctx, settings, inst.Outbound, inst.Dispatcher)
+		case *burst.Config:
+			o = burst.New(inst.Ctx, settings, inst.Outbound, inst.Dispatcher)
+		default:
+			continue
+		}
+		if err := o.Start(); err != nil {
+			_ = o.Close()
+			return nil, err
+		}
+		return o, nil
 	}
 	return nil, fmt.Errorf("missing Xray observatory configuration")
-}
-
-func installObservatory(cfg *core.Config) {
-	registerLiveObservatory()
-	cfg.App = append(cfg.App, xserial.ToTypedMessage(wrapperspb.Bool(true)))
 }
