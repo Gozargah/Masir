@@ -87,8 +87,35 @@ func TestDNSIPv4OnlyAndBootstrapIsolation(t *testing.T) {
 	}
 }
 
+// connectProxy is an HTTP proxy that takes every connection to addr.
+func connectProxy(t *testing.T, addr string) *net.TCPAddr {
+	t.Helper()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		up, err := net.Dial("tcp", addr)
+		if err != nil {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		defer up.Close()
+		w.WriteHeader(http.StatusOK)
+		conn, buffered, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		go func() { _, _ = io.Copy(up, buffered); _ = up.Close() }()
+		_, _ = io.Copy(conn, up)
+	}))
+	t.Cleanup(proxy.Close)
+	return proxy.Listener.Addr().(*net.TCPAddr)
+}
+
 // Send real queries to dns-out. The DoH server is a documentation address nothing answers
-// on, and the selected server redirects to a local one, so an answer proves the query went
+// on, and the selected server takes every connection to a local one, so an answer proves the query went
 // over DoH and through the selection.
 func TestOtherDNSQueriesUseDoHThroughTheSelectedServer(t *testing.T) {
 	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
@@ -132,7 +159,8 @@ func TestOtherDNSQueriesUseDoHThroughTheSelectedServer(t *testing.T) {
 	upstream.Start()
 	t.Cleanup(upstream.Close)
 
-	selected := json.RawMessage(fmt.Sprintf(`{"tag":"member","protocol":"freedom","settings":{"redirect":%q}}`, upstream.Listener.Addr()))
+	server := connectProxy(t, upstream.Listener.Addr().String())
+	selected := json.RawMessage(fmt.Sprintf(`{"tag":"member","protocol":"http","settings":{"servers":[{"address":%q,"port":%d}]}}`, server.IP, server.Port))
 	run := func(t *testing.T, profile *subs.OutboundProfile) *xray.Core {
 		t.Helper()
 		st := testState(t)

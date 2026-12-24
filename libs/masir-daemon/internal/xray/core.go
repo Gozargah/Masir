@@ -145,6 +145,10 @@ func (c *Core) GetVersion() string {
 // The composer adds one rule for it, named the same, and only while a server is selected.
 const SelectedInboundTag = "masir-selected"
 
+// DNSUpstreamRuleTag names the rule for Masir's DNS over HTTPS requests. Like
+// SelectedInboundTag's, it may not lead to a provider's direct outbound.
+const DNSUpstreamRuleTag = "masir-dns-upstream"
+
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")
 

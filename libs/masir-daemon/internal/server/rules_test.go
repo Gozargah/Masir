@@ -342,3 +342,17 @@ func TestCheckRulesSaysWhenTheSavedFileWasEditedUnderTheDaemon(t *testing.T) {
 		t.Fatalf("after the daemon saved: %+v", res)
 	}
 }
+
+// A pinned rule that blocks because its server is gone protects like a block rule.
+func TestAMissingPinThatBlocksIsNotSuspended(t *testing.T) {
+	s, _ := bootWith(t, store.State{Settings: store.DefaultSettings()}, []string{"ir"})
+	for block, want := range map[bool]bool{true: false, false: true} {
+		r := store.Rule{Tag: "r", Target: store.Target{Kind: store.TargetConfig, SubscriptionID: "gone", ConfigID: "gone", BlockIfMissing: block}}
+		s.mu.Lock()
+		got := s.safeToSuspend(r, true)
+		s.mu.Unlock()
+		if got != want {
+			t.Errorf("block if missing %v: safe = %v, want %v", block, got, want)
+		}
+	}
+}

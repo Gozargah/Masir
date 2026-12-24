@@ -58,3 +58,7 @@ The integration tests use synthetic profiles and loopback HTTP, TCP, and UDP
 servers. They cover selection in both directions without a restart,
 health-based fallback, provider rules and internal loopbacks, connection
 draining, and the isolated latency worker.
+
+Masir's own private requests (DNS over HTTPS, analytics, website icons) follow the
+provider's rules only while those lead to a server. Where a rule would send one direct, the
+profile's first server outbound takes it, and it is blocked if there is none.

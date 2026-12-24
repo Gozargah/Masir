@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -375,6 +376,16 @@ func TestOpenXrayConfigWritesAndOpens(t *testing.T) {
 	}
 	if _, err := os.Stat(first); !os.IsNotExist(err) {
 		t.Fatalf("the earlier copy was left behind: %v", err)
+	}
+	a.closeServerFiles()
+	if _, err := os.Stat(opened); !os.IsNotExist(err) {
+		t.Fatalf("the copy outlived Masir: %v", err)
+	}
+
+	openFileIn = func(path string) error { opened = path; return errors.New("no editor") }
+	a.openXrayConfig()
+	if _, err := os.Stat(opened); !os.IsNotExist(err) {
+		t.Fatalf("a copy that couldn't be opened was left behind: %v", err)
 	}
 }
 

@@ -110,8 +110,11 @@ func (a *app) openXrayConfig() {
 			return
 		}
 		if err := openFileIn(path); err != nil {
+			os.Remove(path)
 			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
+			return
 		}
+		removeAtQuit(path)
 	})
 }
 

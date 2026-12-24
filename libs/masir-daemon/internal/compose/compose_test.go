@@ -1399,3 +1399,35 @@ func TestEscapedDialerProxyChainIsScoped(t *testing.T) {
 		t.Fatalf("dialerProxy chain was not rewritten into profile scope: %s", config)
 	}
 }
+
+// The router needs to know which of a provider's outbounds leave without a server.
+func TestProfileScopeNamesItsServerAndDirectOutbounds(t *testing.T) {
+	profile := &subs.OutboundProfile{
+		Outbounds: []json.RawMessage{
+			json.RawMessage(`{"tag":"home","protocol":"freedom"}`),
+			json.RawMessage(`{"tag":"split","protocol":"Direct","streamSettings":{"sockopt":{"dialerProxy":"home"}}}`),
+			json.RawMessage(`{"tag":"drop","protocol":"blackhole"}`),
+			json.RawMessage(`{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"192.0.2.1","port":443,"password":"fixture"}]}}`),
+		},
+		Routing: json.RawMessage(`{"rules":[{"network":"tcp,udp","outboundTag":"home"}]}`),
+	}
+	out, _ := build(t, Input{State: testState(t), Proxy: true, ActiveProfile: profile})
+	var got struct {
+		Routes map[string]struct {
+			FirstServer string          `json:"firstServer"`
+			Direct      map[string]bool `json:"direct"`
+		} `json:"masirProfileRoutes"`
+	}
+	if err := json.Unmarshal(out.Config, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Routes) != 1 {
+		t.Fatalf("%d provider routes, want 1", len(got.Routes))
+	}
+	for tag, scope := range got.Routes {
+		prefix := strings.TrimPrefix(tag, "masir-profile-route/")
+		if scope.FirstServer != prefix+"node" || len(scope.Direct) != 2 || !scope.Direct[prefix+"home"] || !scope.Direct[prefix+"split"] {
+			t.Fatalf("scope = %+v", scope)
+		}
+	}
+}

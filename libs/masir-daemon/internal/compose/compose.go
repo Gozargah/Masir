@@ -281,7 +281,7 @@ func Build(in Input) (Output, error) {
 
 	// Rules: plumbing first, so no user rule can break DNS or loop Xray; then user rules;
 	// then the LAN bypass; then fallback.
-	upstream := obj{"ruleTag": "masir-dns-upstream", "port": doh.port, "outboundTag": proxy.tag}
+	upstream := obj{"ruleTag": xray.DNSUpstreamRuleTag, "port": doh.port, "outboundTag": proxy.tag}
 	if doh.isIP {
 		upstream["ip"] = []string{doh.host}
 	} else {

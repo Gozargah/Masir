@@ -8,6 +8,10 @@ import (
 	"net"
 	"testing"
 	"time"
+
+	corenet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/core"
 )
 
 // answering starts a server that sends name to whoever connects.
@@ -71,5 +75,55 @@ func TestSelectedNeverGoesDirect(t *testing.T) {
 	}
 	if _, err := s.Dial(context.Background(), "tcp", direct); !errors.Is(err, ErrNoSelection) {
 		t.Fatalf("dial without a selection = %v", err)
+	}
+}
+
+// A provider's own rules may send a destination direct. Masir's requests that have to
+// stay private take the provider's server instead, or fail when it has none.
+func TestSelectedIgnoresAProvidersDirectRule(t *testing.T) {
+	direct, proxied := answering(t, "direct"), answering(t, "proxied")
+	outs := baseOutbounds + fmt.Sprintf(`,{"tag":"p/direct","protocol":"freedom"},{"tag":"p/server","protocol":"freedom","settings":{"redirect":%q}}`, proxied)
+	start := func(ruleTag, server string) *Core {
+		p, err := ParseProfile([]byte(fmt.Sprintf(`{"outbounds":[%s],
+			"routing":{"rules":[
+				{"ruleTag":%q,"inboundTag":["masir-selected"],"outboundTag":"masir-profile-route/p/"},
+				{"ruleTag":"all","network":"tcp,udp","outboundTag":"masir-profile-route/p/"}]},
+			"masirProfileRoutes":{"masir-profile-route/p/":{
+				"rules":[{"network":"tcp,udp","outboundTag":"p/direct"}],
+				"firstOutbound":"p/server","firstServer":%q,"direct":{"p/direct":true}}}}`, outs, ruleTag, server)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return startCore(t, p)
+	}
+	read := func(conn net.Conn, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		b, _ := io.ReadAll(conn)
+		return string(b)
+	}
+	ctx := context.Background()
+	asSelected := func(c *Core) (net.Conn, error) {
+		dest, err := corenet.ParseDestination("tcp:" + direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst, dest)
+	}
+	for _, ruleTag := range []string{SelectedInboundTag, DNSUpstreamRuleTag} {
+		c := start(ruleTag, "p/server")
+		if got := read(asSelected(c)); got != "proxied" {
+			t.Errorf("%s reached %q, want proxied", ruleTag, got)
+		}
+		if got := read(c.Dial(ctx, "tcp", direct)); got != "direct" {
+			t.Errorf("ordinary traffic reached %q, want the provider's direct rule", got)
+		}
+	}
+	if got := read(asSelected(start(SelectedInboundTag, ""))); got != "" {
+		t.Errorf("without a server it reached %q, want nothing", got)
 	}
 }
