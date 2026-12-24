@@ -26,7 +26,7 @@ func completeRules(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shel
 	}
 	out := make([]string, 0, len(res.Rules))
 	for _, r := range res.Rules {
-		out = append(out, r.RuleTag+"\t→ "+ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)))
+		out = append(out, r.RuleTag+"\t→ "+ui.StripANSI(ruleTargetText(r, nil)))
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
 }

@@ -415,7 +415,7 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 			}
 		})
 	})
-	a.destinationBadge(p, r.Target)
+	a.ruleDestinationBadge(p, r)
 }
 
 // swipeButtons are the buttons behind a row: they slide in from the right as the row slides
@@ -447,6 +447,34 @@ func (a *app) swipeButton(p palette, key, title string, icon *ui.SVG, danger, ac
 	b := ui.ButtonBase().Key(key).Label(title).Tooltip(title).Style(style.Width(tw(7)), style.Height(tw(7)), style.Radius(6), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer), style.Background(bg), style.BorderWidth(1), style.BorderColor(border), style.TextColor(fg), style.Hover(style.Background(hoverBG), style.TextColor(hoverFG)))
 	b.Children(func() { ui.Icon(icon).Style(style.FontSize(13)) })
 	return b
+}
+
+// ruleDestinationBadge is destinationBadge for a saved rule. It warns when the rule's
+// pinned server is gone and its traffic goes somewhere else.
+func (a *app) ruleDestinationBadge(p palette, r *pb.RoutingRule) {
+	switch {
+	case missingServerText(r) == "":
+		a.destinationBadge(p, r.Target)
+	case r.ResolvedOutboundTag == "block":
+		badge("Blocked", iconWarning, p.degraded, p.degradedSurface, tw(7), 12)
+	default:
+		badge("Active server", iconWarning, p.degraded, p.degradedSurface, tw(7), 12)
+	}
+}
+
+// missingServerText explains a rule whose pinned server is gone, or is empty.
+func missingServerText(r *pb.RoutingRule) string {
+	if !r.FellBack || r.Disabled || !strings.HasPrefix(r.Target, "config:") {
+		return ""
+	}
+	name := r.TargetName
+	if name == "" {
+		name = "The pinned server"
+	}
+	if r.ResolvedOutboundTag == "block" {
+		return ltr(name) + " is no longer in its subscription, so this traffic is blocked. Edit the rule to pick another server."
+	}
+	return ltr(name) + " is no longer in its subscription, so this traffic uses your active server. Edit the rule to pick another server."
 }
 
 // destinationBadge says where a rule's traffic goes.
@@ -481,6 +509,11 @@ func (a *app) pinnedServer(ref string) (flag, name string) {
 		if s.key.sub == sub && s.key.cfg == cfg {
 			f, t, _ := serverDisplay(s)
 			return f, t
+		}
+	}
+	for _, r := range a.rules.rules { // gone, but the rule kept its name
+		if r.TargetName != "" && r.Target == "config:"+ref {
+			return "🌐", r.TargetName
 		}
 	}
 	return "🌐", ref

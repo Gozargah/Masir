@@ -360,6 +360,49 @@ func targetFromFlagsLazy(a args, getNodes func() ([]subNodes, error)) (string, b
 	return "config:" + nodeKey(s.sub.Id, cfg.Id), true, nil
 }
 
+// missingFromFlags reads --if-missing. Unspecified leaves the choice to the daemon: block
+// for a new pin, unchanged for an existing one.
+func missingFromFlags(a args, target string) (pb.MissingServer, error) {
+	if !a.has("if-missing") {
+		return pb.MissingServer_MISSING_SERVER_UNSPECIFIED, nil
+	}
+	if !strings.HasPrefix(target, "config:") {
+		return 0, advised("--if-missing is for a rule pinned to one proxy.", "Pin it with:", "--via <proxy id>")
+	}
+	switch a.str("if-missing") {
+	case "block":
+		return pb.MissingServer_MISSING_SERVER_BLOCK, nil
+	case "proxy":
+		return pb.MissingServer_MISSING_SERVER_USE_SELECTED, nil
+	}
+	return 0, fail("--if-missing takes block or proxy")
+}
+
+// pickMissing asks what a pinned rule does once its proxy is gone.
+func pickMissing(target string, current pb.MissingServer) (pb.MissingServer, error) {
+	if !strings.HasPrefix(target, "config:") {
+		return pb.MissingServer_MISSING_SERVER_UNSPECIFIED, nil
+	}
+	if current == pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
+		current = pb.MissingServer_MISSING_SERVER_BLOCK
+	}
+	return ui.Select("If that proxy disappears from its subscription?", []ui.Option[pb.MissingServer]{
+		{Label: "block", Hint: "drop the traffic until you pick another", Value: pb.MissingServer_MISSING_SERVER_BLOCK},
+		{Label: "use the active proxy", Hint: "keep working through another server", Value: pb.MissingServer_MISSING_SERVER_USE_SELECTED},
+	}, current)
+}
+
+// missingText says what happens to a pinned rule once its proxy is gone.
+func missingText(w pb.MissingServer) string {
+	switch w {
+	case pb.MissingServer_MISSING_SERVER_BLOCK:
+		return "blocked if it disappears"
+	case pb.MissingServer_MISSING_SERVER_USE_SELECTED:
+		return "uses the active proxy if it disappears"
+	}
+	return ""
+}
+
 func cmdRulesAdd(a args) error {
 	rules, err := listRules()
 	if err != nil {
@@ -419,6 +462,15 @@ func cmdRulesAdd(a args) error {
 			}
 		}
 	}
+	missing, err := missingFromFlags(a, target)
+	if err != nil {
+		return err
+	}
+	if interactive && !a.has("if-missing") {
+		if missing, err = pickMissing(target, missing); err != nil {
+			return err
+		}
+	}
 	var all []subNodes
 	if strings.HasPrefix(target, "config:") {
 		all, _ = getNodes()
@@ -438,7 +490,7 @@ func cmdRulesAdd(a args) error {
 
 	sp := ui.Spin("Checking the rule with xray")
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddRoutingResponse, error) {
-		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target})
+		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target, WhenMissing: missing})
 	}); err != nil {
 		failWith(sp, "", err)
 		return errReported
@@ -485,11 +537,14 @@ func cmdRulesList(a args) error {
 	fmt.Fprintf(&b, "\n%s\n", ui.Bold(fmt.Sprintf("Rules (%d)", len(res.Rules))))
 	for i, r := range res.Rules {
 		m, _ := parseMatch(r.RuleJson)
-		name, target := ui.Bold(r.RuleTag), targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)
+		name, target := ui.Bold(r.RuleTag), ruleTargetText(r, all)
 		if r.Disabled {
 			name, target = ui.Dim(r.RuleTag+" (off)"), ui.Dim(ui.StripANSI(target))
 		}
 		fmt.Fprintf(&b, "\n%s %s %s %s\n", ui.Dim(fmt.Sprintf("%d.", i+1)), name, ui.Dim("→"), target)
+		if text := missingText(r.WhenMissing); text != "" && !r.FellBack {
+			b.WriteString("   " + ui.Dim(text) + "\n")
+		}
 		if r.Disabled {
 			reason := r.DisabledReason
 			if reason == "" {
@@ -536,7 +591,7 @@ func cmdRulesRemove(a args) error {
 		all := nodesIfPinned(rules)
 		opts := make([]ui.Option[string], len(rules))
 		for i, r := range rules {
-			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)), Value: r.RuleTag}
+			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(ruleTargetText(r, all)), Value: r.RuleTag}
 		}
 		if names, err = ui.MultiSelect("Select rules to remove", opts, nil, true); err != nil {
 			return err
@@ -631,6 +686,15 @@ func loadNodesQuiet() []subNodes {
 	return all
 }
 
+// ruleTargetText is targetText for a saved rule, naming a pinned proxy that is gone.
+func ruleTargetText(r *pb.RoutingRule, all []subNodes) string {
+	text := targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, all)
+	if id := strings.TrimPrefix(r.Target, "config:"); r.FellBack && id != r.Target && r.TargetName != "" {
+		text = strings.Replace(text, id, r.TargetName, 1)
+	}
+	return text
+}
+
 // targetText colors a rule's target: block red, direct green, proxy cyan, pinned
 // configs by name, and a fallen-back pin in yellow.
 func targetText(target, resolved string, fellBack bool, all []subNodes) string {
@@ -652,7 +716,11 @@ func targetText(target, resolved string, fellBack bool, all []subNodes) string {
 			name = cfg.Name
 		}
 		if fellBack {
-			return ui.Yellow(name+" unavailable") + ui.Dim(" → ") + ui.Cyan(resolved)
+			to := ui.Cyan(resolved)
+			if resolved == "block" {
+				to = ui.Red("blocked")
+			}
+			return ui.Yellow(name+" unavailable") + ui.Dim(" → ") + to
 		}
 		return ui.Cyan(name) + ui.Dim(" (pinned)")
 	}

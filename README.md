@@ -41,7 +41,7 @@
 
 - **Live changes, no restarts.** Rules, server switches and pins are applied to the running core through Xray's own gRPC API. Xray keeps running while you tweak, so nothing else drops.
 
-- **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears, the rule falls back instead of breaking.
+- **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears from its subscription, the rule blocks its traffic or uses your active server, as you choose.
 
 - **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked.
 
@@ -161,7 +161,7 @@ Each rule sends its traffic to one of:
 - `proxy`: the active server
 - `direct`: straight out, skipping the proxy
 - `block`: dropped
-- a specific server, from any subscription (`--via <server id>`)
+- a specific server, from any subscription (`--via <server id>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
 - a custom Xray outbound (`outbound:<tag>`)
 
 ```sh

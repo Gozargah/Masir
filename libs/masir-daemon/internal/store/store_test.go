@@ -83,7 +83,7 @@ func TestRules(t *testing.T) {
 	}
 
 	block := Target{Kind: TargetBlock}
-	if err := st.AlterRule("first", nil, &block); err != nil || st.Rules[0].Target != block || st.Rules[0].Tag != "first" {
+	if err := st.AlterRule("first", nil, &block, nil); err != nil || st.Rules[0].Target != block || st.Rules[0].Tag != "first" {
 		t.Fatalf("alter target: %v %+v", err, st.Rules[0])
 	}
 	if err := st.RemoveRule("first"); err != nil || len(st.Rules) != 1 {
@@ -305,7 +305,7 @@ func TestDisabledRulesStayDisabledUntilTheUserEnablesThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Editing a disabled rule doesn't switch it back on.
-	if err := st.AlterRule("ssh", []byte(`{"port":"2222"}`), nil); err != nil {
+	if err := st.AlterRule("ssh", []byte(`{"port":"2222"}`), nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	if r := st.Rules[0]; !r.Disabled || r.DisabledReason != "geoip:in-ir is gone" {
@@ -350,5 +350,37 @@ func TestSettingsFromBeforeTheRulesSwitchKeepRulesOn(t *testing.T) {
 	}
 	if !st.Settings.RulesEnabled {
 		t.Fatal("rules went off for settings saved before the switch existed")
+	}
+}
+
+func TestAlterRuleKeepsWhatHappensWhenThePinIsGone(t *testing.T) {
+	yes, no := true, false
+	pin := Target{Kind: TargetConfig, SubscriptionID: "s", ConfigID: "a"}
+	other := Target{Kind: TargetConfig, SubscriptionID: "s", ConfigID: "b"}
+	blocking := pin
+	blocking.BlockIfMissing = true
+	for name, tc := range map[string]struct {
+		from  Target
+		to    *Target
+		block *bool
+		want  bool
+	}{
+		"an older rule keeps using the selected server": {pin, nil, nil, false},
+		"moving an older pin keeps its choice":          {pin, &other, nil, false},
+		"moving a blocking pin keeps its choice":        {blocking, &other, nil, true},
+		"a newly pinned rule blocks":                    {Target{Kind: TargetProxy}, &pin, nil, true},
+		"the choice can be turned on":                   {pin, nil, &yes, true},
+		"the choice can be turned off":                  {blocking, &other, &no, false},
+		"only pins have a choice":                       {blocking, &Target{Kind: TargetDirect}, &yes, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := State{Rules: []Rule{{Tag: "r", Match: []byte(`{"port":"22"}`), Target: tc.from}}}
+			if err := st.AlterRule("r", nil, tc.to, tc.block); err != nil {
+				t.Fatal(err)
+			}
+			if got := st.Rules[0].Target.BlockIfMissing; got != tc.want {
+				t.Fatalf("BlockIfMissing = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

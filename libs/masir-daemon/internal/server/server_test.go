@@ -304,16 +304,26 @@ func TestPinnedConfigsAcrossSubscriptions(t *testing.T) {
 		t.Fatalf("pinning a missing config: %v", err)
 	}
 
-	// Removing the pinned config's subscription sends that rule to proxy.
+	useSelected := pb.MissingServer_MISSING_SERVER_USE_SELECTED
+	if _, err := s.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: "relaxed", RuleJson: `{"domain":["full:relaxed.test"]}`, Target: target, WhenMissing: useSelected}); err != nil {
+		t.Fatal(err)
+	}
+	// Removing the pinned config's subscription blocks a rule, unless it chose otherwise.
 	if _, err := s.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: subB}); err != nil {
 		t.Fatal(err)
 	}
-	if got := route(t, s, "netflix.test"); got != "proxy" {
-		t.Fatalf("after removing its subscription, pinned rule -> %s, want proxy", got)
+	if got := route(t, s, "netflix.test"); got != "block" {
+		t.Fatalf("after removing its subscription, pinned rule -> %s, want block", got)
+	}
+	if got := route(t, s, "relaxed.test"); got != "proxy" {
+		t.Fatalf("after removing its subscription, relaxed rule -> %s, want proxy", got)
 	}
 	rules, _ := s.ListRoutingRules(ctx, &pb.ListRoutingRulesRequest{})
-	if r := rules.Rules[0]; !r.FellBack || r.ResolvedOutboundTag != "proxy" || r.Target != target {
+	if r := rules.Rules[0]; !r.FellBack || r.ResolvedOutboundTag != "block" || r.Target != target || r.TargetName != "Netflix" || r.WhenMissing != pb.MissingServer_MISSING_SERVER_BLOCK {
 		t.Fatalf("rule = %v", r)
+	}
+	if r := rules.Rules[1]; !r.FellBack || r.ResolvedOutboundTag != "proxy" || r.WhenMissing != useSelected {
+		t.Fatalf("relaxed rule = %v", r)
 	}
 
 	// Removing the selection's subscription keeps the proxy running from its copy.

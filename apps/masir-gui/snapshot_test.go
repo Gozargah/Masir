@@ -177,6 +177,22 @@ func TestSnapshots(t *testing.T) {
 			a.rulePage.target = "config:s1/c2"
 			a.refreshUI()
 		}},
+		{"rule-pinned-choice", true, func(a *app, tt *ui.Tester) {
+			a.newRule()
+			a.rulePage.target = "config:s1/c2"
+			a.rulePage.expanded = "destination"
+			a.refreshUI()
+		}},
+		{"rule-server-gone", true, func(a *app, tt *ui.Tester) {
+			r := a.rules.rules[0]
+			r.Target, r.TargetName, r.FellBack, r.ResolvedOutboundTag = "config:s1/gone", "Berlin", true, "block"
+			a.openRule(r)
+		}},
+		{"rules-server-gone", false, func(a *app, tt *ui.Tester) {
+			r := a.rules.rules[0]
+			r.Target, r.TargetName, r.FellBack, r.ResolvedOutboundTag = "config:s1/gone", "Berlin", true, "block"
+			_ = tt.Click("RULES")
+		}},
 		{"rule-new-dark", true, func(a *app, tt *ui.Tester) { a.newRule() }},
 		{"rule-new-light", false, func(a *app, tt *ui.Tester) { a.newRule() }},
 		{"rule-edit-dark", true, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},

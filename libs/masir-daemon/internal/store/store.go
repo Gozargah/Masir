@@ -80,8 +80,9 @@ func (s *State) AddRule(tag string, match []byte, target Target, prepend bool) e
 	return nil
 }
 
-// AlterRule changes the match and/or target (nil leaves it), keeping the rule's place.
-func (s *State) AlterRule(tag string, match []byte, target *Target) error {
+// AlterRule changes the match, the target and/or what happens once a pinned config is
+// gone (nil leaves each), keeping the rule's place.
+func (s *State) AlterRule(tag string, match []byte, target *Target, blockIfMissing *bool) error {
 	i := s.ruleIndex(tag)
 	if i < 0 {
 		return fmt.Errorf("rule %q: %w", tag, ErrNotFound)
@@ -93,7 +94,13 @@ func (s *State) AlterRule(tag string, match []byte, target *Target) error {
 	t := cur.Target
 	if target != nil {
 		t = *target
+		// A rule pinned for the first time blocks; moving a pin keeps the choice made for it.
+		t.BlockIfMissing = cur.Target.Kind != TargetConfig || cur.Target.BlockIfMissing
 	}
+	if blockIfMissing != nil {
+		t.BlockIfMissing = *blockIfMissing
+	}
+	t.BlockIfMissing = t.BlockIfMissing && t.Kind == TargetConfig
 	r, err := s.newRule(tag, match, t)
 	if err != nil {
 		return err

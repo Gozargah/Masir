@@ -163,6 +163,9 @@ func Build(in Input) (Output, error) {
 			}
 			if !ok {
 				rr.setTarget(proxy)
+				if r.Target.BlockIfMissing {
+					rr.setTarget(profileTarget{tag: "block"})
+				}
 				rr.FellBack = true
 				break
 			}

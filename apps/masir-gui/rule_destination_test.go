@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,10 @@ func TestRuleTargetUsesGroupedServerRowsWithoutChangingActiveServer(t *testing.T
 	if a.rulePage.target != "config:"+s.key.sub+"/"+s.key.cfg {
 		t.Fatal("server was not pinned to rule")
 	}
+	flag, name := a.pinnedServer(s.key.sub + "/" + s.key.cfg)
+	if texts := strings.Join(tt.Texts(), " "); !strings.Contains(texts, "Choose destination Target "+flag+" "+ltr(name)) && !strings.Contains(texts, "Choose destination Target "+ltr(name)) {
+		t.Fatalf("the target badge doesn't name the pinned server: %q", texts)
+	}
 	after, _ := a.activeKey()
 	if after != before {
 		t.Fatal("pinning changed global active server")
@@ -88,6 +93,64 @@ func TestRuleTargetUsesGroupedServerRowsWithoutChangingActiveServer(t *testing.T
 	}
 	if a.rulePage.target != "config:"+s.key.sub+"/"+s.key.cfg {
 		t.Fatal("search lost selected target")
+	}
+}
+
+func TestPinnedRuleSavesWhatHappensWhenItsServerIsGone(t *testing.T) {
+	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.newRule()
+	tt := tester(a)
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Resize(float32(panelWidth), float32(620))
+	a.rulePage.name = "work"
+	a.rulePage.values["port"] = "443"
+	a.rulePage.expanded = "destination"
+	a.refreshUI()
+	tt.Frame()
+	tt.Frame()
+	const toggle = "Block when the server is gone"
+	if _, ok := tt.Find(toggle); ok {
+		t.Fatal("the choice is offered for a rule that isn't pinned")
+	}
+	s := a.subscriptions.servers[0]
+	a.rulePage.target = "config:" + s.key.sub + "/" + s.key.cfg
+	a.refreshUI()
+	tt.Frame()
+	tt.Frame()
+	if a.rulePage.missing != pb.MissingServer_MISSING_SERVER_BLOCK {
+		t.Fatal("a new pinned rule should block by default")
+	}
+	if err := tt.Click(toggle); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	a.saveRule()
+	if f.add == nil || f.add.WhenMissing != pb.MissingServer_MISSING_SERVER_USE_SELECTED {
+		t.Fatalf("saved %v", f.add)
+	}
+}
+
+func TestRuleWithAGoneServerWarns(t *testing.T) {
+	r := &pb.RoutingRule{RuleTag: "bank", RuleJson: `{"domain":["domain:bank.example"]}`, Target: "config:gone/x", TargetName: "Berlin", FellBack: true, ResolvedOutboundTag: "block", WhenMissing: pb.MissingServer_MISSING_SERVER_BLOCK}
+	f := ukServers()
+	f.rules = []*pb.RoutingRule{r}
+	a := newTestApp(f)
+	a.openRule(r)
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), float32(620))
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Blocked") || !tt.HasText(missingServerText(r)) {
+		t.Fatalf("no warning in %q", tt.Texts())
+	}
+	if _, name := a.pinnedServer("gone/x"); name != "Berlin" {
+		t.Fatalf("a gone server is called %q", name)
+	}
+	r.Disabled = true
+	if missingServerText(r) != "" {
+		t.Fatal("a rule that is off has nothing to warn about")
 	}
 }
 
