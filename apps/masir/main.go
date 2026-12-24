@@ -530,7 +530,8 @@ func rootCmd() *cobra.Command {
 		logs,
 		daemonGroup, updateCmd, getConfig,
 		leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
-		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs))
+		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs),
+		leaf("licenses", "Show the licenses of the software and data masir contains", cmdLicenses, cobra.NoArgs))
 	root.AddCommand(desktopCommands()...)
 	return root
 }

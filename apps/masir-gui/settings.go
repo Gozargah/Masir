@@ -711,3 +711,20 @@ func (a *app) fetchServerConfig(key serverKey) {
 		})
 	})
 }
+
+const noticesURL = repoURL + "/blob/master/apps/masir/THIRD_PARTY_NOTICES.txt"
+
+// openLicenses shows the notices that ship beside the bundled command. A development run
+// has none, and a system without a text viewer can't open them; both get the web page.
+func (a *app) openLicenses() {
+	a.async(func() {
+		for _, bin := range bundledBinaryPaths() {
+			if path := filepath.Join(filepath.Dir(bin), "THIRD_PARTY_NOTICES.txt"); fileExists(path) && openFileIn(path) == nil {
+				return
+			}
+		}
+		if err := openURL(noticesURL); err != nil {
+			a.postUI(func() { a.fail("Couldn't open the licenses: ", err) })
+		}
+	})
+}

@@ -350,4 +350,5 @@ Masir's source code is licensed under the [GNU Affero General Public License v3.
 
 Third-party components and assets retain their respective licenses, including the
 [flag icons](apps/masir-gui/resources/flags.LICENSE.txt) and
-[Wintun](libs/masir-daemon/internal/wintun/LICENSE.txt).
+[Wintun](libs/masir-daemon/internal/wintun/LICENSE.txt). Every download includes
+[their notices](apps/masir/THIRD_PARTY_NOTICES.txt); `masir licenses` prints them.

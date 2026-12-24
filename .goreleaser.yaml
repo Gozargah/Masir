@@ -45,6 +45,9 @@ archives:
         strip_parent: true
       - src: build/geo/installed-geo.json
         strip_parent: true
+      - src: apps/masir/THIRD_PARTY_NOTICES.txt
+        strip_parent: true
+      - LICENSE
 
 checksum:
   name_template: checksums.txt

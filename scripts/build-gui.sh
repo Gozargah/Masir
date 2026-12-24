@@ -333,6 +333,7 @@ for os in $os_list; do
 		GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags "$ldflags" -o "$res/$name" ./apps/masir
 		cp "$geo_pack/geoip.dat.gz" "$geo_pack/geosite.dat.gz" "$geo_pack/geo.json" "$res/"
 		rm -f "$res/geoip.dat" "$res/geosite.dat"
+		cp apps/masir/THIRD_PARTY_NOTICES.txt LICENSE "$res/"
 		# The finalizer writes descriptors after platform signing, into the build staging
 		# directory, rather than signing the pre-codesign resource binaries here.
 		rm -f "$res/service-update.json" "$res/service-update.json.minisig"
