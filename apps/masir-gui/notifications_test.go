@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -237,5 +240,35 @@ func TestMultilineNotificationAlignsIconWithFirstLine(t *testing.T) {
 				t.Fatalf("icon is not centered on first line: icon %v, message %v", icon, message)
 			}
 		})
+	}
+}
+
+// The dismiss button takes room from the title only: a description uses the whole width.
+func TestNotificationDescriptionUsesTheWholeWidth(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := newTestUI(a.view, panelWidth, 240)
+	tt.Frame()
+	const hint = "It combines several servers, and a share link holds only one."
+	a.actionError("Couldn't copy a share link", hint, nil)
+	tt.Frame()
+	tt.Frame()
+	title, ok1 := tt.Find("Couldn't copy a share link")
+	text, ok2 := tt.Find(hint)
+	if !ok1 || !ok2 {
+		t.Fatalf("missing toast text: %q", tt.Texts())
+	}
+	if text.X >= title.X || text.X+text.W < panelWidth-12-1-10-28 || text.Y < title.Y+title.H {
+		t.Fatalf("description %+v, title %+v", text, title)
+	}
+	if dir := os.Getenv("MASIR_TOAST_SNAPSHOTS"); dir != "" {
+		tt.Advance(time.Second)
+		f, err := os.Create(filepath.Join(dir, "description.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

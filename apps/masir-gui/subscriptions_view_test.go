@@ -447,7 +447,12 @@ func TestSubscriptionDetailsVirtualizesServers(t *testing.T) {
 		t.Fatal("refresh footer scrolled into server list")
 	}
 	if !tt.HasText("Remove") || !tt.HasText("Refresh marzban") {
-		t.Fatal("footer actions disappeared after scrolling")
+		t.Fatal("subscription actions disappeared after scrolling")
+	}
+	refresh, _ := tt.Find("Refresh marzban")
+	edit, _ := tt.Find("Edit subscription")
+	if refresh.Y != edit.Y || refresh.X+refresh.W > edit.X || edit.X-refresh.X-refresh.W > 10 {
+		t.Fatalf("refresh %+v isn't beside edit %+v", refresh, edit)
 	}
 	a.openSubscription("s1")
 	tt.Frame()
@@ -612,5 +617,28 @@ func TestSubscriptionDetailsRebuildsForSelectionAndError(t *testing.T) {
 	after := a.subscriptionDetailsKey()
 	if after.active == before.active && after.hasActive == before.hasActive {
 		t.Fatalf("selection key did not change: before=%+v after=%+v", before, after)
+	}
+}
+
+func TestRefreshOnDetailsSaysWhenItIsDone(t *testing.T) {
+	f := &featureDaemon{fakeDaemon: ukServers()}
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.refreshUI()
+	a.openSubscription("s1")
+	release := held(a)
+	tt := tester(a)
+	if err := tt.Click("Refresh marzban"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("Subscription refreshed") {
+		t.Fatal("reported before the refresh finished")
+	}
+	release()
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("Subscription refreshed") {
+		t.Fatalf("no feedback after a refresh: %q", tt.Texts())
 	}
 }

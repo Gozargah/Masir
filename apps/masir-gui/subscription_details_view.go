@@ -41,6 +41,10 @@ func (a *app) subscriptionDetailsBody(p palette) {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			a.pageHeader(p, "Subscription", func() {
 				if s != nil {
+					a.subscriptionHeaderRefresh(p, s)
+				}
+			}, func() {
+				if s != nil {
 					iconButton("edit-subscription", iconPencil, "Edit subscription", p, iconSM, variantGhost, 15).OnClick(func() {
 						defer a.refreshUI()
 						a.openSubscriptionEdit()
@@ -246,6 +250,35 @@ func importNoteRow(p palette, n importNote) {
 	})
 }
 
+// subscriptionHeaderRefresh spins while this subscription is being refreshed.
+func (a *app) subscriptionHeaderRefresh(p palette, s *pb.Subscription) {
+	type key struct{ busy, refreshing bool }
+	ui.DynamicOn(func() key {
+		a.uiRevision.Get()
+		a.uiSubs.Get()
+		refreshing := a.subscriptionRefreshing[s.Id]
+		return key{a.subscriptionPage.busy || refreshing, refreshing}
+	}, func(k key) {
+		title := "Refresh " + subscriptionName(s)
+		if k.refreshing {
+			ui.Row().Key("refresh-details").Label(title).Style(style.Width(tw(6)), style.Height(tw(6)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Spinner().Style(style.Width(14), style.Height(14))
+			})
+			return
+		}
+		b := iconButton("refresh-details", iconRefresh, title, p, iconSM, variantGhost, 16)
+		if k.busy {
+			b.Style(style.Opacity(0.5))
+		}
+		b.OnClick(func() {
+			defer a.refreshUI()
+			if !k.busy {
+				a.refreshSubscription(s.Id)
+			}
+		})
+	})
+}
+
 type subscriptionDetailsFooterKey struct {
 	id       string
 	updated  int64
@@ -275,26 +308,6 @@ func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.PaddingStart(tw(1)), style.Gap(1)).Children(func() {
 					label("Last refreshed", sizeMicro, 12, 500, p.muted).Style(style.SingleLine(true))
 					label(refreshTime(s.UpdatedAtMs), sizeCaption, 15, 400, p.text).Style(style.SingleLine(true))
-				})
-				b := ui.ButtonBase().Key("refresh-details").Label("Refresh "+subscriptionName(s)).Style(style.Height(22), style.Padding(0, 8), style.Gap(3), style.Radius(5), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true))
-				b.Style(style.Background(p.cardHover)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault))
-				b.Style(style.Hover(style.Background(p.cardActive)))
-				if busy {
-					b.Style(style.Opacity(0.5))
-				}
-				b.Children(func() {
-					if a.subscriptionRefreshing[s.Id] {
-						ui.Spinner().Style(style.Width(11), style.Height(11))
-					} else {
-						ui.Icon(iconRefresh).Style(style.FontSize(11), style.TextColor(p.text))
-					}
-					label("Refresh", sizeMicro, 14, 500, p.text)
-				})
-				b.OnClick(func() {
-					defer a.refreshUI()
-					if !busy {
-						a.refreshSubscription(s.Id)
-					}
 				})
 				if !st.removing {
 					b := ui.ButtonBase().Key("remove-subscription").Label("Remove").Style(style.Height(22), style.Padding(0, 8), style.Gap(3), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true))

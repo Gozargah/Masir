@@ -103,8 +103,8 @@ func (a *app) toastViewport(p palette) {
 		surface := p.popup.Mix(color, tint)
 		padding := s.Padding(8, 10)
 		gap := float32(0)
-		if notice.Action != "" {
-			// An action toast stacks its description directly below the title.
+		if notice.Action != "" || notice.Description != "" {
+			// The description goes directly below the title, over the whole width.
 			gap = 2
 		}
 		toast.Root.Hidden(func() bool {
@@ -117,8 +117,9 @@ func (a *app) toastViewport(p palette) {
 		}
 		toast.Root.Children(func() {
 			hasAction := notice.Action != ""
+			stacked := hasAction || notice.Description != ""
 			titleRow := ui.Row().Style(s.Gap(4), s.Align(s.Start), s.NoShrink(true))
-			if hasAction {
+			if stacked {
 				// Reserve the dismiss button's column without letting its 24px
 				// target stretch the title row away from the description.
 				titleRow.Style(s.PaddingEnd(28))
@@ -149,7 +150,7 @@ func (a *app) toastViewport(p palette) {
 					})
 					height := c.Size().Peek().Height
 					messageLimit := height - 64
-					if notice.Action != "" {
+					if stacked {
 						messageLimit = height - 96
 					}
 					ui.ScrollView().Label("Notification message").Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, messageLimit))).ScrollbarInsets(s.Pad(0, 0, 0)).Children(func() {
@@ -159,27 +160,27 @@ func (a *app) toastViewport(p palette) {
 							} else {
 								label(notice.Title, sizeSubhead, 12, 400, p.text).Selectable()
 							}
-							if notice.Description != "" && notice.Action == "" {
-								label(notice.Description, sizeCaption, 15, 400, p.text).Selectable()
-							}
 						})
 					})
 				})
-				if !hasAction {
+				if !stacked {
 					newClose()
 				}
 			})
-			if hasAction {
+			if stacked {
 				// The dismiss target sits in the corner over the reserved column;
 				// out of the flow it cannot add leading between title and description.
 				close := newClose()
-				close.Style(s.Position(s.Absolute), s.Top(2), s.Right(10))
+				close.Style(s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(22), s.Height(22)) // clear of the action below
 				ui.Row().Style(s.Gap(8), s.Align(s.Start), s.NoShrink(true)).Children(func() {
 					// Start the description at the icon's left edge and its line at
 					// the bottom of the icon, directly under the title.
 					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, c.Size().Peek().Height-96))).Children(func() {
 						label(notice.Description, sizeCaption, 15, 400, p.text).Style(s.NoShrink(true)).Selectable()
 					})
+					if !hasAction {
+						return
+					}
 					action := toast.ActionButton().Label(notice.Action).Style(
 						s.NoShrink(true), s.Padding(4, 10),
 						s.Radius(5), s.Background(color.Alpha(0.12)), s.Cursor(s.CursorPointer),

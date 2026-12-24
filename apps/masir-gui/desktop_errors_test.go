@@ -95,8 +95,12 @@ func TestRetryToastRunsOnceAndHidesRawError(t *testing.T) {
 	dismiss, foundDismiss := tt.Find("Dismiss notification")
 	message, foundMessage := tt.Find("Check your internet connection and try again.")
 	icon, foundIcon := tt.Find("Notification status icon")
-	if !foundRetry || !foundDismiss || !foundMessage || !foundIcon || retry.X+retry.W != dismiss.X+dismiss.W || retry.X <= message.X+message.W || retry.Y < dismiss.Y+dismiss.H || math.Abs(float64(retry.Y-message.Y)) > 1 || message.X != icon.X {
-		t.Fatalf("expected Retry on the description line aligned right with dismiss and the description under the icon: retry=%v dismiss=%v message=%v icon=%v", retry, dismiss, message, icon)
+	if !foundRetry || !foundDismiss || !foundMessage || !foundIcon || retry.X <= message.X+message.W || retry.Y < dismiss.Y+dismiss.H || math.Abs(float64(retry.Y-message.Y)) > 1 || message.X != icon.X {
+		t.Fatalf("expected Retry on the description line, below dismiss, and the description under the icon: retry=%v dismiss=%v message=%v icon=%v", retry, dismiss, message, icon)
+	}
+	card, _ := tt.Find("Notification: Error")
+	if top, right := dismiss.Y-card.Y, card.X+card.W-dismiss.X-dismiss.W; math.Abs(float64(top-right)) > 0.1 {
+		t.Fatalf("dismiss is %.1f from the top and %.1f from the right", top, right)
 	}
 	title, foundTitle := tt.Find("Couldn't check for updates")
 	if !foundTitle || message.Y-(title.Y+title.H) > 3 || message.Y < title.Y+title.H {

@@ -265,6 +265,8 @@ func (a *app) refreshSubscription(id string) {
 					st.refreshCheckedAt = sub.GetCheckedAtMs()
 					recordFailure("Refresh subscription", err.Error())
 					st.err = failure.RefreshHint(err, len(sub.GetConfigs()) > 0)
+				} else {
+					a.notifySuccess("Subscription refreshed")
 				}
 				return
 			}
