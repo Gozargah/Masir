@@ -314,7 +314,7 @@ func (a *app) packageFailed(err error, files packageFiles, format string) {
 	st.phase = updateFailed
 	recordFailure("Install package", err.Error())
 	st.err = text
-	a.actionError("Update failed", text, nil)
+	a.actionError("Update failed", text)
 }
 
 // packageFailure is the text for a failed package update, "" for a dismissed dialog,

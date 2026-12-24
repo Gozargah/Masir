@@ -42,7 +42,7 @@ func (a *app) view() {
 			if d.title == "" {
 				d.title = msg
 			}
-			c.AddToast(ui.Toast{ID: msg, Title: d.title, Description: d.hint, Action: d.action, OnAction: d.retry, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg]), OnClose: func() {
+			c.AddToast(ui.Toast{ID: msg, Title: d.title, Description: d.hint, Type: a.noticeTypes[msg], Timeout: noticeTimeout(a.noticeTypes[msg]), OnClose: func() {
 				delete(delivered, msg)
 				delete(a.noticeTypes, msg)
 				delete(a.noticeDetails, msg)

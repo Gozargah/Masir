@@ -5,43 +5,21 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
-type noticeDetail struct {
-	title, hint, action string
-	retry               func()
-}
+type noticeDetail struct{ title, hint string }
 
 // Keep the full accessible message as the identity used to coalesce notices.
-func (a *app) actionError(title, hint string, retry func()) {
-	a.actionErrorFor(title+". "+hint, title, hint, retry)
+func (a *app) actionError(title, hint string) {
+	a.actionErrorFor(title+". "+hint, title, hint)
 }
 
-func (a *app) actionErrorFor(msg, title, hint string, retry func()) {
+func (a *app) actionErrorFor(msg, title, hint string) {
 	if a.noticeDetails == nil {
 		a.noticeDetails = make(map[string]noticeDetail)
 	}
-	detail := noticeDetail{title: title, hint: hint, retry: retry}
-	if retry != nil {
-		detail.action = "Retry"
-	}
-	a.noticeDetails[msg] = detail
+	a.noticeDetails[msg] = noticeDetail{title: title, hint: hint}
 	a.notifyError(msg)
-}
-
-func (a *app) retryFailure(title string, err error, retry func()) {
-	if isConnectionDrop(err) {
-		a.fail(title, err)
-		return
-	}
-	recordFailure(title, err.Error())
-	if status.Code(err) == codes.FailedPrecondition {
-		// Permission, selection and broken-rule refusals need a change before retrying.
-		retry = nil
-	}
-	a.actionError(title, inlineHint(err, "try again in a moment"), retry)
 }
 
 func (a *app) notify(message string)        { a.queueNotice(message, "info") }
@@ -103,7 +81,7 @@ func (a *app) toastViewport(p palette) {
 		surface := p.popup.Mix(color, tint)
 		padding := s.Padding(8, 10)
 		gap := float32(0)
-		if notice.Action != "" || notice.Description != "" {
+		if notice.Description != "" {
 			// The description goes directly below the title, over the whole width.
 			gap = 2
 		}
@@ -116,8 +94,7 @@ func (a *app) toastViewport(p palette) {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
 		}
 		toast.Root.Children(func() {
-			hasAction := notice.Action != ""
-			stacked := hasAction || notice.Description != ""
+			stacked := notice.Description != ""
 			titleRow := ui.Row().Style(s.Gap(4), s.Align(s.Start), s.NoShrink(true))
 			if stacked {
 				// Reserve the dismiss button's column without letting its 24px
@@ -171,22 +148,13 @@ func (a *app) toastViewport(p palette) {
 				// The dismiss target sits in the corner over the reserved column;
 				// out of the flow it cannot add leading between title and description.
 				close := newClose()
-				close.Style(s.Position(s.Absolute), s.Top(4), s.Right(4), s.Width(22), s.Height(22)) // clear of the action below
-				ui.Row().Style(s.Gap(8), s.Align(s.Start), s.NoShrink(true)).Children(func() {
+				close.Style(s.Position(s.Absolute), s.Top(4), s.Right(4))
+				ui.Row().Style(s.NoShrink(true)).Children(func() {
 					// Start the description at the icon's left edge and its line at
 					// the bottom of the icon, directly under the title.
 					ui.ScrollView().Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.MaxHeight(max(32, c.Size().Peek().Height-96))).Children(func() {
 						label(notice.Description, sizeCaption, 15, 400, p.text).Style(s.NoShrink(true)).Selectable()
 					})
-					if !hasAction {
-						return
-					}
-					action := toast.ActionButton().Label(notice.Action).Style(
-						s.NoShrink(true), s.Padding(4, 10),
-						s.Radius(5), s.Background(color.Alpha(0.12)), s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(color.Alpha(0.2))),
-					)
-					action.Children(func() { label(notice.Action, sizeCaption, 16, 500, color) })
 				})
 			}
 		})

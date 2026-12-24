@@ -82,21 +82,19 @@ func TestDesktopLogDrainsFullCauses(t *testing.T) {
 	}
 }
 
-func TestRetryToastRunsOnceAndHidesRawError(t *testing.T) {
+func TestErrorToastHidesRawErrorAndOffersNoAction(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)
-	calls := 0
-	a.retryFailure("Couldn't check for updates", errors.New("GET https://private.example: no such host"), func() { calls++ })
+	a.fail("Couldn't check for updates", errors.New("GET https://private.example: no such host"))
 	tt.Frame()
-	if !tt.HasText("Couldn't check for updates") || strings.Contains(strings.Join(tt.Texts(), " "), "private.example") {
+	if !tt.HasText("Couldn't check for updates") || tt.HasText("Retry") || strings.Contains(strings.Join(tt.Texts(), " "), "private.example") {
 		t.Fatal(tt.Texts())
 	}
-	retry, foundRetry := tt.Find("Retry")
 	dismiss, foundDismiss := tt.Find("Dismiss notification")
 	message, foundMessage := tt.Find("Check your internet connection and try again.")
 	icon, foundIcon := tt.Find("Notification status icon")
-	if !foundRetry || !foundDismiss || !foundMessage || !foundIcon || retry.X <= message.X+message.W || retry.Y < dismiss.Y+dismiss.H || math.Abs(float64(retry.Y-message.Y)) > 1 || message.X != icon.X {
-		t.Fatalf("expected Retry on the description line, below dismiss, and the description under the icon: retry=%v dismiss=%v message=%v icon=%v", retry, dismiss, message, icon)
+	if !foundDismiss || !foundMessage || !foundIcon || message.X != icon.X {
+		t.Fatalf("expected the description under the icon: dismiss=%v message=%v icon=%v", dismiss, message, icon)
 	}
 	card, _ := tt.Find("Notification: Error")
 	if top, right := dismiss.Y-card.Y, card.X+card.W-dismiss.X-dismiss.W; math.Abs(float64(top-right)) > 0.1 {
@@ -106,42 +104,9 @@ func TestRetryToastRunsOnceAndHidesRawError(t *testing.T) {
 	if !foundTitle || message.Y-(title.Y+title.H) > 3 || message.Y < title.Y+title.H {
 		t.Fatalf("expected a compact gap below the title: title=%v message=%v", title, message)
 	}
-	if err := tt.Click("Retry"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if calls != 1 || len(a.notices) != 0 {
-		t.Fatalf("calls=%d, notices=%v", calls, a.notices)
-	}
 }
 
-func TestDisconnectRetryRunsWhenTunnelStoppedButPowerSavedOn(t *testing.T) {
-	f := ukServers()
-	f.status.Settings.Power = true
-	f.status.XrayRunning = false
-	f.failPow = errors.New("the daemon went away")
-	a := newTestApp(f)
-	a.setPower(false)
-	if len(a.notices) == 0 {
-		t.Fatal("missing disconnect failure notice")
-	}
-	detail := a.noticeDetails[a.notices[len(a.notices)-1]]
-	if detail.retry == nil {
-		t.Fatal("disconnect failure has no retry action")
-	}
-	detail.retry()
-	off := 0
-	for _, call := range f.calls {
-		if call == "power off" {
-			off++
-		}
-	}
-	if off != 2 {
-		t.Fatalf("power off attempts = %d, calls=%v", off, f.calls)
-	}
-}
-
-func TestPreconditionFailureHasGuidanceWithoutRetry(t *testing.T) {
+func TestPreconditionFailureHasGuidance(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)
 	st := status.New(codes.FailedPrecondition, "1 rule(s) can't be built with the installed geo data: r1")
@@ -149,12 +114,9 @@ func TestPreconditionFailureHasGuidanceWithoutRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.retryFailure("Couldn't connect", detailed.Err(), func() { t.Error("retry should not be offered") })
+	a.fail("Couldn't connect", detailed.Err())
 	tt.Frame()
 	if !tt.HasText("Some rules can't be built. Review them with masir rules check.") {
 		t.Fatalf("texts = %v", tt.Texts())
-	}
-	if tt.HasText("Retry") {
-		t.Fatal("deterministic precondition refusal offered Retry")
 	}
 }

@@ -280,15 +280,7 @@ func (a *app) refreshSubscription(id string) {
 					}
 				}
 				hint := failure.RefreshHint(err, saved)
-				a.actionErrorFor("refresh-"+id+"-"+hint, "Couldn't refresh the subscription", hint, func() {
-					for _, sub := range a.subscriptions.subscriptions {
-						if sub.Id == id {
-							a.refreshSubscription(id)
-							a.refreshUI()
-							return
-						}
-					}
-				})
+				a.actionErrorFor("refresh-"+id+"-"+hint, "Couldn't refresh the subscription", hint)
 			}
 		})
 	})

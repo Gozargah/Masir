@@ -134,11 +134,11 @@ func (e *serverEdit) next() ([]byte, bool) {
 	return nil, false
 }
 
-// again lets the document's current bytes be sent once more.
+// again lets the same bytes be sent once more, at the next save and not before.
 func (e *serverEdit) again() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.handled, e.stat = nil, nil
+	e.handled = nil
 }
 
 func readLimited(path string) ([]byte, error) {
@@ -258,21 +258,22 @@ func (a *app) saveServerEdit(ctx context.Context, e *serverEdit, raw []byte) {
 			a.serverEditNotice(fmt.Sprintf("Saved changes to %q", res.GetConfig().GetName()), nil)
 			return
 		}
-		title, hint, retry := "Couldn't save "+name, "", func() { e.again() }
+		title, hint := "Couldn't save "+name, ""
 		switch status.Code(err) {
 		case codes.InvalidArgument:
-			hint, retry = documentHint(err, "Check the JSON and save it again.")+" The last working version is still in use.", nil
+			hint = documentHint(err, "Check the JSON and save it again.") + " The last working version is still in use."
 		case codes.Aborted:
-			hint, retry = "It was changed somewhere else. Choose Edit JSON again to start from the current version.", nil
+			hint = "It was changed somewhere else. Choose Edit JSON again to start from the current version."
 			a.dropServerEdit(e.key) // their file stays, so nothing they wrote is lost
 		case codes.NotFound:
-			hint, retry = "It was deleted from My Servers.", nil
+			hint = "It was deleted from My Servers."
 			a.dropServerEdit(e.key)
 		default:
-			hint = documentHint(err, "Try again in a moment.") + " The last working version is still in use."
+			e.again()
+			hint = documentHint(err, "Save it again in a moment.") + " The last working version is still in use."
 		}
 		recordFailure("Save edited server", status.Code(err).String())
-		a.serverEditNotice(title+". "+hint, func() { a.actionError(title, hint, retry) })
+		a.serverEditNotice(title+". "+hint, func() { a.actionError(title, hint) })
 	})
 }
 
@@ -395,7 +396,7 @@ func (a *app) duplicateServer(key serverKey) {
 		a.postUI(func() {
 			if err != nil {
 				recordFailure("Duplicate server", status.Code(err).String())
-				a.actionError("Couldn't duplicate the server", documentHint(err, "Try again in a moment."), nil)
+				a.actionError("Couldn't duplicate the server", documentHint(err, "Try again in a moment."))
 				return
 			}
 			a.showLocalServers(res.GetSubscriptionId())
@@ -424,7 +425,7 @@ func (a *app) deleteServer(key serverKey) {
 		a.postUI(func() {
 			a.refreshLists()
 			if err != nil && status.Code(err) != codes.NotFound {
-				a.retryFailure("Couldn't delete the server", err, func() { a.deleteServer(key) })
+				a.fail("Couldn't delete the server", err)
 				return
 			}
 			a.endServerEdit(key)
@@ -611,7 +612,7 @@ func (a *app) copyShareLink(key serverKey) {
 		a.postUI(func() {
 			if err != nil {
 				recordFailure("Copy share link", status.Code(err).String())
-				a.actionError("Couldn't copy a share link", documentHint(err, "Try again in a moment."), nil)
+				a.actionError("Couldn't copy a share link", documentHint(err, "Try again in a moment."))
 				return
 			}
 			writeClipboard(res.GetLink())

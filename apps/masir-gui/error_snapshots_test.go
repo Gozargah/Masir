@@ -233,7 +233,7 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "45", View: "Updates", Title: "Update failed toast", Source: "updates.go:526", setup: failedUpdate, toast: "The update failed: Release signature verification failed"},
 		{ID: "46", View: "Settings", Title: "Update failure in settings", Source: "settings_view.go:48", setup: func(a *app) { settings(a); failedUpdate(a) }, scroll: 1600},
 		{ID: "47", View: "Updates", Title: "Update check while offline", Source: "updates.go", setup: func(a *app) {
-			a.retryFailure("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"), a.checkForUpdatesManual)
+			a.fail("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"))
 		}},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}

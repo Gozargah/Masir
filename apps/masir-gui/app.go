@@ -397,7 +397,7 @@ func (a *app) fail(prefix string, err error) {
 		a.notifyError(hint)
 		return
 	}
-	a.actionError(action, hint, nil)
+	a.actionError(action, hint)
 }
 
 // ---- state from the daemon ----
@@ -744,9 +744,3 @@ func (a *app) connected() bool {
 
 // running reports whether the person asked for masir on, whatever Xray says yet.
 func (a *app) wantsOn() bool { return a.status != nil && a.status.Settings.GetPower() }
-
-// run does a daemon call off the main thread; the status stream shows its effect, and a
-// failure becomes a toast.
-func (a *app) run(failPrefix string, fn func(ctx context.Context) error) {
-	a.mutate(failPrefix, nil, nil, fn)
-}

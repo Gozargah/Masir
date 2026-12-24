@@ -767,7 +767,7 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 				st.phase, st.err = updateAvailable, ""
 			}
 			if err := errors.Join(dErr, appErr); err != nil {
-				a.retryFailure("Couldn't check for updates", err, a.checkForUpdatesManual)
+				a.fail("Couldn't check for updates", err)
 				return
 			}
 			if offer {
@@ -979,7 +979,7 @@ func (a *app) startDaemonUpdate() {
 			a.postUI(func() {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = "Start the background service in Settings."
-				a.actionError("Update failed", a.updates.state.err, nil)
+				a.actionError("Update failed", a.updates.state.err)
 			})
 			return
 		}
@@ -992,7 +992,7 @@ func (a *app) startDaemonUpdate() {
 			if err != nil {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = reportError("Start daemon update", err, "try starting the update again")
-				a.actionError("Update failed", a.updates.state.err, nil)
+				a.actionError("Update failed", a.updates.state.err)
 				return
 			}
 			a.updates.state.job = res.GetJob()
@@ -1044,7 +1044,7 @@ func (a *app) watchDaemonUpdateFor(attach bool) {
 				}
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = reportError("Watch daemon update", err, "check the update status again")
-				a.actionError("Update failed", a.updates.state.err, nil)
+				a.actionError("Update failed", a.updates.state.err)
 			})
 			return
 		}
@@ -1151,7 +1151,7 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 		if a.updates.state.err == "" {
 			a.updates.state.err = "Try installing the update again."
 		}
-		a.actionError("Update failed", a.updates.state.err, nil)
+		a.actionError("Update failed", a.updates.state.err)
 	}
 }
 
@@ -1185,7 +1185,7 @@ func (a *app) daemonWatchEnded() {
 	}
 	a.updates.state.phase = updateFailed
 	a.updates.state.err = "Masir lost track of the update. Check for updates again."
-	a.actionError("Update failed", a.updates.state.err, nil)
+	a.actionError("Update failed", a.updates.state.err)
 }
 
 type versionMismatch struct{ want, got string }
@@ -1217,7 +1217,7 @@ func (a *app) awaitDaemon(version string) {
 			a.postUI(func() {
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = msg
-				a.actionError("Update failed", a.updates.state.err, nil)
+				a.actionError("Update failed", a.updates.state.err)
 			})
 			return
 		}
@@ -1428,7 +1428,7 @@ func (a *app) startAppUpdate() {
 			case err != nil:
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = reportError("Update app", err, "try installing the update again")
-				a.actionError("App update failed", a.updates.state.err, nil)
+				a.actionError("App update failed", a.updates.state.err)
 			default:
 				a.updates.state.phase = updateIdle
 				// A daemon that runs from the old bundle must restart into the new one
@@ -1823,7 +1823,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 				a.updates.state.relaunchAfterRestart = false
 				a.updates.state.phase = updateFailed
 				a.updates.state.err = msg
-				a.actionError("Update failed", a.updates.state.err, nil)
+				a.actionError("Update failed", a.updates.state.err)
 				// The package manager already replaced this app: keep running the old
 				// one and a retry can only find the new version installed.
 				if a.updates.state.pkgSync {

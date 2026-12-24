@@ -249,7 +249,7 @@ func TestNotificationDescriptionUsesTheWholeWidth(t *testing.T) {
 	tt := newTestUI(a.view, panelWidth, 240)
 	tt.Frame()
 	const hint = "It combines several servers, and a share link holds only one."
-	a.actionError("Couldn't copy a share link", hint, nil)
+	a.actionError("Couldn't copy a share link", hint)
 	tt.Frame()
 	tt.Frame()
 	title, ok1 := tt.Find("Couldn't copy a share link")

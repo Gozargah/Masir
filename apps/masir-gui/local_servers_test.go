@@ -186,6 +186,22 @@ func TestDuplicateThenEditSavesEveryChange(t *testing.T) {
 		t.Fatalf("reopened %q, want %q", *opened, e.path)
 	}
 
+	// When the daemon couldn't be reached, saving the same text again sends it again.
+	d.alterErr = status.Error(codes.Unavailable, "gone")
+	save(`{"a":4}`)
+	if _, ok := e.next(); ok {
+		t.Fatal("a failed save was sent again without being saved")
+	}
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(e.path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	_, first := e.next()
+	raw, second := e.next()
+	if first || !second || string(raw) != `{"a":4}` {
+		t.Fatalf("saving again was ignored: %q", raw)
+	}
+
 	d.alterErr = status.Error(codes.Aborted, "changed")
 	save(`{"a":4444}`)
 	if a.serverEdits[key] != nil {
