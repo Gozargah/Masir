@@ -105,6 +105,23 @@ func (d *liveDNS) LookupIP(host string, option dns.IPOption) ([]xnet.IP, uint32,
 	return d.current.LookupIP(host, option)
 }
 
+// QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only the Xray that
+// patches/xray-dns-doh-queries.patch changed can do it, and only that one asks.
+func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if d.current == nil {
+		return nil, errLiveDNSClosed
+	}
+	resolver, ok := any(d.current).(interface {
+		QueryRaw(context.Context, []byte) ([]byte, error)
+	})
+	if !ok {
+		return nil, errors.New("this Xray build can't pass DNS messages on")
+	}
+	return resolver.QueryRaw(ctx, query)
+}
+
 func installLiveDNS(cfg *core.Config) {
 	registerLiveDNS()
 	name := string((&appdns.Config{}).ProtoReflect().Descriptor().FullName())

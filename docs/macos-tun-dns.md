@@ -62,18 +62,26 @@ Startup route checks do not eliminate handover races or verify upstream
 availability.
 
 `tunDns` is deprecated and ignored by the macOS manager; `dnsServers` remains the
-plain DNS list for proxy server names and for non-A/AAAA queries, while `dohDns`
-remains the primary encrypted upstream for A/AAAA answers.
+plain DNS list for proxy server names, which must resolve before the proxy works, while `dohDns`
+remains the encrypted upstream for every other lookup.
 
 Scoped/supplemental DNS (including corporate VPN and `/etc/resolver` rules),
 Bonjour/multicast DNS, application-owned encrypted DNS and Private Relay require
 separate policy. Captive portals and local-only names may require disconnecting or
 using an appropriate split-DNS configuration.
 
-This feature does not change Xray's shared DNS outbound. A/AAAA queries are
-hijacked to the DoH-over-proxy policy; other query types (HTTPS/SVCB, TXT, MX,
-SRV and so on) are forwarded directly to the first configured `dnsServers`
-address and are not protected DoH forwarding.
+The policy itself lives in Xray's shared DNS outbound (`dnsOutbound` in
+`internal/compose`) and is the same on every platform:
+
+- A/AAAA queries are answered by DoH through the proxy.
+- HTTPS/SVCB queries get an empty answer. Browsers send one beside almost every address
+  lookup, and it carries the site's name. Without it they connect normally; they don't
+  get Encrypted Client Hello keys, which would also hide the name domain rules match.
+- Other types (SRV, TXT, MX and so on) go to the same DoH server, unchanged, through
+  `patches/xray-dns-doh-queries.patch`. They don't use port 53, which some proxy servers
+  drop. A failure is answered with SERVFAIL at once. An answer too big for an app that
+  asked over UDP comes back marked truncated, and the app asks again over TCP.
+- With no server selected, DoH goes direct. It stays encrypted.
 
 ## Verification
 

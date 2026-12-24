@@ -10,4 +10,4 @@ for module in apps/masir apps/masir-gui libs/masir-daemon libs/masir-core libs/m
  printf '==> %s\n' "$module"
  (cd "$root/$module" && go vet ./... && go test "$@" ./...)
 done
-(cd "$MASIR_XRAY_SOURCE" && GOWORK=off go test "$@" ./transport/internet/finalmask/xicmp ./proxy/tun)
+(cd "$MASIR_XRAY_SOURCE" && GOWORK=off go test "$@" ./transport/internet/finalmask/xicmp ./proxy/tun ./proxy/dns)

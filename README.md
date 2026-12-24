@@ -47,7 +47,7 @@
 
 - **Live latency.** The server picker tests what's on screen as you scroll. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
 
-- **TUN or proxy, your choice.** TUN routes the whole system without touching your DNS settings (app-based routings work in TUN mode only); proxy mode gives you Mixed protocol (SOCKS5 + HTTP) on a port, which you can share over your LAN if you choose to.
+- **TUN or proxy, your choice.** TUN routes the whole system and answers its DNS through the proxy, restoring your DNS settings when it stops (app-based routings work in TUN mode only); proxy mode gives you Mixed protocol (SOCKS5 + HTTP) on a port, which you can share over your LAN if you choose to.
 
 - **Keeps itself current.** Install Masir and its bundled geo data together with `masir update`; use `masir update geo` to refresh only the geo data from upstream.
 
@@ -221,7 +221,7 @@ masir settings reset mixedPort
 | `allowLan` | `off` | Let other devices on your network use the proxy |
 | `alwaysOnProxy` | `off` | Keep the proxy port up even while masir is off |
 | `dohDns` | `https://1.1.1.1/dns-query` | DNS over HTTPS, reached through the proxy |
-| `dnsServers` | `1.1.1.1, 8.8.8.8` | Plain DNS, sent direct, used to resolve proxy server names |
+| `dnsServers` | `1.1.1.1, 8.8.8.8` | Plain DNS. Only used to resolve the names of proxy servers, directly; every other lookup goes to `dohDns` |
 | `tunDns` | empty | Deprecated: the TUN advertises Masir's loopback resolver |
 | `gateway` | `10.10.20.1/24` | IPv4 range for the TUN interface |
 | `subInterval` | `720` | Minutes between background subscription refreshes (5 to 43200) |

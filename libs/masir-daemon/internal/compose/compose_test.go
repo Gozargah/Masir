@@ -138,8 +138,8 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if dnsOut == nil {
 		t.Fatal("dns-out outbound missing")
 	}
-	if raw, _ := json.Marshal(dnsOut); !strings.Contains(string(raw), `"rewriteAddress":"1.1.1.1"`) || !strings.Contains(string(raw), `"rewritePort":53`) {
-		t.Errorf("dns-out should rewrite non-hijacked queries to the first DNS server: %s", raw)
+	if raw, _ := json.Marshal(dnsOut); strings.Contains(string(raw), "rewrite") || strings.Contains(string(raw), `"direct"`) {
+		t.Errorf("dns-out sends queries to a plain DNS server: %s", raw)
 	}
 	if sel := fallbackSelector(c); !slices.Equal(sel, []any{"proxy"}) {
 		t.Errorf("fallback balancer = %v", c.Routing.Balancers)

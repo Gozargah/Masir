@@ -81,6 +81,22 @@ func profileDigest(p *subs.OutboundProfile) (string, error) {
 	return fmt.Sprintf("%x", digest[:8]), nil
 }
 
+// dnsOutbound answers the lookups that reach port 53, all through Xray's own DNS, which
+// asks the DoH server through the selected one. None is sent to a plain DNS server: some
+// proxy servers drop port 53, and the network could read it when no server is selected.
+//
+// HTTPS and SVCB, which browsers ask for beside almost every address, get an empty answer:
+// they would double the requests, and the ECH keys in them hide the name that domain rules
+// match. The other types (SRV, TXT, MX...) get real answers, as apps like cloudflared
+// depend on them. Xray can hijack those only with patches/xray-dns-doh-queries.patch;
+// without it they get an empty answer.
+func dnsOutbound() obj {
+	const httpsAndSVCB = "64,65"
+	return obj{"tag": "dns-out", "protocol": "dns", "settings": obj{
+		"rules": []obj{{"action": "return", "qType": httpsAndSVCB}, {"action": "hijack"}},
+	}}
+}
+
 func Build(in Input) (Output, error) {
 	st := in.State
 	hasProxy := len(in.Active) > 0 || in.ActiveProfile != nil
@@ -190,16 +206,8 @@ func Build(in Input) (Output, error) {
 		outbounds = append(outbounds, it.Config)
 		serverOutbounds = append(serverOutbounds, it.Config)
 	}
-	// Hijack A and AAAA so Xray's DNS answers them. Other query types are
-	// forwarded by dns-out; rewrite them to a real resolver instead of the
-	// TUN-internal endpoint the loopback resolver used as its upstream.
-	dnsOut := obj{"rules": []obj{{"action": "hijack", "qType": "1,28"}, {"action": "direct"}}}
-	if len(st.Settings.DNSServers) > 0 {
-		dnsOut["rewriteAddress"] = st.Settings.DNSServers[0]
-		dnsOut["rewritePort"] = 53
-	}
 	outbounds = append(outbounds,
-		obj{"tag": "dns-out", "protocol": "dns", "settings": dnsOut},
+		dnsOutbound(),
 	)
 
 	// Inbounds.
@@ -278,8 +286,7 @@ func Build(in Input) (Output, error) {
 	}
 	rules := []any{
 		// Bootstrap queries are Xray's own plain-DNS lookups for proxy server
-		// names; keep them on the explicit direct path before the hijack and
-		// its non-A/AAAA rewrite.
+		// names; keep them on the explicit direct path before the hijack.
 		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
 		// Hijack DNS before the self-process anti-loop rule: Masir's own
 		// loopback resolver forwards through the TUN from the daemon process,

@@ -1,0 +1,222 @@
+diff --git a/app/dns/raw.go b/app/dns/raw.go
+new file mode 100644
+index 0000000..24a4c54
+--- /dev/null
++++ b/app/dns/raw.go
+@@ -0,0 +1,45 @@
++package dns
++
++import (
++	"bytes"
++	"context"
++
++	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/session"
++)
++
++// QueryRaw sends a DNS message of any type to the first DNS over HTTPS server and returns
++// its answer unchanged. It takes the same route as that server's address lookups. There
++// is no fallback: another kind of server could show the name to the network.
++func (s *DNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
++	if len(query) < 12 {
++		return nil, errors.New("DNS message is too short")
++	}
++	for _, client := range s.clients {
++		server, ok := client.server.(*DoHNameServer)
++		if !ok {
++			continue
++		}
++		// The request runs in this feature's context, which carries the instance, and
++		// ends early with the caller's.
++		dohCtx, cancel := context.WithTimeout(s.ctx, client.timeoutMs)
++		defer cancel()
++		defer context.AfterFunc(ctx, cancel)()
++		dohCtx = session.ContextWithInbound(dohCtx, &session.Inbound{Tag: client.tag})
++		dohCtx = session.ContextWithContent(dohCtx, &session.Content{Protocol: "https", SkipDNSResolve: true})
++
++		// RFC 8484 asks for ID 0; the caller gets its own back.
++		message := bytes.Clone(query)
++		message[0], message[1] = 0, 0
++		answer, err := server.dohHTTPSContext(dohCtx, message)
++		if err != nil {
++			return nil, err
++		}
++		if len(answer) < 12 || len(answer) > 65535 || answer[2]&0x80 == 0 {
++			return nil, errors.New("not a DNS answer")
++		}
++		answer[0], answer[1] = query[0], query[1]
++		return answer, nil
++	}
++	return nil, errors.New("no DNS over HTTPS server")
++}
+diff --git a/proxy/dns/dns.go b/proxy/dns/dns.go
+index 712197b..a67e4d0 100644
+--- a/proxy/dns/dns.go
++++ b/proxy/dns/dns.go
+@@ -1,6 +1,7 @@
+ package dns
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	go_errors "errors"
+ 	"io"
+@@ -71,6 +72,11 @@ type ownLinkVerifier interface {
+ 	IsOwnLink(ctx context.Context) bool
+ }
+ 
++// rawResolver answers a whole DNS message, so types other than addresses can be hijacked.
++type rawResolver interface {
++	QueryRaw(ctx context.Context, query []byte) ([]byte, error)
++}
++
+ type Handler struct {
+ 	client          dns.Client
+ 	fdns            dns.FakeDNSEngine
+@@ -264,6 +270,12 @@ func (h *Handler) Process(ctx context.Context, link *transport.Link, d internet.
+ 					return err
+ 				}
+ 			case RuleAction_Hijack:
++				if resolver, ok := h.client.(rawResolver); ok && qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
++					query := bytes.Clone(b.Bytes())
++					b.Release()
++					go h.handleRawQuery(ctx, resolver, query, srcNetwork == net.Network_UDP, writer, timer)
++					continue
++				}
+ 				b.Release()
+ 				if qType != dnsmessage.TypeA && qType != dnsmessage.TypeAAAA {
+ 					errors.LogError(ctx, "can only hijack A/AAAA records")
+@@ -440,6 +452,75 @@ func (h *Handler) rejectNonIPQuery(id uint16, qType dnsmessage.Type, domain stri
+ 	return nil
+ }
+ 
++// handleRawQuery passes a query on as it is. A failure is answered too: an app that hears
++// nothing waits for seconds before it tries again.
++func (h *Handler) handleRawQuery(ctx context.Context, resolver rawResolver, query []byte, udp bool, writer dns_proto.MessageWriter, timer *signal.ActivityTimer) {
++	answer, err := resolver.QueryRaw(ctx, query)
++	if err != nil {
++		errors.LogInfoInner(ctx, err, "raw query")
++		answer = replyWithoutAnswers(query, func(h *dnsmessage.Header) {
++			h.RCode = dnsmessage.RCodeServerFailure
++			h.RecursionAvailable = true
++		})
++	} else if udp && len(answer) > udpAnswerSize(query) {
++		answer = replyWithoutAnswers(answer, func(h *dnsmessage.Header) { h.Truncated = true })
++	}
++	if answer == nil {
++		return
++	}
++	timer.Update()
++	if err := writer.WriteMessage(buf.FromBytes(answer)); err != nil {
++		errors.LogInfoInner(ctx, err, "write raw answer")
++		timer.SetTimeout(0)
++	}
++}
++
++// udpAnswerSize is the largest UDP answer the sender of a query accepts: what its EDNS
++// record says, or 512 bytes (RFC 1035, RFC 6891).
++func udpAnswerSize(query []byte) int {
++	const plain = 512
++	var parser dnsmessage.Parser
++	if _, err := parser.Start(query); err != nil {
++		return plain
++	}
++	if parser.SkipAllQuestions() != nil || parser.SkipAllAnswers() != nil || parser.SkipAllAuthorities() != nil {
++		return plain
++	}
++	for {
++		h, err := parser.AdditionalHeader()
++		if err != nil {
++			return plain
++		}
++		if h.Type == dnsmessage.TypeOPT {
++			return min(max(int(h.Class), plain), buf.Size)
++		}
++		if parser.SkipAdditional() != nil {
++			return plain
++		}
++	}
++}
++
++// replyWithoutAnswers turns a message into a reply that repeats only its question. It is
++// nil if the message can't be read.
++func replyWithoutAnswers(message []byte, change func(*dnsmessage.Header)) []byte {
++	var parser dnsmessage.Parser
++	header, err := parser.Start(message)
++	if err != nil {
++		return nil
++	}
++	questions, err := parser.AllQuestions()
++	if err != nil {
++		return nil
++	}
++	header.Response = true
++	change(&header)
++	packed, err := (&dnsmessage.Message{Header: header, Questions: questions}).Pack()
++	if err != nil {
++		return nil
++	}
++	return packed
++}
++
+ type outboundConn struct {
+ 	access sync.Mutex
+ 	dialer func() (stat.Connection, error)
+diff --git a/proxy/dns/raw_test.go b/proxy/dns/raw_test.go
+new file mode 100644
+index 0000000..b8d6329
+--- /dev/null
++++ b/proxy/dns/raw_test.go
+@@ -0,0 +1,52 @@
++package dns
++
++import (
++	"strings"
++	"testing"
++
++	"github.com/miekg/dns"
++	"github.com/xtls/xray-core/common/buf"
++	"golang.org/x/net/dns/dnsmessage"
++)
++
++func TestUDPAnswerSize(t *testing.T) {
++	for edns, want := range map[uint16]int{0: 512, 100: 512, 1232: 1232, 65535: buf.Size} {
++		q := new(dns.Msg)
++		q.SetQuestion("site.test.", dns.TypeSRV)
++		if edns > 0 {
++			q.SetEdns0(edns, false)
++		}
++		raw, err := q.Pack()
++		if err != nil {
++			t.Fatal(err)
++		}
++		if got := udpAnswerSize(raw); got != want {
++			t.Errorf("EDNS %d: limit %d, want %d", edns, got, want)
++		}
++	}
++	if got := udpAnswerSize([]byte{1, 2, 3}); got != 512 {
++		t.Errorf("malformed query: limit %d", got)
++	}
++}
++
++func TestReplyWithoutAnswers(t *testing.T) {
++	m := new(dns.Msg)
++	m.SetQuestion("site.test.", dns.TypeTXT)
++	for range 5 {
++		m.Answer = append(m.Answer, &dns.TXT{Hdr: dns.RR_Header{Name: "site.test.", Rrtype: dns.TypeTXT, Class: dns.ClassINET}, Txt: []string{strings.Repeat("x", 200)}})
++	}
++	raw, err := m.Pack()
++	if err != nil {
++		t.Fatal(err)
++	}
++	got := new(dns.Msg)
++	if err := got.Unpack(replyWithoutAnswers(raw, func(h *dnsmessage.Header) { h.Truncated = true })); err != nil {
++		t.Fatal(err)
++	}
++	if !got.Truncated || !got.Response || got.Id != m.Id || len(got.Question) != 1 || len(got.Answer) != 0 {
++		t.Fatalf("reply = %v", got)
++	}
++	if replyWithoutAnswers([]byte{1, 2, 3}, func(*dnsmessage.Header) {}) != nil {
++		t.Fatal("a malformed message got a reply")
++	}
++}

@@ -71,6 +71,13 @@ MagicDNS service addresses (`100.100.100.100`, `fd7a:115c:a1e0::53`) through the
 Windows WFP DNS block, while leaving the block in place for other outside-TUN
 DNS.
 
+`patches/xray-dns-doh-queries.patch` lets the DNS outbound hijack every query type, not
+only A and AAAA: the message goes unchanged to the DoH server and its answer comes back.
+Masir needs this for SRV, TXT, MX and similar lookups. Forwarding them to port 53, which
+stock Xray can do, fails on proxy servers that drop that port. A failed lookup is answered
+with SERVFAIL, and an answer larger than a UDP client accepts is marked truncated so that
+it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the current client.
+
 `patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
 connections with RST (and drop other IPv6 packets) when Masir sets
 `MASIR_TUN_BLOCK_IPV6=1`. Masir's DNS is IPv4-only, and this lets IPv6-preferring
