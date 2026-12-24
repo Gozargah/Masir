@@ -63,6 +63,9 @@ service DaemonService {
   rpc AlterSubscription(AlterSubscriptionRequest) returns (AlterSubscriptionResponse);
   rpc RemoveSubscription(RemoveSubscriptionRequest) returns (RemoveSubscriptionResponse);
   rpc UpdateSubscription(UpdateSubscriptionRequest) returns (UpdateSubscriptionResponse);
+  // A website's icon, asked of Google through the selected server and never directly.
+  // FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
+  rpc GetSiteIcon(GetSiteIconRequest) returns (GetSiteIconResponse);
   rpc TestSubscriptionLatency(TestSubscriptionLatencyRequest) returns (stream TestSubscriptionLatencyResponse);
   // active proxy
   rpc SelectConfig(SelectConfigRequest) returns (SelectConfigResponse);
@@ -517,6 +520,9 @@ message RemoveSubscriptionResponse {}
 // Re-fetches now. On failure the old configs are kept and last_error is set.
 message UpdateSubscriptionRequest { string id = 1; }
 message UpdateSubscriptionResponse { Subscription subscription = 1; }
+
+message GetSiteIconRequest { string site = 1; } // example.com
+message GetSiteIconResponse { bytes image = 1; }
 
 // Streams one result per config as each finishes; results are also saved.
 // Empty config_ids tests every config. Cancel the stream to stop early.

@@ -120,6 +120,9 @@ func (c *Client) sync() {
 	c.syncLocked()
 }
 
+// deliverable reports whether events can leave now. Until then they wait in the outbox.
+func (c *Client) deliverable() bool { return c.proxy == nil || c.proxy.Running() }
+
 func (c *Client) policyAllowed() bool {
 	if explicitEnvOptOut() || c.dir == "" {
 		return false
@@ -331,10 +334,6 @@ func (c *Client) trackAt(event string, props map[string]any, ts time.Time) bool 
 	p := posthog.NewProperties()
 	for k, v := range coreanalytics.Properties(props) {
 		p.Set(k, v)
-	}
-	// Timezone is daemon-generated context, not an arbitrary client property.
-	if tz, _ := props["$timezone"].(string); tz != "" {
-		p.Set("$timezone", coreanalytics.SanitizeMessage(tz))
 	}
 	p.Set("schema_version", coreanalytics.SchemaVersion)
 	p.Set("component", "daemon")

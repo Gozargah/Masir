@@ -208,6 +208,7 @@ func TestRefreshActiveLatencyWithoutWindow(t *testing.T) {
 	d := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.status.Settings.Power = true
 	a.refreshUI()
 	ctx := context.Background()
 
@@ -236,6 +237,13 @@ func TestRefreshActiveLatencyWithoutWindow(t *testing.T) {
 		t.Fatalf("active latency = %d ms, testing = %t", got, a.testing[key])
 	}
 
+	a.status.Settings.Power = false
+	a.refreshActiveLatency(ctx)
+	if len(d.requests) != 1 {
+		t.Fatal("contacted the server while masir was off")
+	}
+	a.status.Settings.Power = true
+
 	a.reachable = false
 	a.refreshUI()
 	a.refreshActiveLatency(ctx)
@@ -248,6 +256,7 @@ func TestDelayedListsKeepNewerActiveLatency(t *testing.T) {
 	d := &subscriptionLatencyDaemon{featureDaemon: &featureDaemon{fakeDaemon: ukServers()}}
 	a := newTestApp(d.fakeDaemon)
 	a.d = d
+	a.status.Settings.Power = true
 	a.refreshUI()
 	key, ok := a.activeKey()
 	if !ok {

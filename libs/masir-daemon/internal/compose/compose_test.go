@@ -124,7 +124,7 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if got := tags(c.Outbounds, "tag"); !slices.Equal(got, []string{"direct", "block", "proxy", "sub-s1-c1", "dns-out"}) {
 		t.Errorf("outbounds = %v", got)
 	}
-	want := []string{"masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
+	want := []string{"masir-selected", "masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
 		"ir-direct", "pin", "masir-lan-bypass", "masir-proxy-default-route", "masir-default-route"}
 	if got := tags(c.Routing.Rules, "ruleTag"); !slices.Equal(got, want) {
 		t.Errorf("rules = %v\nwant    %v", got, want)
@@ -223,6 +223,9 @@ func TestBuildWithoutSelection(t *testing.T) {
 	}
 	if r := ruleByTag(c, "masir-proxy-default-route"); r["outboundTag"] != "block" {
 		t.Errorf("mixed proxy fallback without selection = %v, want block", r)
+	}
+	if slices.Contains(tags(c.Routing.Rules, "ruleTag"), "masir-selected") {
+		t.Error("no selection, yet a route that promises the selected server")
 	}
 	for _, rr := range out.Rules {
 		if !rr.FellBack {

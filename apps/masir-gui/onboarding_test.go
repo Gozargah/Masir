@@ -522,6 +522,7 @@ func TestDeepLinkBypassesOnboarding(t *testing.T) {
 	var pending func()
 	a.async = func(fn func()) { pending = fn }
 	a.startImportSubscription("https://example.com/sub", "MySub", 60)
+	a.addSubscription()
 	if a.path != addSubscriptionPath {
 		t.Fatalf("deep link path = %q, want %q", a.path, addSubscriptionPath)
 	}

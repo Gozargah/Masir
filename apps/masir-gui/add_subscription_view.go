@@ -2,11 +2,20 @@ package main
 
 import (
 	"math"
+	"net/url"
 	"strings"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+// linkHost is " to <host>" for a readable link, so a long URL can't hide where it goes.
+func linkHost(raw string) string {
+	if u, err := url.Parse(strings.TrimSpace(raw)); err == nil && u.Host != "" {
+		return " to " + u.Host
+	}
+	return ""
+}
 
 func (a *app) addSubscriptionView(p palette) {
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
@@ -33,7 +42,14 @@ func (a *app) addSubscriptionView(p palette) {
 					})
 				})
 
-				label("Supports standard V2Ray/Xray subscription links.", sizeCaption, 15, 400, p.muted).Style(style.Padding(0, tw(1)))
+				ui.Dynamic(func() {
+					a.uiRevision.Get()
+					text := "Supports standard V2Ray/Xray subscription links."
+					if a.subFromLink {
+						text = "Opened from a link" + linkHost(a.subURL) + ". Import it only if you trust where it came from."
+					}
+					label(text, sizeCaption, 15, 400, p.muted).Style(style.Padding(0, tw(1)))
+				})
 				ui.Dynamic(func() {
 					a.uiRevision.Get()
 					if a.subError != "" {

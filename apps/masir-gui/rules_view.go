@@ -385,16 +385,16 @@ func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
 				var icon *ui.Bitmap
 				if info.appPath != "" {
 					_, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
-				} else if info.flag == "" && info.domain != "" {
-					icon = a.favicons.lookup(info.domain, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 				}
 				switch {
 				case icon != nil && info.appPath != "":
 					ui.Image(icon).Style(style.Width(tw(7)), style.Height(tw(7))).Style(style.Radius(4), style.Margin(-4, 0, -4, 0)).Label("Rule application icon")
-				case icon != nil:
-					ui.Image(icon).Style(style.Width(18), style.Height(18)).Style(style.Radius(4))
 				case info.flag != "":
 					flagElement(info.flag, 18)
+				case a.siteIcons.known[info.site] != nil:
+					ui.Image(a.siteIcons.known[info.site]).Style(style.Width(18), style.Height(18)).Style(style.Radius(4)).Label("Website icon")
+				case info.letter != "":
+					label(info.letter, sizeBody, 18, 600, p.muted)
 				default:
 					ui.Icon(info.icon).Style(style.FontSize(14), style.TextColor(p.muted))
 				}

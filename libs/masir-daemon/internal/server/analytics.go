@@ -159,7 +159,7 @@ func (s *Server) commonPropsLocked(st store.State) map[string]any {
 	if s.id.Privileged {
 		role = "privileged"
 	}
-	props := map[string]any{
+	return map[string]any{
 		"app_version":        Version,
 		"xray_version":       s.xray.GetVersion(),
 		"xray_running":       s.xray.Running(),
@@ -174,10 +174,6 @@ func (s *Server) commonPropsLocked(st store.State) map[string]any {
 		"subscription_count": s.subCount.Load(),
 		"total_config_count": s.totalConfigs.Load(),
 	}
-	for k, v := range analytics.TimezoneProps() {
-		props[k] = v
-	}
-	return props
 }
 
 func (s *Server) analyticsLoop(ctx context.Context) {

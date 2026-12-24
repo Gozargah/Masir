@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -56,6 +57,32 @@ func (a *app) markAnalyticsNotice() {
 	a.async(markNoticeShown)
 }
 
+const configCopyPattern = "masir-xray-config*.json"
+
+// writeConfigCopy saves the config under an unpredictable name only the person can read.
+// It holds server credentials, so older copies go first.
+func writeConfigCopy(data []byte) (string, error) {
+	removeOldConfigCopies()
+	f, err := os.CreateTemp("", configCopyPattern)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// removeOldConfigCopies deletes earlier "Open JSON" copies, from this version or an older one.
+func removeOldConfigCopies() {
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), configCopyPattern))
+	for _, path := range old {
+		_ = os.Remove(path)
+	}
+}
+
 // openXrayConfig writes the configuration the daemon is running to a temporary file and
 // opens it, as `masir get-config` prints it.
 func (a *app) openXrayConfig() {
@@ -77,8 +104,8 @@ func (a *app) openXrayConfig() {
 			pretty.WriteString(res.GetJson())
 		}
 		pretty.WriteByte('\n')
-		path := filepath.Join(os.TempDir(), "masir-xray-config.json")
-		if err := os.WriteFile(path, pretty.Bytes(), 0o600); err != nil {
+		path, err := writeConfigCopy(pretty.Bytes())
+		if err != nil {
 			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return
 		}

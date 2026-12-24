@@ -125,8 +125,17 @@ func (a *app) activeLatencyTarget() (serverKey, bool) {
 	return serverKey{st.GetActiveSubscriptionId(), st.GetActiveConfigId()}, true
 }
 
+// activeProbeTarget is the server to measure without being asked. There is none while
+// masir is off: "off" must not contact a server.
+func (a *app) activeProbeTarget() (serverKey, bool) {
+	if !a.wantsOn() {
+		return serverKey{}, false
+	}
+	return a.activeLatencyTarget()
+}
+
 func (a *app) refreshActiveLatency(ctx context.Context) {
-	if key, ok := a.activeLatencyTarget(); ok && ctx.Err() == nil {
+	if key, ok := a.activeProbeTarget(); ok && ctx.Err() == nil {
 		a.probeServers(ctx, true, []server{{key: key}})
 	}
 }
@@ -185,6 +194,9 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 						}
 						delete(a.testing, k)
 						bump(a.uiLatency)
+						if active, ok := a.activeProbeTarget(); ok && active == k && res.Result.GetError() == "" {
+							a.loadSiteIcons() // the connection works
+						}
 					})
 				}
 				if len(done) < len(cfgs) {
@@ -317,7 +329,7 @@ func (a *app) addSubscription() {
 				a.refreshLists()
 				return
 			}
-			a.subURL, a.subName, a.subCustomInterval = "", "", 0
+			a.subURL, a.subName, a.subCustomInterval, a.subFromLink = "", "", 0, false
 			a.query = ""
 			a.open = sectionServers
 			if newSubID != "" {

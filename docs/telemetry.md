@@ -1,16 +1,18 @@
 # Telemetry
 
 Masir sends anonymous usage and error events to [PostHog](https://posthog.com) (EU
-region). This page lists everything it can send. To turn it off:
+region), always through your selected server and never directly. This page lists
+everything it can send. To turn it off, use the switch in the desktop walkthrough or in
+Settings, or run:
 
 ```sh
 masir settings set analytics off      # or DO_NOT_TRACK=1, or MASIR_ANALYTICS=off
 ```
 
-Masir sends nothing until you see the notice on the last screen of the desktop
-walkthrough or on your first interactive CLI command, or you turn analytics on
-yourself. Skipping the walkthrough before the last screen leaves the desktop
-notice unmarked. Opting out deletes the install ID and any events waiting to be sent.
+Analytics is on by default, but Masir sends nothing until you finish the last screen of
+the desktop walkthrough with the switch on, see the notice on your first interactive CLI
+command, or turn analytics on yourself. Skipping the walkthrough before the last screen
+sends nothing. Opting out deletes the install ID and any events waiting to be sent.
 
 ## Identity
 
@@ -26,7 +28,6 @@ notice unmarked. Opting out deletes the install ID and any events waiting to be 
 | `xray_running`, `tun_enabled` | what is running |
 | `daemon_role`, `privileged`, `service_installed` | whether the daemon runs as root or a system service |
 | `rule_count`, `inbound_count`, `outbound_count`, `subscription_count`, `total_config_count` | counts only |
-| `$timezone`, `utc_offset_minutes`, `tz_abbrev` | your timezone, to see which regions use masir |
 
 ## Events
 
@@ -63,11 +64,14 @@ Xray's own log output, are never sent.
 
 Subscription URLs or names, which server you use (its name, address, country, protocol or
 transport), UUIDs and passwords, rule domains, IPs, process names and app paths, DNS and
-DoH addresses, proxy and TUN ports, file paths, usernames, hostnames, and raw logs.
+DoH addresses, proxy and TUN ports, file paths, usernames, hostnames, your timezone, and
+raw logs.
 
 ## Delivery
 
-Masir tries PostHog directly and falls back to your running proxy when the direct
-connection fails or returns a block page. Events recorded while the daemon is
+Events go only through your selected server, whatever the routing mode and your rules say.
+While no server is connected they wait in `analytics/outbox` in masir's config folder (at
+most 100 events and 256 KB, and nothing older than 7 days). PostHog sees the server's
+address, not yours. Events recorded while the daemon is
 unavailable wait in `analytics/spool` in masir's config folder (at most 100 events and
 256 KB, and nothing older than 7 days) and are sent on the next daemon start.

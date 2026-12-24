@@ -340,7 +340,7 @@ func (a *app) saveRule() {
 				a.ruleReview.more = true
 			}
 			a.prefetchAppIcons()
-			a.prefetchFavicons()
+			a.loadSiteIcons()
 			if !current {
 				return
 			}

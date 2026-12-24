@@ -337,6 +337,9 @@ func TestOpenXrayConfigWritesAndOpens(t *testing.T) {
 	f := ukServers()
 	f.xrayConfig = `{"log":{"loglevel":"warning"},"inbounds":[]}`
 	a := newTestApp(f)
+	tmp := t.TempDir() // never the person's own copies
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
 	opened := ""
 	openFileIn = func(path string) error {
 		opened = path
@@ -362,6 +365,16 @@ func TestOpenXrayConfigWritesAndOpens(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "\"loglevel\": \"warning\"") {
 		t.Fatalf("the file isn't indented JSON: %q", b)
+	}
+
+	// The file holds credentials: a new copy gets a new name and replaces the old one.
+	first := opened
+	a.openXrayConfig()
+	if opened == first {
+		t.Fatalf("the config was written to the same predictable path twice: %s", first)
+	}
+	if _, err := os.Stat(first); !os.IsNotExist(err) {
+		t.Fatalf("the earlier copy was left behind: %v", err)
 	}
 }
 

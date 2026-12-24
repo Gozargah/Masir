@@ -59,6 +59,7 @@ const (
 	DaemonService_AlterSubscription_FullMethodName         = "/masir.daemon.v1.DaemonService/AlterSubscription"
 	DaemonService_RemoveSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/RemoveSubscription"
 	DaemonService_UpdateSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/UpdateSubscription"
+	DaemonService_GetSiteIcon_FullMethodName               = "/masir.daemon.v1.DaemonService/GetSiteIcon"
 	DaemonService_TestSubscriptionLatency_FullMethodName   = "/masir.daemon.v1.DaemonService/TestSubscriptionLatency"
 	DaemonService_SelectConfig_FullMethodName              = "/masir.daemon.v1.DaemonService/SelectConfig"
 	DaemonService_GetActiveConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/GetActiveConfig"
@@ -137,6 +138,9 @@ type DaemonServiceClient interface {
 	AlterSubscription(ctx context.Context, in *AlterSubscriptionRequest, opts ...grpc.CallOption) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(ctx context.Context, in *RemoveSubscriptionRequest, opts ...grpc.CallOption) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(ctx context.Context, in *UpdateSubscriptionRequest, opts ...grpc.CallOption) (*UpdateSubscriptionResponse, error)
+	// A website's icon, asked of Google through the selected server and never directly.
+	// FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
+	GetSiteIcon(ctx context.Context, in *GetSiteIconRequest, opts ...grpc.CallOption) (*GetSiteIconResponse, error)
 	TestSubscriptionLatency(ctx context.Context, in *TestSubscriptionLatencyRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestSubscriptionLatencyResponse], error)
 	// active proxy
 	SelectConfig(ctx context.Context, in *SelectConfigRequest, opts ...grpc.CallOption) (*SelectConfigResponse, error)
@@ -599,6 +603,16 @@ func (c *daemonServiceClient) UpdateSubscription(ctx context.Context, in *Update
 	return out, nil
 }
 
+func (c *daemonServiceClient) GetSiteIcon(ctx context.Context, in *GetSiteIconRequest, opts ...grpc.CallOption) (*GetSiteIconResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetSiteIconResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetSiteIcon_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) TestSubscriptionLatency(ctx context.Context, in *TestSubscriptionLatencyRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[TestSubscriptionLatencyResponse], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &DaemonService_ServiceDesc.Streams[3], DaemonService_TestSubscriptionLatency_FullMethodName, cOpts...)
@@ -804,6 +818,9 @@ type DaemonServiceServer interface {
 	AlterSubscription(context.Context, *AlterSubscriptionRequest) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(context.Context, *RemoveSubscriptionRequest) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error)
+	// A website's icon, asked of Google through the selected server and never directly.
+	// FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
+	GetSiteIcon(context.Context, *GetSiteIconRequest) (*GetSiteIconResponse, error)
 	TestSubscriptionLatency(*TestSubscriptionLatencyRequest, grpc.ServerStreamingServer[TestSubscriptionLatencyResponse]) error
 	// active proxy
 	SelectConfig(context.Context, *SelectConfigRequest) (*SelectConfigResponse, error)
@@ -958,6 +975,9 @@ func (UnimplementedDaemonServiceServer) RemoveSubscription(context.Context, *Rem
 }
 func (UnimplementedDaemonServiceServer) UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSubscription not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetSiteIcon(context.Context, *GetSiteIconRequest) (*GetSiteIconResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetSiteIcon not implemented")
 }
 func (UnimplementedDaemonServiceServer) TestSubscriptionLatency(*TestSubscriptionLatencyRequest, grpc.ServerStreamingServer[TestSubscriptionLatencyResponse]) error {
 	return status.Error(codes.Unimplemented, "method TestSubscriptionLatency not implemented")
@@ -1715,6 +1735,24 @@ func _DaemonService_UpdateSubscription_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_GetSiteIcon_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetSiteIconRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetSiteIcon(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetSiteIcon_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetSiteIcon(ctx, req.(*GetSiteIconRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_TestSubscriptionLatency_Handler(srv interface{}, stream grpc.ServerStream) error {
 	m := new(TestSubscriptionLatencyRequest)
 	if err := stream.RecvMsg(m); err != nil {
@@ -2060,6 +2098,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateSubscription",
 			Handler:    _DaemonService_UpdateSubscription_Handler,
+		},
+		{
+			MethodName: "GetSiteIcon",
+			Handler:    _DaemonService_GetSiteIcon_Handler,
 		},
 		{
 			MethodName: "SelectConfig",

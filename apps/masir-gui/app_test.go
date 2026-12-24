@@ -29,6 +29,7 @@ type fakeDaemon struct {
 	pb.DaemonServiceClient // anything else panics: the test must not need it
 
 	mu                                   sync.Mutex
+	siteIcon                             func(site string) (*pb.GetSiteIconResponse, error)
 	status                               *pb.Status
 	subs                                 []*pb.Subscription
 	failedSubs                           []string
@@ -267,6 +268,14 @@ func (f *fakeDaemon) IgnoreUpdate(_ context.Context, r *pb.IgnoreUpdateRequest, 
 	rel.IgnoredVersion = r.Version
 	f.release = rel
 	return &pb.IgnoreUpdateResponse{Release: f.release}, nil
+}
+
+func (f *fakeDaemon) GetSiteIcon(_ context.Context, r *pb.GetSiteIconRequest, _ ...grpc.CallOption) (*pb.GetSiteIconResponse, error) {
+	if f.siteIcon == nil {
+		return nil, status.Error(codes.Unimplemented, "an older daemon")
+	}
+	f.log("icon " + r.Site)
+	return f.siteIcon(r.Site)
 }
 
 func (f *fakeDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {

@@ -147,6 +147,7 @@ type app struct {
 	// The add-subscription form.
 	subURL, subName                           string
 	subCustomInterval                         uint32
+	subFromLink                               bool // the form was filled in by a masir:// link
 	subBusy                                   bool
 	subError                                  string
 	importHeight                              float32
@@ -268,7 +269,7 @@ type app struct {
 	openSwipe       string
 	menu            ruleMenu
 	apps            *appInfos
-	favicons        *faviconStore
+	siteIcons       siteIcons
 	rulesMetas      map[string]ruleMeta
 	rulesList       listState
 	ruleItems       []ruleListItem
@@ -323,7 +324,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		pend:           newPending(),
 		swipes:         map[string]*swipe{},
 		apps:           newAppInfos(),
-		favicons:       newFaviconStore(),
+		siteIcons:      siteIcons{known: map[string]*ui.Bitmap{}, settled: map[string]bool{}},
 		latency:        map[serverKey]int64{},
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
@@ -624,7 +625,7 @@ func (a *app) refreshLists() {
 					}
 				}
 				a.prefetchAppIcons()
-				a.prefetchFavicons()
+				a.loadSiteIcons()
 				bump(a.uiRules)
 			}
 			a.validateMenu()

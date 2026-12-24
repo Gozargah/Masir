@@ -152,20 +152,21 @@ func (c *Client) enqueue(m posthog.Message) bool {
 		c.queueDrops++
 	}
 	c.deliveryMu.Unlock()
+	if !c.deliverable() {
+		// Not in flight, so DrainOutbox sends it once a server is connected.
+		c.deleteDelivery(id)
+		return persisted
+	}
 	if err := c.api.Enqueue(m); err != nil {
 		c.Failure(m.APIfy(), err)
 	}
 	return persisted
 }
 
-// replayProperties re-applies the flat property allowlist to a stored event while
-// preserving the daemon-generated $timezone and person-profile flags explicitly.
+// replayProperties re-applies the flat property allowlist to a stored event, so one
+// written by an older version loses what is no longer sent.
 func replayProperties(in posthog.Properties) posthog.Properties {
-	tz, _ := in["$timezone"].(string)
 	out := posthog.Properties(coreanalytics.Properties(map[string]any(in)))
-	if tz != "" {
-		out["$timezone"] = coreanalytics.SanitizeMessage(tz)
-	}
 	out["$process_person_profile"] = false
 	return out
 }
@@ -173,7 +174,7 @@ func replayProperties(in posthog.Properties) posthog.Properties {
 // DrainOutbox replays at the existing analytics cadence. SDK retries keep the
 // same UUID, so an ambiguous acknowledgement cannot create a new logical event.
 func (c *Client) DrainOutbox(ctx context.Context) {
-	if !c.Enabled() {
+	if !c.Enabled() || !c.deliverable() {
 		return
 	}
 	c.mu.Lock()

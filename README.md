@@ -226,7 +226,7 @@ masir settings reset mixedPort
 | `gateway` | `10.10.20.1/24` | IPv4 range for the TUN interface |
 | `subInterval` | `720` | Minutes between background subscription refreshes (5 to 43200) |
 | `logLevel` | `warning` | Xray's own log level: `debug`, `info`, `warning`, `error`, or `none`; `masir logs` shows these |
-| `analytics` | `on` | Send anonymous usage and error events to PostHog, once the first-run notice has been shown |
+| `analytics` | `on` | Send anonymous usage and error events to PostHog, through your selected server only, once the first-run notice has been shown |
 
 **The proxy has no authentication.** The mixed inbound (SOCKS5 + HTTP) on `mixedPort` is `noauth`: anyone who can reach the port can use your proxy. By default it listens on `127.0.0.1` only. With `allowLan on` it listens on every interface, so every device on your network can use it; keep it off on networks you don't trust.
 
@@ -281,7 +281,9 @@ reversing it.
 
 ## Privacy
 
-Masir collects anonymous usage statistics and error reports to help improve it. Nothing is collected before a one-time notice on your first run. To turn it off, run `masir settings set analytics off` (or set `DO_NOT_TRACK=1`). The details are in [docs/telemetry.md](docs/telemetry.md).
+Masir collects anonymous usage statistics and error reports to help improve it, sent only through your selected server. Nothing is collected before a one-time notice on your first run. To turn it off, use the switch in the walkthrough or in Settings, or run `masir settings set analytics off` (or set `DO_NOT_TRACK=1`). The details are in [docs/telemetry.md](docs/telemetry.md).
+
+Website rules show the site's icon. Masir asks Google for it, only through your selected server and only while it is connected, and sends just the site's name (`example.com`). Until then the rule shows a letter.
 
 ## Scripting and the API
 

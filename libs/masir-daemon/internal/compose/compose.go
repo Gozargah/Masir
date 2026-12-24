@@ -288,6 +288,10 @@ func Build(in Input) (Output, error) {
 		obj{"ruleTag": "masir-anti-loop", "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
 		upstream,
 	}
+	if hasProxy {
+		// First, so neither the routing mode nor a user rule can send this traffic direct.
+		rules = slices.Insert(rules, 0, any(obj{"ruleTag": xray.SelectedInboundTag, "inboundTag": []string{xray.SelectedInboundTag}, "outboundTag": proxy.tag}))
+	}
 	userIPRules := false
 	for _, rr := range resolved {
 		var m map[string]json.RawMessage

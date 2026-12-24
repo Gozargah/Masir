@@ -465,9 +465,9 @@ func (a *app) watch(ctx context.Context) {
 				break
 			}
 			a.post(func() {
-				previous, _ := a.activeLatencyTarget()
+				previous, _ := a.activeProbeTarget()
 				a.applyStatus(res.Status)
-				if current, ok := a.activeLatencyTarget(); ok && current != previous {
+				if current, ok := a.activeProbeTarget(); ok && current != previous {
 					a.refreshActiveLatency(ctx)
 				}
 			})
