@@ -73,7 +73,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Windows reports synthesized Unix bits; access is controlled by ACLs.
-			if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o400 { // read-only: a provider's server isn't edited
 				t.Fatalf("permissions: %v", info.Mode())
 			}
 			if f.called("get config") {

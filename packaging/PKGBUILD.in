@@ -43,4 +43,5 @@ package() {
 
     # License
     install -Dm644 "${pkgdir}/opt/masir-desktop/flags.LICENSE.txt" "${pkgdir}/usr/share/licenses/${pkgname}/flags.LICENSE.txt"
+    install -Dm644 "${pkgdir}/opt/masir-desktop/bin/THIRD_PARTY_NOTICES.txt" "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.txt"
 }

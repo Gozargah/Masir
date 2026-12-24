@@ -63,6 +63,18 @@ service DaemonService {
   rpc AlterSubscription(AlterSubscriptionRequest) returns (AlterSubscriptionResponse);
   rpc RemoveSubscription(RemoveSubscriptionRequest) returns (RemoveSubscriptionResponse);
   rpc UpdateSubscription(UpdateSubscriptionRequest) returns (UpdateSubscriptionResponse);
+  // The user's own servers. They live in one subscription marked local, which has no URL
+  // and is never refreshed, so everything that names a server by its subscription and
+  // config IDs (selection, rules, latency tests) works on them unchanged.
+  rpc ImportLocalConfigs(ImportLocalConfigsRequest) returns (ImportLocalConfigsResponse);
+  rpc DuplicateConfig(DuplicateConfigRequest) returns (DuplicateConfigResponse);
+  rpc AlterLocalConfig(AlterLocalConfigRequest) returns (AlterLocalConfigResponse);
+  rpc RemoveLocalConfig(RemoveLocalConfigRequest) returns (RemoveLocalConfigResponse);
+  // The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
+  rpc GetConfigShareLink(GetConfigShareLinkRequest) returns (GetConfigShareLinkResponse);
+  // A website's icon, asked of Google through the selected server and never directly.
+  // FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
+  rpc GetSiteIcon(GetSiteIconRequest) returns (GetSiteIconResponse);
   rpc TestSubscriptionLatency(TestSubscriptionLatencyRequest) returns (stream TestSubscriptionLatencyResponse);
   // active proxy
   rpc SelectConfig(SelectConfigRequest) returns (SelectConfigResponse);
@@ -319,7 +331,14 @@ message CancelLatencyTestResponse {}
 //   "direct" | "block" | "proxy"     built-in outbounds ("proxy" is the selected config)
 //   "config:<subscription_id>/<config_id>"  a config pinned from any subscription
 //   "outbound:<tag>"                 a custom outbound
-// A pinned config that disappears (or whose subscription is removed) falls back to "proxy".
+// A pinned config that disappears (or whose subscription is removed) is handled as
+// when_missing says. One that is only down stays pinned, and its traffic fails.
+enum MissingServer {
+  MISSING_SERVER_UNSPECIFIED = 0;
+  MISSING_SERVER_USE_SELECTED = 1; // use the selected config, as "proxy" does
+  MISSING_SERVER_BLOCK = 2;        // drop the traffic
+}
+
 message RoutingRule {
   string rule_tag = 1;
   string rule_json = 2;              // the match part; never contains outboundTag
@@ -328,6 +347,8 @@ message RoutingRule {
   bool fell_back = 5;                // the target couldn't be used; resolved_outbound_tag is the fallback
   bool disabled = 6;                 // saved, but not part of the running config
   string disabled_reason = 7;        // why it was turned off, if it was said
+  MissingServer when_missing = 8;    // set only for a pinned config
+  string target_name = 9;            // a pinned config's name, kept after the config is gone
 }
 
 // RuleProblem is an enabled rule that can't be built, with the geo data installed.
@@ -360,7 +381,9 @@ message ListRoutingRulesRequest {}
 message ListRoutingRulesResponse { repeated RoutingRule rules = 1; }
 
 // rule_json is an xray field rule without outboundTag/balancerTag; the target picks the outbound.
-message AddRoutingRequest { string rule_json = 1; string rule_tag = 2; bool prepend = 3; string target = 4; }
+message AddRoutingRequest { string rule_json = 1; string rule_tag = 2; bool prepend = 3; string target = 4;
+  MissingServer when_missing = 5; // for a pinned config; unspecified blocks
+}
 message AddRoutingResponse {}
 
 message RemoveRoutingRequest { string rule_tag = 1; }
@@ -372,6 +395,8 @@ message AlterRoutingRequest {
   optional string rule_json = 2;
   optional string target = 3;
   optional string new_rule_tag = 4; // rename
+  // Unspecified keeps the rule's choice; a rule that wasn't pinned before blocks.
+  MissingServer when_missing = 5;
 }
 message AlterRoutingResponse {}
 
@@ -436,6 +461,15 @@ message Subscription {
   Usage usage = 10;                          // unset if the provider doesn't report it
   uint32 config_count = 11;
   repeated SubscriptionConfig configs = 12;
+  uint32 skipped_count = 13;           // servers of the last fetch that masir can't use
+  repeated SkippedServer skipped = 14; // the first of them
+  bool local = 15; // the user's own servers: no url, never refreshed, editable
+}
+
+message SkippedServer {
+  string name = 1;     // empty when the entry has none
+  string protocol = 2; // empty when unknown
+  string reason = 3;   // for people, e.g. "Masir doesn't support TUIC"; never quotes the link
 }
 
 // Traffic and expiry from the provider's subscription-userinfo header.
@@ -466,6 +500,7 @@ message SubscriptionConfig {
   // Changes whenever this config's runtime settings change, even when its stable ID
   // stays the same across a rotation.
   string content_id = 14;
+  string warning = 15; // a setting left out of the import that may keep it from connecting
 }
 
 message LatencyResult {
@@ -485,6 +520,9 @@ message ListSubscriptionsResponse {
   // Whether failed_subscription_ids is complete for this daemon. Older
   // daemons leave it unset and omit unreadable files without naming them.
   bool reports_failed_subscriptions = 3;
+  // Whether this daemon can import, duplicate and edit the user's own servers, and give
+  // a server's share link.
+  bool supports_local_configs = 4;
 }
 
 message GetSubscriptionRequest { string id = 1; }
@@ -701,3 +739,54 @@ message GetSubscriptionConfigJSONRequest {
   string config_id = 2;
 }
 message GetSubscriptionConfigJSONResponse { string json = 1; }
+
+// Adds every server in text to the local subscription, as Xray JSON. Text is an Xray JSON
+// document (an outbound, a full config, or a list of either) or share links, one a line.
+// Nothing is saved if none is usable.
+message ImportLocalConfigsRequest {
+  string text = 1;
+  string name = 2; // used only when text holds one server; empty keeps its own name
+}
+message ImportLocalConfigsResponse {
+  string subscription_id = 1;
+  repeated SubscriptionConfig configs = 2;
+  uint32 skipped = 3; // entries Xray can't use
+}
+
+// Copies a server into the local subscription. The copy stands alone: it includes the
+// servers it connects through, and later provider updates don't reach it.
+message DuplicateConfigRequest {
+  string subscription_id = 1;
+  string config_id = 2;
+  string name = 3; // empty picks "<name> copy"
+}
+message DuplicateConfigResponse {
+  string subscription_id = 1;
+  SubscriptionConfig config = 2;
+}
+
+// Changes a local server and keeps its ID. Unset fields are left alone. If the server is
+// in use the change is applied at once, and undone with an error if that fails.
+message AlterLocalConfigRequest {
+  string config_id = 1;
+  optional string name = 2;
+  // One complete server. A name changed inside it renames the server, unless name is set.
+  optional string json = 3;
+  // content_id the edit started from; ABORTED if the server changed since. Empty skips this.
+  string expected_content_id = 4;
+}
+message AlterLocalConfigResponse { SubscriptionConfig config = 1; }
+
+message GetConfigShareLinkRequest {
+  string subscription_id = 1;
+  string config_id = 2;
+}
+// INVALID_ARGUMENT if a link can't describe the server, such as one behind a balancer.
+message GetConfigShareLinkResponse { string link = 1; }
+
+message GetSiteIconRequest { string site = 1; } // example.com
+message GetSiteIconResponse { bytes image = 1; }
+
+// A selected server keeps running from its copy, as when a subscription is removed.
+message RemoveLocalConfigRequest { string config_id = 1; }
+message RemoveLocalConfigResponse {}

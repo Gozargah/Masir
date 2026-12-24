@@ -54,7 +54,8 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 	var tagOrder []string
 	chains := make(map[string][]string)
 	loopbacks := make(map[string]string)
-	var firstOutbound string
+	var firstOutbound, firstServer string
+	direct := make(map[string]bool)
 	for i, raw := range p.Outbounds {
 		var o map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &o); err != nil || o == nil {
@@ -111,6 +112,15 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 				return profileTarget{}, nil, err
 			}
 			o["streamSettings"] = settings
+		}
+		switch strings.ToLower(outProto) {
+		case "freedom", "direct":
+			direct[tag] = true // even behind a dialerProxy, which is often only a fragmenter
+		case "blackhole", "block", "dns", "loopback":
+		default:
+			if firstServer == "" {
+				firstServer = tag
+			}
 		}
 		o["tag"], _ = json.Marshal(tag)
 		encoded, err := json.Marshal(o)
@@ -225,6 +235,7 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 	}
 	scope["rules"], scope["balancers"] = scopedRules, scopeBalancers
 	scope["firstOutbound"], scope["loopbacks"] = firstOutbound, loopbacks
+	scope["firstServer"], scope["direct"] = firstServer, direct
 	g.scopes[scopeTag] = scope
 	return profileTarget{tag: scopeTag, scoped: true}, outbounds, nil
 }

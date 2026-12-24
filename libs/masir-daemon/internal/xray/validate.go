@@ -12,6 +12,7 @@ import (
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common"
 	corenet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/reflect"
 	"github.com/xtls/xray-core/core"
 	routingsession "github.com/xtls/xray-core/features/routing/session"
 	"github.com/xtls/xray-core/infra/conf"
@@ -90,6 +91,20 @@ func (c *Core) TestRoute(ctx context.Context, q RouteQuery) (RouteResult, error)
 func ValidateOutbound(raw json.RawMessage) error {
 	_, err := buildOutbound(raw)
 	return err
+}
+
+// DescribeOutbound renders what Xray builds from raw, so two outbounds that are written
+// differently but run the same give the same text.
+func DescribeOutbound(raw json.RawMessage) ([]byte, error) {
+	built, err := buildOutbound(raw)
+	if err != nil {
+		return nil, err
+	}
+	text, ok := reflect.MarshalToJson(built, true)
+	if !ok {
+		return nil, errors.New("can't describe the outbound")
+	}
+	return []byte(text), nil
 }
 
 // ValidateInbound reports whether Xray can build raw as an inbound.

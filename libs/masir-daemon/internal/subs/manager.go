@@ -40,6 +40,7 @@ var (
 	ErrExists   = errors.New("already exists")
 	ErrInvalid  = errors.New("invalid argument")
 	ErrFetch    = errors.New("fetch failed")
+	ErrChanged  = errors.New("changed since it was opened")
 )
 
 type Subscription struct {
@@ -56,6 +57,10 @@ type Subscription struct {
 	LastError               string                     `json:"lastError,omitempty"`
 	Usage                   *Usage                     `json:"usage,omitempty"`
 	Configs                 []Config                   `json:"configs"`
+	// Skipped lists the servers of the last fetch that masir can't use, up to a limit;
+	// SkippedCount counts all of them.
+	Skipped      []Skipped `json:"skipped,omitempty"`
+	SkippedCount int       `json:"skippedCount,omitempty"`
 
 	// revision advances on every committed subscription mutation in this
 	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
@@ -100,6 +105,9 @@ func (s *Subscription) interval(def time.Duration) time.Duration {
 }
 
 func (s *Subscription) due(now time.Time, def time.Duration) bool {
+	if s.Local() {
+		return false // nothing to fetch
+	}
 	last := cmp.Or(s.CheckedAt, s.CreatedAt)
 	wait := s.interval(def)
 	if s.LastError != "" {
@@ -314,6 +322,9 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 	if err != nil {
 		return nil, err
 	}
+	if cur.Local() {
+		return nil, errLocalSubscription
+	}
 	var (
 		newURL  string
 		f       fetched
@@ -407,7 +418,9 @@ func (m *Manager) Find(subID, configID, name string) (Config, bool) {
 	if idx, found := cs.byID[configID]; found {
 		return cs.sub.Configs[idx], true
 	}
-	if name == "" {
+	// Local IDs never rotate: a missing one was deleted, and another server that happens
+	// to share its name must not take over its rules.
+	if name == "" || cs.sub.Local() {
 		return Config{}, false
 	}
 	if idx, found := cs.byName[name]; found {
@@ -425,6 +438,9 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	cur, err := m.Get(id)
 	if err != nil {
 		return nil, err
+	}
+	if cur.Local() {
+		return nil, errLocalSubscription
 	}
 	// Keep the fetch budget separate from applying the saved configs: a fetch
 	// finishing near its deadline must not cancel the subsequent rebuild.
@@ -526,7 +542,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		if ctx.Err() != nil {
 			break
 		}
-		p := xray.Probe{Tag: c.ID, Outbound: c.Outbound}
+		p := xray.Probe{Tag: c.ID, Outbound: c.Outbound, Servers: c.servers()}
 		if c.Profile != nil {
 			if m.BuildProbeProfile == nil {
 				saveResult(c.ID, 0, errors.New("routing profile probe is unavailable"))
@@ -705,6 +721,25 @@ type endpointShape struct {
 	Protocol       string
 	Settings       json.RawMessage
 	StreamSettings streamShape
+}
+
+// servers lists the addresses the config connects to.
+func (c Config) servers() []string {
+	outbounds := []json.RawMessage{c.Outbound}
+	if c.Profile != nil {
+		outbounds = c.Profile.Outbounds
+	}
+	var out []string
+	for _, raw := range outbounds {
+		var o struct{ Settings json.RawMessage }
+		if json.Unmarshal(raw, &o) != nil {
+			continue
+		}
+		if address, _ := serverAddress(o.Settings); address != "" {
+			out = append(out, strings.ToLower(address))
+		}
+	}
+	return out
 }
 
 type endpointKey struct {
@@ -1046,10 +1081,11 @@ func fetchAndParse(ctx context.Context, client *http.Client, u string) (fetched,
 	if err != nil {
 		return fetched{}, nil, err
 	}
-	configs, err := Parse(f.body)
+	configs, skipped, err := parse(f.body)
 	if err != nil {
 		return fetched{}, nil, err
 	}
+	f.skipped = skipped
 	return f, configs, nil
 }
 
@@ -1083,6 +1119,7 @@ func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
 		}
 	}
 	s.Configs = configs
+	s.Skipped, s.SkippedCount = f.skipped.entries, f.skipped.count
 	s.Usage = f.usage
 	s.ProviderIntervalMinutes = uint32(f.interval / time.Minute)
 	s.UpdatedAt = now

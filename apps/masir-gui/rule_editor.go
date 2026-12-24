@@ -39,6 +39,7 @@ type rulePageState struct {
 	loaded                             map[string]string
 	raw                                map[string]json.RawMessage
 	original, name, target             string
+	missing                            pb.MissingServer // once a pinned server is gone
 	values                             map[string]string
 	extra                              map[string]json.RawMessage
 	expanded, entry, err               string
@@ -87,11 +88,14 @@ func (st rulePageState) clone() rulePageState {
 }
 
 func decodeRule(r *pb.RoutingRule) rulePageState {
-	st := rulePageState{target: "proxy", values: map[string]string{}, extra: map[string]json.RawMessage{}}
+	st := rulePageState{target: "proxy", missing: pb.MissingServer_MISSING_SERVER_BLOCK, values: map[string]string{}, extra: map[string]json.RawMessage{}}
 	if r == nil {
 		return st
 	}
 	st.original, st.name, st.target = r.RuleTag, r.RuleTag, r.Target
+	if r.WhenMissing != pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
+		st.missing = r.WhenMissing
+	}
 	if err := json.Unmarshal([]byte(r.RuleJson), &st.extra); err != nil || st.extra == nil {
 		st.invalid = true
 		st.err = "This rule cannot be edited because its match data is invalid."
@@ -292,6 +296,10 @@ func (a *app) saveRule() {
 		return
 	}
 	original, target := st.original, st.target
+	missing := pb.MissingServer_MISSING_SERVER_UNSPECIFIED
+	if strings.HasPrefix(target, "config:") {
+		missing = st.missing
+	}
 	reviewOriginal := a.ruleReview.original
 	nav := a.navRev
 	st.busy, st.err = true, ""
@@ -300,9 +308,9 @@ func (a *app) saveRule() {
 		defer cancel()
 		var err error
 		if original == "" {
-			_, err = a.d.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match, Target: target, Prepend: true})
+			_, err = a.d.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
 		} else {
-			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target})
+			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target, WhenMissing: missing})
 		}
 		a.postUI(func() {
 			current := a.navRev == nav
@@ -319,7 +327,7 @@ func (a *app) saveRule() {
 			if r := a.ruleByTag(original); r != nil {
 				disabled = r.Disabled
 			}
-			updated := &pb.RoutingRule{RuleTag: name, RuleJson: match, Target: target, Disabled: disabled}
+			updated := &pb.RoutingRule{RuleTag: name, RuleJson: match, Target: target, WhenMissing: missing, Disabled: disabled}
 			if original == "" {
 				// A revision refresh may already have loaded the new rule while
 				// AddRouting's completion was waiting on the UI queue.
@@ -340,7 +348,7 @@ func (a *app) saveRule() {
 				a.ruleReview.more = true
 			}
 			a.prefetchAppIcons()
-			a.prefetchFavicons()
+			a.loadSiteIcons()
 			if !current {
 				return
 			}
@@ -764,7 +772,7 @@ func (a *app) ruleDetailsBody(p palette) {
 			ui.Column().Style(style.Gap(10), style.NoShrink(true)).Children(func() {
 				label(r.RuleTag, sizeTitle, 20, 600, p.text)
 				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-					a.destinationBadge(p, r.Target)
+					a.ruleDestinationBadge(p, r)
 					enabled := !r.Disabled
 					if pending := a.pend.ruleEnabled[r.RuleTag]; pending != nil {
 						if on, ok := pending.get(); ok {
@@ -785,6 +793,9 @@ func (a *app) ruleDetailsBody(p palette) {
 						return on
 					}))
 				})
+				if text := missingServerText(r); text != "" {
+					label(text, sizeCaption, 15, 400, p.degraded).Style(style.MaxLines(4))
+				}
 				if r.DisabledReason != "" {
 					label(r.DisabledReason, sizeCaption, 15, 400, p.errorC)
 				}

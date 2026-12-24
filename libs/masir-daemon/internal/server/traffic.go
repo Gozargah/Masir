@@ -121,7 +121,7 @@ func (s *Server) trafficAttributionLocked() (activeSub, activeCfg string, tagToS
 	}
 	tagToServer = make(map[string]string)
 	for _, rr := range s.resolved {
-		if rr.Rule.Target.Kind == store.TargetConfig && rr.OutboundTag != "" {
+		if rr.Rule.Target.Kind == store.TargetConfig && rr.OutboundTag != "" && !rr.FellBack {
 			tagToServer[rr.OutboundTag] = rr.Rule.Target.SubscriptionID + "/" + rr.Rule.Target.ConfigID
 		}
 	}

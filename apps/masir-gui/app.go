@@ -144,13 +144,16 @@ type app struct {
 	noticeDetails          map[string]noticeDetail
 	dismissed              string // the last_error the person closed
 
-	// The add-subscription form.
-	subURL, subName                           string
-	subCustomInterval                         uint32
-	subBusy                                   bool
-	subError                                  string
-	importHeight                              float32
-	importHeader, importContent, importFooter ui.Element
+	// The Add Config page: a subscription, or a single config for My Servers.
+	subURL, subName             string
+	subCustomInterval           uint32
+	subFromLink                 bool // the form was filled in by a masir:// link
+	subBusy                     bool
+	subError                    string
+	importHeight                float32
+	importHeader, importContent ui.Element
+	configText, configError     string
+	configBusy                  bool
 
 	// Settings form.
 	portText     string // digits only; synced from the daemon when not editing
@@ -268,7 +271,7 @@ type app struct {
 	openSwipe       string
 	menu            ruleMenu
 	apps            *appInfos
-	favicons        *faviconStore
+	siteIcons       siteIcons
 	rulesMetas      map[string]ruleMeta
 	rulesList       listState
 	ruleItems       []ruleListItem
@@ -291,7 +294,16 @@ type app struct {
 	ruleDestModel   serverListModel
 	pickerParent    func() *mygo.Window
 	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
-	onHeight        func(float32) // tells the window how tall the content is at rest
+
+	// My Servers (local_servers.go).
+	localServers     bool // the daemon can import, duplicate and edit servers
+	serverEdits      map[serverKey]*serverEdit
+	serverRename     serverRenameState
+	holdServerEdits  bool // tests drive saves themselves
+	panelHidden      func() bool
+	openServerDialog func(mygo.OpenDialogOptions) ([]string, error)
+
+	onHeight func(float32) // tells the window how tall the content is at rest
 
 	version string
 	palette palette // the colors of the frame being built, for helpers that format text
@@ -323,7 +335,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		pend:           newPending(),
 		swipes:         map[string]*swipe{},
 		apps:           newAppInfos(),
-		favicons:       newFaviconStore(),
+		siteIcons:      siteIcons{known: map[string]*ui.Bitmap{}, settled: map[string]bool{}},
 		latency:        map[serverKey]int64{},
 		latencyAt:      map[serverKey]int64{},
 		testing:        map[serverKey]bool{},
@@ -385,7 +397,7 @@ func (a *app) fail(prefix string, err error) {
 		a.notifyError(hint)
 		return
 	}
-	a.actionError(action, hint, nil)
+	a.actionError(action, hint)
 }
 
 // ---- state from the daemon ----
@@ -498,7 +510,7 @@ func (a *app) refreshLists() {
 			})
 			return
 		}
-		subs := subsRes.GetSubscriptions()
+		subs := localFirst(subsRes.GetSubscriptions())
 		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
 		for _, id := range subsRes.GetFailedSubscriptionIds() {
 			incompleteSubs[id] = true
@@ -554,6 +566,7 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
+			a.localServers = subsRes.GetSupportsLocalConfigs()
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
@@ -624,7 +637,7 @@ func (a *app) refreshLists() {
 					}
 				}
 				a.prefetchAppIcons()
-				a.prefetchFavicons()
+				a.loadSiteIcons()
 				bump(a.uiRules)
 			}
 			a.validateMenu()
@@ -731,9 +744,3 @@ func (a *app) connected() bool {
 
 // running reports whether the person asked for masir on, whatever Xray says yet.
 func (a *app) wantsOn() bool { return a.status != nil && a.status.Settings.GetPower() }
-
-// run does a daemon call off the main thread; the status stream shows its effect, and a
-// failure becomes a toast.
-func (a *app) run(failPrefix string, fn func(ctx context.Context) error) {
-	a.mutate(failPrefix, nil, nil, fn)
-}

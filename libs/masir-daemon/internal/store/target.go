@@ -23,6 +23,9 @@ type Target struct {
 	ConfigID       string     `json:"configId,omitempty"`
 	Name           string     `json:"name,omitempty"`
 	Tag            string     `json:"tag,omitempty"`
+	// BlockIfMissing drops a pinned rule's traffic once its config is gone, instead of
+	// sending it through the selected server. Rules saved before this existed don't.
+	BlockIfMissing bool `json:"blockIfMissing,omitempty"`
 }
 
 // ParseTarget reads "direct", "block", "proxy", "config:<sub>/<cfg>" or "outbound:<tag>".

@@ -30,6 +30,7 @@ type fetched struct {
 	usage    *Usage
 	interval time.Duration // from profile-update-interval; 0 if absent
 	title    string        // from profile-title
+	skipped  skipList      // servers in body that masir can't use
 }
 
 func fetch(ctx context.Context, client *http.Client, url string) (fetched, error) {

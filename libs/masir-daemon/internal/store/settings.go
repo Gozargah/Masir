@@ -38,7 +38,8 @@ type Settings struct {
 	SubIntervalMinutes int `json:"subIntervalMinutes"`
 	// XrayLogLevel is Xray's own log level: debug, info, warning, error, or none.
 	XrayLogLevel string `json:"xrayLogLevel"`
-	// Analytics sends anonymous usage and error events to PostHog.
+	// Analytics sends anonymous usage and error events to PostHog. It is on by default, but
+	// nothing is sent before a client has shown the notice.
 	Analytics bool `json:"analytics"`
 	// RulesEnabled false runs without the user's rules, which stay saved with their own
 	// disabled flags.

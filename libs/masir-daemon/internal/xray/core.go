@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/xtls/xray-core/common/geodata"
 	corenet "github.com/xtls/xray-core/common/net"
 	xserial "github.com/xtls/xray-core/common/serial"
+	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/extension"
 	"github.com/xtls/xray-core/features/inbound"
@@ -137,6 +139,50 @@ func (c *Core) Running() bool {
 
 func (c *Core) GetVersion() string {
 	return core.Version()
+}
+
+// SelectedInboundTag marks connections that may only leave through the selected server.
+// The composer adds one rule for it, named the same, and only while a server is selected.
+const SelectedInboundTag = "masir-selected"
+
+// DNSUpstreamRuleTag names the rule for Masir's DNS over HTTPS requests. Like
+// SelectedInboundTag's, it may not lead to a provider's direct outbound.
+const DNSUpstreamRuleTag = "masir-dns-upstream"
+
+// ErrNoSelection means Xray isn't running with a selected server.
+var ErrNoSelection = errors.New("no server is selected and running")
+
+// Selected reaches the network only through the selected server. Unlike Core.Dial it
+// ignores the routing mode and the user's rules, and it never falls back to direct.
+type Selected struct{ Core *Core }
+
+// Running reports whether a connection can be made through the selected server.
+func (s Selected) Running() bool {
+	s.Core.mu.RLock()
+	defer s.Core.mu.RUnlock()
+	return s.Core.hasSelectionLocked()
+}
+
+// Dial opens a connection through the selected server, or fails.
+func (s Selected) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	c := s.Core
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if !c.hasSelectionLocked() {
+		return nil, ErrNoSelection
+	}
+	dest, err := corenet.ParseDestination(network + ":" + addr)
+	if err != nil {
+		return nil, err
+	}
+	return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst, dest)
+}
+
+func (c *Core) hasSelectionLocked() bool {
+	if c.inst == nil || c.cur == nil {
+		return false
+	}
+	return slices.ContainsFunc(c.cur.rules, func(r item) bool { return r.Tag == SelectedInboundTag })
 }
 
 // Dial opens a connection through the running Xray, following its routing rules.

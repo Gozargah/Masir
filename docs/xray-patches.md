@@ -71,6 +71,13 @@ MagicDNS service addresses (`100.100.100.100`, `fd7a:115c:a1e0::53`) through the
 Windows WFP DNS block, while leaving the block in place for other outside-TUN
 DNS.
 
+`patches/xray-dns-doh-queries.patch` lets the DNS outbound hijack every query type, not
+only A and AAAA: the message goes unchanged to the DoH server and its answer comes back.
+Masir needs this for SRV, TXT, MX and similar lookups. Forwarding them to port 53, which
+stock Xray can do, fails on proxy servers that drop that port. A failed lookup is answered
+with SERVFAIL, and an answer larger than a UDP client accepts is marked truncated so that
+it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the current client.
+
 `patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
 connections with RST (and drop other IPv6 packets) when Masir sets
 `MASIR_TUN_BLOCK_IPV6=1`. Masir's DNS is IPv4-only, and this lets IPv6-preferring
@@ -97,3 +104,20 @@ before sorting and stops waiting between probes when Masir closes it.
 profile dispatch boundary. The daemon uses those counters to retain
 superseded outbound graphs while their links drain and attribute traffic to
 the original subscription entry.
+
+`patches/xray-client-backports.patch` carries small fixes from Xray commits newer than the
+pin. They matter to a client, most of them because a server or a pasted link could end the
+daemon:
+
+| Upstream | What it fixes for a client |
+| --- | --- |
+| `d0a99089d1` (#7596) | On macOS an outbound UDP socket could get the port of the TUN flow it serves, and replies then looped back into Xray |
+| `5d3b40fcc2` (#7564), checks only | A malformed VLESS `encryption` or a missing server address panicked |
+| `61fc41d27e` (#7591) | Hysteria panicked on a UDP message needing more than 255 fragments |
+| `900fb48963` (#7600) | Shadowsocks panicked on an oversized UDP packet |
+| `9729c7bba6` (#7727) | mKCP exited the process on an empty data segment |
+| `0e7cdd0329` (#7723) | The custom header mask panicked on large UDP packets or returned bytes of other connections |
+| `1872e8f642` (#7519) | A connection could get one stale activity tick after its timeout changed |
+
+Upstream's tests come with them where they exist, two of them adjusted for names that moved
+later; `vless_encryption_test.go` is Masir's. Drop an entry once the pin includes it.

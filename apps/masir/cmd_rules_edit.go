@@ -24,6 +24,8 @@ type ruleDraft struct {
 	match  ruleMatch
 	target string
 	index  int
+	// what a pinned rule does once its proxy is gone; unspecified leaves it to the daemon
+	missing pb.MissingServer
 }
 
 func cmdRulesEdit(a args) error {
@@ -41,7 +43,7 @@ func cmdRulesEdit(a args) error {
 		}
 		opts := make([]ui.Option[string], len(rules))
 		for i, r := range rules {
-			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(targetText(r.Target, r.ResolvedOutboundTag, r.FellBack, nil)), Value: r.RuleTag}
+			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(ruleTargetText(r, nil)), Value: r.RuleTag}
 		}
 		if name, err = ui.Select("Which rule?", opts, ""); err != nil {
 			return err
@@ -56,7 +58,7 @@ func cmdRulesEdit(a args) error {
 	if err != nil {
 		return err
 	}
-	orig := ruleDraft{name: r.RuleTag, match: m, target: r.Target, index: idx}
+	orig := ruleDraft{name: r.RuleTag, match: m, target: r.Target, index: idx, missing: r.WhenMissing}
 	var cachedNodes []subNodes
 	var loadedNodes bool
 	getNodes := func() ([]subNodes, error) {
@@ -89,7 +91,7 @@ func cmdRulesEdit(a args) error {
 }
 
 func flagEdits(a args) bool {
-	for _, f := range []string{"outbound", "via", "rename", "json", "unset"} {
+	for _, f := range []string{"outbound", "via", "if-missing", "rename", "json", "unset"} {
 		if a.has(f) {
 			return true
 		}
@@ -129,6 +131,13 @@ func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, err
 		return d, err
 	} else if ok {
 		d.target = t
+	}
+	if w, err := missingFromFlags(a, d.target); err != nil {
+		return d, err
+	} else if a.has("if-missing") {
+		d.missing = w
+	} else if !strings.HasPrefix(d.target, "config:") {
+		d.missing = pb.MissingServer_MISSING_SERVER_UNSPECIFIED
 	}
 	if a.has("rename") {
 		d.name = a.str("rename")
@@ -192,7 +201,14 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 			if err != nil {
 				return err
 			}
-			d.target = t
+			w, err := pickMissing(t, d.missing)
+			if ui.IsCancel(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			d.target, d.missing = t, w
 		case "position":
 			i, err := pickPosition(orig.name, rules)
 			if ui.IsCancel(err) {
@@ -245,7 +261,7 @@ func pickPosition(origName string, rules []*pb.RoutingRule) (int, error) {
 
 func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 	origJSON, dJSON := orig.match.json(), d.match.json()
-	if orig.name == d.name && orig.target == d.target && orig.index == d.index && origJSON == dJSON {
+	if sameDraft(orig, d) {
 		ui.Info("Nothing changed.")
 		return nil
 	}
@@ -254,7 +270,7 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 			return err
 		}
 	}
-	contentChanged := origJSON != dJSON || orig.target != d.target || orig.name != d.name
+	contentChanged := origJSON != dJSON || orig.target != d.target || orig.missing != d.missing || orig.name != d.name
 	moving := d.index != orig.index
 	var intent ruleMoveIntent
 	if moving {
@@ -293,7 +309,7 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 			}
 			beforeAlter = current
 		}
-		req := &pb.AlterRoutingRequest{RuleTag: orig.name}
+		req := &pb.AlterRoutingRequest{RuleTag: orig.name, WhenMissing: d.missing}
 		if dJSON != origJSON {
 			req.RuleJson = &dJSON
 		}
@@ -335,6 +351,7 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 	}
 	line("name", orig.name, d.name)
 	line("goes to", ui.StripANSI(targetText(orig.target, "", false, all)), ui.StripANSI(targetText(d.target, "", false, all)))
+	line("if missing", missingText(orig.missing), missingText(d.missing))
 	line("position", fmt.Sprintf("#%d", orig.index+1), fmt.Sprintf("#%d", d.index+1))
 	line("matches", origJSON, dJSON)
 	ui.Note(ui.Visual(strings.Join(diff, "\n")), "Rule updated")
@@ -424,7 +441,7 @@ func checkMovePrecondition(current []*pb.RoutingRule, orig ruleDraft, origJSON s
 	}
 	r := current[pos]
 	m, err := parseMatch(r.RuleJson)
-	if err != nil || m.json() != origJSON || r.Target != orig.target {
+	if err != nil || m.json() != origJSON || r.Target != orig.target || r.WhenMissing != orig.missing {
 		return fail("the rule changed while editing; try again")
 	}
 	return nil
@@ -434,7 +451,7 @@ func checkMovePrecondition(current []*pb.RoutingRule, orig ruleDraft, origJSON s
 // it restores the original content and name, then best-effort puts the rule back
 // at its previous position relative to surviving neighbours.
 func restoreAlteredRule(orig, d ruleDraft, origJSON, dJSON string, before []*pb.RoutingRule) error {
-	req := &pb.AlterRoutingRequest{RuleTag: d.name}
+	req := &pb.AlterRoutingRequest{RuleTag: d.name, WhenMissing: orig.missing}
 	if dJSON != origJSON {
 		req.RuleJson = &origJSON
 	}
@@ -559,7 +576,7 @@ func moveRule(tag string, intent ruleMoveIntent) error {
 }
 
 func sameDraft(a, b ruleDraft) bool {
-	return a.name == b.name && a.target == b.target && a.index == b.index && a.match.json() == b.match.json()
+	return a.name == b.name && a.target == b.target && a.missing == b.missing && a.index == b.index && a.match.json() == b.match.json()
 }
 
 func draftSummary(d ruleDraft, total int, all []subNodes) string {
@@ -567,6 +584,9 @@ func draftSummary(d ruleDraft, total int, all []subNodes) string {
 		{"Name", d.name},
 		{"Goes to", targetText(d.target, "", false, all)},
 		{"Position", fmt.Sprintf("#%d of %d", d.index+1, total)},
+	}
+	if text := missingText(d.missing); text != "" {
+		rows = append(rows, [2]string{"If missing", text})
 	}
 	rows = append(rows, d.match.describe()...)
 	var lines []string

@@ -37,14 +37,13 @@ func TestProbeCancellationReleasesWorker(t *testing.T) {
 		t.Fatal("probe never reached server")
 	}
 	// Occupy the other helper slots, then check cancellation while queued.
-	for range cap(probeSlot) - 1 {
-		probeSlot <- struct{}{}
-	}
-	defer func() {
-		for range cap(probeSlot) - 1 {
-			<-probeSlot
+	for range maxProbeWorkers - 1 {
+		release, err := probeSlots.acquire(context.Background(), nil, false)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		defer release()
+	}
 	queued, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer stop()
 	_, err := MeasureDelay(queued, nil, LatencyOptions{})
@@ -69,7 +68,7 @@ func TestProbeCancellationReleasesWorker(t *testing.T) {
 	if _, err := MeasureDelay(context.Background(), []byte(`{"outbounds":[]}`), LatencyOptions{}); err == nil {
 		t.Fatal("invalid config succeeded")
 	}
-	if len(probeSlot) != cap(probeSlot)-1 {
+	if probeSlots.inUse() != maxProbeWorkers-1 {
 		t.Fatal("worker slot leaked")
 	}
 }
@@ -434,7 +433,7 @@ func TestProbeGlobalLimitAcrossCallers(t *testing.T) {
 	}
 	close(permits)
 	callers.Wait()
-	if len(probeSlot) != 0 {
+	if probeSlots.inUse() != 0 {
 		t.Fatal("helper slots leaked")
 	}
 }

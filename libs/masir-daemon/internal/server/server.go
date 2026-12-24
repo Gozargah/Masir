@@ -180,7 +180,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		Dir:     dir,
 		Version: Version,
 		Enabled: st.Settings.Analytics,
-		Proxy:   s.xray,
+		Proxy:   xray.Selected{Core: s.xray},
 	})
 	// Finish or roll back an interrupted geo update before Xray reads the files.
 	// Recovery failure is recorded but must not keep the daemon from booting.

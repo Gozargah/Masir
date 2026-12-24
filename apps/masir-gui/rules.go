@@ -22,7 +22,8 @@ type info struct {
 	icon                 *ui.SVG
 	section              string
 	appPath              string // the application's bundle, for an application rule
-	domain               string // domain for fetching favicon
+	letter               string // stands for a website until its icon is here
+	site                 string // the website whose icon to show
 }
 
 // ruleInfo reads what a rule matches out of its xray match: its first process, domain,
@@ -88,10 +89,10 @@ func ruleInfo(r *pb.RoutingRule) info {
 				}
 				out.title = trimmed + more(l)
 			}
-			if out.flag == "" {
+			if out.flag == "" && out.icon == iconGlobe {
 				for _, raw := range l {
-					if dom := cleanRuleDomain(raw); dom != "" {
-						out.domain = dom
+					if out.letter = domainLetter(raw); out.letter != "" {
+						out.site = iconSite(raw)
 						break
 					}
 				}
@@ -233,15 +234,6 @@ func (a *app) prefetchAppIcons() {
 	for _, r := range a.rules.rules {
 		if p := a.metaFor(r).info.appPath; p != "" {
 			a.apps.lookup(p, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
-		}
-	}
-}
-
-// prefetchFavicons reads and revalidates the favicons of domain/website rules in the background.
-func (a *app) prefetchFavicons() {
-	for _, r := range a.rules.rules {
-		if d := a.metaFor(r).info.domain; d != "" {
-			a.favicons.lookup(d, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
 		}
 	}
 }

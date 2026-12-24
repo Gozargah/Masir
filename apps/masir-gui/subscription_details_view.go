@@ -41,6 +41,10 @@ func (a *app) subscriptionDetailsBody(p palette) {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			a.pageHeader(p, "Subscription", func() {
 				if s != nil {
+					a.subscriptionHeaderRefresh(p, s)
+				}
+			}, func() {
+				if s != nil {
 					iconButton("edit-subscription", iconPencil, "Edit subscription", p, iconSM, variantGhost, 15).OnClick(func() {
 						defer a.refreshUI()
 						a.openSubscriptionEdit()
@@ -57,7 +61,8 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			a.subscriptionOverview(p, s)
 			// Keep the server group framed while only its rows scroll and virtualize.
 			ui.Column().Label("Subscription server group").Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-				configs := s.GetConfigs()
+				configs, notes := s.GetConfigs(), importNotes(s)
+				servers := max(1, len(configs))
 				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
 				cardDivider(p)
 				a.subscriptionNodes.Key = func(i int) any {
@@ -67,6 +72,9 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					if i < len(configs) {
 						return serverKey{s.Id, configs[i].Id}
 					}
+					if n := i - servers; n >= 0 && n < len(notes) {
+						return fmt.Sprintf("note-%d", n)
+					}
 					return nil
 				}
 				a.subscriptionNodes.Label = func(i int) string {
@@ -75,7 +83,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					}
 					return ""
 				}
-				containListScroll(indexedList(&a.subscriptionNodes, max(1, len(configs)), func(i int) {
+				containListScroll(indexedList(&a.subscriptionNodes, servers+len(notes), func(i int) {
+					if i >= servers {
+						importNoteRow(p, notes[i-servers])
+						return
+					}
 					if len(configs) == 0 {
 						label("No servers yet. Refresh to try importing them again.", sizeCaption, 16, 400, p.muted).Style(style.Padding(10, 6))
 						return
@@ -127,6 +139,12 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 			cardDivider(p)
 			subscriptionInfoRow(p, iconCalendar, "Expiry", subscriptionExpiry(s, c.Now()))
 		})
+		if text := importNotesSummary(s); text != "" {
+			ui.Row().Style(style.Gap(6), style.Padding(7, 8), style.Radius(cardRadius), style.Background(p.degradedSurface), style.NoShrink(true)).Children(func() {
+				ui.Icon(iconWarning).Style(style.FontSize(12), style.TextColor(p.degraded), style.NoShrink(true), style.MarginTop(1))
+				label(text, sizeCaption, 15, 400, p.text).Style(style.MaxLines(3), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			})
+		}
 		message := ""
 		if s.LastError != "" {
 			message = failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
@@ -163,6 +181,104 @@ func subscriptionInfoRow(p palette, icon *ui.SVG, title, value string) {
 	})
 }
 
+// importNote is a line under a subscription's servers: a heading, or a server that was
+// left out or may not connect.
+type importNote struct{ heading, name, text string }
+
+func importNotes(s *pb.Subscription) []importNote {
+	var notes []importNote
+	for _, c := range s.GetConfigs() {
+		if c.Warning != "" {
+			if len(notes) == 0 {
+				notes = append(notes, importNote{heading: "MAY NOT CONNECT"})
+			}
+			notes = append(notes, importNote{name: c.Name, text: c.Warning})
+		}
+	}
+	if s.GetSkippedCount() == 0 {
+		return notes
+	}
+	notes = append(notes, importNote{heading: fmt.Sprintf("NOT IMPORTED (%d)", s.SkippedCount)})
+	for _, sk := range s.Skipped {
+		name := sk.Name
+		if name == "" {
+			name = "Unnamed server"
+		}
+		notes = append(notes, importNote{name: name, text: strings.ToUpper(sk.Reason[:min(1, len(sk.Reason))]) + sk.Reason[min(1, len(sk.Reason)):] + "."})
+	}
+	if rest := int(s.SkippedCount) - len(s.Skipped); rest > 0 {
+		notes = append(notes, importNote{text: fmt.Sprintf("And %d more.", rest)})
+	}
+	return notes
+}
+
+func importNotesSummary(s *pb.Subscription) string {
+	warned := 0
+	for _, c := range s.GetConfigs() {
+		if c.Warning != "" {
+			warned++
+		}
+	}
+	count := func(n int) string {
+		if n == 1 {
+			return "1 server"
+		}
+		return fmt.Sprintf("%d servers", n)
+	}
+	skipped := int(s.GetSkippedCount())
+	switch {
+	case skipped > 0 && warned > 0:
+		return count(skipped) + " couldn't be imported and " + count(warned) + " may not connect. The reasons are below the servers."
+	case skipped > 0:
+		return count(skipped) + " couldn't be imported. The reasons are below the servers."
+	case warned > 0:
+		return count(warned) + " may not connect. The reasons are below the servers."
+	}
+	return ""
+}
+
+func importNoteRow(p palette, n importNote) {
+	if n.heading != "" {
+		label(n.heading, sizeMicro, 14, 600, p.muted).Style(style.Padding(10, 6, 2))
+		return
+	}
+	ui.Column().Style(style.Padding(4, 6), style.Gap(1), style.NoShrink(true)).Children(func() {
+		if n.name != "" {
+			label(ltr(n.name), sizeCaption, 16, 500, p.text).Style(style.SingleLine(true))
+		}
+		label(n.text, sizeMicro, 14, 400, p.muted).Style(style.MaxLines(3))
+	})
+}
+
+// subscriptionHeaderRefresh spins while this subscription is being refreshed.
+func (a *app) subscriptionHeaderRefresh(p palette, s *pb.Subscription) {
+	type key struct{ busy, refreshing bool }
+	ui.DynamicOn(func() key {
+		a.uiRevision.Get()
+		a.uiSubs.Get()
+		refreshing := a.subscriptionRefreshing[s.Id]
+		return key{a.subscriptionPage.busy || refreshing, refreshing}
+	}, func(k key) {
+		title := "Refresh " + subscriptionName(s)
+		if k.refreshing {
+			ui.Row().Key("refresh-details").Label(title).Style(style.Width(tw(6)), style.Height(tw(6)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+				ui.Spinner().Style(style.Width(14), style.Height(14))
+			})
+			return
+		}
+		b := iconButton("refresh-details", iconRefresh, title, p, iconSM, variantGhost, 16)
+		if k.busy {
+			b.Style(style.Opacity(0.5))
+		}
+		b.OnClick(func() {
+			defer a.refreshUI()
+			if !k.busy {
+				a.refreshSubscription(s.Id)
+			}
+		})
+	})
+}
+
 type subscriptionDetailsFooterKey struct {
 	id       string
 	updated  int64
@@ -192,26 +308,6 @@ func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
 				ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.PaddingStart(tw(1)), style.Gap(1)).Children(func() {
 					label("Last refreshed", sizeMicro, 12, 500, p.muted).Style(style.SingleLine(true))
 					label(refreshTime(s.UpdatedAtMs), sizeCaption, 15, 400, p.text).Style(style.SingleLine(true))
-				})
-				b := ui.ButtonBase().Key("refresh-details").Label("Refresh "+subscriptionName(s)).Style(style.Height(22), style.Padding(0, 8), style.Gap(3), style.Radius(5), style.Align(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true))
-				b.Style(style.Background(p.cardHover)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault))
-				b.Style(style.Hover(style.Background(p.cardActive)))
-				if busy {
-					b.Style(style.Opacity(0.5))
-				}
-				b.Children(func() {
-					if a.subscriptionRefreshing[s.Id] {
-						ui.Spinner().Style(style.Width(11), style.Height(11))
-					} else {
-						ui.Icon(iconRefresh).Style(style.FontSize(11), style.TextColor(p.text))
-					}
-					label("Refresh", sizeMicro, 14, 500, p.text)
-				})
-				b.OnClick(func() {
-					defer a.refreshUI()
-					if !busy {
-						a.refreshSubscription(s.Id)
-					}
 				})
 				if !st.removing {
 					b := ui.ButtonBase().Key("remove-subscription").Label("Remove").Style(style.Height(22), style.Padding(0, 8), style.Gap(3), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true))

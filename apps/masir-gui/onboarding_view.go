@@ -104,7 +104,7 @@ func (a *app) onboardingFooter(step func() int, p palette) {
 			if a.hasOnboardingServers() {
 				return "Open Masir"
 			}
-			return "Add Subscription"
+			return "Add Config"
 		}, func(title string) {
 			thinButton("onboarding-next", title, true, false, false, p).OnClick(a.onboardingNext)
 		})

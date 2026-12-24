@@ -64,7 +64,7 @@ func (s *Server) gate(st store.State, hasProxy, runs, attended bool) (skip map[s
 	skip = map[string]bool{}
 	for _, p := range problems {
 		for _, r := range st.Rules {
-			if r.Tag == p.Tag && !safeToSuspend(r, proxyFallback) {
+			if r.Tag == p.Tag && !s.safeToSuspend(r, proxyFallback) {
 				return nil, rulesBroken(problems, fmt.Sprintf("not started: dropping %q could send its traffic out unprotected", r.Tag))
 			}
 		}
@@ -78,13 +78,21 @@ func (s *Server) gate(st store.State, hasProxy, runs, attended bool) (skip map[s
 // safeToSuspend reports whether leaving a rule out puts its traffic on a path at least as
 // protected as the rule gave it. A rule to the proxy, a pinned server or a custom outbound
 // falls through to the default route, which is only as protected when that is the proxy; a
-// block rule's traffic would simply be let through.
-func safeToSuspend(r store.Rule, proxyFallback bool) bool {
+// block rule's traffic would simply be let through, as would that of a rule that blocks
+// because its server is gone. Expects s.mu held.
+func (s *Server) safeToSuspend(r store.Rule, proxyFallback bool) bool {
 	switch r.Target.Kind {
 	case store.TargetDirect:
 		return true
 	case store.TargetBlock:
 		return false
+	case store.TargetConfig:
+		if r.Target.BlockIfMissing {
+			if _, ok := s.resolveTarget(r.Target); !ok {
+				return false
+			}
+		}
+		return proxyFallback
 	default:
 		return proxyFallback
 	}

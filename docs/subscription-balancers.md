@@ -48,9 +48,17 @@ helper without saving an interrupted probe as a failed server. Separate helpers
 cost more memory than sharing an instance for bare outbounds, so the global
 limit also applies to individual tests and simultaneous subscription requests.
 
+At most two tests connect to the same server address at once, and tests in a batch start
+up to 200 ms apart, so testing a subscription doesn't look like a scan or an attack. A
+single test someone asked for goes ahead of any batch.
+
 ## Verification
 
 The integration tests use synthetic profiles and loopback HTTP, TCP, and UDP
 servers. They cover selection in both directions without a restart,
 health-based fallback, provider rules and internal loopbacks, connection
 draining, and the isolated latency worker.
+
+Masir's own private requests (DNS over HTTPS, analytics, website icons) follow the
+provider's rules only while those lead to a server. Where a rule would send one direct, the
+profile's first server outbound takes it, and it is blocked if there is none.

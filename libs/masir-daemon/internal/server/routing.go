@@ -23,7 +23,7 @@ func (s *Server) ListRoutingRules(ctx context.Context, _ *pb.ListRoutingRulesReq
 	out := make([]*pb.RoutingRule, len(s.state.Rules))
 	for i, r := range s.state.Rules {
 		rule := &pb.RoutingRule{RuleTag: r.Tag, RuleJson: string(r.Match), Target: r.Target.String(),
-			Disabled: r.Disabled, DisabledReason: r.DisabledReason}
+			Disabled: r.Disabled, DisabledReason: r.DisabledReason, WhenMissing: whenMissing(r.Target), TargetName: r.Target.Name}
 		if rr, ok := applied[r.Tag]; ok {
 			rule.ResolvedOutboundTag, rule.FellBack = rr.OutboundTag, rr.FellBack
 		}
@@ -37,6 +37,7 @@ func (s *Server) AddRouting(ctx context.Context, req *pb.AddRoutingRequest) (*pb
 	if err != nil {
 		return nil, err
 	}
+	t.BlockIfMissing = t.Kind == store.TargetConfig && req.WhenMissing != pb.MissingServer_MISSING_SERVER_USE_SELECTED
 	err = s.change(ctx, "rule added: "+req.RuleTag, func(st *store.State) error {
 		return st.AddRule(req.RuleTag, []byte(req.RuleJson), t, req.Prepend)
 	})
@@ -76,7 +77,7 @@ func (s *Server) AlterRouting(ctx context.Context, req *pb.AlterRoutingRequest) 
 		match = []byte(*req.RuleJson)
 	}
 	err := s.change(ctx, "rule altered: "+req.RuleTag, func(st *store.State) error {
-		if err := st.AlterRule(req.RuleTag, match, target); err != nil {
+		if err := st.AlterRule(req.RuleTag, match, target, blockIfMissing(req.WhenMissing)); err != nil {
 			return err
 		}
 		if req.NewRuleTag != nil {
@@ -107,6 +108,26 @@ func (s *Server) MoveRouting(ctx context.Context, req *pb.MoveRoutingRequest) (*
 	}
 	s.track("rule_moved", map[string]any{"index": req.Index})
 	return &pb.MoveRoutingResponse{}, nil
+}
+
+func whenMissing(t store.Target) pb.MissingServer {
+	switch {
+	case t.Kind != store.TargetConfig:
+		return pb.MissingServer_MISSING_SERVER_UNSPECIFIED
+	case t.BlockIfMissing:
+		return pb.MissingServer_MISSING_SERVER_BLOCK
+	default:
+		return pb.MissingServer_MISSING_SERVER_USE_SELECTED
+	}
+}
+
+// blockIfMissing is nil when the request leaves the choice alone.
+func blockIfMissing(w pb.MissingServer) *bool {
+	if w == pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
+		return nil
+	}
+	block := w == pb.MissingServer_MISSING_SERVER_BLOCK
+	return &block
 }
 
 // parseTarget also checks that a pinned config exists, and records its name so the

@@ -91,9 +91,13 @@ func parseDeeplink(raw string) (*deeplinkImport, error) {
 	}, nil
 }
 
-// startImportSubscription switches to the subscription import page, populates the
-// fields, and triggers the import action.
+// startImportSubscription opens the import page with the link's fields filled in. It never
+// imports by itself: any web page can open a masir:// link, so the person confirms.
 func (a *app) startImportSubscription(subURL, name string, interval uint32) {
+	if a.subBusy {
+		a.notifyWarning("Another subscription is still being imported")
+		return
+	}
 	if a.path != addSubscriptionPath {
 		a.resetRouter()
 		a.openPage(addSubscriptionPath)
@@ -102,12 +106,11 @@ func (a *app) startImportSubscription(subURL, name string, interval uint32) {
 	a.subName = name
 	a.subCustomInterval = interval
 	a.subError = ""
-	if subURL != "" {
-		a.addSubscription()
-	}
+	a.subFromLink = true
+	a.refreshUI()
 }
 
-// openImportSubscription opens the app UI and starts importing the subscription.
+// openImportSubscription opens the app UI with the import form filled in.
 func (s *shell) openImportSubscription(rawURL, name string, interval uint32) {
 	if !s.open {
 		s.show()

@@ -27,7 +27,7 @@ func createConfigExportTemp(dir string) (*os.File, error) {
 		dir = os.TempDir()
 	}
 	for range 10 {
-		path := filepath.Join(dir, "masir-server-"+rand.Text()+".json")
+		path := filepath.Join(dir, exportPrefix+rand.Text()+".json")
 		name, err := windows.UTF16PtrFromString(path)
 		if err != nil {
 			return nil, err

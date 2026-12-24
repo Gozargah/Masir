@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,7 @@ func cmdSubAdd(a args) error {
 	}
 	sub := res.Subscription
 	sp.Stop(fmt.Sprintf("Subscription %q added successfully (%d config%s parsed).", ui.Visual(sub.Name), sub.ConfigCount, plural(int(sub.ConfigCount))))
+	printSkipped(sub)
 
 	if !ui.Interactive() || sub.ConfigCount == 0 {
 		return nil
@@ -164,11 +166,20 @@ func cmdSubList(a args) error {
 			{"URL", ui.Dim(ui.Visual(s.sub.Url))},
 			{"Configs", fmt.Sprintf("%d node%s", s.sub.ConfigCount, plural(int(s.sub.ConfigCount)))},
 		}
+		if s.sub.Local {
+			rows[0] = [2]string{"Source", "servers you added"}
+		}
+		if s.sub.SkippedCount > 0 {
+			rows = append(rows, [2]string{"Skipped", skippedText(s.sub, showNodes)})
+		}
 		updated := "never"
 		if s.sub.UpdatedAtMs > 0 {
 			updated = time.UnixMilli(s.sub.UpdatedAtMs).UTC().Format("2006-01-02 15:04 UTC")
 		}
-		rows = append(rows, [2]string{"Updated", updated + ui.Dim(fmt.Sprintf(" · every %s", minutes(s.sub.UpdateIntervalMinutes)))})
+		if !s.sub.Local {
+			updated += ui.Dim(fmt.Sprintf(" · every %s", minutes(s.sub.UpdateIntervalMinutes)))
+		}
+		rows = append(rows, [2]string{"Updated", updated})
 		if s.sub.LastError != "" {
 			rows = append(rows, [2]string{"Last fetch", ui.Red(subscriptionFailure(errors.New(s.sub.LastError)))})
 		}
@@ -238,7 +249,12 @@ func cmdSubUpdate(a args) error {
 		if !ok {
 			return fail("no subscription named %q", name)
 		}
+		if s.sub.Local {
+			return fail("%s has no subscription URL, so there is nothing to update", s.sub.Name)
+		}
 		targets = []subNodes{s}
+	} else {
+		targets = slices.DeleteFunc(slices.Clone(all), func(s subNodes) bool { return s.sub.Local })
 	}
 	if len(targets) == 0 {
 		ui.Info("No subscriptions to update. Add one with `masir sub add <url>`.")
@@ -277,6 +293,7 @@ func cmdSubUpdate(a args) error {
 			return errReported
 		}
 		sp.Stop(fmt.Sprintf("%q updated (%d config%s).", ui.Visual(sub.Name), sub.ConfigCount, plural(int(sub.ConfigCount))))
+		printSkipped(sub)
 		if usableSubscription(sub) {
 			starAfterSubRefresh()
 		}
@@ -307,7 +324,11 @@ func cmdSubUpdate(a args) error {
 			if !usableSubscription(sub) {
 				unusable.Store(true)
 			}
-			live.Set(i, ui.Green("✔")+fmt.Sprintf(" %d config%s", sub.ConfigCount, plural(int(sub.ConfigCount))))
+			text := ui.Green("✔") + fmt.Sprintf(" %d config%s", sub.ConfigCount, plural(int(sub.ConfigCount)))
+			if sub.SkippedCount > 0 {
+				text += ui.Yellow(fmt.Sprintf(", %d skipped", sub.SkippedCount))
+			}
+			live.Set(i, text)
 		}()
 	}
 	wg.Wait()
@@ -554,6 +575,42 @@ func indent(s, prefix string) string {
 	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix)
 }
 
+// skippedText says how many servers masir couldn't use, and why: every one listed, or
+// each reason once.
+func skippedText(sub *pb.Subscription, all bool) string {
+	lines := []string{ui.Yellow(fmt.Sprintf("%d server%s", sub.SkippedCount, plural(int(sub.SkippedCount))))}
+	if !all {
+		lines[0] += ui.Dim(" · see them with masir sub list --nodes")
+	}
+	seen := map[string]bool{}
+	for _, sk := range sub.Skipped {
+		text := sk.Reason
+		if all {
+			name := sk.Name
+			if name == "" {
+				name = "unnamed " + strings.TrimSpace(sk.Protocol+" server")
+			}
+			text = ui.Visual(name) + ui.Dim(": "+sk.Reason)
+		} else if seen[text] {
+			continue
+		} else {
+			seen[text] = true
+			text = ui.Dim(text)
+		}
+		lines = append(lines, text)
+	}
+	if rest := int(sub.SkippedCount) - len(sub.Skipped); all && rest > 0 {
+		lines = append(lines, ui.Dim(fmt.Sprintf("and %d more", rest)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func printSkipped(sub *pb.Subscription) {
+	if sub.GetSkippedCount() > 0 {
+		ui.Note(skippedText(sub, len(sub.Skipped) <= 5), "Servers masir can't use")
+	}
+}
+
 // nodeTable lists a subscription's configs with the ids `masir use <id>` takes.
 func nodeTable(s subNodes, activeCfg string) string {
 	visNames := make([]string, len(s.configs))
@@ -570,6 +627,9 @@ func nodeTable(s subNodes, activeCfg string) string {
 			mark = ui.Green("●")
 		}
 		lines[i] = fmt.Sprintf("    %s %s  %s  %s  %s", mark, ui.Dim(c.Id), ui.Pad(visNames[i], w), ui.Dim(c.Protocol), latencyText(c.Latency))
+		if c.Warning != "" {
+			lines[i] += "\n        " + ui.Yellow(c.Warning)
+		}
 	}
 	return strings.Join(lines, "\n")
 }

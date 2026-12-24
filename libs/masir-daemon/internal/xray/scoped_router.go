@@ -92,7 +92,16 @@ func (r *scopedRouter) PickRoute(ctx routing.Context) (routing.Route, error) {
 		if query, ok := ctx.(*routeContext); ok {
 			query.outerRuleTag = route.GetRuleTag()
 		}
-		return scope.pick(ctx), nil
+		picked := scope.pick(ctx)
+		switch route.GetRuleTag() {
+		case SelectedInboundTag, DNSUpstreamRuleTag:
+			// The provider's rules may send this destination direct, which would show
+			// the person's address. A server takes it instead.
+			if scope.direct[picked.GetOutboundTag()] {
+				return &localRoute{Context: ctx, tag: scope.serverOrBlock()}, nil
+			}
+		}
+		return picked, nil
 	}
 	return route, nil
 }
@@ -115,7 +124,16 @@ type profileRouter struct {
 	prefix        string
 	firstOutbound string
 	loopbacks     map[string]string
+	firstServer   string
+	direct        map[string]bool // outbounds that leave without a server
 	scope         json.RawMessage
+}
+
+func (p *profileRouter) serverOrBlock() string {
+	if p.firstServer == "" {
+		return "block"
+	}
+	return p.firstServer
 }
 
 var closeProfileRouter = func(r *router.Router) error {
@@ -208,6 +226,8 @@ func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
 			conf.RouterConfig
 			FirstOutbound string            `json:"firstOutbound"`
 			Loopbacks     map[string]string `json:"loopbacks"`
+			FirstServer   string            `json:"firstServer"`
+			Direct        map[string]bool   `json:"direct"`
 		}
 		if err := json.Unmarshal(raw, &settings); err != nil {
 			closeCreated()
@@ -236,6 +256,7 @@ func (r *scopedRouter) configureScopes(inst *core.Instance, p *Profile) error {
 		createdScope := &profileRouter{
 			router: scope, prefix: strings.TrimPrefix(tag, "masir-profile-route/"),
 			firstOutbound: settings.FirstOutbound, loopbacks: settings.Loopbacks,
+			firstServer: settings.FirstServer, direct: settings.Direct,
 			scope: append(json.RawMessage(nil), raw...),
 		}
 		created = append(created, createdScope)

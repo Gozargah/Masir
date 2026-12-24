@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	"github.com/xtls/libxray/share"
 )
@@ -34,6 +35,8 @@ type Config struct {
 	Outbound json.RawMessage  `json:"outbound"` // untagged; whoever uses it picks the tag
 	Profile  *OutboundProfile `json:"profile,omitempty"`
 	Latency  *Latency         `json:"latency,omitempty"`
+	// Warning says which setting the import had to leave out, when that may break it.
+	Warning string `json:"warning,omitempty"`
 }
 
 type balancerSummary struct {
@@ -69,27 +72,39 @@ var utilityProtocols = map[string]bool{"freedom": true, "blackhole": true, "dns"
 // full configs) or share links (vless://, vmess://, trojan://, ss://, hysteria2://...,
 // plain or base64). Configs Xray can't build are dropped.
 func Parse(body []byte) ([]Config, error) {
+	configs, _, err := parse(body)
+	return configs, err
+}
+
+// parse is Parse that also reports the servers it dropped.
+func parse(body []byte) ([]Config, skipList, error) {
+	var skipped skipList
 	text := strings.TrimSpace(strings.TrimPrefix(string(body), "\ufeff"))
 	var named []namedOutbound
 	var err error
 	switch {
 	case strings.HasPrefix(text, "["):
-		named, err = parseJSONArray(text)
+		named, err = parseJSONArray(text, &skipped)
 	case strings.HasPrefix(text, "{"):
-		named, err = parseJSONObject(json.RawMessage(text))
+		named, err = parseJSONObject(json.RawMessage(text), &skipped)
 	default:
-		named, err = parseShareLinks(text)
+		named, err = parseShareLinks(text, &skipped)
 	}
 	if err != nil {
-		return nil, err
+		return nil, skipList{}, err
 	}
 
 	out := make([]Config, 0, len(named))
 	seen := map[string]bool{}
 	var validationErr error
 	for _, n := range named {
+		protocol, name := str(n.raw["protocol"]), n.name
+		if name == "" {
+			name = str(n.raw["tag"])
+		}
 		c, err := newConfig(n)
 		if err != nil {
+			skipped.skipJSON(name, protocol, err)
 			if validationErr == nil {
 				validationErr = err
 			}
@@ -102,12 +117,15 @@ func Parse(body []byte) ([]Config, error) {
 		out = append(out, c)
 	}
 	if len(out) == 0 {
-		if validationErr != nil {
-			return nil, fmt.Errorf("%w: %v", errNoConfigs, validationErr)
+		switch {
+		case skipped.count > 0 && skipped.entries[0].Reason != badSettings:
+			return nil, skipList{}, fmt.Errorf("%w: %s %s", errNoConfigs, failure.FirstSkipped, skipped.entries[0].Reason)
+		case validationErr != nil:
+			return nil, skipList{}, fmt.Errorf("%w: %v", errNoConfigs, validationErr)
 		}
-		return nil, errNoConfigs
+		return nil, skipList{}, errNoConfigs
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 type namedOutbound struct {
@@ -116,17 +134,19 @@ type namedOutbound struct {
 	name      string
 	raw       map[string]json.RawMessage
 	profile   *OutboundProfile
+	warning   string
 }
 
-func parseJSONArray(text string) ([]namedOutbound, error) {
+func parseJSONArray(text string, skipped *skipList) ([]namedOutbound, error) {
 	var items []json.RawMessage
 	if err := json.Unmarshal([]byte(text), &items); err != nil {
 		return nil, fmt.Errorf("subscription JSON: %w", err)
 	}
 	var out []namedOutbound
 	for _, it := range items {
-		n, err := parseJSONObject(it)
+		n, err := parseJSONObject(it, skipped)
 		if err != nil {
+			skipped.skipDocument(it, err)
 			continue // one odd entry shouldn't sink the rest
 		}
 		out = append(out, n...)
@@ -136,7 +156,7 @@ func parseJSONArray(text string) ([]namedOutbound, error) {
 
 // parseJSONObject handles a single outbound, a full config (one server, named by
 // "remarks"), or a bare {"outbounds": [...]} list where every server counts.
-func parseJSONObject(raw json.RawMessage) ([]namedOutbound, error) {
+func parseJSONObject(raw json.RawMessage, skipped *skipList) ([]namedOutbound, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return nil, fmt.Errorf("subscription JSON: %w", err)
@@ -177,6 +197,7 @@ func parseJSONObject(raw json.RawMessage) ([]namedOutbound, error) {
 			if !utilityProtocols[str(o["protocol"])] {
 				profile, err := dialerProfile(o, outs)
 				if err != nil {
+					skipped.skipDocument(entries[i], err)
 					continue
 				}
 				source := entries[i]
@@ -223,7 +244,7 @@ func pickMainOutbound(outs []map[string]json.RawMessage) map[string]json.RawMess
 }
 
 // parseShareLinks handles v2rayN-style vmess here and hands every other link to libXray.
-func parseShareLinks(text string) ([]namedOutbound, error) {
+func parseShareLinks(text string, skipped *skipList) ([]namedOutbound, error) {
 	if !strings.Contains(text, "://") {
 		decoded, err := decodeBase64(text)
 		if err != nil || !strings.Contains(decoded, "://") {
@@ -232,31 +253,45 @@ func parseShareLinks(text string) ([]namedOutbound, error) {
 		text = decoded
 	}
 
-	var out []namedOutbound
-	var rest []string
+	var out, converted []namedOutbound
+	links := false
 	for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
+		scheme, _, found := strings.Cut(line, "://")
+		if !found || strings.ContainsAny(scheme, " \t#") {
+			continue // blank, a comment or a text header
+		}
+		if n, ok, err := parseVMessQR(line); ok {
+			links = true
+			if err != nil {
+				skipped.add(n.name, "vmess", badSettings)
+				continue
+			}
+			out = append(out, n)
 			continue
 		}
-		n, ok, err := parseVMessQR(line)
-		switch {
-		case !ok:
-			rest = append(rest, line)
-		case err == nil:
-			out = append(out, n)
+		before := skipped.count
+		if linkSchemes[scheme] {
+			links = true
+			// One at a time: libXray drops the links it can't use without saying which.
+			if n, err := convertLink(line); err == nil {
+				converted = append(converted, n...)
+				continue
+			}
 		}
+		skipped.skipLink(line)
+		links = links || skipped.count > before
 	}
-	if len(rest) == 0 {
-		return out, nil
+	if !links {
+		return nil, errors.New("unrecognized subscription format")
 	}
+	return append(out, converted...), nil
+}
 
-	raw, err := share.ConvertShareLinksToXrayJson(strings.Join(rest, "\n"), "")
+func convertLink(line string) ([]namedOutbound, error) {
+	raw, err := share.ConvertShareLinksToXrayJson(line, "")
 	if err != nil {
-		if len(out) > 0 {
-			return out, nil // libXray errors only when none of its lines were usable
-		}
-		return nil, fmt.Errorf("unrecognized subscription format: %w", err)
+		return nil, err
 	}
 	var doc struct {
 		Outbounds []map[string]json.RawMessage `json:"outbounds"`
@@ -264,8 +299,9 @@ func parseShareLinks(text string) ([]namedOutbound, error) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return nil, err
 	}
+	var out []namedOutbound
 	for _, o := range doc.Outbounds {
-		out = append(out, namedOutbound{raw: o}) // libXray puts the link's #remark in tag
+		out = append(out, namedOutbound{raw: o, warning: linkWarning(line)}) // libXray puts the link's #remark in tag
 	}
 	return out, nil
 }
@@ -301,6 +337,7 @@ func newConfig(n namedOutbound) (Config, error) {
 		Protocol:   str(o["protocol"]),
 		Outbound:   outbound,
 		Profile:    n.profile,
+		Warning:    n.warning,
 	}
 	if c.Profile != nil {
 		encoded, err := json.Marshal(c.Profile)
@@ -325,9 +362,14 @@ func newConfig(n namedOutbound) (Config, error) {
 		c.Security = "none"
 	}
 	if c.Name == "" {
-		c.Name = fmt.Sprintf("%s %s:%d", c.Protocol, c.Address, c.Port)
+		c.Name = fallbackName(c)
 	}
 	return c, nil
+}
+
+// fallbackName names a server whose provider didn't.
+func fallbackName(c Config) string {
+	return fmt.Sprintf("%s %s:%d", c.Protocol, c.Address, c.Port)
 }
 
 func stripDialerProxy(o map[string]json.RawMessage) error {

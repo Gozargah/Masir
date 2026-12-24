@@ -3,6 +3,7 @@ package main
 import (
 	"strings"
 
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -21,7 +22,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 			row.Style(style.Hover(style.Background(p.cardHover)))
 			row.Children(func() {
 				label("Target", sizeSubhead, 16, 500, p.text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
-				a.destinationBadge(p, st.target)
+				ui.DynamicOn(func() string { a.uiRevision.Get(); return st.target }, func(target string) { a.destinationBadge(p, target) })
 				ui.Icon(iconChevronRight).Style(style.FontSize(12), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 { return float64(90 * item.Progress()) }))
 			})
 
@@ -92,12 +93,31 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							label(hint, sizeMicro, 15, 400, p.muted)
 						})
 					})
+					ui.DynamicOn(binding(a, func() bool { return strings.HasPrefix(st.target, "config:") }), func(pinned bool) {
+						if !pinned {
+							return
+						}
+						block := func() bool { return st.missing == pb.MissingServer_MISSING_SERVER_BLOCK }
+						ui.Row().Style(style.Padding(0, 8, 8), style.Gap(8), style.Align(style.Center)).Children(func() {
+							label("Block if this server leaves the subscription", sizeCaption, 16, 400, p.text).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
+							nativeSwitch("block-if-missing", "Block when the server is gone", block(), switchSubdued, false, st.busy, p, func(on bool) {
+								if st.busy {
+									return
+								}
+								st.missing = pb.MissingServer_MISSING_SERVER_USE_SELECTED
+								if on {
+									st.missing = pb.MissingServer_MISSING_SERVER_BLOCK
+								}
+								a.refreshUI()
+							}, binding(a, block))
+						})
+					})
 					ui.DynamicOn(binding(a, func() bool { return st.target == "proxy" || strings.HasPrefix(st.target, "config:") }), func(bool) {
 						if st.target != "proxy" && !strings.HasPrefix(st.target, "config:") {
 							return
 						}
 						if len(a.subscriptions.servers) == 0 {
-							label("Add a subscription to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
+							label("Add a config to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
 							return
 						}
 						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})

@@ -41,13 +41,13 @@
 
 - **Live changes, no restarts.** Rules, server switches and pins are applied to the running core through Xray's own gRPC API. Xray keeps running while you tweak, so nothing else drops.
 
-- **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears, the rule falls back instead of breaking.
+- **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears from its subscription, the rule blocks its traffic or uses your active server, as you choose.
 
-- **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked.
+- **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked. Servers masir can't use are listed with the reason instead of silently dropped.
 
-- **Live latency.** The server picker tests what's on screen as you scroll. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
+- **Live latency.** The server picker tests what's on screen once you stop scrolling. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
 
-- **TUN or proxy, your choice.** TUN routes the whole system without touching your DNS settings (app-based routings work in TUN mode only); proxy mode gives you Mixed protocol (SOCKS5 + HTTP) on a port, which you can share over your LAN if you choose to.
+- **TUN or proxy, your choice.** TUN routes the whole system and answers its DNS through the proxy, restoring your DNS settings when it stops (app-based routings work in TUN mode only); proxy mode gives you Mixed protocol (SOCKS5 + HTTP) on a port, which you can share over your LAN if you choose to.
 
 - **Keeps itself current.** Install Masir and its bundled geo data together with `masir update`; use `masir update geo` to refresh only the geo data from upstream.
 
@@ -161,7 +161,7 @@ Each rule sends its traffic to one of:
 - `proxy`: the active server
 - `direct`: straight out, skipping the proxy
 - `block`: dropped
-- a specific server, from any subscription (`--via <server id>`)
+- a specific server, from any subscription (`--via <server id>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
 - a custom Xray outbound (`outbound:<tag>`)
 
 ```sh
@@ -221,12 +221,12 @@ masir settings reset mixedPort
 | `allowLan` | `off` | Let other devices on your network use the proxy |
 | `alwaysOnProxy` | `off` | Keep the proxy port up even while masir is off |
 | `dohDns` | `https://1.1.1.1/dns-query` | DNS over HTTPS, reached through the proxy |
-| `dnsServers` | `1.1.1.1, 8.8.8.8` | Plain DNS, sent direct, used to resolve proxy server names |
+| `dnsServers` | `1.1.1.1, 8.8.8.8` | Plain DNS. Only used to resolve the names of proxy servers, directly; every other lookup goes to `dohDns` |
 | `tunDns` | empty | Deprecated: the TUN advertises Masir's loopback resolver |
 | `gateway` | `10.10.20.1/24` | IPv4 range for the TUN interface |
 | `subInterval` | `720` | Minutes between background subscription refreshes (5 to 43200) |
 | `logLevel` | `warning` | Xray's own log level: `debug`, `info`, `warning`, `error`, or `none`; `masir logs` shows these |
-| `analytics` | `on` | Send anonymous usage and error events to PostHog, once the first-run notice has been shown |
+| `analytics` | `on` | Send anonymous usage and error events to PostHog, through your selected server only, once the first-run notice has been shown |
 
 **The proxy has no authentication.** The mixed inbound (SOCKS5 + HTTP) on `mixedPort` is `noauth`: anyone who can reach the port can use your proxy. By default it listens on `127.0.0.1` only. With `allowLan on` it listens on every interface, so every device on your network can use it; keep it off on networks you don't trust.
 
@@ -281,7 +281,9 @@ reversing it.
 
 ## Privacy
 
-Masir collects anonymous usage statistics and error reports to help improve it. Nothing is collected before a one-time notice on your first run. To turn it off, run `masir settings set analytics off` (or set `DO_NOT_TRACK=1`). The details are in [docs/telemetry.md](docs/telemetry.md).
+Masir collects anonymous usage statistics and error reports to help improve it, sent only through your selected server. Nothing is collected before a one-time notice on your first run. To turn it off, use the switch in the walkthrough or in Settings, or run `masir settings set analytics off` (or set `DO_NOT_TRACK=1`). The details are in [docs/telemetry.md](docs/telemetry.md).
+
+Website rules show the site's icon. Masir asks Google for it, only through your selected server and only while it is connected, and sends just the site's name (`example.com`). Until then the rule shows a letter.
 
 ## Scripting and the API
 
@@ -348,4 +350,5 @@ Masir's source code is licensed under the [GNU Affero General Public License v3.
 
 Third-party components and assets retain their respective licenses, including the
 [flag icons](apps/masir-gui/resources/flags.LICENSE.txt) and
-[Wintun](libs/masir-daemon/internal/wintun/LICENSE.txt).
+[Wintun](libs/masir-daemon/internal/wintun/LICENSE.txt). Every download includes
+[their notices](apps/masir/THIRD_PARTY_NOTICES.txt); `masir licenses` prints them.

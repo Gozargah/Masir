@@ -84,8 +84,8 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "05", View: "Main", Title: "Internet probe failed", Source: "connection.go:92", setup: check(false, true, true)},
 		{ID: "06", View: "Main", Title: "Both connection probes failed", Source: "connection.go:94", setup: check(false, false, true)},
 		{ID: "07", View: "Main", Title: "Proxy unavailable", Source: "connection.go:85", setup: check(true, false, false)},
-		{ID: "08", View: "Main", Title: "Selected server removed", Source: "connection.go:54", setup: func(a *app) {
-			a.status.ActiveStale = true
+		{ID: "08", View: "Main", Title: "Selected server removed while connected", Source: "servers_view.go:560", setup: func(a *app) {
+			removeSelected(a, true)
 			a.refreshUI()
 		}},
 		{ID: "09", View: "Main", Title: "Active subscription expired", Source: "connection.go:63", setup: func(a *app) {
@@ -233,7 +233,7 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "45", View: "Updates", Title: "Update failed toast", Source: "updates.go:526", setup: failedUpdate, toast: "The update failed: Release signature verification failed"},
 		{ID: "46", View: "Settings", Title: "Update failure in settings", Source: "settings_view.go:48", setup: func(a *app) { settings(a); failedUpdate(a) }, scroll: 1600},
 		{ID: "47", View: "Updates", Title: "Update check while offline", Source: "updates.go", setup: func(a *app) {
-			a.retryFailure("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"), a.checkForUpdatesManual)
+			a.fail("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"))
 		}},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}

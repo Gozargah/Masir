@@ -168,6 +168,15 @@ func TestStartImportSubscription_Success(t *testing.T) {
 
 	a.startImportSubscription(subURL, subName, refresh)
 
+	// A web page can open the link, so nothing is imported until the person confirms.
+	if f.called("add " + subURL) {
+		t.Fatal("the link imported without confirmation")
+	}
+	if tt := tester(a); !tt.HasText("Opened from a link to example.com") {
+		t.Fatalf("the form doesn't say where the link goes: %v", tt.Texts())
+	}
+	a.addSubscription()
+
 	// Since newTestApp executes async inline, the RPC finishes synchronously:
 	if !f.called("add " + subURL) {
 		t.Fatalf("expected AddSubscription to be called for %q, calls: %v", subURL, f.calls)
@@ -225,6 +234,7 @@ func TestStartImportSubscription_ImportingState(t *testing.T) {
 	subURL := "https://example.com/sub/slow"
 	subName := "Slow Sub"
 	a.startImportSubscription(subURL, subName, 20)
+	a.addSubscription()
 
 	// Must be on the add subscription page:
 	if a.path != addSubscriptionPath {
@@ -266,6 +276,7 @@ func TestStartImportSubscription_Error(t *testing.T) {
 
 	subURL := "https://example.com/sub/fail"
 	a.startImportSubscription(subURL, "Failing Sub", 15)
+	a.addSubscription()
 
 	// Should not be busy anymore:
 	if a.subBusy {
@@ -301,6 +312,7 @@ func TestStartImportSubscription_ScrollsToNewSubscription(t *testing.T) {
 	// Trigger import of second subscription
 	subURL := "https://example.com/sub/s2"
 	a.startImportSubscription(subURL, "Tokyo Sub", 0)
+	a.addSubscription()
 
 	// App state should be on main view with sectionServers open
 	if a.path != mainPath {

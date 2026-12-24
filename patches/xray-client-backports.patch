@@ -1,0 +1,702 @@
+diff --git a/common/protocol/server_spec.go b/common/protocol/server_spec.go
+index 5c1b99f..d4fe47a 100644
+--- a/common/protocol/server_spec.go
++++ b/common/protocol/server_spec.go
+@@ -1,6 +1,7 @@
+ package protocol
+ 
+ import (
++	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
+ )
+ 
+@@ -17,6 +18,9 @@ func NewServerSpec(dest net.Destination, user *MemoryUser) *ServerSpec {
+ }
+ 
+ func NewServerSpecFromPB(spec *ServerEndpoint) (*ServerSpec, error) {
++	if spec == nil || spec.Address == nil {
++		return nil, errors.New("server address is not set")
++	}
+ 	dest := net.TCPDestination(spec.Address.AsAddress(), net.Port(spec.Port))
+ 	var dUser *MemoryUser
+ 	if spec.User != nil {
+diff --git a/common/signal/timer.go b/common/signal/timer.go
+index 0fd202f..ffc26fc 100644
+--- a/common/signal/timer.go
++++ b/common/signal/timer.go
+@@ -70,6 +70,10 @@ func (t *ActivityTimer) SetTimeout(timeout time.Duration) {
+ 		Execute:  t.check,
+ 	}
+ 	common.CloseIfExists(t.checkTask)
++	select {
++	case <-t.updated:
++	default:
++	}
+ 	t.checkTask = newCheckTask
+ 	common.Must(newCheckTask.Start())
+ }
+diff --git a/infra/conf/transport_finalmask.go b/infra/conf/transport_finalmask.go
+index 5db6317..97b4a80 100644
+--- a/infra/conf/transport_finalmask.go
++++ b/infra/conf/transport_finalmask.go
+@@ -929,6 +929,9 @@ func (c *XDNS) Build() (proto.Message, error) {
+ 				return nil, err
+ 			}
+ 			quicConfig = proto.(*internet.QuicParams)
++			if quicConfig.Congestion == "brutal" {
++				return nil, errors.New(`XDNS: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
++			}
+ 		}
+ 		for j := range c.Resolvers[i].Addrs {
+ 			var u *url.URL
+diff --git a/infra/conf/transport_internet.go b/infra/conf/transport_internet.go
+index efee036..61a5657 100644
+--- a/infra/conf/transport_internet.go
++++ b/infra/conf/transport_internet.go
+@@ -277,6 +277,9 @@ func (c *StreamConfig) Build() (*internet.StreamConfig, error) {
+ 			return nil, errors.New(`XDRIVE: brutal is for Hysteria servers, over h3 "congestion" is "bbr" or "reno", not "`, config.QuicParams.Congestion, `"`)
+ 		}
+ 	}
++	if config.ProtocolName == "splithttp" && config.QuicParams != nil && config.QuicParams.Congestion == "brutal" {
++		return nil, errors.New(`XHTTP: "brutal" is for Hysteria, use "force-brutal", "bbr" or "reno"`)
++	}
+ 
+ 	return config, nil
+ }
+diff --git a/infra/conf/transport_method.go b/infra/conf/transport_method.go
+index 78f463a..225c1e5 100644
+--- a/infra/conf/transport_method.go
++++ b/infra/conf/transport_method.go
+@@ -455,6 +455,9 @@ func (c *SplitHTTPConfig) Build() (proto.Message, error) {
+ 	if c.ServerMaxHeaderBytes < 0 {
+ 		return nil, errors.New("invalid negative value of maxHeaderBytes")
+ 	}
++	if c.ScMaxEachPostBytes.From < 0 || c.ScMaxEachPostBytes.To < 0 || (c.ScMaxEachPostBytes.To > 0 && c.ScMaxEachPostBytes.From <= 0) {
++		return nil, errors.New("`scMaxEachPostBytes` must be greater than 0")
++	}
+ 
+ 	if c.Xmux.MaxConnections.To > 0 && c.Xmux.MaxConcurrency.To > 0 {
+ 		return nil, errors.New("maxConnections cannot be specified together with maxConcurrency")
+diff --git a/infra/conf/vless.go b/infra/conf/vless.go
+index 724f81d..0603813 100644
+--- a/infra/conf/vless.go
++++ b/infra/conf/vless.go
+@@ -104,56 +104,15 @@ func (c *VLessInboundConfig) Build() (proto.Message, error) {
+ 		return nil, err
+ 	}
+ 
+-	config.Decryption = c.Decryption
+-	if !func() bool {
+-		s := strings.Split(config.Decryption, ".")
+-		if len(s) < 4 || s[0] != "mlkem768x25519plus" {
+-			return false
+-		}
+-		switch s[1] {
+-		case "native":
+-		case "xorpub":
+-			config.XorMode = 1
+-		case "random":
+-			config.XorMode = 2
+-		default:
+-			return false
+-		}
+-		t := strings.SplitN(strings.TrimSuffix(s[2], "s"), "-", 2)
+-		i, err := strconv.Atoi(t[0])
+-		if err != nil {
+-			return false
+-		}
+-		config.SecondsFrom = int64(i)
+-		if len(t) == 2 {
+-			i, err := strconv.Atoi(t[1])
+-			if err != nil {
+-				return false
+-			}
+-			config.SecondsTo = int64(i)
+-		}
+-		padding := 0
+-		for _, r := range s[3:] {
+-			if len(r) < 20 {
+-				padding += len(r) + 1
+-				continue
+-			}
+-			if b, _ := base64.RawURLEncoding.DecodeString(r); len(b) != 32 && len(b) != 64 {
+-				return false
+-			}
+-		}
+-		config.Decryption = config.Decryption[27+len(s[2]):]
+-		if padding > 0 {
+-			config.Padding = config.Decryption[:padding-1]
+-			config.Decryption = config.Decryption[padding:]
+-		}
+-		return true
+-	}() && config.Decryption != "none" {
+-		if config.Decryption == "" {
+-			return nil, errors.New(`VLESS settings: please add/set "decryption":"none" to every settings`)
+-		}
+-		return nil, errors.New(`VLESS settings: unsupported "decryption": ` + config.Decryption)
++	dec, err := parseVLESSEncryption(c.Decryption, false)
++	if err != nil {
++		return nil, err
+ 	}
++	config.Decryption = dec.key
++	config.Padding = dec.padding
++	config.XorMode = dec.xorMode
++	config.SecondsFrom = dec.secondsFrom
++	config.SecondsTo = dec.secondsTo
+ 
+ 	if config.Decryption != "none" && c.Fallbacks != nil {
+ 		return nil, errors.New(`VLESS settings: "fallbacks" can not be used together with "decryption"`)
+@@ -279,9 +238,6 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
+ 	}
+ 	config := &outbound.Config{Multiplex: multiplex}
+ 
+-	if c.Address == nil {
+-		return nil, errors.New(`VLESS: "address" is not set`)
+-	}
+ 	uid, err := uuid.ParseString(c.Id)
+ 	if err != nil {
+ 		return nil, err
+@@ -294,6 +250,9 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
+ 		return nil, errors.New(`VLESS users: "flow" doesn't support "` + c.Flow + `" in this version`)
+ 	}
+ 
++	if c.Address == nil {
++		return nil, errors.New(`VLESS: "address" is not set`)
++	}
+ 	spec := &protocol.ServerEndpoint{
+ 		Address: c.Address.Build(),
+ 		Port:    uint32(c.Port),
+@@ -318,53 +277,102 @@ func (c *VLessOutboundConfig) Build() (proto.Message, error) {
+ 		account.Reverse = rvs
+ 	}
+ 
+-	if !func() bool {
+-		s := strings.Split(account.Encryption, ".")
+-		if len(s) < 4 || s[0] != "mlkem768x25519plus" {
+-			return false
+-		}
+-		switch s[1] {
+-		case "native":
+-		case "xorpub":
+-			account.XorMode = 1
+-		case "random":
+-			account.XorMode = 2
+-		default:
+-			return false
+-		}
++	enc, err := parseVLESSEncryption(account.Encryption, true)
++	if err != nil {
++		return nil, err
++	}
++	account.Encryption = enc.key
++	account.Padding = enc.padding
++	account.XorMode = enc.xorMode
++	account.Seconds = enc.seconds
++
++	user.Account = serial.ToTypedMessage(account)
++	spec.User = user
++
++	config.Vnext = spec
++	return config, nil
++}
++
++type parsedVLESSEncryption struct {
++	key         string
++	padding     string
++	xorMode     uint32
++	seconds     uint32
++	secondsFrom int64
++	secondsTo   int64
++}
++
++func parseVLESSEncryption(raw string, isOutbound bool) (parsedVLESSEncryption, error) {
++	field, scope := "decryption", "settings"
++	if isOutbound {
++		field, scope = "encryption", "users"
++	}
++	if raw == "" {
++		return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: please add/set "`, field, `":"none"`)
++	}
++	if raw == "none" {
++		return parsedVLESSEncryption{key: "none"}, nil
++	}
++	s := strings.Split(raw, ".")
++	if len(s) < 4 || s[0] != "mlkem768x25519plus" {
++		return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: unsupported "`, field, `": `, raw)
++	}
++	var out parsedVLESSEncryption
++	switch s[1] {
++	case "native":
++	case "xorpub":
++		out.xorMode = 1
++	case "random":
++		out.xorMode = 2
++	default:
++		return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: unsupported "`, field, `" mode: `, s[1])
++	}
++	if isOutbound {
+ 		switch s[2] {
+ 		case "1rtt":
+ 		case "0rtt":
+-			account.Seconds = 1
++			out.seconds = 1
+ 		default:
+-			return false
++			return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: unsupported "`, field, `" rtt: `, s[2])
+ 		}
+-		padding := 0
+-		for _, r := range s[3:] {
+-			if len(r) < 20 {
+-				padding += len(r) + 1
+-				continue
++	} else {
++		t := strings.SplitN(strings.TrimSuffix(s[2], "s"), "-", 2)
++		i, err := strconv.Atoi(t[0])
++		if err != nil {
++			return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: invalid "`, field, `" seconds: `, s[2]).Base(err)
++		}
++		out.secondsFrom = int64(i)
++		if len(t) == 2 {
++			i, err := strconv.Atoi(t[1])
++			if err != nil {
++				return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: invalid "`, field, `" seconds: `, s[2]).Base(err)
+ 			}
+-			if b, _ := base64.RawURLEncoding.DecodeString(r); len(b) != 32 && len(b) != 1184 {
+-				return false
++			out.secondsTo = int64(i)
++		}
++	}
++	altKeyLen := 64
++	if isOutbound {
++		altKeyLen = 1184
++	}
++	padding := 0
++	for i, r := range s[3:] {
++		if len(r) < 20 {
++			padding += len(r) + 1
++			continue
++		}
++		for _, r := range s[3+i:] {
++			b, err := base64.RawURLEncoding.DecodeString(r)
++			if err != nil || (len(b) != 32 && len(b) != altKeyLen) {
++				return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: invalid "`, field, `" key segment`)
+ 			}
+ 		}
+-		account.Encryption = account.Encryption[27+len(s[2]):]
++		rest := raw[27+len(s[2]):]
+ 		if padding > 0 {
+-			account.Padding = account.Encryption[:padding-1]
+-			account.Encryption = account.Encryption[padding:]
+-		}
+-		return true
+-	}() && account.Encryption != "none" {
+-		if account.Encryption == "" {
+-			return nil, errors.New(`VLESS users: please add/set "encryption":"none" for every user`)
++			out.padding = rest[:padding-1]
++			rest = rest[padding:]
+ 		}
+-		return nil, errors.New(`VLESS users: unsupported "encryption": ` + account.Encryption)
++		out.key = rest
++		return out, nil
+ 	}
+-
+-	user.Account = serial.ToTypedMessage(account)
+-	spec.User = user
+-
+-	config.Vnext = spec
+-	return config, nil
++	return parsedVLESSEncryption{}, errors.New(`VLESS `, scope, `: missing "`, field, `" key segment`)
+ }
+diff --git a/infra/conf/vless_encryption_test.go b/infra/conf/vless_encryption_test.go
+new file mode 100644
+index 0000000..ed4210f
+--- /dev/null
++++ b/infra/conf/vless_encryption_test.go
+@@ -0,0 +1,27 @@
++package conf
++
++import (
++	"encoding/json"
++	"testing"
++)
++
++// Encryption strings come from subscriptions, so a malformed one must be an error.
++func TestVLESSOutboundMalformedEncryption(t *testing.T) {
++	for _, enc := range []string{
++		"", "x", "mlkem768x25519plus", "mlkem768x25519plus...",
++		"mlkem768x25519plus.native.0rtt.", "mlkem768x25519plus.native.0rtt.a",
++		"mlkem768x25519plus.native.0rtt.a.b", "mlkem768x25519plus.native.1rtt.100-111-1111",
++	} {
++		raw, _ := json.Marshal(map[string]any{
++			"address": "example.com", "port": 443,
++			"id": "00112233-4455-6677-8899-aabbccddeeff", "encryption": enc,
++		})
++		var c VLessOutboundConfig
++		if err := json.Unmarshal(raw, &c); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := c.Build(); err == nil {
++			t.Errorf("%q was accepted", enc)
++		}
++	}
++}
+diff --git a/proxy/hysteria/protocol.go b/proxy/hysteria/protocol.go
+index a826f1f..be9a7d9 100644
+--- a/proxy/hysteria/protocol.go
++++ b/proxy/hysteria/protocol.go
+@@ -264,9 +264,12 @@ func FragUDPMessage(m *UDPMessage, maxSize int) []UDPMessage {
+ 	if maxPayloadSize <= 0 {
+ 		return nil
+ 	}
++	fragCount := (len(fullPayload) + maxPayloadSize - 1) / maxPayloadSize // round up
++	if fragCount > 255 {
++		return nil // FragCount is uint8 on the wire
++	}
+ 	off := 0
+ 	fragID := uint8(0)
+-	fragCount := uint8((len(fullPayload) + maxPayloadSize - 1) / maxPayloadSize) // round up
+ 	frags := make([]UDPMessage, fragCount)
+ 	for off < len(fullPayload) {
+ 		payloadSize := len(fullPayload) - off
+@@ -275,7 +278,7 @@ func FragUDPMessage(m *UDPMessage, maxSize int) []UDPMessage {
+ 		}
+ 		frag := *m
+ 		frag.FragID = fragID
+-		frag.FragCount = fragCount
++		frag.FragCount = uint8(fragCount)
+ 		frag.Data = fullPayload[off : off+payloadSize]
+ 		frags[fragID] = frag
+ 		off += payloadSize
+diff --git a/proxy/hysteria/protocol_test.go b/proxy/hysteria/protocol_test.go
+index ce87562..b68cbcc 100644
+--- a/proxy/hysteria/protocol_test.go
++++ b/proxy/hysteria/protocol_test.go
+@@ -47,3 +47,24 @@ func TestParseUDPMessageInvalid(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestFragUDPMessageFragCountBoundary(t *testing.T) {
++	msg := &UDPMessage{PacketID: 1, FragCount: 1, Addr: "a.example:443", Data: make([]byte, 255*10)}
++	frags := FragUDPMessage(msg, 10+msg.HeaderSize())
++	if len(frags) != 255 {
++		t.Fatalf("got %d fragments, want 255", len(frags))
++	}
++	for i, frag := range frags {
++		if frag.FragID != uint8(i) || frag.FragCount != 255 {
++			t.Fatalf("frag %d: got FragID=%d FragCount=%d", i, frag.FragID, frag.FragCount)
++		}
++	}
++	if got := len(frags[254].Data); got != 10 {
++		t.Fatalf("last fragment size: got %d, want 10", got)
++	}
++
++	msg.Data = make([]byte, 256*10)
++	if frags := FragUDPMessage(msg, 10+msg.HeaderSize()); frags != nil {
++		t.Fatalf("got %d fragments, want nil", len(frags))
++	}
++}
+diff --git a/proxy/shadowsocks/config.go b/proxy/shadowsocks/config.go
+index cc5d287..5969ab1 100644
+--- a/proxy/shadowsocks/config.go
++++ b/proxy/shadowsocks/config.go
+@@ -167,6 +167,9 @@ func (c *AEADCipher) EncodePacket(key []byte, b *buf.Buffer) error {
+ 	payloadLen := b.Len()
+ 	auth := c.createAuthenticator(key, b.BytesTo(ivLen))
+ 
++	if b.Available() < int32(auth.Overhead()) {
++		return errors.New("insufficient buffer space for AEAD tag")
++	}
+ 	b.Extend(int32(auth.Overhead()))
+ 	_, err := auth.Seal(b.BytesTo(ivLen), b.BytesRange(ivLen, payloadLen))
+ 	return err
+diff --git a/transport/internet/finalmask/header/custom/size_test.go b/transport/internet/finalmask/header/custom/size_test.go
+new file mode 100644
+index 0000000..1cf464c
+--- /dev/null
++++ b/transport/internet/finalmask/header/custom/size_test.go
+@@ -0,0 +1,68 @@
++package custom
++
++import (
++	"net"
++	"testing"
++
++	"github.com/xtls/xray-core/common"
++	"github.com/xtls/xray-core/transport/internet/finalmask"
++)
++
++type lastPacketConn struct {
++	net.PacketConn
++	sent []int
++}
++
++func (c *lastPacketConn) LocalAddr() net.Addr { return &net.UDPAddr{IP: net.IPv4zero} }
++
++func (c *lastPacketConn) WriteTo(p []byte, _ net.Addr) (int, error) {
++	c.sent = append(c.sent, len(p))
++	return len(p), nil
++}
++
++func TestUDPDropsWhatDoesNotFit(t *testing.T) {
++	config := &UDPConfig{Client: []*UDPItem{{Packet: []byte{1, 2, 3, 4}}}, Server: []*UDPItem{{Packet: []byte{1, 2, 3, 4}}}}
++	addr := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}
++	for name, wrap := range map[string]func(*UDPConfig, net.PacketConn) (net.PacketConn, error){"client": NewConnClientUDP, "server": NewConnServerUDP} {
++		raw := &lastPacketConn{}
++		conn, err := wrap(config, raw)
++		common.Must(err)
++		for _, size := range []int{finalmask.UDPSize - 4, finalmask.UDPSize - 3, 6000} {
++			common.Must2(conn.WriteTo(make([]byte, size), addr))
++		}
++		if len(raw.sent) != 1 || raw.sent[0] != finalmask.UDPSize {
++			t.Errorf("%s: sent %v, want only %d", name, raw.sent, finalmask.UDPSize)
++		}
++	}
++}
++
++type onePacketConn struct {
++	net.PacketConn
++	packet []byte
++}
++
++func (c *onePacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
++	return copy(p, c.packet), &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 1}, nil
++}
++
++func TestUDPReadsNoMoreThanTheBuffer(t *testing.T) {
++	items := []*UDPItem{{Packet: []byte{1, 2, 3, 4}}}
++	packet := append([]byte{1, 2, 3, 4}, make([]byte, 3000)...)
++	for name, wrap := range map[string]func(net.PacketConn) (net.PacketConn, error){
++		"client": func(c net.PacketConn) (net.PacketConn, error) {
++			return NewConnClientUDP(&UDPConfig{Client: items, Server: items}, c)
++		},
++		"server": func(c net.PacketConn) (net.PacketConn, error) {
++			return NewConnServerUDP(&UDPConfig{Client: items, Server: items}, c)
++		},
++		"standalone server": func(c net.PacketConn) (net.PacketConn, error) {
++			return NewConnServerUDPStandalone(&UDPStandaloneConfig{Client: items, Server: items}, c)
++		},
++	} {
++		conn, err := wrap(&onePacketConn{packet: packet})
++		common.Must(err)
++		if n, _, err := conn.ReadFrom(make([]byte, 1452)); n != 1452 || err != nil {
++			t.Error(name, " returned ", n, " for a buffer of 1452, ", err)
++		}
++	}
++}
+diff --git a/transport/internet/finalmask/header/custom/udp.go b/transport/internet/finalmask/header/custom/udp.go
+index e3e78f5..63977f1 100644
+--- a/transport/internet/finalmask/header/custom/udp.go
++++ b/transport/internet/finalmask/header/custom/udp.go
+@@ -96,8 +96,7 @@ func (c *udpCustomClientConn) ReadFrom(p []byte) (n int, addr net.Addr, err erro
+ 			continue
+ 		}
+ 
+-		copy(p, b[c.header.read:n])
+-		return n - c.header.read, addr, nil
++		return copy(p, b[c.header.read:n]), addr, nil
+ 	}
+ }
+ 
+@@ -122,6 +121,10 @@ func (c *udpCustomClientConn) WriteTo(p []byte, addr net.Addr) (n int, err error
+ 		errors.LogError(context.Background(), "[mask] drop packet to ", addr, " with size ", len(p), " > header size mismatch")
+ 		return 0, nil
+ 	}
++	if len(evaluated)+len(p) > len(b) {
++		errors.LogError(context.Background(), "[mask] drop packet to ", addr, " with size ", len(p))
++		return 0, nil
++	}
+ 	c.header.state.set(udpStateKey(addr), ctx.vars)
+ 	copy(b, evaluated)
+ 	copy(b[len(evaluated):], p)
+@@ -216,8 +219,7 @@ func (c *udpCustomServerConn) ReadFrom(p []byte) (n int, addr net.Addr, err erro
+ 			continue
+ 		}
+ 
+-		copy(p, b[c.header.read:n])
+-		return n - c.header.read, addr, nil
++		return copy(p, b[c.header.read:n]), addr, nil
+ 	}
+ }
+ 
+@@ -242,6 +244,10 @@ func (c *udpCustomServerConn) WriteTo(p []byte, addr net.Addr) (n int, err error
+ 		errors.LogError(context.Background(), "[mask] drop packet to ", addr, " with size ", len(p), " > header size mismatch")
+ 		return 0, nil
+ 	}
++	if len(evaluated)+len(p) > len(b) {
++		errors.LogError(context.Background(), "[mask] drop packet to ", addr, " with size ", len(p))
++		return 0, nil
++	}
+ 	c.header.state.set(udpStateKey(addr), ctx.vars)
+ 	copy(b, evaluated)
+ 	copy(b[len(evaluated):], p)
+@@ -528,7 +534,7 @@ func (c *udpCustomStandaloneServerConn) ReadFrom(p []byte) (n int, addr net.Addr
+ 		}
+ 
+ 		if copyBack {
+-			copy(p, buf[:n])
++			n = copy(p, buf[:n])
+ 		}
+ 		return n, addr, nil
+ 	}
+diff --git a/transport/internet/kcp/connection_test.go b/transport/internet/kcp/connection_test.go
+index 702d273..5f446a5 100644
+--- a/transport/internet/kcp/connection_test.go
++++ b/transport/internet/kcp/connection_test.go
+@@ -35,6 +35,27 @@ func TestConnectionReadTimeout(t *testing.T) {
+ 	conn.Terminate()
+ }
+ 
++func TestConnectionEmptySegment(t *testing.T) {
++	conn := NewConnection(ConnMetadata{Conversation: 1}, buf.DiscardBytes, NoOpCloser(0), &Config{Mtu: 1350, Tti: 50, UplinkCapacity: 5, DownlinkCapacity: 20, CwndMultiplier: 20, MaxSendingWindow: 2 * 1024 * 1024})
++	defer conn.Terminate()
++
++	var segments []Segment
++	for i, payload := range []string{"abc", "", "d"} {
++		seg := &DataSegment{Conv: 1, Number: uint32(i)}
++		seg.Data().WriteString(payload)
++		segments = append(segments, seg)
++	}
++	conn.Input(segments)
++
++	mb, err := conn.ReadMultiBuffer()
++	if err != nil {
++		t.Fatal(err)
++	}
++	if s := buf.Compact(mb).String(); s != "abcd" {
++		t.Error("unexpected payload: ", s)
++	}
++}
++
+ func TestConnectionInterface(t *testing.T) {
+ 	_ = io.Writer(new(Connection))
+ 	_ = io.Reader(new(Connection))
+diff --git a/transport/internet/kcp/receiving.go b/transport/internet/kcp/receiving.go
+index 3d1fc01..375828f 100644
+--- a/transport/internet/kcp/receiving.go
++++ b/transport/internet/kcp/receiving.go
+@@ -199,7 +199,9 @@ func (w *ReceivingWorker) ReadMultiBuffer() buf.MultiBuffer {
+ 			break
+ 		}
+ 		w.nextNumber++
+-		mb = append(mb, seg.Detach())
++		if !seg.Data().IsEmpty() {
++			mb = append(mb, seg.Detach())
++		}
+ 		seg.Release()
+ 	}
+ 
+diff --git a/transport/internet/system_dialer.go b/transport/internet/system_dialer.go
+index f881a20..283f5d3 100644
+--- a/transport/internet/system_dialer.go
++++ b/transport/internet/system_dialer.go
+@@ -10,6 +10,7 @@ import (
+ 
+ 	"github.com/xtls/xray-core/common/errors"
+ 	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
+ 	"github.com/xtls/xray-core/features/dns"
+ 	"github.com/xtls/xray-core/features/outbound"
+ )
+@@ -104,6 +105,11 @@ func (d *DefaultSystemDialer) Dial(ctx context.Context, src net.Address, dest ne
+ 			}
+ 			packetConn, err = lc.ListenPacket(ctx, network, srcAddr.String())
+ 		}
++		if err == nil && runtime.GOOS == "darwin" {
++			packetConn, err = avoidDarwinTunUDPPort(ctx, packetConn, func() (net.PacketConn, error) {
++				return lc.ListenPacket(ctx, srcAddr.Network(), srcAddr.String())
++			})
++		}
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -175,6 +181,24 @@ func (d *DefaultSystemDialer) DestIpAddress() net.IP {
+ 	return nil
+ }
+ 
++// avoidDarwinTunUDPPort rebinds once if a wildcard outbound UDP socket on
++// Darwin landed on the TUN flow's own source port. Keeping the first socket
++// open during the retry forces the kernel to pick a different port so late
++// utun replies cannot loop back into this socket after the local app closes.
++func avoidDarwinTunUDPPort(ctx context.Context, packetConn net.PacketConn, rebind func() (net.PacketConn, error)) (net.PacketConn, error) {
++	inbound := session.InboundFromContext(ctx)
++	if inbound == nil || inbound.Name != "tun" || inbound.Source.Network != net.Network_UDP || inbound.Source.Port == 0 {
++		return packetConn, nil
++	}
++	addr, ok := packetConn.LocalAddr().(*net.UDPAddr)
++	if !ok || !addr.IP.IsUnspecified() || addr.Port != int(inbound.Source.Port) {
++		return packetConn, nil
++	}
++	next, err := rebind()
++	packetConn.Close()
++	return next, err
++}
++
+ type SystemDialerAdapter interface {
+ 	Dial(network string, address string) (net.Conn, error)
+ }
+diff --git a/transport/internet/system_dialer_darwin_test.go b/transport/internet/system_dialer_darwin_test.go
+new file mode 100644
+index 0000000..8cc8d0e
+--- /dev/null
++++ b/transport/internet/system_dialer_darwin_test.go
+@@ -0,0 +1,59 @@
++package internet
++
++import (
++	"context"
++	"testing"
++
++	"github.com/xtls/xray-core/common/net"
++	"github.com/xtls/xray-core/common/session"
++)
++
++func TestAvoidDarwinTunUDPPort(t *testing.T) {
++	var lc net.ListenConfig
++
++	for _, addr := range []string{"0.0.0.0:0", "[::]:0"} {
++		first, err := lc.ListenPacket(context.Background(), "udp", addr)
++		if err != nil {
++			t.Fatalf("ListenPacket(%s): %v", addr, err)
++		}
++		firstPort := first.LocalAddr().(*net.UDPAddr).Port
++
++		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++			Name:   "tun",
++			Source: net.UDPDestination(net.ParseAddress("169.254.10.1"), net.Port(firstPort)),
++		})
++		got, err := avoidDarwinTunUDPPort(ctx, first, func() (net.PacketConn, error) {
++			return lc.ListenPacket(context.Background(), "udp", addr)
++		})
++		if err != nil {
++			t.Fatalf("avoidDarwinTunUDPPort(%s): %v", addr, err)
++		}
++		defer got.Close()
++
++		if gotPort := got.LocalAddr().(*net.UDPAddr).Port; gotPort == firstPort {
++			t.Fatalf("%s: expected rebound port != %d, got %d", addr, firstPort, gotPort)
++		}
++		if err := first.Close(); err == nil {
++			t.Fatalf("%s: expected colliding socket to be closed", addr)
++		}
++	}
++
++	// Non-TUN inbound should not rebind.
++	conn, err := lc.ListenPacket(context.Background(), "udp", "0.0.0.0:0")
++	if err != nil {
++		t.Fatalf("ListenPacket: %v", err)
++	}
++	defer conn.Close()
++	port := conn.LocalAddr().(*net.UDPAddr).Port
++	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++		Name:   "socks",
++		Source: net.UDPDestination(net.ParseAddress("127.0.0.1"), net.Port(port)),
++	})
++	got, err := avoidDarwinTunUDPPort(ctx, conn, func() (net.PacketConn, error) {
++		t.Fatal("unexpected rebind for non-TUN inbound")
++		return nil, nil
++	})
++	if err != nil || got != conn {
++		t.Fatalf("got (%v, %v), want original conn", got, err)
++	}
++}

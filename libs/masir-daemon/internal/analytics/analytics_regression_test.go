@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -377,38 +379,60 @@ func TestErrorOptionsMakeExceptionEmissionExplicit(t *testing.T) {
 	}
 }
 
-func TestTrackIncludesDaemonTimezoneExplicitly(t *testing.T) {
-	sink := &eventSink{}
-	c := &Client{dir: t.TempDir(), installID: "install", enabled: true, api: sink}
-	c.Track("daemon_started", map[string]any{"$timezone": "Europe/Berlin", "utc_offset_minutes": 60})
-	if len(sink.captures) != 1 {
-		t.Fatal("missing capture")
+// An outbox written by an older version can hold a timezone; it must not be sent.
+func TestOutboxReplayDropsTimezone(t *testing.T) {
+	in := posthog.Properties{"$timezone": "Asia/Tehran", "tz_abbrev": "+0330", "utc_offset_minutes": 210, "arch": "arm64"}
+	out := replayProperties(in)
+	for _, key := range []string{"$timezone", "tz_abbrev", "utc_offset_minutes"} {
+		if _, ok := out[key]; ok {
+			t.Errorf("replay kept %s", key)
+		}
 	}
-	if sink.captures[0].Properties["$timezone"] != "Europe/Berlin" {
-		t.Fatalf("timezone property = %v", sink.captures[0].Properties["$timezone"])
+	if out["arch"] != "arm64" || out["$process_person_profile"] != false {
+		t.Fatalf("replay = %v", out)
 	}
 }
 
-func TestOutboxReplayPreservesTimezone(t *testing.T) {
-	dir := t.TempDir()
-	initial := &eventSink{}
-	c := &Client{dir: dir, installID: "install", enabled: true, api: initial}
-	c.Track("daemon_started", map[string]any{"$timezone": "Europe/Berlin", "utc_offset_minutes": 60})
-	if len(initial.captures) != 1 {
-		t.Fatalf("initial captures = %d", len(initial.captures))
+type switchProxy struct{ up atomic.Bool }
+
+func (p *switchProxy) Running() bool { return p.up.Load() }
+func (p *switchProxy) Dial(context.Context, string, string) (net.Conn, error) {
+	return nil, errors.New("unused")
+}
+
+// Events recorded while no server is connected wait in the outbox instead of being
+// handed to the SDK, which would try to send them.
+func TestEventsWaitForTheProxy(t *testing.T) {
+	sink, proxy := &eventSink{}, &switchProxy{}
+	c := &Client{dir: t.TempDir(), installID: "install", enabled: true, api: sink, proxy: proxy}
+	c.Track("daemon_started", nil)
+	c.DrainOutbox(context.Background())
+	if len(sink.captures) != 0 {
+		t.Fatalf("sent %d events without a proxy", len(sink.captures))
 	}
-	replay := &eventSink{}
-	rc := &Client{dir: dir, installID: "install", enabled: true, api: replay}
-	rc.DrainOutbox(context.Background())
-	if len(replay.captures) != 1 {
-		t.Fatalf("replayed captures = %d", len(replay.captures))
+	if failures, drops := c.DeliveryStats(); failures != 0 || drops != 0 {
+		t.Fatalf("waiting counted as failures=%d drops=%d", failures, drops)
 	}
-	props := replay.captures[0].Properties
-	if props["$timezone"] != "Europe/Berlin" {
-		t.Fatalf("replayed $timezone = %v, want Europe/Berlin", props["$timezone"])
+	proxy.up.Store(true)
+	c.DrainOutbox(context.Background())
+	if len(sink.captures) != 1 {
+		t.Fatalf("sent %d events once the proxy was up, want 1", len(sink.captures))
 	}
-	if props["$process_person_profile"] != false {
-		t.Fatalf("replayed $process_person_profile = %v, want false", props["$process_person_profile"])
+}
+
+// There is no direct route, even when the proxy fails.
+func TestTransportNeverConnectsDirectly(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	for name, proxy := range map[string]Proxy{"none": nil, "failing": &switchProxy{}} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL, strings.NewReader("{}"))
+		if _, err := newTransport(proxy).RoundTrip(req); err == nil {
+			t.Errorf("%s proxy: request succeeded", name)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatalf("connected directly %d times", hits.Load())
 	}
 }
 

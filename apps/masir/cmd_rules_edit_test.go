@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
@@ -317,5 +318,50 @@ func TestCombinedRenameTargetAndMove(t *testing.T) {
 	}
 	if f.alters[0].NewRuleTag == nil || *f.alters[0].NewRuleTag != "z" || f.alters[0].Target == nil || *f.alters[0].Target != "direct" {
 		t.Fatalf("alter request = %+v", f.alters[0])
+	}
+}
+
+func TestIfMissingFlag(t *testing.T) {
+	unset, block, active := pb.MissingServer_MISSING_SERVER_UNSPECIFIED, pb.MissingServer_MISSING_SERVER_BLOCK, pb.MissingServer_MISSING_SERVER_USE_SELECTED
+	pinned := ruleDraft{name: "a", match: ruleMatch{}, target: "config:s/c", missing: active}
+	for name, tc := range map[string]struct {
+		flags map[string][]string
+		want  pb.MissingServer
+		fails bool
+	}{
+		"left alone":             {map[string][]string{"rename": {"b"}}, active, false},
+		"block":                  {map[string][]string{"if-missing": {"block"}}, block, false},
+		"moved to another proxy": {map[string][]string{"via": {"config:s/d"}}, active, false},
+		"no longer pinned":       {map[string][]string{"outbound": {"direct"}}, unset, false},
+		"unknown value":          {map[string][]string{"if-missing": {"direct"}}, unset, true},
+		"needs a pin":            {map[string][]string{"outbound": {"direct"}, "if-missing": {"block"}}, unset, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, err := draftFromFlags(args{flags: tc.flags}, pinned, nil)
+			if (err != nil) != tc.fails {
+				t.Fatalf("err = %v", err)
+			}
+			if err == nil && d.missing != tc.want {
+				t.Fatalf("missing = %v, want %v", d.missing, tc.want)
+			}
+		})
+	}
+}
+
+func TestIfMissingAloneIsSavedAndNamesAGoneProxy(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a")}
+	useEditRulesDaemon(t, f)
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "config:s/c", missing: pb.MissingServer_MISSING_SERVER_USE_SELECTED}
+	draft := orig
+	draft.missing = pb.MissingServer_MISSING_SERVER_BLOCK
+	if _, err := captureCommandOutput(t, func() error { return saveRule(orig, draft, f.rules, nil) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.alters) != 1 || f.alters[0].WhenMissing != pb.MissingServer_MISSING_SERVER_BLOCK {
+		t.Fatalf("alters = %v", f.alters)
+	}
+	gone := &pb.RoutingRule{Target: "config:s/c", TargetName: "Berlin", FellBack: true, ResolvedOutboundTag: "block"}
+	if got := ui.StripANSI(ruleTargetText(gone, nil)); got != "Berlin unavailable → blocked" {
+		t.Fatalf("text = %q", got)
 	}
 }

@@ -46,6 +46,8 @@ make lima-test                                     # Linux service checks in Lim
   `mygo_patched` tag.
 - Cross-compile cheaply inside the module:
   `GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`.
+- Changing a dependency: `make notices` refreshes `apps/masir/THIRD_PARTY_NOTICES.txt`, which
+  every package ships; CI fails when it is stale.
 - Changing protobufs: `make proto`, then `make proto-lint` before committing.
 
 ## Looking at the UI without clicking

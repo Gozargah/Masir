@@ -309,10 +309,18 @@ func (a *app) activeKey() (serverKey, bool) {
 		return v, true
 	}
 	st := a.status
-	if st == nil || st.ActiveConfigId == "" {
+	if st == nil || st.ActiveConfigId == "" || a.selectionGone() {
 		return serverKey{}, false
 	}
 	return serverKey{st.ActiveSubscriptionId, st.ActiveConfigId}, true
+}
+
+// selectionGone reports that the selected server was removed and nothing runs on it, so
+// there is no selection to show. While something does run, the daemon keeps it going from
+// its copy: removing a server must not cut the tunnel or send traffic outside it.
+func (a *app) selectionGone() bool {
+	st := a.status
+	return st.GetActiveStale() && !a.wantsOn() && !st.GetProxyRunning()
 }
 
 // ruleList is the rules as shown: the daemon's, less those being removed, with those

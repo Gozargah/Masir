@@ -357,6 +357,7 @@ func rootCmd() *cobra.Command {
 	targetFlags := []flagSpec{
 		{names: []string{"outbound", "o"}, help: "proxy, direct, block, a proxy id, or outbound:<tag>"},
 		{names: []string{"via"}, help: "pin to a proxy id"},
+		{names: []string{"if-missing"}, help: "when a pinned proxy leaves its subscription: block (default) or proxy, the active one"},
 	}
 	rulesAdd := leaf("add", "Add a rule (a wizard in a terminal, or flags)", cmdRulesAdd, cobra.NoArgs,
 		append(append(clone(matcherFlags), targetFlags...),
@@ -529,7 +530,8 @@ func rootCmd() *cobra.Command {
 		logs,
 		daemonGroup, updateCmd, getConfig,
 		leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
-		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs))
+		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs),
+		leaf("licenses", "Show the licenses of the software and data masir contains", cmdLicenses, cobra.NoArgs))
 	root.AddCommand(desktopCommands()...)
 	return root
 }

@@ -152,14 +152,15 @@ func (a *app) header(p palette) {
 				on := a.wantsOn() && a.connected() || a.busy == "Connecting…"
 				// With the daemon down the server list is unknown, but connect can bring it
 				// up (starting a stopped service, or a root daemon when none is installed);
-				// only an empty list while the daemon answers keeps the switch off.
-				disabled := a.busy != "" || a.serviceBusy || (a.reachable && len(a.subscriptions.servers) == 0)
+				// only an empty list while the daemon answers keeps the switch off. A running
+				// connection can always be ended, even once its last server was removed.
+				disabled := a.busy != "" || a.serviceBusy || (a.reachable && !on && len(a.subscriptions.servers) == 0)
 				nativeSwitch("power", "Connect", on, switchDefault, disabled, a.busy != "", p, func(next bool) {
 					defer a.refreshUI()
 					a.setPower(next)
 				})
 				a.subscriptionsButton(p)
-				iconButton("add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18).OnClick(func() {
+				iconButton("add", iconPlus, "Add Config", p, iconSM, variantGhost, 18).OnClick(func() {
 					defer a.refreshUI()
 					a.openPage(addSubscriptionPath)
 				})
@@ -208,12 +209,12 @@ func (a *app) emptyState(p palette) {
 		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(p.accentSurface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			ui.Icon(iconLayers).Style(style.FontSize(24), style.TextColor(p.accent))
 		})
-		label("No Subscriptions Added", sizeTitle, 17, 600, p.text)
-		label("Add a subscription URL to import servers and configure routing rules.", sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+		label("No Servers Yet", sizeTitle, 17, 600, p.text)
+		label("Add your subscription link, or import a single config.", sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
 		btn := ui.ButtonBase().Key("empty-add").Style(style.Height(36), style.Padding(0, tw(3.5)), style.Radius(tw(2)), style.Background(p.accent), style.Gap(tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Style(style.Margin(tw(1), 0, 0))
 		btn.Children(func() {
 			ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(style.Hex("#ffffff")))
-			label("Add Subscription", sizeBody, 18, 500, style.Hex("#ffffff"))
+			label("Add Config", sizeBody, 18, 500, style.Hex("#ffffff"))
 		})
 		btn.OnClick(func() {
 			defer a.refreshUI()

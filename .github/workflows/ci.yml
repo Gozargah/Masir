@@ -38,6 +38,8 @@ jobs:
         with:
           go-version-file: go.work
           cache-dependency-path: "**/go.sum"
+      - name: Third-party notices are current
+        run: go run ./libs/masir-core/cmd/notices -check
       - name: Build every OS and architecture
         uses: goreleaser/goreleaser-action@v7
         with:

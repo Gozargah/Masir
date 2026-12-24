@@ -147,7 +147,7 @@ func printStatus(st *pb.Status) {
 		rows = append(rows, [2]string{"TUN", ui.Yellow("on, but needs " + privilegeName + ": `masir connect` sets it up")})
 	}
 	if st.FellBackRules > 0 {
-		rows = append(rows, [2]string{"Rules", ui.Yellow(fmt.Sprintf("%d rule(s) lost their proxy and use the active one; see `masir rules list`", st.FellBackRules))})
+		rows = append(rows, [2]string{"Rules", ui.Yellow(fmt.Sprintf("%d rule(s) lost their pinned proxy; see `masir rules list`", st.FellBackRules))})
 	}
 	if len(st.RuleProblems) > 0 {
 		var tags []string

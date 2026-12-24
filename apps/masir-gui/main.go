@@ -61,7 +61,7 @@ func (s *shell) toggle() {
 func (a *app) resetForOpen() {
 	a.resetRouter()
 	a.path, a.open, a.lastSub = mainPath, sectionNone, mainPath
-	a.subCustomInterval = 0
+	a.subCustomInterval, a.subFromLink = 0, false
 	a.scrollToSubID = ""
 	a.motion = motion{instant: a.motion.instant} // a new panel starts at rest
 	a.motion.mode = spring{x: a.modeIndex(), target: a.modeIndex()}
@@ -223,6 +223,7 @@ func (s *shell) ready() {
 		// Quitting for good leaves nothing to turn masir off later, so this goes as
 		// `masir disconnect` does. Closing the window into the tray is not a quit,
 		// and neither is an update's relaunch; disconnectOnQuit knows the difference.
+		s.a.closeServerFiles()
 		s.a.disconnectOnQuit()
 		if s.tray != nil {
 			s.tray.Destroy()
@@ -363,6 +364,7 @@ func main() {
 	defer cancel()
 	s := &shell{a: a}
 	a.pickerParent = func() *mygo.Window { return s.win }
+	a.panelHidden = func() bool { return !s.open }
 	a.post = s.post
 	mygo.App.OnSecondInstance(func([]string, string) {
 		s.show()
@@ -388,9 +390,15 @@ func main() {
 			}
 		}
 		s.ready()
+		go removeStaleServerFiles(os.TempDir(), time.Now())
 		a.refreshLoginState()
 		a.autoInstallCLI()
 		a.detectPackageInstall()
+		go func() {
+			removeOldFavicons()
+			removeOldConfigCopies()
+		}()
+		a.siteIcons.dir = siteIconDir()
 		go a.watch(ctx)
 		go a.watchActiveLatency(ctx)
 		// The panel is the app's greeting, unless the session started it: a login item

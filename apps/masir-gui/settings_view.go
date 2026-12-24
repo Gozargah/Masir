@@ -28,7 +28,15 @@ func (a *app) settingsView(p palette) {
 					ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Start), style.Width(style.Fill), style.Gap(tw(0.5)), style.Grow(1)).Children(func() {
 						ui.Column().Style(style.Gap(tw(0.2))).Children(func() {
 							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
-							ui.Link("GitHub ↗", repoURL).Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(400), style.TextColor(p.accent))
+							ui.Row().Style(style.Gap(tw(2))).Children(func() {
+								ui.Link("GitHub ↗", repoURL).Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(400), style.TextColor(p.accent))
+								licenses := ui.ButtonBase().Key("licenses").Label("Licenses").Style(style.Padding(0), style.Cursor(style.CursorPointer))
+								licenses.Children(func() { label("Licenses", 10, 13, 400, p.accent) })
+								licenses.OnClick(func() {
+									defer a.refreshUI()
+									a.openLicenses()
+								})
+							})
 						})
 						ui.Dynamic(func() {
 							a.uiRevision.Get()

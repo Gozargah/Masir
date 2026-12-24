@@ -124,7 +124,7 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if got := tags(c.Outbounds, "tag"); !slices.Equal(got, []string{"direct", "block", "proxy", "sub-s1-c1", "dns-out"}) {
 		t.Errorf("outbounds = %v", got)
 	}
-	want := []string{"masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
+	want := []string{"masir-selected", "masir-dns-bootstrap", "masir-dns-hijack", "masir-anti-loop", "masir-dns-upstream",
 		"ir-direct", "pin", "masir-lan-bypass", "masir-proxy-default-route", "masir-default-route"}
 	if got := tags(c.Routing.Rules, "ruleTag"); !slices.Equal(got, want) {
 		t.Errorf("rules = %v\nwant    %v", got, want)
@@ -138,8 +138,8 @@ func TestBuildFollowsMasirTS(t *testing.T) {
 	if dnsOut == nil {
 		t.Fatal("dns-out outbound missing")
 	}
-	if raw, _ := json.Marshal(dnsOut); !strings.Contains(string(raw), `"rewriteAddress":"1.1.1.1"`) || !strings.Contains(string(raw), `"rewritePort":53`) {
-		t.Errorf("dns-out should rewrite non-hijacked queries to the first DNS server: %s", raw)
+	if raw, _ := json.Marshal(dnsOut); strings.Contains(string(raw), "rewrite") || strings.Contains(string(raw), `"direct"`) {
+		t.Errorf("dns-out sends queries to a plain DNS server: %s", raw)
 	}
 	if sel := fallbackSelector(c); !slices.Equal(sel, []any{"proxy"}) {
 		t.Errorf("fallback balancer = %v", c.Routing.Balancers)
@@ -223,6 +223,9 @@ func TestBuildWithoutSelection(t *testing.T) {
 	}
 	if r := ruleByTag(c, "masir-proxy-default-route"); r["outboundTag"] != "block" {
 		t.Errorf("mixed proxy fallback without selection = %v, want block", r)
+	}
+	if slices.Contains(tags(c.Routing.Rules, "ruleTag"), "masir-selected") {
+		t.Error("no selection, yet a route that promises the selected server")
 	}
 	for _, rr := range out.Rules {
 		if !rr.FellBack {
@@ -1394,5 +1397,37 @@ func TestEscapedDialerProxyChainIsScoped(t *testing.T) {
 	}
 	if !strings.Contains(config, `"dialerProxy":"masir-profile/`) || !strings.Contains(config, `/helper"`) {
 		t.Fatalf("dialerProxy chain was not rewritten into profile scope: %s", config)
+	}
+}
+
+// The router needs to know which of a provider's outbounds leave without a server.
+func TestProfileScopeNamesItsServerAndDirectOutbounds(t *testing.T) {
+	profile := &subs.OutboundProfile{
+		Outbounds: []json.RawMessage{
+			json.RawMessage(`{"tag":"home","protocol":"freedom"}`),
+			json.RawMessage(`{"tag":"split","protocol":"Direct","streamSettings":{"sockopt":{"dialerProxy":"home"}}}`),
+			json.RawMessage(`{"tag":"drop","protocol":"blackhole"}`),
+			json.RawMessage(`{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"192.0.2.1","port":443,"password":"fixture"}]}}`),
+		},
+		Routing: json.RawMessage(`{"rules":[{"network":"tcp,udp","outboundTag":"home"}]}`),
+	}
+	out, _ := build(t, Input{State: testState(t), Proxy: true, ActiveProfile: profile})
+	var got struct {
+		Routes map[string]struct {
+			FirstServer string          `json:"firstServer"`
+			Direct      map[string]bool `json:"direct"`
+		} `json:"masirProfileRoutes"`
+	}
+	if err := json.Unmarshal(out.Config, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Routes) != 1 {
+		t.Fatalf("%d provider routes, want 1", len(got.Routes))
+	}
+	for tag, scope := range got.Routes {
+		prefix := strings.TrimPrefix(tag, "masir-profile-route/")
+		if scope.FirstServer != prefix+"node" || len(scope.Direct) != 2 || !scope.Direct[prefix+"home"] || !scope.Direct[prefix+"split"] {
+			t.Fatalf("scope = %+v", scope)
+		}
 	}
 }

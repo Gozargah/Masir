@@ -14,10 +14,6 @@ func TestMainWarningRequestsItsDrawnHeight(t *testing.T) {
 		name string
 		set  func(*app, bool)
 	}{
-		{"removed-server", func(a *app, on bool) {
-			a.status.ActiveStale = on
-			a.refreshUI()
-		}},
 		{"expired", func(a *app, on bool) {
 			a.subscriptions.subscriptions[0].Usage = nil
 			a.refreshUI()

@@ -57,11 +57,11 @@ func TestEmptyStateHeightFollowsContent(t *testing.T) {
 			bump(a.uiSubs)
 			a.refreshUI()
 			checkHeight()
-			if !tt.HasText("No Subscriptions Added") {
+			if !tt.HasText("No Servers Yet") {
 				t.Fatal("missing subscription empty state")
 			}
 			emptyHeight := requested
-			if err := tt.Click("Add Subscription"); err != nil {
+			if err := tt.Click("Add Config"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Advance(time.Second)

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"sync"
@@ -21,12 +22,6 @@ const (
 	probeLifetime         = 2 * time.Minute
 	probeStartupAllowance = 10 * time.Second
 )
-
-// Each helper owns one config and its Xray global state. Bound helpers across
-// all callers, including individual tests and simultaneous subscription tests.
-const maxProbeWorkers = 8
-
-var probeSlot = make(chan struct{}, maxProbeWorkers)
 
 const probeTunMissingExit = 3
 
@@ -73,8 +68,17 @@ func init() {
 // MeasureDelay measures a config in an isolated process. Cancellation kills and
 // reaps the helper even when Xray initialization or shutdown is stuck.
 func MeasureDelay(ctx context.Context, cfgJSON []byte, opt LatencyOptions) (time.Duration, error) {
+	return measure(ctx, cfgJSON, opt, nil, true)
+}
+
+func measure(ctx context.Context, cfgJSON []byte, opt LatencyOptions, servers []string, urgent bool) (time.Duration, error) {
+	release, err := probeSlots.acquire(ctx, servers, urgent)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
 	var result probeResult
-	err := runProbe(ctx, probeRequest{Config: cfgJSON, Options: opt}, 1, func(r probeResult) {
+	err = runProbe(ctx, probeRequest{Config: cfgJSON, Options: opt}, 1, func(r probeResult) {
 		result = r
 	})
 	if err != nil {
@@ -92,14 +96,18 @@ type Probe struct {
 	Tag      string
 	Outbound json.RawMessage
 	Profile  []byte
+	Servers  []string // addresses it connects to, to go easy on a shared one
 }
 
 // MeasureEach uses a sliding worker pool: a finished config immediately makes room
 // for the next one, even while earlier configs are slow. Reports are serialized.
+// A batch goes easy on shared servers and doesn't start all at once; a single probe is
+// one someone asked for, and goes first.
 func MeasureEach(ctx context.Context, probes []Probe, opt LatencyOptions, workers int, report func(string, time.Duration, error)) {
 	var reports sync.Mutex
 	var wg sync.WaitGroup
 	jobs := make(chan Probe)
+	batch := len(probes) > 1
 	for range min(max(workers, 1), maxProbeWorkers, len(probes)) {
 		wg.Go(func() {
 			for p := range jobs {
@@ -113,8 +121,14 @@ func MeasureEach(ctx context.Context, probes []Probe, opt LatencyOptions, worker
 					raw, err = json.Marshal(map[string]any{"outbounds": []json.RawMessage{p.Outbound}})
 				}
 				var d time.Duration
+				if err == nil && batch {
+					select {
+					case <-time.After(rand.N(probeSpread)):
+					case <-ctx.Done():
+					}
+				}
 				if err == nil {
-					d, err = MeasureDelay(ctx, raw, options)
+					d, err = measure(ctx, raw, options, p.Servers, !batch)
 				}
 				reports.Lock()
 				report(p.Tag, d, err)
@@ -122,7 +136,7 @@ func MeasureEach(ctx context.Context, probes []Probe, opt LatencyOptions, worker
 			}
 		})
 	}
-	for _, p := range probes {
+	for _, p := range spreadServers(probes) {
 		jobs <- p
 	}
 	close(jobs)
@@ -135,15 +149,6 @@ func runProbe(ctx context.Context, req probeRequest, count int, report func(prob
 	req.Options = req.Options.withDefaults()
 	if req.Options.Timeout > (probeLifetime-probeStartupAllowance)/time.Duration(req.Options.Attempts) {
 		return errors.New("probe request budget exceeds helper lifetime")
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case probeSlot <- struct{}{}:
-	}
-	defer func() { <-probeSlot }()
-	if err := ctx.Err(); err != nil {
-		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeLifetime)
 	defer cancel()

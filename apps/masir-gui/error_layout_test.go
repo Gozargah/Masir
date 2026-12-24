@@ -41,7 +41,7 @@ func TestErrorLayouts(t *testing.T) {
 			a.openPage(addSubscriptionPath)
 			a.subURL = "https://provider.example/sub"
 			a.refreshUI()
-			var content, footer ui.Rect
+			var content ui.Rect
 			tt := newTestUI(a.view, panelWidth, addSubscriptionHeight)
 			tt.SetDark(dark)
 			for _, message := range []string{"Provider unreachable.", strings.Repeat("Provider returned an unexpected response. ", 10), ""} {
@@ -51,12 +51,12 @@ func TestErrorLayouts(t *testing.T) {
 				tt.Advance(time.Second)
 				tt.Resize(float32(panelWidth), float32(int(a.restHeight())))
 				tt.Frame()
-				content, footer = a.importContent.Bounds(), a.importFooter.Bounds()
+				content = a.importContent.Bounds()
 				url, ok := tt.Find("Subscription link fields")
 				if !ok {
 					t.Fatal("missing URL")
 				}
-				form, ok := tt.Find("Subscription import form")
+				form, ok := tt.Find("Config import form")
 				if !ok {
 					t.Fatal("missing form")
 				}
@@ -68,8 +68,8 @@ func TestErrorLayouts(t *testing.T) {
 					t.Fatal("missing action")
 				}
 				if message != "" {
-					if content.Y+content.H > footer.Y+0.01 {
-						t.Fatalf("full content clipped: content %v footer %v height %.2f", content, footer, a.restHeight())
+					if content.Y+content.H > form.Y+form.H+0.5 {
+						t.Fatalf("full content clipped: content %v form %v height %.2f", content, form, a.restHeight())
 					}
 					err, ok := tt.Find("Subscription import error")
 					if !ok {
@@ -78,11 +78,11 @@ func TestErrorLayouts(t *testing.T) {
 					if err.Y+err.H > form.Y+form.H+0.5 {
 						t.Fatalf("alert clipped by viewport: alert bottom %.2f, viewport bottom %.2f, page %.2f", err.Y+err.H, form.Y+form.H, a.restHeight())
 					}
-					if err.Y < url.Y+url.H || err.Y+err.H > action.Y {
-						t.Fatalf("error outside space between URL and action: URL %v error %v action %v", url, err, action)
+					if action.Y < url.Y+url.H || err.Y < action.Y+action.H {
+						t.Fatalf("not in the order URL, action, error: URL %v error %v action %v", url, err, action)
 					}
 				}
-				if message != "" && a.restHeight() <= addSubscriptionHeight {
+				if len(message) > 100 && a.restHeight() <= addSubscriptionHeight {
 					t.Fatalf("error did not grow page: height %.1f", a.restHeight())
 				}
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -56,6 +57,32 @@ func (a *app) markAnalyticsNotice() {
 	a.async(markNoticeShown)
 }
 
+const configCopyPattern = "masir-xray-config*.json"
+
+// writeConfigCopy saves the config under an unpredictable name only the person can read.
+// It holds server credentials, so older copies go first.
+func writeConfigCopy(data []byte) (string, error) {
+	removeOldConfigCopies()
+	f, err := os.CreateTemp("", configCopyPattern)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+// removeOldConfigCopies deletes earlier "Open JSON" copies, from this version or an older one.
+func removeOldConfigCopies() {
+	old, _ := filepath.Glob(filepath.Join(os.TempDir(), configCopyPattern))
+	for _, path := range old {
+		_ = os.Remove(path)
+	}
+}
+
 // openXrayConfig writes the configuration the daemon is running to a temporary file and
 // opens it, as `masir get-config` prints it.
 func (a *app) openXrayConfig() {
@@ -77,14 +104,17 @@ func (a *app) openXrayConfig() {
 			pretty.WriteString(res.GetJson())
 		}
 		pretty.WriteByte('\n')
-		path := filepath.Join(os.TempDir(), "masir-xray-config.json")
-		if err := os.WriteFile(path, pretty.Bytes(), 0o600); err != nil {
+		path, err := writeConfigCopy(pretty.Bytes())
+		if err != nil {
 			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return
 		}
 		if err := openFileIn(path); err != nil {
+			os.Remove(path)
 			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
+			return
 		}
+		removeAtQuit(path)
 	})
 }
 
@@ -628,59 +658,65 @@ func (a *app) rememberUpdateChannel(ch pb.UpdateChannel) {
 	a.saveGUISettings()
 }
 
-// openServerConfig opens a private snapshot; edits never change the subscription.
-func (a *app) openServerConfig(raw string) {
+// serverJSON is a server's complete document as it was imported.
+//
+// The importer accepts 10 MiB. Persistence can expand HTML characters sixfold;
+// 64 MiB covers the compact escaped source plus RPC overhead without re-encoding.
+func (a *app) serverJSON(key serverKey) (string, error) {
+	res, err := callRPC(func(ctx context.Context) (*pb.GetSubscriptionConfigJSONResponse, error) {
+		return a.d.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: key.sub, ConfigId: key.cfg}, grpc.MaxCallRecvMsgSize(64<<20))
+	})
+	return res.GetJson(), err
+}
+
+// fetchServerConfig opens a snapshot of a provider's server to look at. It is read-only,
+// so an editor says at once that changes to it go nowhere.
+func (a *app) fetchServerConfig(key serverKey) {
 	a.async(func() {
-		if raw == "" {
-			a.postUI(func() { a.notifyWarning("There's no JSON for this config") })
-			return
-		}
-		var pretty bytes.Buffer
-		if err := json.Indent(&pretty, []byte(raw), "", "  "); err != nil {
+		raw, err := a.serverJSON(key)
+		if err != nil {
 			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
 			return
 		}
-		pretty.WriteByte('\n')
-		file, err := createConfigExportTemp("")
+		if raw == "" {
+			a.postUI(func() {
+				a.notifyWarning("Update the daemon and refresh this subscription to view its complete JSON config")
+			})
+			return
+		}
+		doc, err := prettyServerJSON(raw)
+		if err != nil {
+			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
+			return
+		}
+		path, err := writeServerDocument(doc)
 		if err != nil {
 			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return
 		}
-		path := file.Name()
-		_, writeErr := file.Write(pretty.Bytes())
-		closeErr := file.Close()
-		if writeErr == nil {
-			writeErr = closeErr
-		}
-		if writeErr != nil {
-			os.Remove(path)
-			a.postUI(func() { a.fail("Couldn't write the config: ", writeErr) })
-			return
-		}
+		_ = os.Chmod(path, 0o400)
 		if err := openFileIn(path); err != nil {
 			os.Remove(path)
 			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
+			return
 		}
+		removeAtQuit(path)
 	})
 }
 
-// The importer accepts 10 MiB. Persistence can expand HTML characters sixfold;
-// 64 MiB covers the compact escaped source plus RPC overhead without re-encoding.
-func (a *app) fetchServerConfig(key serverKey) {
+const noticesURL = repoURL + "/blob/master/apps/masir/THIRD_PARTY_NOTICES.txt"
+
+// openLicenses shows the notices that ship beside the bundled command. A development run
+// has none, and a system without a text viewer can't open them; both get the web page.
+func (a *app) openLicenses() {
 	a.async(func() {
-		res, err := callRPC(func(ctx context.Context) (*pb.GetSubscriptionConfigJSONResponse, error) {
-			return a.d.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: key.sub, ConfigId: key.cfg}, grpc.MaxCallRecvMsgSize(64<<20))
-		})
-		a.postUI(func() {
-			if err != nil {
-				a.fail("Couldn't read the config: ", err)
+		for _, bin := range bundledBinaryPaths() {
+			if path := filepath.Join(filepath.Dir(bin), "THIRD_PARTY_NOTICES.txt"); fileExists(path) && openFileIn(path) == nil {
 				return
 			}
-			if res.GetJson() == "" {
-				a.notifyWarning("Update the daemon and refresh this subscription to view its complete JSON config")
-				return
-			}
-			a.openServerConfig(res.GetJson())
-		})
+		}
+		if err := openURL(noticesURL); err != nil {
+			a.postUI(func() { a.fail("Couldn't open the licenses: ", err) })
+		}
 	})
 }

@@ -1,4 +1,4 @@
-.PHONY: proto proto-lint build snapshot test test-race lima-test gui gui-local gui-dev screenshots preview-onboarding
+.PHONY: proto proto-lint notices build snapshot test test-race lima-test gui gui-local gui-dev screenshots preview-onboarding
 
 ANALYTICS_PKG := github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics
 -include .env
@@ -11,6 +11,10 @@ proto:
 
 proto-lint:
 	cd libs/masir-proto && buf lint && buf breaking --against '../../.git#subdir=libs/masir-proto,branch=master'
+
+# The licenses of everything the packages contain. Run after changing a dependency.
+notices:
+	go run ./libs/masir-core/cmd/notices
 
 # masir is a single executable: `masir daemon run` is the daemon.
 build:
