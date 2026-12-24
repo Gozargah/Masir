@@ -344,11 +344,14 @@ func (s *Server) refreshSubscriptionCounts() {
 	if err != nil {
 		return
 	}
-	configs := 0
+	configs, subscriptions := 0, 0
 	for i := range all {
 		configs += len(all[i].Configs)
+		if !all[i].Local() {
+			subscriptions++
+		}
 	}
-	s.subCount.Store(int64(len(all)))
+	s.subCount.Store(int64(subscriptions))
 	s.totalConfigs.Store(int64(configs))
 }
 

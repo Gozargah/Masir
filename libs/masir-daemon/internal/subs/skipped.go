@@ -2,6 +2,7 @@ package subs
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"regexp"
 	"strings"
@@ -38,6 +39,14 @@ func (l *skipList) add(name, protocol, reason string) {
 	if len(l.entries) < maxSkipped {
 		l.entries = append(l.entries, Skipped{Name: cleanName(name), Protocol: protocol, Reason: reason})
 	}
+}
+
+// first is why the first server was dropped, or nil when none was.
+func (l *skipList) first() error {
+	if len(l.entries) == 0 {
+		return nil
+	}
+	return errors.New(l.entries[0].Reason)
 }
 
 func cleanName(s string) string {

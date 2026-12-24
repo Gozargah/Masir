@@ -19,7 +19,19 @@ type ruleMenu struct {
 	x, y          float32
 }
 
-const menuWidth = 124
+const (
+	menuWidth       = 124
+	serverMenuWidth = 178 // "Duplicate to My Servers"
+)
+
+// menuRows is the height of a menu with n items and, if divided, the line above the last.
+func menuRows(n int, divided bool) float32 {
+	h := float32(n)*(2*tw(1.5)+12) + float32(n-1)*tw(0.5) + 2*tw(1) + 2
+	if divided {
+		h += 0.5 + 3*tw(0.5)
+	}
+	return h
+}
 
 // menuHeight: three items, the divider, the gaps and the padding.
 var menuHeight = 3*(2*tw(1.5)+12) + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
@@ -61,17 +73,19 @@ func (a *app) validateMenu() {
 // state and the remove confirmation are bound one level in, so confirming or
 // a refetch does not replay the pop-in.
 type menuKey struct {
-	open   bool
-	config bool
-	tag    string
-	key    serverKey
-	x, y   float32
+	open     bool
+	config   bool
+	local    bool // one of the person's own servers
+	editable bool // the daemon keeps such servers
+	tag      string
+	key      serverKey
+	x, y     float32
 }
 
 func (a *app) menuKeyOf() menuKey {
 	a.uiMenu.Get()
 	m := &a.menu
-	return menuKey{open: m.open, config: m.config != nil, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
+	return menuKey{open: m.open, config: m.config != nil, local: m.config != nil && a.isLocal(m.configKey.sub), editable: a.localServers, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
 }
 
 // contextMenu draws the menu above everything: a small panel of the design's look, with
@@ -84,9 +98,17 @@ func (a *app) contextMenu(p palette) {
 		if !k.config && a.ruleByTag(k.tag) == nil {
 			return
 		}
-		height := menuHeight
+		height, width := menuHeight, float32(menuWidth)
 		if k.config {
-			height = 2*tw(1) + 2*tw(1.5) + 12
+			width = serverMenuWidth
+			switch {
+			case k.local:
+				height = menuRows(5, true)
+			case k.editable:
+				height = menuRows(3, false)
+			default:
+				height = menuRows(1, false)
+			}
 		}
 		ui.Overlay(func() {
 			// Anything pressed outside closes it.
@@ -97,9 +119,9 @@ func (a *app) contextMenu(p palette) {
 				}
 			})
 
-			x := clamp32(k.x, 4, panelWidth-menuWidth-4)
+			x := clamp32(k.x, 4, panelWidth-width-4)
 			y := clamp32(k.y, 4, a.restHeight()-height-4)
-			m := ui.Column().Key("menu").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(menuWidth), s.Padding(tw(1)), s.Gap(tw(0.5)), s.Radius(10), s.Background(p.elevated), s.BorderWidth(1), s.BorderColor(p.borderDefault))
+			m := ui.Column().Key("menu").Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Width(width), s.Padding(tw(1)), s.Gap(tw(0.5)), s.Radius(10), s.Background(p.elevated), s.BorderWidth(1), s.BorderColor(p.borderDefault))
 			if p.dark {
 				m.Style(s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 32, Spread: 0, Color: s.RGBA(0, 0, 0, 0.5)})).Style(s.Shadow(s.BoxShadow{X: 0, Y: 2, Blur: 8, Spread: 0, Color: s.RGBA(0, 0, 0, 0.3)}))
 			} else {
@@ -110,10 +132,7 @@ func (a *app) contextMenu(p palette) {
 			m.Style(s.Enter(s.Opacity(0), s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: appMotion(100 * time.Millisecond), Opacity: true, Pose: true}))
 			m.Children(func() {
 				if k.config {
-					a.menuItem(p, "open-json", "Open JSON", iconTerminal, false).OnClick(func() {
-						a.closeMenu()
-						a.fetchServerConfig(k.key)
-					})
+					a.serverMenu(p, k)
 					return
 				}
 				ui.DynamicOn(func() bool {
@@ -159,6 +178,50 @@ func (a *app) contextMenu(p palette) {
 					})
 				})
 			})
+		})
+	})
+}
+
+// serverMenu offers editing only on the person's own servers: a provider's next refresh
+// would undo a change to one of its servers, so those are copied first.
+func (a *app) serverMenu(p palette, k menuKey) {
+	item := func(key, text string, icon *ui.SVG, do func()) {
+		a.menuItem(p, key, text, icon, false).OnClick(func() {
+			defer a.refreshUI()
+			a.closeMenu()
+			do()
+		})
+	}
+	if !k.local {
+		if k.editable {
+			item("duplicate", "Duplicate to My Servers", iconCopy, func() { a.duplicateServer(k.key) })
+			item("share-link", "Copy Share Link", iconLink, func() { a.copyShareLink(k.key) })
+		}
+		item("open-json", "Open JSON", iconTerminal, func() { a.fetchServerConfig(k.key) })
+		return
+	}
+	item("edit-json", "Edit JSON", iconPencil, func() { a.editServer(k.key) })
+	item("duplicate", "Duplicate", iconCopy, func() { a.duplicateServer(k.key) })
+	item("share-link", "Copy Share Link", iconLink, func() { a.copyShareLink(k.key) })
+	item("rename", "Rename", iconTag, func() { a.openServerRename(k.key) })
+	ui.Box().Style(s.Height(0.5), s.Background(p.borderSubtle), s.Margin(tw(0.5), tw(1)))
+	ui.DynamicOn(func() bool {
+		a.uiMenu.Get()
+		return a.menu.confirmRemove
+	}, func(confirm bool) {
+		title := "Delete"
+		if confirm {
+			title = "Confirm Delete"
+		}
+		a.menuItem(p, "delete", title, iconTrash, true).OnClick(func() {
+			defer a.refreshUI()
+			if a.menu.confirmRemove {
+				a.closeMenu()
+				a.deleteServer(k.key)
+				return
+			}
+			a.menu.confirmRemove = true
+			bump(a.uiMenu)
 		})
 	})
 }

@@ -9,6 +9,7 @@ require (
 	github.com/ebitengine/purego v0.11.1
 	github.com/miekg/dns v1.1.73
 	github.com/posthog/posthog-go v1.37.0
+	github.com/tetratelabs/wazero v1.12.0
 	github.com/xtls/libxray v1.261029.0
 	github.com/xtls/xray-core v1.260327.1-0.20261127182534-ded8443fee25
 	golang.org/x/mod v0.42.0

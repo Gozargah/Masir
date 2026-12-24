@@ -59,6 +59,11 @@ const (
 	DaemonService_AlterSubscription_FullMethodName         = "/masir.daemon.v1.DaemonService/AlterSubscription"
 	DaemonService_RemoveSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/RemoveSubscription"
 	DaemonService_UpdateSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/UpdateSubscription"
+	DaemonService_ImportLocalConfigs_FullMethodName        = "/masir.daemon.v1.DaemonService/ImportLocalConfigs"
+	DaemonService_DuplicateConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/DuplicateConfig"
+	DaemonService_AlterLocalConfig_FullMethodName          = "/masir.daemon.v1.DaemonService/AlterLocalConfig"
+	DaemonService_RemoveLocalConfig_FullMethodName         = "/masir.daemon.v1.DaemonService/RemoveLocalConfig"
+	DaemonService_GetConfigShareLink_FullMethodName        = "/masir.daemon.v1.DaemonService/GetConfigShareLink"
 	DaemonService_GetSiteIcon_FullMethodName               = "/masir.daemon.v1.DaemonService/GetSiteIcon"
 	DaemonService_TestSubscriptionLatency_FullMethodName   = "/masir.daemon.v1.DaemonService/TestSubscriptionLatency"
 	DaemonService_SelectConfig_FullMethodName              = "/masir.daemon.v1.DaemonService/SelectConfig"
@@ -138,6 +143,15 @@ type DaemonServiceClient interface {
 	AlterSubscription(ctx context.Context, in *AlterSubscriptionRequest, opts ...grpc.CallOption) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(ctx context.Context, in *RemoveSubscriptionRequest, opts ...grpc.CallOption) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(ctx context.Context, in *UpdateSubscriptionRequest, opts ...grpc.CallOption) (*UpdateSubscriptionResponse, error)
+	// The user's own servers. They live in one subscription marked local, which has no URL
+	// and is never refreshed, so everything that names a server by its subscription and
+	// config IDs (selection, rules, latency tests) works on them unchanged.
+	ImportLocalConfigs(ctx context.Context, in *ImportLocalConfigsRequest, opts ...grpc.CallOption) (*ImportLocalConfigsResponse, error)
+	DuplicateConfig(ctx context.Context, in *DuplicateConfigRequest, opts ...grpc.CallOption) (*DuplicateConfigResponse, error)
+	AlterLocalConfig(ctx context.Context, in *AlterLocalConfigRequest, opts ...grpc.CallOption) (*AlterLocalConfigResponse, error)
+	RemoveLocalConfig(ctx context.Context, in *RemoveLocalConfigRequest, opts ...grpc.CallOption) (*RemoveLocalConfigResponse, error)
+	// The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
+	GetConfigShareLink(ctx context.Context, in *GetConfigShareLinkRequest, opts ...grpc.CallOption) (*GetConfigShareLinkResponse, error)
 	// A website's icon, asked of Google through the selected server and never directly.
 	// FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
 	GetSiteIcon(ctx context.Context, in *GetSiteIconRequest, opts ...grpc.CallOption) (*GetSiteIconResponse, error)
@@ -603,6 +617,56 @@ func (c *daemonServiceClient) UpdateSubscription(ctx context.Context, in *Update
 	return out, nil
 }
 
+func (c *daemonServiceClient) ImportLocalConfigs(ctx context.Context, in *ImportLocalConfigsRequest, opts ...grpc.CallOption) (*ImportLocalConfigsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ImportLocalConfigsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ImportLocalConfigs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) DuplicateConfig(ctx context.Context, in *DuplicateConfigRequest, opts ...grpc.CallOption) (*DuplicateConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(DuplicateConfigResponse)
+	err := c.cc.Invoke(ctx, DaemonService_DuplicateConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) AlterLocalConfig(ctx context.Context, in *AlterLocalConfigRequest, opts ...grpc.CallOption) (*AlterLocalConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AlterLocalConfigResponse)
+	err := c.cc.Invoke(ctx, DaemonService_AlterLocalConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RemoveLocalConfig(ctx context.Context, in *RemoveLocalConfigRequest, opts ...grpc.CallOption) (*RemoveLocalConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveLocalConfigResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RemoveLocalConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) GetConfigShareLink(ctx context.Context, in *GetConfigShareLinkRequest, opts ...grpc.CallOption) (*GetConfigShareLinkResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetConfigShareLinkResponse)
+	err := c.cc.Invoke(ctx, DaemonService_GetConfigShareLink_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) GetSiteIcon(ctx context.Context, in *GetSiteIconRequest, opts ...grpc.CallOption) (*GetSiteIconResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(GetSiteIconResponse)
@@ -818,6 +882,15 @@ type DaemonServiceServer interface {
 	AlterSubscription(context.Context, *AlterSubscriptionRequest) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(context.Context, *RemoveSubscriptionRequest) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error)
+	// The user's own servers. They live in one subscription marked local, which has no URL
+	// and is never refreshed, so everything that names a server by its subscription and
+	// config IDs (selection, rules, latency tests) works on them unchanged.
+	ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error)
+	DuplicateConfig(context.Context, *DuplicateConfigRequest) (*DuplicateConfigResponse, error)
+	AlterLocalConfig(context.Context, *AlterLocalConfigRequest) (*AlterLocalConfigResponse, error)
+	RemoveLocalConfig(context.Context, *RemoveLocalConfigRequest) (*RemoveLocalConfigResponse, error)
+	// The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
+	GetConfigShareLink(context.Context, *GetConfigShareLinkRequest) (*GetConfigShareLinkResponse, error)
 	// A website's icon, asked of Google through the selected server and never directly.
 	// FAILED_PRECONDITION without a running selection, NOT_FOUND if there is no icon.
 	GetSiteIcon(context.Context, *GetSiteIconRequest) (*GetSiteIconResponse, error)
@@ -975,6 +1048,21 @@ func (UnimplementedDaemonServiceServer) RemoveSubscription(context.Context, *Rem
 }
 func (UnimplementedDaemonServiceServer) UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSubscription not implemented")
+}
+func (UnimplementedDaemonServiceServer) ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportLocalConfigs not implemented")
+}
+func (UnimplementedDaemonServiceServer) DuplicateConfig(context.Context, *DuplicateConfigRequest) (*DuplicateConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method DuplicateConfig not implemented")
+}
+func (UnimplementedDaemonServiceServer) AlterLocalConfig(context.Context, *AlterLocalConfigRequest) (*AlterLocalConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AlterLocalConfig not implemented")
+}
+func (UnimplementedDaemonServiceServer) RemoveLocalConfig(context.Context, *RemoveLocalConfigRequest) (*RemoveLocalConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveLocalConfig not implemented")
+}
+func (UnimplementedDaemonServiceServer) GetConfigShareLink(context.Context, *GetConfigShareLinkRequest) (*GetConfigShareLinkResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetConfigShareLink not implemented")
 }
 func (UnimplementedDaemonServiceServer) GetSiteIcon(context.Context, *GetSiteIconRequest) (*GetSiteIconResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetSiteIcon not implemented")
@@ -1735,6 +1823,96 @@ func _DaemonService_UpdateSubscription_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_ImportLocalConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportLocalConfigsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ImportLocalConfigs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ImportLocalConfigs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ImportLocalConfigs(ctx, req.(*ImportLocalConfigsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_DuplicateConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DuplicateConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).DuplicateConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_DuplicateConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).DuplicateConfig(ctx, req.(*DuplicateConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_AlterLocalConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AlterLocalConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).AlterLocalConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_AlterLocalConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).AlterLocalConfig(ctx, req.(*AlterLocalConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RemoveLocalConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveLocalConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RemoveLocalConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RemoveLocalConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RemoveLocalConfig(ctx, req.(*RemoveLocalConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_GetConfigShareLink_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetConfigShareLinkRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).GetConfigShareLink(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_GetConfigShareLink_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).GetConfigShareLink(ctx, req.(*GetConfigShareLinkRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_GetSiteIcon_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetSiteIconRequest)
 	if err := dec(in); err != nil {
@@ -2098,6 +2276,26 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateSubscription",
 			Handler:    _DaemonService_UpdateSubscription_Handler,
+		},
+		{
+			MethodName: "ImportLocalConfigs",
+			Handler:    _DaemonService_ImportLocalConfigs_Handler,
+		},
+		{
+			MethodName: "DuplicateConfig",
+			Handler:    _DaemonService_DuplicateConfig_Handler,
+		},
+		{
+			MethodName: "AlterLocalConfig",
+			Handler:    _DaemonService_AlterLocalConfig_Handler,
+		},
+		{
+			MethodName: "RemoveLocalConfig",
+			Handler:    _DaemonService_RemoveLocalConfig_Handler,
+		},
+		{
+			MethodName: "GetConfigShareLink",
+			Handler:    _DaemonService_GetConfigShareLink_Handler,
 		},
 		{
 			MethodName: "GetSiteIcon",

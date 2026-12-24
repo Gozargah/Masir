@@ -68,9 +68,6 @@ func (a *app) connectionWarnings(p palette) {
 
 func (a *app) connectionHealth(now time.Time) []string {
 	var warnings []string
-	if a.status.GetActiveStale() {
-		warnings = append(warnings, "Selected server was removed. Its saved copy is still selected; choose another server.")
-	}
 	for _, sub := range a.subscriptions.subscriptions {
 		if sub.Id != a.status.GetActiveSubscriptionId() {
 			continue

@@ -56,6 +56,12 @@ WINTUN
 
 Masir for Windows contains the unmodified wintun.dll from https://www.wintun.net, under the
 Prebuilt Binaries License.
+
+SHARE LINKS
+
+Masir contains link.wasm, unmodified, from the @gozargah/xray-schema package
+(https://github.com/Gozargah/xray-schema), under the GNU Lesser General Public License
+v3.0. scripts/update-link-wasm.sh in Masir's source code names its version and replaces it.
 `
 
 type module struct{ path, version, dir string }
@@ -176,6 +182,7 @@ func render(modules []module) ([]byte, error) {
 	for _, f := range [][2]string{
 		{"Country flags", "apps/masir-gui/resources/flags.LICENSE.txt"},
 		{"wintun.dll", "libs/masir-daemon/internal/wintun/LICENSE.txt"},
+		{"link.wasm", "libs/masir-daemon/internal/sharelink/LICENSE.txt"},
 	} {
 		text, err := os.ReadFile(f[1])
 		if err != nil {

@@ -318,7 +318,7 @@ func TestRefreshAllSubscriptionsFromHeader(t *testing.T) {
 	release := held(a)
 	tt := tester(a)
 	refresh, ok := tt.Find("Refresh all subscriptions")
-	add, hasAdd := tt.Find("Add Subscription")
+	add, hasAdd := tt.Find("Add Config")
 	if !ok || !hasAdd || refresh.X+refresh.W > add.X || refresh.Y != add.Y {
 		t.Fatalf("refresh and add should sit side by side: refresh=%v add=%v", refresh, add)
 	}
@@ -515,9 +515,8 @@ func TestImportActionStaysVisibleWhenErrorGrows(t *testing.T) {
 			if !ok || action.Y < 0 || action.Y+action.H > addSubscriptionHeight {
 				t.Fatalf("dark=%v: error pushed Import outside the panel: %v", dark, action)
 			}
-			form, ok := tt.Find("Subscription import form")
-			if !ok || action.Y < form.Y+form.H {
-				t.Fatal("Import action scrolls with the error")
+			if err, ok := tt.Find("Subscription import error"); ok != (message != "") || ok && err.Y < action.Y+action.H {
+				t.Fatalf("error %v isn't below its action %v", err, action)
 			}
 		}
 	}

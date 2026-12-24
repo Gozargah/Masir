@@ -297,6 +297,12 @@ func (a *app) addSubscription() {
 	if url == "" || a.subBusy {
 		return
 	}
+	if a.localServers && isShareLink(url) {
+		// One server's link, pasted where a subscription's goes.
+		a.subURL, a.subError, a.configText = "", "", url
+		a.importServers(url)
+		return
+	}
 	nav := a.navRev
 	a.subBusy, a.subError = true, ""
 	a.async(func() {

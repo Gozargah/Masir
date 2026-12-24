@@ -106,15 +106,12 @@ func TestDisconnectPreservesTunnelChoice(t *testing.T) {
 
 func TestConnectionHealthIncludesAllActiveWarnings(t *testing.T) {
 	f := ukServers()
-	f.status.ActiveStale = true
 	f.subs[0].Usage = &pb.Usage{ExpireAtMs: 1, TotalBytes: 100, UploadBytes: 40, DownloadBytes: 60}
 	a := newTestApp(f)
-	if got := a.connectionHealth(time.Now()); len(got) != 3 {
+	if got := a.connectionHealth(time.Now()); len(got) != 2 {
 		t.Fatalf("warnings=%v", got)
 	}
 	a.status.ActiveSubscriptionId = "other"
-	a.refreshUI()
-	a.status.ActiveStale = false
 	a.refreshUI()
 	if got := a.connectionHealth(time.Now()); len(got) != 0 {
 		t.Fatalf("unrelated subscription warning: %v", got)

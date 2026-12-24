@@ -40,6 +40,7 @@ var (
 	ErrExists   = errors.New("already exists")
 	ErrInvalid  = errors.New("invalid argument")
 	ErrFetch    = errors.New("fetch failed")
+	ErrChanged  = errors.New("changed since it was opened")
 )
 
 type Subscription struct {
@@ -104,6 +105,9 @@ func (s *Subscription) interval(def time.Duration) time.Duration {
 }
 
 func (s *Subscription) due(now time.Time, def time.Duration) bool {
+	if s.Local() {
+		return false // nothing to fetch
+	}
 	last := cmp.Or(s.CheckedAt, s.CreatedAt)
 	wait := s.interval(def)
 	if s.LastError != "" {
@@ -318,6 +322,9 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 	if err != nil {
 		return nil, err
 	}
+	if cur.Local() {
+		return nil, errLocalSubscription
+	}
 	var (
 		newURL  string
 		f       fetched
@@ -411,7 +418,9 @@ func (m *Manager) Find(subID, configID, name string) (Config, bool) {
 	if idx, found := cs.byID[configID]; found {
 		return cs.sub.Configs[idx], true
 	}
-	if name == "" {
+	// Local IDs never rotate: a missing one was deleted, and another server that happens
+	// to share its name must not take over its rules.
+	if name == "" || cs.sub.Local() {
 		return Config{}, false
 	}
 	if idx, found := cs.byName[name]; found {
@@ -429,6 +438,9 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	cur, err := m.Get(id)
 	if err != nil {
 		return nil, err
+	}
+	if cur.Local() {
+		return nil, errLocalSubscription
 	}
 	// Keep the fetch budget separate from applying the saved configs: a fetch
 	// finishing near its deadline must not cancel the subsequent rebuild.

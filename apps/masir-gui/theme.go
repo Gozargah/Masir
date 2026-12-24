@@ -40,7 +40,7 @@ var (
 		dark: true,
 		text: s.Hex("#f5f5f7"), muted: s.RGBA(255, 255, 255, 0.65), tertiary: s.RGBA(255, 255, 255, 0.56), quaternary: s.RGBA(255, 255, 255, 0.25),
 		card: s.RGBA(255, 255, 255, 0.07), cardHover: s.RGBA(255, 255, 255, 0.05), cardActive: s.RGBA(255, 255, 255, 0.08),
-		elevated: s.RGBA(30, 30, 30, 0.85), popup: s.Hex("#232325"), subdued: s.RGBA(0, 0, 0, 0.25), inset: s.RGBA(255, 255, 255, 0.06),
+		elevated: s.RGBA(42, 42, 46, 0.98), popup: s.Hex("#232325"), subdued: s.RGBA(0, 0, 0, 0.25), inset: s.RGBA(255, 255, 255, 0.06),
 		listHeader:   s.Hex("#1f1f21"),
 		borderSubtle: s.RGBA(255, 255, 255, 0.05), borderDefault: s.RGBA(255, 255, 255, 0.10), borderFocus: s.Hex("#0a84ff"),
 		switchOn: s.Hex("#00d688"), healthy: s.Hex("#00d688"), healthySurface: s.RGBA(0, 192, 120, 0.16),
@@ -56,7 +56,7 @@ var (
 	lightPalette = palette{
 		text: s.Hex("#20242b"), muted: s.RGBA(20, 24, 32, 0.76), tertiary: s.RGBA(20, 24, 32, 0.68), quaternary: s.RGBA(20, 24, 32, 0.4),
 		card: s.RGBA(255, 255, 255, 0.60), cardHover: s.RGBA(20, 24, 32, 0.06), cardActive: s.RGBA(20, 24, 32, 0.10),
-		elevated: s.RGBA(250, 251, 253, 0.94), popup: s.Hex("#f8f9fb"), subdued: s.RGBA(20, 24, 32, 0.045), inset: s.RGBA(20, 24, 32, 0.05),
+		elevated: s.RGBA(250, 251, 253, 0.98), popup: s.Hex("#f8f9fb"), subdued: s.RGBA(20, 24, 32, 0.045), inset: s.RGBA(20, 24, 32, 0.05),
 		listHeader:   s.Hex("#e4e7eb"),
 		borderSubtle: s.RGBA(20, 24, 32, 0.08), borderDefault: s.RGBA(20, 24, 32, 0.13), borderFocus: s.Hex("#0066d6"),
 		switchOn: s.Hex("#009e64"), healthy: s.Hex("#006b44"), healthySurface: s.RGBA(0, 130, 80, 0.10),
@@ -96,6 +96,7 @@ const (
 	settingsHeight         = 520
 	onboardingHeight       = 464
 	addSubscriptionHeight  = 268
+	renameServerHeight     = 196
 	subscriptionEditHeight = 342 // first-layout estimate; the form reports its actual height
 
 	// defaultPanelHeight is how tall the main page opens before it has ever drawn: the

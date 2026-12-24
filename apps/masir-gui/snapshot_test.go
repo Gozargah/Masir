@@ -309,6 +309,34 @@ func TestSnapshots(t *testing.T) {
 			a.subscriptionPage.err = "Enter an interval in whole minutes, or 0 for automatic."
 			a.refreshUI()
 		}},
+		{"local-servers-menu-dark", true, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use Home VPS") }},
+		{"local-servers-menu-light", false, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use Home VPS") }},
+		{"provider-server-menu", true, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use 🇩🇪 Deutschland") }},
+		{"add-config-dark", true, func(a *app, tt *ui.Tester) {
+			a.localServers = true
+			a.openPage(addSubscriptionPath)
+		}},
+		{"add-config-light", false, func(a *app, tt *ui.Tester) {
+			a.localServers = true
+			a.openPage(addSubscriptionPath)
+		}},
+		{"add-config-filled-dark", true, func(a *app, tt *ui.Tester) {
+			a.localServers = true
+			a.configText = "vless://id@example.com:443#Home"
+			a.openPage(addSubscriptionPath)
+		}},
+		{"add-config-error-light", false, func(a *app, tt *ui.Tester) {
+			a.localServers = true
+			a.configText = "vless://id@example.com?security=tls#Home"
+			a.configError = "VLESS link is missing server port."
+			a.openPage(addSubscriptionPath)
+		}},
+		{"removed-disconnected", true, func(a *app, tt *ui.Tester) { removeSelected(a, false) }},
+		{"removed-connected", true, func(a *app, tt *ui.Tester) { removeSelected(a, true) }},
+		{"server-rename", true, func(a *app, tt *ui.Tester) {
+			a.serverRename = serverRenameState{key: serverKey{"s1", "c1"}, name: "Home VPS"}
+			a.openPage(renameServerPath)
+		}},
 		{"main-light", false, func(a *app, tt *ui.Tester) {}},
 		{"main-dark", true, func(a *app, tt *ui.Tester) {}},
 		{"main-direct-dark", true, func(a *app, tt *ui.Tester) {
@@ -738,4 +766,22 @@ func headerSessionSnapshot(a *app, tt *ui.Tester) {
 	a.refreshUI()
 	a.since = time.Now().Add(-81 * time.Second)
 	a.refreshUI()
+}
+
+func localServersSnapshot(a *app, tt *ui.Tester, row string) {
+	cfg := &pb.SubscriptionConfig{Id: "own", Name: "Home VPS", Protocol: "vless"}
+	srv := server{key: serverKey{"local", "own"}, subName: "My Servers", cfg: cfg}
+	a.localServers = true
+	a.subscriptions.subscriptions = append([]*pb.Subscription{{Id: "local", Name: "My Servers", Local: true, Configs: []*pb.SubscriptionConfig{cfg}}}, a.subscriptions.subscriptions...)
+	a.subscriptions.servers = append([]server{srv}, a.subscriptions.servers...)
+	a.subscriptions.byKey[srv.key] = srv
+	a.serverRowsRev++
+	a.open = sectionServers
+	a.refreshUI()
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.RightClick(row); err != nil {
+		panic(err)
+	}
+	tt.Advance(time.Second)
 }

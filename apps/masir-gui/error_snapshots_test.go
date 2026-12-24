@@ -84,8 +84,8 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "05", View: "Main", Title: "Internet probe failed", Source: "connection.go:92", setup: check(false, true, true)},
 		{ID: "06", View: "Main", Title: "Both connection probes failed", Source: "connection.go:94", setup: check(false, false, true)},
 		{ID: "07", View: "Main", Title: "Proxy unavailable", Source: "connection.go:85", setup: check(true, false, false)},
-		{ID: "08", View: "Main", Title: "Selected server removed", Source: "connection.go:54", setup: func(a *app) {
-			a.status.ActiveStale = true
+		{ID: "08", View: "Main", Title: "Selected server removed while connected", Source: "servers_view.go:560", setup: func(a *app) {
+			removeSelected(a, true)
 			a.refreshUI()
 		}},
 		{ID: "09", View: "Main", Title: "Active subscription expired", Source: "connection.go:63", setup: func(a *app) {

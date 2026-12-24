@@ -20,7 +20,7 @@ func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscription
 	for i := range all {
 		out[i] = s.toPBSubscription(&all[i], req.IncludeConfigs)
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true}, nil
 }
 
 func (s *Server) GetSubscription(ctx context.Context, req *pb.GetSubscriptionRequest) (*pb.GetSubscriptionResponse, error) {
@@ -135,9 +135,14 @@ func (srv *Server) toPBSubscription(s *subs.Subscription, includeConfig ...bool)
 		CustomUpdateIntervalMinutes: s.CustomIntervalMinutes,
 		ConfigCount:                 uint32(len(s.Configs)),
 		SkippedCount:                uint32(s.SkippedCount),
+		Local:                       s.Local(),
 	}
 	for _, sk := range s.Skipped {
 		out.Skipped = append(out.Skipped, &pb.SkippedServer{Name: sk.Name, Protocol: sk.Protocol, Reason: sk.Reason})
+	}
+	if s.Local() {
+		out.LastError = "" // an older daemon records its attempt to refresh this list
+		out.UpdateIntervalMinutes = 0
 	}
 	if len(includeConfig) > 0 && includeConfig[0] && len(s.Configs) > 0 {
 		out.Configs = make([]*pb.SubscriptionConfig, len(s.Configs))

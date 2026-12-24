@@ -148,7 +148,7 @@ func TestOnboardingPreviewReplay(t *testing.T) {
 	if s.a.analyticsOn() {
 		t.Fatal("preview did not update analytics")
 	}
-	click("Add Subscription")
+	click("Add Config")
 	if s.a.path != addSubscriptionPath {
 		t.Fatalf("expected the subscription form, got %q", s.a.path)
 	}

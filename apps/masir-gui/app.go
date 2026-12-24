@@ -144,14 +144,16 @@ type app struct {
 	noticeDetails          map[string]noticeDetail
 	dismissed              string // the last_error the person closed
 
-	// The add-subscription form.
-	subURL, subName                           string
-	subCustomInterval                         uint32
-	subFromLink                               bool // the form was filled in by a masir:// link
-	subBusy                                   bool
-	subError                                  string
-	importHeight                              float32
-	importHeader, importContent, importFooter ui.Element
+	// The Add Config page: a subscription, or a single config for My Servers.
+	subURL, subName             string
+	subCustomInterval           uint32
+	subFromLink                 bool // the form was filled in by a masir:// link
+	subBusy                     bool
+	subError                    string
+	importHeight                float32
+	importHeader, importContent ui.Element
+	configText, configError     string
+	configBusy                  bool
 
 	// Settings form.
 	portText     string // digits only; synced from the daemon when not editing
@@ -292,7 +294,16 @@ type app struct {
 	ruleDestModel   serverListModel
 	pickerParent    func() *mygo.Window
 	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
-	onHeight        func(float32) // tells the window how tall the content is at rest
+
+	// My Servers (local_servers.go).
+	localServers     bool // the daemon can import, duplicate and edit servers
+	serverEdits      map[serverKey]*serverEdit
+	serverRename     serverRenameState
+	holdServerEdits  bool // tests drive saves themselves
+	panelHidden      func() bool
+	openServerDialog func(mygo.OpenDialogOptions) ([]string, error)
+
+	onHeight func(float32) // tells the window how tall the content is at rest
 
 	version string
 	palette palette // the colors of the frame being built, for helpers that format text
@@ -499,7 +510,7 @@ func (a *app) refreshLists() {
 			})
 			return
 		}
-		subs := subsRes.GetSubscriptions()
+		subs := localFirst(subsRes.GetSubscriptions())
 		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
 		for _, id := range subsRes.GetFailedSubscriptionIds() {
 			incompleteSubs[id] = true
@@ -555,6 +566,7 @@ func (a *app) refreshLists() {
 				return
 			}
 			a.listsLoaded = true
+			a.localServers = subsRes.GetSupportsLocalConfigs()
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.

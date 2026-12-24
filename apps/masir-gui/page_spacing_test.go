@@ -14,7 +14,7 @@ func TestCenteredPageHeadersHaveBalancedVerticalSpacing(t *testing.T) {
 		{"subscriptions", subscriptionsPath, "Subscriptions", "Open marzban", 1},
 		{"details", subscriptionDetailsPath, "Subscription", "marzban", 0},
 		{"edit", editSubscriptionPath, "Edit Subscription", "NAME", 1 + 10},
-		{"add", addSubscriptionPath, "Add Subscription", "LABEL (OPTIONAL)", 1 + tw(2.5)},
+		{"add", addSubscriptionPath, "Add Config", "LABEL (OPTIONAL)", 1 + tw(2)},
 		{"settings", settingsPath, "Settings", "ADVANCED", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -362,9 +362,14 @@ func newConfig(n namedOutbound) (Config, error) {
 		c.Security = "none"
 	}
 	if c.Name == "" {
-		c.Name = fmt.Sprintf("%s %s:%d", c.Protocol, c.Address, c.Port)
+		c.Name = fallbackName(c)
 	}
 	return c, nil
+}
+
+// fallbackName names a server whose provider didn't.
+func fallbackName(c Config) string {
+	return fmt.Sprintf("%s %s:%d", c.Protocol, c.Address, c.Port)
 }
 
 func stripDialerProxy(o map[string]json.RawMessage) error {

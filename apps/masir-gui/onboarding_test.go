@@ -90,7 +90,7 @@ func TestOnboardingAlignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	back, add := rect("Back"), rect("Add Subscription")
+	back, add := rect("Back"), rect("Add Config")
 	if back.X != intro.X || back.Y != next.Y || add.Y != next.Y || add.X+add.W != next.X+next.W {
 		t.Fatalf("setup footer: back=%v add=%v", back, add)
 	}
@@ -433,7 +433,7 @@ func TestOnboardingNavigationAndReopenResume(t *testing.T) {
 		}
 		// The final disclosure must be readable without scrolling past the fixed footer.
 		details, hasDetails := tt.Find("What is sent ↗")
-		cta, hasCTA := tt.Find("Add Subscription")
+		cta, hasCTA := tt.Find("Add Config")
 		if !hasDetails || !hasCTA || details.Y+details.H > cta.Y {
 			t.Fatalf("analytics details overlap the footer: details=%v CTA=%v", details, cta)
 		}
@@ -471,7 +471,7 @@ func TestOnboardingNavigationAndReopenResume(t *testing.T) {
 			t.Fatalf("reopen lost onboarding step: path=%q step=%d", a.path, a.onboardingStep)
 		}
 
-		if err := tt.Click("Add Subscription"); err != nil {
+		if err := tt.Click("Add Config"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -483,7 +483,7 @@ func TestOnboardingNavigationAndReopenResume(t *testing.T) {
 		}
 		a.goBack()
 		if a.path != mainPath {
-			t.Fatalf("Back from Add Subscription went to %q, want %q", a.path, mainPath)
+			t.Fatalf("Back from Add Config went to %q, want %q", a.path, mainPath)
 		}
 	})
 

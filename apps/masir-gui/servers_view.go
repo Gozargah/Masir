@@ -114,7 +114,7 @@ func (a *app) serverPickerRows(p palette) {
 		if it.group != nil {
 			g := it.group
 			var openDetails func()
-			if g.id != "custom" && g.id != favouritesGroupID {
+			if g.id != "custom" && g.id != favouritesGroupID && !a.isLocal(g.id) {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
 			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
@@ -366,7 +366,11 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Padding(tw(0.75), tw(4), tw(0.75), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
-				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				shown := title
+				if a.isLocal(id) {
+					shown += " (editable)"
+				}
+				label(strings.ToUpper(ltr(shown)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
 			n := fmt.Sprintf("%d nodes", countServers)
 			if countServers == 1 {
@@ -520,7 +524,7 @@ func (a *app) serverRow(p palette) {
 			// Only the no-selection guidance depends on reachability.
 			return fmt.Sprint(!a.reachable && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
 		}
-		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback())
+		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback(), a.status.GetActiveStale())
 	}, func(string) {
 		s, ok := a.active()
 		row := ui.ButtonBase().Key("server-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(2)), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
@@ -540,7 +544,7 @@ func (a *app) serverRow(p palette) {
 				})
 				subtitle := "Choose a server to connect"
 				if !ok && len(a.subscriptions.servers) == 0 {
-					subtitle = "Add a subscription to get started"
+					subtitle = "Add a config to get started"
 					if !a.reachable {
 						subtitle = "Waiting for available servers"
 					}
@@ -555,11 +559,14 @@ func (a *app) serverRow(p palette) {
 						}
 					}
 					subtitle = sub + " • " + extra
+					if a.status.GetActiveStale() && sub == "" {
+						subtitle = "Removed • Still in use"
+					}
 				}
 				ltrLabel(subtitle, sizeCaption, 14, 400, p.muted).Style(style.MaxWidth(180))
 			})
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				if ok {
+				if _, listed := a.subscriptions.byKey[s.key]; ok && listed { // a removed one can't be tested
 					a.favouriteStar(p, s, "server-row")
 					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
 						defer a.refreshUI()

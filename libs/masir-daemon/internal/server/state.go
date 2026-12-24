@@ -291,6 +291,8 @@ func toStatus(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, store.ErrInUse), errors.Is(err, xray.ErrNotRunning):
 		return status.Error(codes.FailedPrecondition, err.Error())
+	case errors.Is(err, subs.ErrChanged):
+		return status.Error(codes.Aborted, err.Error())
 	case errors.Is(err, subs.ErrFetch):
 		return status.Error(codes.Unavailable, err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

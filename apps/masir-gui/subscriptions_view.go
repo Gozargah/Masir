@@ -126,11 +126,11 @@ func (a *app) subscriptionsView(p palette) {
 	})
 }
 func (a *app) subscriptionsBody(p palette) {
-	subs := a.subscriptions.subscriptions
+	subs := providerSubscriptions(a.subscriptions.subscriptions)
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			add := func() {
-				iconButton("subscriptions-add", iconPlus, "Add Subscription", p, iconSM, variantGhost, 18).OnClick(func() {
+				iconButton("subscriptions-add", iconPlus, "Add Config", p, iconSM, variantGhost, 18).OnClick(func() {
 					defer a.refreshUI()
 					a.openPage(addSubscriptionPath)
 				})
@@ -153,15 +153,13 @@ func (a *app) subscriptionsBody(p palette) {
 			return
 		}
 		a.subscriptionList.Key = func(i int) any {
-			if i < 0 || i >= len(a.subscriptions.subscriptions) {
+			if i < 0 || i >= len(subs) {
 				return nil
 			}
-			return a.subscriptions.subscriptions[i].Id
+			return subs[i].Id
 		}
 		containListScroll(indexedList(&a.subscriptionList, len(subs), func(i int) {
-			s := a.subscriptions.subscriptions[i]
-			a.subscriptionCard(p, s)
-
+			a.subscriptionCard(p, subs[i])
 		})).Label("Subscription list").Style(style.Padding(0, pageInset, pageInset)).ScrollbarInsets(style.Pad(0, 2, 0)).Style(style.Gap(8), style.Grow(1), style.Basis(0), style.MinHeight(0))
 	})
 }

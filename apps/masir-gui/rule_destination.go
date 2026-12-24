@@ -117,7 +117,7 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							return
 						}
 						if len(a.subscriptions.servers) == 0 {
-							label("Add a subscription to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
+							label("Add a config to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
 							return
 						}
 						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})

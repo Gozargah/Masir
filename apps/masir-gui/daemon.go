@@ -27,6 +27,19 @@ func (a *app) setPowerThen(on bool, success func()) {
 	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
 		return
 	}
+	if on && a.selectionGone() && a.fallback() != pb.Fallback_FALLBACK_DIRECT {
+		// The daemon would connect to its copy of a server the person no longer has.
+		if a.open != sectionServers {
+			a.toggle(sectionServers)
+		}
+		const message = "Select a server to connect"
+		if a.panelHidden != nil && a.panelHidden() {
+			showTrayNotification(message)
+		} else {
+			a.notifyWarning(message)
+		}
+		return
+	}
 	a.connection.checked = false
 	a.connection.generation++
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
@@ -92,7 +105,7 @@ func (a *app) maybeConnectOnLaunch() {
 	if !a.connectOnLaunchAvailable() {
 		return
 	}
-	if st.GetActiveConfigId() == "" || len(a.subscriptions.servers) == 0 {
+	if st.GetActiveConfigId() == "" || a.selectionGone() || len(a.subscriptions.servers) == 0 {
 		return
 	}
 	a.setPower(true)

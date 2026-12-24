@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -165,6 +166,9 @@ func cmdSubList(a args) error {
 			{"URL", ui.Dim(ui.Visual(s.sub.Url))},
 			{"Configs", fmt.Sprintf("%d node%s", s.sub.ConfigCount, plural(int(s.sub.ConfigCount)))},
 		}
+		if s.sub.Local {
+			rows[0] = [2]string{"Source", "servers you added"}
+		}
 		if s.sub.SkippedCount > 0 {
 			rows = append(rows, [2]string{"Skipped", skippedText(s.sub, showNodes)})
 		}
@@ -172,7 +176,10 @@ func cmdSubList(a args) error {
 		if s.sub.UpdatedAtMs > 0 {
 			updated = time.UnixMilli(s.sub.UpdatedAtMs).UTC().Format("2006-01-02 15:04 UTC")
 		}
-		rows = append(rows, [2]string{"Updated", updated + ui.Dim(fmt.Sprintf(" · every %s", minutes(s.sub.UpdateIntervalMinutes)))})
+		if !s.sub.Local {
+			updated += ui.Dim(fmt.Sprintf(" · every %s", minutes(s.sub.UpdateIntervalMinutes)))
+		}
+		rows = append(rows, [2]string{"Updated", updated})
 		if s.sub.LastError != "" {
 			rows = append(rows, [2]string{"Last fetch", ui.Red(subscriptionFailure(errors.New(s.sub.LastError)))})
 		}
@@ -242,7 +249,12 @@ func cmdSubUpdate(a args) error {
 		if !ok {
 			return fail("no subscription named %q", name)
 		}
+		if s.sub.Local {
+			return fail("%s has no subscription URL, so there is nothing to update", s.sub.Name)
+		}
 		targets = []subNodes{s}
+	} else {
+		targets = slices.DeleteFunc(slices.Clone(all), func(s subNodes) bool { return s.sub.Local })
 	}
 	if len(targets) == 0 {
 		ui.Info("No subscriptions to update. Add one with `masir sub add <url>`.")

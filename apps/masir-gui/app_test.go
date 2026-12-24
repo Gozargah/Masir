@@ -453,7 +453,7 @@ func TestPowerSwitchIsOffWithoutServers(t *testing.T) {
 	f.subs, f.configs = nil, nil
 	a := newTestApp(f)
 	tt := tester(a)
-	if !tt.HasText("No Subscriptions Added") {
+	if !tt.HasText("No Servers Yet") {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
 	_ = tt.Click("Connect")
@@ -550,11 +550,11 @@ func TestSettingsAndBack(t *testing.T) {
 func TestAddSubscriptionReturnsToMain(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)
-	if err := tt.Click("Add Subscription"); err != nil {
+	if err := tt.Click("Add Config"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if !tt.HasText("Add Subscription") {
+	if !tt.HasText("Add Config") {
 		t.Fatalf("not on the add page: %q", tt.Texts())
 	}
 	if err := tt.Click("Back"); err != nil {

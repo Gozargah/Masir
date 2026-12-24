@@ -268,7 +268,7 @@ func (a *app) installDaemonService() {
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
 			// Setup already confirms installation in the service card. A
-			// second confirmation here would cover Add Subscription.
+			// second confirmation here would cover Add Config.
 			if a.path != onboardingPath {
 				a.notifySuccess("The background service is installed")
 			}

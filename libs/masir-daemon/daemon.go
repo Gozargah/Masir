@@ -192,7 +192,9 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	}
 	ready = true
 
-	srv := grpc.NewServer(grpc.UnaryInterceptor(daemon.UnaryInterceptor()))
+	// Editing sends a server's whole JSON back, which a provider may have padded past
+	// gRPC's 4 MiB default. The socket is only the served user's.
+	srv := grpc.NewServer(grpc.UnaryInterceptor(daemon.UnaryInterceptor()), grpc.MaxRecvMsgSize(16<<20))
 	pb.RegisterDaemonServiceServer(srv, daemon)
 	healthpb.RegisterHealthServer(srv, health.NewServer())
 	reflection.Register(srv)
