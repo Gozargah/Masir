@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"time"
@@ -53,7 +52,7 @@ func (c *Core) reapRetired() bool {
 		group := strings.SplitN(tag, "/", 5)
 		canRelease := false
 		if len(group) == 5 && delay < retiredOutboundGrace-retiredOutboundCheck {
-			counter := c.stats.GetCounter("masir-active-flows>>>" + strings.Join(group[:4], "/"))
+			counter := c.inst.Stats.GetCounter("masir-active-flows>>>" + strings.Join(group[:4], "/"))
 			canRelease = counter != nil && counter.Value() == 0
 		}
 		if delay > 0 && len(c.retired) <= maxRetiredOutbounds && !canRelease {
@@ -63,10 +62,7 @@ func (c *Core) reapRetired() bool {
 			}
 			continue
 		}
-		handler := c.outbounds.GetHandler(tag)
-		if err := c.outbounds.RemoveHandler(context.Background(), tag); err == nil && handler != nil {
-			_ = handler.Close()
-		}
+		c.inst.removeOutbound(tag)
 		delete(c.retired, tag)
 		reaped = true
 	}

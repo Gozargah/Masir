@@ -20,8 +20,8 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	"github.com/miekg/dns"
+	xdns "github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/core"
-	xdns "github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/infra/conf/serial"
 )
 
@@ -61,7 +61,7 @@ func TestDNSIPv4OnlyAndBootstrapIsolation(t *testing.T) {
 	if err := inst.Start(); err != nil {
 		t.Fatal(err)
 	}
-	resolver := inst.GetFeature(xdns.ClientType()).(xdns.Client)
+	resolver := inst.DNS
 	for _, tc := range []struct {
 		domain string
 		wantA  string
@@ -71,7 +71,7 @@ func TestDNSIPv4OnlyAndBootstrapIsolation(t *testing.T) {
 		{"no-answer.test", ""},
 	} {
 		t.Run(tc.domain, func(t *testing.T) {
-			ips, _, err := resolver.LookupIP(tc.domain, xdns.IPOption{IPv4Enable: true})
+			ips, _, err := resolver.LookupIP(context.Background(), tc.domain, xdns.IPOption{IPv4Enable: true})
 			if tc.wantA == "" {
 				if len(ips) != 0 || err == nil {
 					t.Errorf("ordinary A query fell back to bootstrap: ips=%v, err=%v", ips, err)
@@ -79,7 +79,7 @@ func TestDNSIPv4OnlyAndBootstrapIsolation(t *testing.T) {
 			} else if err != nil || len(ips) != 1 || ips[0].String() != tc.wantA {
 				t.Errorf("A query: ips=%v, err=%v; want %s", ips, err, tc.wantA)
 			}
-			ips, _, err = resolver.LookupIP(tc.domain, xdns.IPOption{IPv6Enable: true})
+			ips, _, err = resolver.LookupIP(context.Background(), tc.domain, xdns.IPOption{IPv6Enable: true})
 			if len(ips) != 0 || err == nil {
 				t.Errorf("AAAA query: ips=%v, err=%v; want no addresses", ips, err)
 			}

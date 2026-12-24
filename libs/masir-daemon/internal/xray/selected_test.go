@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"testing"
 	"time"
 
@@ -81,6 +82,9 @@ func TestSelectedNeverGoesDirect(t *testing.T) {
 // A provider's own rules may send a destination direct. Masir's requests that have to
 // stay private take the provider's server instead, or fail when it has none.
 func TestSelectedIgnoresAProvidersDirectRule(t *testing.T) {
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
 	direct, proxied := answering(t, "direct"), answering(t, "proxied")
 	outs := baseOutbounds + fmt.Sprintf(`,{"tag":"p/direct","protocol":"freedom"},{"tag":"p/server","protocol":"freedom","settings":{"redirect":%q}}`, proxied)
 	start := func(ruleTag, server string) *Core {
@@ -112,7 +116,7 @@ func TestSelectedIgnoresAProvidersDirectRule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst, dest)
+		return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst.Instance, dest)
 	}
 	for _, ruleTag := range []string{SelectedInboundTag, DNSUpstreamRuleTag} {
 		c := start(ruleTag, "p/server")

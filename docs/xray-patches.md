@@ -1,7 +1,7 @@
 # Patched Xray builds
 
 `patches/xray-xicmp-outbound-interface.patch` applies to the Xray-core version
-pinned in `libs/masir-daemon/go.mod` (`ded8443fee25`). Like the MyGo patches, it is
+pinned in `libs/masir-daemon/go.mod` (`cb0b20ee851d`, the v26.12.22 release). Like the MyGo patches, it is
 applied to a downloaded source copy; the upstream module is not vendored.
 
 The patch applies outbound socket controllers to XICMP's IPv4 and IPv6
@@ -93,31 +93,23 @@ one and failed the macOS DNS check or left Linux's stale interface behind. The
 macOS sockets are created under `ForkLock` with `FD_CLOEXEC`; Linux opens the
 TUN with `O_CLOEXEC`. A probe spawned during setup cannot inherit them.
 
-`patches/xray-balancer-observation-races.patch` makes Xray's standard
-observatory return a locked copy of its probe results. Routing can read these
-results while probes update them. It also holds the outbound manager's read
-lock while accessing its selector cache, which can be replaced when a live
-apply adds or removes handlers. The standard observatory copies cached tags
-before sorting and stops waiting between probes when Masir closes it.
+`patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
+locked copy of its probe results, which routing can read while probes update them. The
+observatory also copies the outbound manager's cached tags before sorting them.
 
 `patches/xray-profile-traffic.patch` tracks bytes and active links at the
 profile dispatch boundary. The daemon uses those counters to retain
 superseded outbound graphs while their links drain and attribute traffic to
 the original subscription entry.
 
-`patches/xray-client-backports.patch` carries small fixes from Xray commits newer than the
-pin. They matter to a client, most of them because a server or a pasted link could end the
-daemon:
+`patches/xray-dispatcher-router.patch` lets the dispatcher take any router, not only Xray's.
+Since v26.12 Xray builds its parts from fixed types instead of a feature registry, and
+Masir puts its own router in front to apply a provider's rules. A build with stock Xray
+routes with Xray's router and doesn't apply them. Everything else it swaps
+while Xray runs (the DNS client and the observers) needs no patch: `internal/xray/instance.go`
+builds the instance around them.
 
-| Upstream | What it fixes for a client |
-| --- | --- |
-| `d0a99089d1` (#7596) | On macOS an outbound UDP socket could get the port of the TUN flow it serves, and replies then looped back into Xray |
-| `5d3b40fcc2` (#7564), checks only | A malformed VLESS `encryption` or a missing server address panicked |
-| `61fc41d27e` (#7591) | Hysteria panicked on a UDP message needing more than 255 fragments |
-| `900fb48963` (#7600) | Shadowsocks panicked on an oversized UDP packet |
-| `9729c7bba6` (#7727) | mKCP exited the process on an empty data segment |
-| `0e7cdd0329` (#7723) | The custom header mask panicked on large UDP packets or returned bytes of other connections |
-| `1872e8f642` (#7519) | A connection could get one stale activity tick after its timeout changed |
-
-Upstream's tests come with them where they exist, two of them adjusted for names that moved
-later; `vless_encryption_test.go` is Masir's. Drop an entry once the pin includes it.
+`patches/xray-drain-handlers.patch` lets a removed inbound or outbound finish its open
+connections and then close. Since v26.12 a handler takes its connections with it, so
+switching servers, or adding the first routing rule (which replaces the proxy port's
+inbound), would cut them. A TUN inbound still closes at once.

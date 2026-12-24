@@ -58,7 +58,7 @@ func TestDirectManagementIgnoresUserRoutingAndClearsFeatures(t *testing.T) {
 	if err := c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if c.inst != nil || c.inbounds != nil || c.outbounds != nil || c.routing != nil || c.balancer != nil || c.stats != nil {
+	if c.inst != nil {
 		t.Fatal("features survived shutdown")
 	}
 	if _, ok, err := c.Traffic(ctx); ok || err != nil {

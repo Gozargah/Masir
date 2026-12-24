@@ -1,0 +1,239 @@
+diff --git a/app/proxyman/drain.go b/app/proxyman/drain.go
+new file mode 100644
+index 00000000..ffe3d6a4
+--- /dev/null
++++ b/app/proxyman/drain.go
+@@ -0,0 +1,49 @@
++package proxyman
++
++import (
++	"sync"
++	"time"
++)
++
++// Drain closes a handler that was taken out of use once its last connection has ended.
++type Drain struct {
++	mu     sync.Mutex
++	active int
++	close  func() error
++}
++
++func (d *Drain) Enter() {
++	d.mu.Lock()
++	d.active++
++	d.mu.Unlock()
++}
++
++func (d *Drain) Leave() {
++	d.mu.Lock()
++	d.active--
++	d.closeIfIdle()
++	d.mu.Unlock()
++}
++
++// CloseWhenIdle calls close, which must allow repeated calls, when no connection is left.
++func (d *Drain) CloseWhenIdle(close func() error) {
++	d.mu.Lock()
++	d.close = close
++	d.closeIfIdle()
++	d.mu.Unlock()
++}
++
++func (d *Drain) closeIfIdle() {
++	if d.close == nil || d.active != 0 {
++		return
++	}
++	// A connection may have picked the handler just before it was removed.
++	time.AfterFunc(time.Second, func() {
++		d.mu.Lock()
++		idle := d.active == 0
++		d.mu.Unlock()
++		if idle {
++			_ = d.close()
++		}
++	})
++}
+diff --git a/app/proxyman/drain_test.go b/app/proxyman/drain_test.go
+new file mode 100644
+index 00000000..bdcb5f7b
+--- /dev/null
++++ b/app/proxyman/drain_test.go
+@@ -0,0 +1,36 @@
++package proxyman
++
++import (
++	"testing"
++	"testing/synctest"
++	"time"
++)
++
++func TestDrainWaitsForTheLastConnection(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		var d Drain
++		closed := 0
++		d.Enter()
++		d.Enter()
++		d.CloseWhenIdle(func() error { closed++; return nil })
++		d.Leave()
++		time.Sleep(time.Hour)
++		synctest.Wait()
++		if closed != 0 {
++			t.Fatal("closed with a connection open")
++		}
++		d.Leave()
++		d.Enter() // it had picked the handler already
++		time.Sleep(time.Minute)
++		synctest.Wait()
++		if closed != 0 {
++			t.Fatal("closed under a late connection")
++		}
++		d.Leave()
++		time.Sleep(time.Minute)
++		synctest.Wait()
++		if closed != 1 {
++			t.Fatalf("closed %d times, want once", closed)
++		}
++	})
++}
+diff --git a/app/proxyman/inbound/always.go b/app/proxyman/inbound/always.go
+index d2f374fe..f592a16f 100644
+--- a/app/proxyman/inbound/always.go
++++ b/app/proxyman/inbound/always.go
+@@ -3,6 +3,7 @@ package inbound
+ import (
+ 	"context"
+ 	"sync"
++	"sync/atomic"
+ 
+ 	"github.com/xtls/xray-core/app/policy"
+ 	"github.com/xtls/xray-core/app/proxyman"
+@@ -69,6 +70,8 @@ type AlwaysOnInboundHandler struct {
+ 	workers        []*inboundWorker
+ 	cancel         context.CancelFunc
+ 	closeOnce      func() error
++	drain          proxyman.Drain
++	draining       atomic.Bool
+ }
+ 
+ // CreateProxy builds an inbound proxy and returns the decoded proxy config.
+@@ -247,6 +250,21 @@ func (h *AlwaysOnInboundHandler) closeResources() error {
+ 	return nil
+ }
+ 
++// stopListening closes the listeners and leaves accepted connections running.
++func (h *AlwaysOnInboundHandler) stopListening() error {
++	h.draining.Store(true)
++	h.mu.Lock()
++	defer h.mu.Unlock()
++
++	var errs []error
++	for _, worker := range h.workers {
++		if worker.closeListener != nil {
++			errs = append(errs, worker.closeListener())
++		}
++	}
++	return errors.Combine(errs...)
++}
++
+ // ReceiverSettings returns the serialized receiver configuration.
+ func (h *AlwaysOnInboundHandler) ReceiverSettings() *serial.TypedMessage {
+ 	return serial.ToTypedMessage(h.receiverConfig)
+diff --git a/app/proxyman/inbound/inbound.go b/app/proxyman/inbound/inbound.go
+index b65fe7d9..e8d65ed4 100644
+--- a/app/proxyman/inbound/inbound.go
++++ b/app/proxyman/inbound/inbound.go
+@@ -100,6 +100,31 @@ func (m *Manager) RemoveHandler(ctx context.Context, tag string) error {
+ 	return common.ErrNoClue
+ }
+ 
++// DrainHandler unregisters the inbound handler with the given tag, frees its ports and
++// closes it once its connections have ended.
++func (m *Manager) DrainHandler(ctx context.Context, tag string) error {
++	m.access.Lock()
++	defer m.access.Unlock()
++
++	handler, found := m.taggedHandlers[tag]
++	if !found {
++		return common.ErrNoClue
++	}
++	delete(m.taggedHandlers, tag)
++	if err := handler.stopListening(); err != nil {
++		errors.LogWarningInner(ctx, err, "failed to stop listening on ", tag)
++	}
++	if _, ok := handler.Proxy.(common.Runnable); ok {
++		// It owns more than listeners, as a TUN does.
++		if err := handler.Close(); err != nil {
++			errors.LogWarningInner(ctx, err, "failed to close handler ", tag)
++		}
++		return nil
++	}
++	handler.drain.CloseWhenIdle(handler.Close)
++	return nil
++}
++
+ // ListHandlers returns all registered inbound handlers.
+ func (m *Manager) ListHandlers(ctx context.Context) []*AlwaysOnInboundHandler {
+ 	m.access.RLock()
+diff --git a/app/proxyman/inbound/worker.go b/app/proxyman/inbound/worker.go
+index eb9fc222..c1ebbf50 100644
+--- a/app/proxyman/inbound/worker.go
++++ b/app/proxyman/inbound/worker.go
+@@ -70,7 +70,17 @@ func (w *inboundWorker) Close() error {
+ }
+ 
+ func (w *inboundWorker) handle(connCtx context.Context, conn stat.Connection) {
+-	ctx, cancel := context.WithCancel(connCtx)
++	w.handler.drain.Enter()
++	defer w.handler.drain.Leave()
++	// A listener that closes cancels what it accepted. While the handler drains, only the
++	// handler itself does.
++	ctx, cancel := context.WithCancel(context.WithoutCancel(connCtx))
++	defer context.AfterFunc(w.handler.Ctx, cancel)()
++	defer context.AfterFunc(connCtx, func() {
++		if !w.handler.draining.Load() {
++			cancel()
++		}
++	})()
+ 	closeConn := conn.Close
+ 	stop := context.AfterFunc(ctx, func() { _ = closeConn() })
+ 	defer func() {
+diff --git a/app/proxyman/outbound/handler.go b/app/proxyman/outbound/handler.go
+index 49bf0ced..159bce62 100644
+--- a/app/proxyman/outbound/handler.go
++++ b/app/proxyman/outbound/handler.go
+@@ -60,6 +60,7 @@ func FromContext(ctx context.Context) *Handler {
+ type Handler struct {
+ 	Ctx             context.Context
+ 	closeOnce       func() error
++	drain           proxyman.Drain
+ 	tag             string
+ 	senderSettings  *proxyman.SenderConfig
+ 	StreamSettings  *internet.MemoryStreamConfig
+@@ -138,6 +139,8 @@ func (h *Handler) Tag() string {
+ 
+ // Dispatch implements outbound.Handler.
+ func (h *Handler) Dispatch(ctx context.Context, link *buf.Link) {
++	h.drain.Enter()
++	defer h.drain.Leave()
+ 	// Migrating flows can outlive their original stream, but never their outbound.
+ 	if session.TimeoutOnlyFromContext(ctx) {
+ 		ctx = session.ContextWithTimeoutOnly(context.WithoutCancel(ctx), false)
+diff --git a/app/proxyman/outbound/outbound.go b/app/proxyman/outbound/outbound.go
+index d006b1b0..69bca775 100644
+--- a/app/proxyman/outbound/outbound.go
++++ b/app/proxyman/outbound/outbound.go
+@@ -141,6 +141,14 @@ func (m *Manager) RemoveHandlerIfCurrent(handler outbound.Handler) {
+ 	}
+ }
+ 
++// DrainHandler removes a dynamic outbound and closes it once its connections have ended.
++func (m *Manager) DrainHandler(handler outbound.Handler) {
++	m.RemoveHandlerIfCurrent(handler)
++	if h, ok := handler.(*Handler); ok {
++		h.drain.CloseWhenIdle(h.Close)
++	}
++}
++
+ func (m *Manager) removeHandler(tag string) {
+ 	m.tagsCache = &sync.Map{}
+ 	delete(m.taggedHandler, tag)

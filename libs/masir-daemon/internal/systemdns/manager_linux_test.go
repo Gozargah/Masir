@@ -18,12 +18,19 @@ type fakeResolvectl struct {
 	links   map[string]string // action -> "Link N (name): value"
 	outputs map[string]string
 	errs    map[string]error
+	blocked bool // the firewall table exists
 }
 
 func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := name + " " + strings.Join(args, " ")
+	if name == "id" {
+		return []byte("193\n"), nil
+	}
+	if name == "nft" {
+		return f.nft(key)
+	}
 	f.calls = append(f.calls, key)
 	if err := f.errs[key]; err != nil {
 		return nil, err
@@ -34,6 +41,25 @@ func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]
 		}
 	}
 	return []byte(f.outputs[key]), nil
+}
+
+func (f *fakeResolvectl) nft(key string) ([]byte, error) {
+	if err := f.errs[key]; err != nil {
+		return nil, err
+	}
+	switch key {
+	case "nft list table inet masir_dns":
+		if !f.blocked {
+			return []byte("Error: No such file or directory"), errors.New("exit status 1")
+		}
+	case "nft delete table inet masir_dns":
+		f.blocked = false
+	case "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept"):
+		f.blocked = true
+	default:
+		return nil, errors.New("unexpected " + key)
+	}
+	return nil, nil
 }
 
 func (f *fakeResolvectl) setErr(key string, err error) {
@@ -302,4 +328,55 @@ func TestManagerWatcherRetriesPartialModeAfterPrimaryChangesBack(t *testing.T) {
 	f.setErr("resolvectl default-route utun10 no", nil)
 	waitCalls(t, f, "resolvectl default-route utun10 no")
 	waitCalls(t, f, "resolvectl domain utun10 ")
+}
+
+func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
+	old := tailscaleInterface
+	tailscaleInterface = func() string { return "" }
+	defer func() { tailscaleInterface = old }()
+
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	start := func() {
+		t.Helper()
+		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start()
+	if !f.blocked {
+		t.Fatal("lookups can leave the tunnel")
+	}
+	// A rule left behind would break DNS while masir is off, so Stop has to try again.
+	const remove = "nft delete table inet masir_dns"
+	f.setErr(remove, errors.New("busy"))
+	if err := m.Stop(); err == nil {
+		t.Fatal("Stop hid that the rule is still there")
+	}
+	f.setErr(remove, nil)
+	if err := m.Stop(); err != nil || f.blocked {
+		t.Fatalf("Stop = %v, blocked = %v", err, f.blocked)
+	}
+
+	f.blocked = true // left by a crash
+	f.links = map[string]string{"dns": "Link 4 (masir0): 127.0.2.2\n"}
+	f.setErr(remove, errors.New("busy"))
+	f.take()
+	if err := (&Manager{run: f.run}).Recover(); err == nil {
+		t.Fatal("Recover hid that the rule is still there")
+	}
+	if got := f.take(); !slices.Contains(got, "resolvectl revert masir0") {
+		t.Fatalf("Recover left the link alone: %q", got)
+	}
+	f.setErr(remove, nil)
+	f.links = nil
+	if err := (&Manager{run: f.run}).Recover(); err != nil || f.blocked {
+		t.Fatalf("Recover = %v, blocked = %v", err, f.blocked)
+	}
+
+	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("nft is not installed"))
+	start()
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -13,6 +13,7 @@ depends=(
     'libayatana-appindicator'
     'glibc'
     'hicolor-icon-theme'
+    'nftables'
 )
 optdepends=(
     'polkit: elevate privileges for TUN mode without sudo'

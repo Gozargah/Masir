@@ -1,5 +1,6 @@
 diff --git a/proxy/tun/bind_socket_darwin.go b/proxy/tun/bind_socket_darwin.go
 new file mode 100644
+index 00000000..679fb4b7
 --- /dev/null
 +++ b/proxy/tun/bind_socket_darwin.go
 @@ -0,0 +1,54 @@
@@ -59,6 +60,7 @@ new file mode 100644
 +}
 diff --git a/proxy/tun/bind_socket_darwin_test.go b/proxy/tun/bind_socket_darwin_test.go
 new file mode 100644
+index 00000000..06e41ab8
 --- /dev/null
 +++ b/proxy/tun/bind_socket_darwin_test.go
 @@ -0,0 +1,155 @@
@@ -219,6 +221,7 @@ new file mode 100644
 +}
 diff --git a/proxy/tun/bind_socket_linux.go b/proxy/tun/bind_socket_linux.go
 new file mode 100644
+index 00000000..a418b555
 --- /dev/null
 +++ b/proxy/tun/bind_socket_linux.go
 @@ -0,0 +1,64 @@
@@ -288,6 +291,7 @@ new file mode 100644
 +}
 diff --git a/proxy/tun/bind_socket_linux_test.go b/proxy/tun/bind_socket_linux_test.go
 new file mode 100644
+index 00000000..12ed700b
 --- /dev/null
 +++ b/proxy/tun/bind_socket_linux_test.go
 @@ -0,0 +1,55 @@
@@ -348,6 +352,7 @@ new file mode 100644
 +}
 diff --git a/proxy/tun/bind_socket_other.go b/proxy/tun/bind_socket_other.go
 new file mode 100644
+index 00000000..823d8b86
 --- /dev/null
 +++ b/proxy/tun/bind_socket_other.go
 @@ -0,0 +1,9 @@
@@ -362,6 +367,7 @@ new file mode 100644
 +}
 diff --git a/proxy/tun/bind_socket_test.go b/proxy/tun/bind_socket_test.go
 new file mode 100644
+index 00000000..5fdd04ca
 --- /dev/null
 +++ b/proxy/tun/bind_socket_test.go
 @@ -0,0 +1,14 @@
@@ -380,6 +386,7 @@ new file mode 100644
 +	}
 +}
 diff --git a/proxy/tun/config.go b/proxy/tun/config.go
+index 97c2e8f1..7bc0fc80 100644
 --- a/proxy/tun/config.go
 +++ b/proxy/tun/config.go
 @@ -3,7 +3,10 @@ package tun
@@ -423,18 +430,19 @@ diff --git a/proxy/tun/config.go b/proxy/tun/config.go
 +	return err
 +}
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index 2725d8b1..85c02312 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -2,8 +2,6 @@
-
+@@ -2,8 +2,6 @@ package tun
+ 
  import (
  	"context"
 -	"net/netip"
 -	"strings"
+ 	"sync/atomic"
  	"syscall"
-
- 	"github.com/xtls/xray-core/common"
-@@ -138,29 +136,7 @@
+ 
+@@ -123,29 +121,7 @@ func (t *Handler) Start() error {
  		}
  		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
  		updater.Update()
@@ -463,14 +471,15 @@ diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
 -		})
 +		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error { return updater.BindSocket(network, address, c) })
  	}
-
+ 
  	errors.LogInfo(t.ctx, tunName, " created")
 diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
+index 330b7c70..47d97396 100644
 --- a/proxy/tun/tun_darwin.go
 +++ b/proxy/tun/tun_darwin.go
-@@ -571,6 +571,10 @@
+@@ -598,6 +598,10 @@ func setinterface(network, address string, fd uintptr, iface *net.Interface) err
  }
-
+ 
  func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, error) {
 +	return findDarwinOutboundInterface(tunIndex, fixedName, unix.AF_UNSPEC)
 +}
@@ -479,10 +488,10 @@ diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
  	if fixedName != "" {
  		iface, err := net.InterfaceByName(fixedName)
  		if err != nil {
-@@ -591,6 +595,47 @@
+@@ -618,6 +622,47 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
  		return nil, err
  	}
-
+ 
 +	var index int
 +	if len(peers) > 0 && peers[0].IsValid() {
 +		excluded := map[int]bool{tunIndex: true}
@@ -527,9 +536,9 @@ diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
  	var ipv6Index int
  	for _, message := range messages {
  		routeMessage, ok := message.(*route.RouteMessage)
-@@ -602,11 +647,11 @@
+@@ -629,11 +674,11 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
  		}
-
+ 
  		family, ok := defaultRouteFamily(routeMessage)
 -		if !ok {
 +		if !ok || (requestedFamily != unix.AF_UNSPEC && family != requestedFamily) {
@@ -541,20 +550,19 @@ diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
  		}
  		if family == unix.AF_INET6 && ipv6Index == 0 {
  			ipv6Index = routeMessage.Index
-@@ -614,9 +659,9 @@
+@@ -641,9 +686,9 @@ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, erro
  	}
-
+ 
  	if ipv6Index != 0 {
 -		return usableDarwinInterface(ipv6Index)
--	}
--	return nil, errors.New("default route not found")
 +		return ipv6Index, nil
-+	}
+ 	}
+-	return nil, errors.New("default route not found")
 +	return 0, errors.New("default route not found")
  }
-
+ 
  func defaultRouteFamily(message *route.RouteMessage) (int, bool) {
-@@ -649,8 +694,12 @@
+@@ -676,8 +721,12 @@ func usableDarwinInterface(index int) (*net.Interface, error) {
  	if err != nil {
  		return nil, err
  	}
@@ -569,7 +577,7 @@ diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
  	}
  	return iface, nil
  }
-@@ -792,3 +841,66 @@
+@@ -819,3 +868,66 @@ func prefixMask6(bits int) [16]byte {
  	copy(mask[:], net.CIDRMask(bits, 128))
  	return mask
  }
@@ -637,9 +645,10 @@ diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
 +	return netip.PrefixFrom(address, ones).Masked(), true
 +}
 diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/finalmask/xicmp/client.go
+index 0530564c..687ea708 100644
 --- a/transport/internet/finalmask/xicmp/client.go
 +++ b/transport/internet/finalmask/xicmp/client.go
-@@ -5,18 +5,21 @@
+@@ -5,13 +5,14 @@ import (
  	"context"
  	"crypto/rand"
  	"encoding/binary"
@@ -651,43 +660,39 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	"os"
 +	"strings"
  	"sync"
+-	"sync/atomic"
 +	"syscall"
  	"time"
  	_ "unsafe"
-
- 	"github.com/xtls/xray-core/common"
- 	"github.com/xtls/xray-core/common/errors"
- 	"github.com/xtls/xray-core/common/net"
-+	"github.com/xtls/xray-core/transport/internet"
- 	"github.com/xtls/xray-core/transport/internet/finalmask"
- 	"golang.org/x/net/icmp"
- 	"golang.org/x/net/ipv4"
-@@ -35,68 +38,199 @@
+ 
+@@ -36,88 +37,208 @@ type packet struct {
  	err  error
  }
-
+ 
+-type xicmpConnClient struct {
+-	icmp4     *icmp.PacketConn
+-	icmp6     *icmp.PacketConn
+-	udp       bool
+-	ips       []netip.Addr
+-	ip        net.IP
+-	clientID  [8]byte
 +type icmpPeerSocket struct {
 +	conn      *icmp.PacketConn
-+	id        int
+ 	id        int
+-	seq       int
+-	readCh    chan packet
+-	closeCh   chan struct{}
+-	stopOwner atomic.Pointer[func() bool]
+-	closeOnce sync.Once
+-	wg        sync.WaitGroup
+-	mu        sync.Mutex
 +	refreshAt time.Time
 +	done      chan struct{}
 +	writes    int
 +	drain     *time.Timer
 +}
 +
- type xicmpConnClient struct {
--	icmp4    *icmp.PacketConn
--	icmp6    *icmp.PacketConn
--	udp      bool
--	ips      []netip.Addr
--	ip       net.IP
--	clientID [8]byte
--	id       int
--	seq      int
--	readCh   chan packet
--	closeCh  chan struct{}
--	wg       sync.WaitGroup
--	mu       sync.Mutex
++type xicmpConnClient struct {
 +	udp                         bool
 +	ips                         []netip.Addr
 +	ip                          netip.Addr
@@ -703,9 +708,13 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	closeCh                     chan struct{}
 +	wg                          sync.WaitGroup
 +	mu                          sync.Mutex
++	stopOwner                   func() bool
  }
-
- func NewConnClient(c *Config, dest *net.Destination) (net.PacketConn, error) {
+ 
+ func NewConnClient(ownerCtx context.Context, c *Config, dest *net.Destination) (net.PacketConn, error) {
+ 	if ownerCtx != nil && ownerCtx.Err() != nil {
+ 		return nil, ownerCtx.Err()
+ 	}
 -	var icmp4, icmp6 *icmp.PacketConn
 -	var err4, err6 error
 -	if c.DGRAM {
@@ -725,49 +734,16 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  	} else {
 -		icmp4, err4 = icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 -		icmp6, err6 = icmp.ListenPacket("ip6:ipv6-icmp", "::")
--	}
--	if err4 != nil || err6 != nil {
--		return nil, errors.Combine(err4, err6)
--	}
--
--	ips := make([]netip.Addr, 0, len(c.IPs))
--	for _, ip := range c.IPs {
--		ips = append(ips, netip.MustParseAddr(ip))
--	}
--
--	var ip net.IP
--	if len(ips) > 0 {
--		ip = ips[mrand.Intn(len(ips))].AsSlice()
--	} else {
--		ip = dest.Address.IP()
--	}
 +		ip, _ = netip.AddrFromSlice(dest.Address.IP())
 +	}
 +	if !ip.IsValid() {
 +		return nil, fmt.Errorf("ICMP requires an IP peer")
 +	}
 +	ip = ip.Unmap()
-
- 	var clientID [8]byte
- 	common.Must2(rand.Read(clientID[:]))
--
- 	conn := &xicmpConnClient{
--		icmp4:    icmp4,
--		icmp6:    icmp6,
--		udp:      c.DGRAM,
--		ips:      ips,
--		ip:       ip,
--		clientID: clientID,
--		id:       mrand.Intn(65536),
--		seq:      1,
--		readCh:   make(chan packet),
--		closeCh:  make(chan struct{}),
--	}
--
--	conn.wg.Add(2)
--	go conn.recv4()
--	go conn.recv6()
--
++
++	var clientID [8]byte
++	common.Must2(rand.Read(clientID[:]))
++	conn := &xicmpConnClient{
 +		udp: c.DGRAM, ips: ips, ip: ip, port: dest.Port.String(), clientID: clientID,
 +		nextID: mrand.Intn(65536), seq: 1,
 +		peers: make(map[netip.Addr]*icmpPeerSocket), draining: make(map[*icmpPeerSocket]bool),
@@ -775,13 +751,23 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	}
 +	if !conn.udp {
 +		conn.rawIDs = make(map[int]bool)
-+	}
+ 	}
+-	if err4 != nil || err6 != nil {
+-		if icmp4 != nil {
+-			_ = icmp4.Close()
 +	if len(ips) <= 1 {
 +		if _, err := conn.socketForPeer(ip); err != nil {
 +			return nil, err
-+		}
+ 		}
+-		if icmp6 != nil {
+-			_ = icmp6.Close()
 +	}
- 	return conn, nil
++	if ownerCtx != nil {
++		conn.mu.Lock()
++		conn.stopOwner = context.AfterFunc(ownerCtx, func() { _ = conn.Close() })
++		conn.mu.Unlock()
++	}
++	return conn, nil
 +}
 +
 +// Refresh cached bindings periodically, including when a stale route silently
@@ -809,7 +795,8 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	if len(c.rawIDs) == 65536 {
 +		if previous != nil && !previous.closed() && !c.draining[previous] {
 +			return previous, nil
-+		}
+ 		}
+-		return nil, errors.Combine(err4, err6)
 +		return nil, fmt.Errorf("raw ICMP peer ID space exhausted")
 +	}
 +	network, address := "ip6:ipv6-icmp", "::"
@@ -845,18 +832,25 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +		}
 +	} else {
 +		id = c.reserveRawID()
-+	}
-+
+ 	}
+ 
+-	ips := make([]netip.Addr, 0, len(c.IPs))
+-	for _, ip := range c.IPs {
+-		ips = append(ips, netip.MustParseAddr(ip))
 +	socket := &icmpPeerSocket{conn: conn, id: id, refreshAt: time.Now().Add(peerSocketRefresh), done: make(chan struct{})}
 +	if previous != nil && !previous.closed() && !c.draining[previous] {
 +		c.retire(previous)
-+	}
-+
+ 	}
+ 
+-	var ip net.IP
+-	if len(ips) > 0 {
+-		ip = ips[mrand.Intn(len(ips))].AsSlice()
 +	c.peers[peer] = socket
 +	c.wg.Add(1)
 +	if peer.Is4() {
 +		go c.recv4(socket)
-+	} else {
+ 	} else {
+-		ip = dest.Address.IP()
 +		go c.recv6(socket)
 +	}
 +	return socket, nil
@@ -867,22 +861,48 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	id := c.nextID
 +	for c.rawIDs[id] {
 +		id = (id + 1) % 65536
-+	}
+ 	}
 +	c.rawIDs[id] = true
 +	c.nextID = (id + 1) % 65536
 +	return id
 +}
-+
+ 
+-	var clientID [8]byte
+-	common.Must2(rand.Read(clientID[:]))
 +// The client lock protects borrowing, retirement and timer state.
 +func (c *xicmpConnClient) retire(socket *icmpPeerSocket) {
 +	c.draining[socket] = true
 +	c.drainWhenIdle(socket)
 +}
-+
+ 
+-	conn := &xicmpConnClient{
+-		icmp4:    icmp4,
+-		icmp6:    icmp6,
+-		udp:      c.DGRAM,
+-		ips:      ips,
+-		ip:       ip,
+-		clientID: clientID,
+-		id:       mrand.Intn(65536),
+-		seq:      1,
+-		readCh:   make(chan packet),
+-		closeCh:  make(chan struct{}),
+-	}
+-
+-	conn.wg.Add(2)
+-	go conn.recv4()
+-	go conn.recv6()
+-	if ownerCtx != nil {
+-		stop := context.AfterFunc(ownerCtx, func() { _ = conn.Close() })
+-		conn.stopOwner.Store(&stop)
+-		if conn.closed() {
+-			if s := conn.stopOwner.Swap(nil); s != nil {
+-				(*s)()
+-			}
+-		}
 +func (c *xicmpConnClient) drainWhenIdle(socket *icmpPeerSocket) {
 +	if socket.writes != 0 || socket.drain != nil {
 +		return
-+	}
+ 	}
 +	socket.drain = time.AfterFunc(peerSocketDrain, func() {
 +		c.mu.Lock()
 +		defer c.mu.Unlock()
@@ -890,7 +910,8 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +		delete(c.draining, socket)
 +	})
 +}
-+
+ 
+-	return conn, nil
 +func (s *icmpPeerSocket) closed() bool {
 +	select {
 +	case <-s.done:
@@ -912,17 +933,17 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	socket.conn.Close()
 +	delete(c.rawIDs, socket.id)
  }
-
+ 
  func (c *xicmpConnClient) closed() bool {
-@@ -108,26 +242,17 @@
+@@ -129,26 +250,17 @@ func (c *xicmpConnClient) closed() bool {
  	}
  }
-
+ 
 -func (c *xicmpConnClient) recv4() {
 +func (c *xicmpConnClient) recv4(socket *icmpPeerSocket) {
  	defer c.wg.Done()
-
- 	var b [finalmask.UDPSize]byte
+ 
+ 	var b [internet.UDPSize]byte
  	for {
 -		n, addr, err := c.icmp4.ReadFrom(b[:])
 +		n, addr, err := socket.conn.ReadFrom(b[:])
@@ -946,26 +967,26 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  			}
  			errors.LogErrorInner(context.Background(), err, "recv err 4")
  			return
-@@ -149,7 +274,7 @@
-
+@@ -170,7 +282,7 @@ func (c *xicmpConnClient) recv4() {
+ 
  		// errors.LogDebug(context.Background(), "id ", echo.ID, " seq ", echo.Seq, " addr ", addr)
-
+ 
 -		if !c.udp && echo.ID != c.id {
 +		if !c.udp && echo.ID != socket.id {
  			continue
  		}
-
-@@ -161,7 +286,8 @@
+ 
+@@ -182,7 +294,8 @@ func (c *xicmpConnClient) recv4() {
  		copy(p, echo.Data)
-
+ 
  		if !c.udp {
 -			addr = &net.UDPAddr{IP: addr.(*net.IPAddr).IP}
 +			ipAddr := addr.(*net.IPAddr)
 +			addr = &net.UDPAddr{IP: ipAddr.IP, Zone: ipAddr.Zone}
  		}
-
+ 
  		select {
-@@ -169,33 +295,24 @@
+@@ -190,33 +303,24 @@ func (c *xicmpConnClient) recv4() {
  			p:    p,
  			addr: addr,
  		}:
@@ -976,12 +997,12 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  		}
  	}
  }
-
+ 
 -func (c *xicmpConnClient) recv6() {
 +func (c *xicmpConnClient) recv6(socket *icmpPeerSocket) {
  	defer c.wg.Done()
-
- 	var b [finalmask.UDPSize]byte
+ 
+ 	var b [internet.UDPSize]byte
  	for {
 -		n, addr, err := c.icmp6.ReadFrom(b[:])
 +		n, addr, err := socket.conn.ReadFrom(b[:])
@@ -1005,26 +1026,26 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  			}
  			errors.LogErrorInner(context.Background(), err, "recv err 6")
  			return
-@@ -217,7 +334,7 @@
-
+@@ -238,7 +342,7 @@ func (c *xicmpConnClient) recv6() {
+ 
  		// errors.LogDebug(context.Background(), "id ", echo.ID, " seq ", echo.Seq, " addr ", addr)
-
+ 
 -		if !c.udp && echo.ID != c.id {
 +		if !c.udp && echo.ID != socket.id {
  			continue
  		}
-
-@@ -229,7 +346,8 @@
+ 
+@@ -250,7 +354,8 @@ func (c *xicmpConnClient) recv6() {
  		copy(p, echo.Data)
-
+ 
  		if !c.udp {
 -			addr = &net.UDPAddr{IP: addr.(*net.IPAddr).IP}
 +			ipAddr := addr.(*net.IPAddr)
 +			addr = &net.UDPAddr{IP: ipAddr.IP, Zone: ipAddr.Zone}
  		}
-
+ 
  		select {
-@@ -237,23 +355,58 @@
+@@ -258,23 +363,58 @@ func (c *xicmpConnClient) recv6() {
  			p:    p,
  			addr: addr,
  		}:
@@ -1035,7 +1056,7 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  		}
  	}
  }
-
+ 
 -func (c *xicmpConnClient) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 -	packet, ok := <-c.readCh
 -	if ok {
@@ -1072,10 +1093,6 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +			}
 +			n := copy(p, packet.p)
  			pool.Put(packet.p)
--		}
--		return n, packet.addr, packet.err
--	}
--	return 0, nil, io.EOF
 +			return n, packet.addr, nil
 +		case <-changed:
 +			if timer != nil {
@@ -1088,23 +1105,24 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +			return 0, nil, io.EOF
 +		case <-timeout:
 +			// Re-read the current deadline in case it changed as the timer fired.
-+		}
-+	}
+ 		}
+-		return n, packet.addr, packet.err
+ 	}
+-	return 0, nil, io.EOF
  }
-
+ 
  func (c *xicmpConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
-@@ -268,15 +421,14 @@
+@@ -289,15 +429,14 @@ func (c *xicmpConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
  	c.seq %= 65536
  	c.mu.Unlock()
-
+ 
 -	ip := c.ip
 +	peer := c.ip
  	if len(c.ips) > 0 {
 -		ip = c.ips[mrand.Intn(len(c.ips))].AsSlice()
--	}
--
 +		peer = c.ips[mrand.Intn(len(c.ips))]
-+	}
+ 	}
+-
  	if c.udp {
 -		addr = &net.UDPAddr{IP: ip}
 +		addr = &net.UDPAddr{IP: peer.AsSlice(), Zone: peer.Zone()}
@@ -1112,12 +1130,12 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 -		addr = &net.IPAddr{IP: ip}
 +		addr = &net.IPAddr{IP: peer.AsSlice(), Zone: peer.Zone()}
  	}
-
- 	b := pool.Get().([]byte)[:finalmask.UDPSize]
-@@ -285,14 +437,33 @@
+ 
+ 	b := pool.Get().([]byte)[:internet.UDPSize]
+@@ -306,14 +445,33 @@ func (c *xicmpConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
  	copy(b[8:], c.clientID[:])
  	copy(b[16:], p)
-
+ 
 -	if ip.To4() != nil {
 -		b = marshal(b, ipv4.ICMPTypeEcho, c.id, seq, 8+len(p))
 -		_, err = c.icmp4.WriteTo(b, addr)
@@ -1135,12 +1153,10 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  	} else {
 -		b = marshal(b, ipv6.ICMPTypeEchoRequest, c.id, seq, 8+len(p))
 -		_, err = c.icmp6.WriteTo(b, addr)
--	}
--
 +		b = marshal(b, ipv6.ICMPTypeEchoRequest, socket.id, seq, 8+len(p))
-+	}
+ 	}
 +	_, err = socket.conn.WriteTo(b, addr)
-+
+ 
 +	c.mu.Lock()
 +	socket.writes--
 +	if err != nil && !c.closed() && c.peers[peer] == socket {
@@ -1155,18 +1171,29 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
  	if err != nil {
  		errors.LogErrorInner(context.Background(), err, "send err")
  		return 0, err
-@@ -302,13 +473,19 @@
-
+@@ -322,16 +480,25 @@ func (c *xicmpConnClient) WriteTo(p []byte, addr net.Addr) (n int, err error) {
+ }
+ 
  func (c *xicmpConnClient) Close() error {
- 	c.mu.Lock()
--	defer c.mu.Unlock()
- 	if c.closed() {
+-	c.closeOnce.Do(func() {
+-		if stop := c.stopOwner.Swap(nil); stop != nil {
+-			(*stop)()
+-		}
+-		close(c.closeCh)
+-		_ = c.icmp4.Close()
+-		_ = c.icmp6.Close()
+-		c.wg.Wait()
+-		close(c.readCh)
+-	})
++	c.mu.Lock()
++	if c.closed() {
 +		c.mu.Unlock()
- 		return nil
- 	}
- 	close(c.closeCh)
--	_ = c.icmp4.Close()
--	_ = c.icmp6.Close()
++		return nil
++	}
++	close(c.closeCh)
++	if c.stopOwner != nil {
++		c.stopOwner()
++	}
 +	for _, socket := range c.peers {
 +		c.closeSocket(socket)
 +	}
@@ -1175,12 +1202,14 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	}
 +	clear(c.draining)
 +	c.mu.Unlock()
- 	c.wg.Wait()
- 	close(c.readCh)
++	c.wg.Wait()
++	close(c.readCh)
  	return nil
-@@ -319,20 +496,42 @@
  }
-
+ 
+@@ -340,20 +507,42 @@ func (c *xicmpConnClient) LocalAddr() net.Addr {
+ }
+ 
  func (c *xicmpConnClient) SetDeadline(t time.Time) error {
 -	_ = c.icmp4.SetDeadline(t)
 -	_ = c.icmp6.SetDeadline(t)
@@ -1196,7 +1225,7 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	}
  	return nil
  }
-
+ 
 +func (c *xicmpConnClient) setReadDeadline(t time.Time) {
 +	c.readDeadline = t
 +	close(c.deadlineChanged)
@@ -1211,7 +1240,7 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	c.setReadDeadline(t)
  	return nil
  }
-
+ 
  func (c *xicmpConnClient) SetWriteDeadline(t time.Time) error {
 -	_ = c.icmp4.SetWriteDeadline(t)
 -	_ = c.icmp6.SetWriteDeadline(t)
@@ -1226,8 +1255,8 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +	}
  	return nil
  }
-
-@@ -360,3 +559,38 @@
+ 
+@@ -381,3 +570,38 @@ func marshal(b []byte, typ icmp.Type, id, seq int, dataLen int) []byte {
  	}
  	return b[:8+dataLen]
  }
@@ -1268,14 +1297,16 @@ diff --git a/transport/internet/finalmask/xicmp/client.go b/transport/internet/f
 +}
 diff --git a/transport/internet/finalmask/xicmp/client_control_test.go b/transport/internet/finalmask/xicmp/client_control_test.go
 new file mode 100644
+index 00000000..1510a708
 --- /dev/null
 +++ b/transport/internet/finalmask/xicmp/client_control_test.go
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,310 @@
 +//go:build darwin || linux
 +
 +package xicmp
 +
 +import (
++	"context"
 +	"errors"
 +	"io"
 +	"net/netip"
@@ -1326,7 +1357,7 @@ new file mode 100644
 +		got = append(got, network+" "+address)
 +		return nil
 +	})
-+	p, err := NewConnClient(&Config{DGRAM: true, IPs: []string{"192.0.2.1", "198.51.100.2", "127.0.0.1", "::1"}}, &net.Destination{Address: net.LocalHostIP, Port: 1234, Network: net.Network_UDP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true, IPs: []string{"192.0.2.1", "198.51.100.2", "127.0.0.1", "::1"}}, &net.Destination{Address: net.LocalHostIP, Port: 1234, Network: net.Network_UDP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1382,7 +1413,7 @@ new file mode 100644
 +		}
 +		return nil
 +	})
-+	p, err := NewConnClient(&Config{DGRAM: true, IPs: []string{"192.0.2.1", "198.51.100.2"}}, &net.Destination{Address: net.LocalHostIP, Port: 1234, Network: net.Network_UDP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true, IPs: []string{"192.0.2.1", "198.51.100.2"}}, &net.Destination{Address: net.LocalHostIP, Port: 1234, Network: net.Network_UDP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1412,7 +1443,7 @@ new file mode 100644
 +}
 +
 +func TestReadDeadlineBeforeFirstWrite(t *testing.T) {
-+	p, err := NewConnClient(&Config{DGRAM: true, IPs: []string{"127.0.0.1", "::1"}}, &net.Destination{Address: net.LocalHostIP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true, IPs: []string{"127.0.0.1", "::1"}}, &net.Destination{Address: net.LocalHostIP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1437,7 +1468,7 @@ new file mode 100644
 +	requireICMPSockets(t)
 +	var got []string
 +	withControllers(t, func(_, address string, _ syscall.RawConn) error { got = append(got, address); return nil })
-+	p, err := NewConnClient(&Config{DGRAM: true, IPs: []string{"fe80::2%test0", "fe80::2%test1"}}, &net.Destination{Address: net.LocalHostIP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true, IPs: []string{"fe80::2%test0", "fe80::2%test1"}}, &net.Destination{Address: net.LocalHostIP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1468,7 +1499,7 @@ new file mode 100644
 +	requireICMPSockets(t)
 +	calls := 0
 +	withControllers(t, func(string, string, syscall.RawConn) error { calls++; return nil })
-+	p, err := NewConnClient(&Config{DGRAM: true}, &net.Destination{Address: net.LocalHostIP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true}, &net.Destination{Address: net.LocalHostIP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1504,11 +1535,11 @@ new file mode 100644
 +	})
 +	cfg := &Config{DGRAM: true}
 +	dest := &net.Destination{Address: net.LocalHostIP}
-+	if conn, err := NewConnClient(cfg, dest); conn != nil || !errors.Is(err, rejected) {
++	if conn, err := NewConnClient(context.Background(), cfg, dest); conn != nil || !errors.Is(err, rejected) {
 +		t.Fatalf("dial error: %v", err)
 +	}
 +	fail = false
-+	conn, err := NewConnClient(cfg, dest)
++	conn, err := NewConnClient(context.Background(), cfg, dest)
 +	if err != nil {
 +		t.Fatal(err)
 +	}
@@ -1532,7 +1563,7 @@ new file mode 100644
 +func TestRefreshDrainsAfterBorrowedWrites(t *testing.T) {
 +	requireICMPSockets(t)
 +	withControllers(t)
-+	p, err := NewConnClient(&Config{DGRAM: true}, &net.Destination{Address: net.LocalHostIP})
++	p, err := NewConnClient(context.Background(), &Config{DGRAM: true}, &net.Destination{Address: net.LocalHostIP})
 +	if err != nil {
 +		t.Fatal(err)
 +	}

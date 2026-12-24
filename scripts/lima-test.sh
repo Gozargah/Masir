@@ -80,7 +80,7 @@ trap cleanup EXIT INT TERM
 
 if command -v python3 >/dev/null 2>&1; then
 	cat >"$sub_dir/sub" <<'EOF'
-vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:443?encryption=none&security=none&type=tcp#lima-test
+vless://b831381d-6324-4d53-ad4f-8cda48b30811@www.example.com:443?encryption=none&security=tls&sni=www.example.com&type=tcp#lima-test
 EOF
 	(cd "$sub_dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
 	server_pid=$!
@@ -93,6 +93,11 @@ bin="$sub_dir/masir"
 step "building the Linux/$arch binary"
 (cd "$root/apps/masir" && GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -o "$bin" .) ||
 	die "go build failed"
+
+# The service is installed with the geo data beside its binary.
+geo_dir="$root/build/geo"
+[ -f "$geo_dir/geoip.dat" ] && [ -f "$geo_dir/geosite.dat" ] ||
+	(cd "$root" && sh scripts/fetch-geo.sh) || die "no geo data in $geo_dir"
 
 logs="$root/dist/lima-logs"
 mkdir -p "$logs" || die "cannot create $logs"
@@ -151,7 +156,7 @@ run_guest() {
 	}
 	# scp, not limactl copy: the latter drives the guest's rsync, which some older
 	# images ship broken.
-	scp -q -F "$cfg" -o BatchMode=yes "$bin" "lima-$vm:/tmp/masir" </dev/null || return 1
+	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$vm:/tmp/" </dev/null || return 1
 	ssh -F "$cfg" -o BatchMode=yes "lima-$vm" \
 		"sudo env SUB_URL='$sub_url' GEO='$geo' MASIR_LIMA_DISTRO='$vm' bash -s" \
 		<"$guest_script"

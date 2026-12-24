@@ -10,14 +10,9 @@ import (
 	"sync"
 
 	appdns "github.com/xtls/xray-core/app/dns"
-	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/app/dns/types"
 	xnet "github.com/xtls/xray-core/common/net"
-	xserial "github.com/xtls/xray-core/common/serial"
-	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/dns"
 	"github.com/xtls/xray-core/infra/conf"
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 var (
@@ -45,22 +40,6 @@ func (d *liveDNS) swap(next *appdns.DNS) *appdns.DNS {
 	return old
 }
 
-var registerLiveDNS = sync.OnceFunc(func() {
-	common.Must(common.RegisterConfig((*wrapperspb.BytesValue)(nil), func(ctx context.Context, raw interface{}) (interface{}, error) {
-		cfg := new(appdns.Config)
-		if err := proto.Unmarshal(raw.(*wrapperspb.BytesValue).Value, cfg); err != nil {
-			return nil, err
-		}
-		client, err := appdns.New(ctx, cfg)
-		if err != nil {
-			return nil, err
-		}
-		return &liveDNS{current: client}, nil
-	}))
-})
-
-func (*liveDNS) Type() interface{} { return dns.ClientType() }
-
 func (d *liveDNS) Start() error {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -87,22 +66,13 @@ func (d *liveDNS) IsOwnLink(ctx context.Context) bool {
 	return d.current.IsOwnLink(ctx)
 }
 
-func (d *liveDNS) MayUseSystemResolver() bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.current == nil {
-		return false
-	}
-	return d.current.MayUseSystemResolver()
-}
-
-func (d *liveDNS) LookupIP(host string, option dns.IPOption) ([]xnet.IP, uint32, error) {
+func (d *liveDNS) LookupIP(ctx context.Context, host string, option dns.IPOption) ([]xnet.IP, uint32, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 	if d.current == nil {
 		return nil, 0, errLiveDNSClosed
 	}
-	return d.current.LookupIP(host, option)
+	return d.current.LookupIP(ctx, host, option)
 }
 
 // QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only the Xray that
@@ -122,18 +92,7 @@ func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
 	return resolver.QueryRaw(ctx, query)
 }
 
-func installLiveDNS(cfg *core.Config) {
-	registerLiveDNS()
-	name := string((&appdns.Config{}).ProtoReflect().Descriptor().FullName())
-	for i, app := range cfg.App {
-		if app.Type == name {
-			cfg.App[i] = xserial.ToTypedMessage(wrapperspb.Bytes(app.Value))
-			return
-		}
-	}
-}
-
-func prepareDNS(inst *core.Instance, raw json.RawMessage) (*appdns.DNS, error) {
+func prepareDNS(inst *instance, raw json.RawMessage) (*appdns.DNS, error) {
 	var settings conf.DNSConfig
 	if err := json.Unmarshal(raw, &settings); err != nil {
 		return nil, err
@@ -142,11 +101,10 @@ func prepareDNS(inst *core.Instance, raw json.RawMessage) (*appdns.DNS, error) {
 	if err != nil {
 		return nil, err
 	}
-	obj, err := core.CreateObject(inst, cfg)
+	client, err := inst.newDNS(cfg)
 	if err != nil {
 		return nil, err
 	}
-	client := obj.(*appdns.DNS)
 	if err := client.Start(); err != nil {
 		_ = closeDNSClient(client)
 		return nil, err
@@ -227,8 +185,7 @@ func (c *Core) refreshBootstrapDNS(profile *Profile, leaving []item) error {
 	if err != nil {
 		return err
 	}
-	slot := c.inst.GetFeature(dns.ClientType()).(*liveDNS)
-	old := slot.swap(client)
+	old := c.inst.dns.swap(client)
 	c.liveDNSConfig = raw
 	if err := closeDNSClient(old); err != nil {
 		log.Printf("live DNS: close superseded client: %v", err)

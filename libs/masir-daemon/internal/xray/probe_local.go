@@ -103,7 +103,7 @@ func measureDelayLocal(ctx context.Context, cfgJSON []byte, opt LatencyOptions) 
 			return 0, err
 		}
 
-		return measureThrough(ctx, engine.inst, "", opt)
+		return measureThrough(ctx, engine.inst.Instance, "", opt)
 	}
 
 	cfg, err := loadConfig(bytes.NewReader(cfgJSON))

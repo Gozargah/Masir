@@ -18,11 +18,6 @@ import (
 	xserial "github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/features/extension"
-	"github.com/xtls/xray-core/features/inbound"
-	"github.com/xtls/xray-core/features/outbound"
-	"github.com/xtls/xray-core/features/routing"
-	"github.com/xtls/xray-core/features/stats"
 	_ "github.com/xtls/xray-core/main/distro/all" // registers all protocols/transports
 )
 
@@ -31,12 +26,7 @@ type Core struct {
 	assetDir string // where geoip.dat and geosite.dat live
 
 	mu            sync.RWMutex
-	inst          *core.Instance
-	inbounds      inbound.Manager
-	outbounds     outbound.Manager
-	routing       routing.Router
-	balancer      routing.BalancerOverrider
-	stats         stats.Manager
+	inst          *instance
 	cur           *Profile
 	generation    uint64
 	retired       map[string]retiredOutbound
@@ -175,7 +165,7 @@ func (s Selected) Dial(ctx context.Context, network, addr string) (net.Conn, err
 	if err != nil {
 		return nil, err
 	}
-	return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst, dest)
+	return core.Dial(session.ContextWithInbound(ctx, &session.Inbound{Tag: SelectedInboundTag}), c.inst.Instance, dest)
 }
 
 func (c *Core) hasSelectionLocked() bool {
@@ -197,7 +187,7 @@ func (c *Core) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 	if err != nil {
 		return nil, err
 	}
-	return core.Dial(ctx, inst, dest)
+	return core.Dial(ctx, inst.Instance, dest)
 }
 
 func (c *Core) Close() error {
@@ -215,19 +205,14 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
 	if err != nil {
 		return fmt.Errorf("xray config: %w", err)
 	}
-	// The re-exec probe worker enters here from an init function. Register
-	// managed features as they are installed, before core.New resolves them.
-	installObservatory(cfg)
-	installLiveDNS(cfg)
-	installScopedRouter(cfg)
 	if err := c.stopLocked(); err != nil {
 		return err
 	}
-	inst, err := core.New(cfg)
+	inst, err := newInstance(cfg)
 	if err != nil {
 		return err
 	}
-	if err := configureScopes(inst, p); err != nil {
+	if err := inst.routes.configureScopes(inst, p); err != nil {
 		_ = inst.Close()
 		return err
 	}
@@ -236,12 +221,7 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
 		_ = inst.Close()
 		return err
 	}
-	slot := inst.GetFeature(extension.ObservatoryType()).(*liveObservatory)
-	if err := slot.configure(inst, p); err != nil {
-		_ = inst.Close()
-		return err
-	}
-	if err := c.bindFeatures(inst); err != nil {
+	if err := inst.observers.configure(inst, p); err != nil {
 		_ = inst.Close()
 		return err
 	}
@@ -271,34 +251,7 @@ func (c *Core) stopLocked() error {
 		_ = c.inst.Close()
 	}
 	c.inst, c.cur = nil, nil
-	c.inbounds, c.outbounds, c.routing, c.balancer, c.stats = nil, nil, nil, nil, nil
 	return err
-}
-
-// bindFeatures validates all dependencies before publishing any of them. Called under mu.
-func (c *Core) bindFeatures(inst *core.Instance) error {
-	im, ok := inst.GetFeature(inbound.ManagerType()).(inbound.Manager)
-	if !ok {
-		return errors.New("xray: required inbound manager unavailable")
-	}
-	om, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
-	if !ok {
-		return errors.New("xray: required outbound manager unavailable")
-	}
-	rt, ok := inst.GetFeature(routing.RouterType()).(routing.Router)
-	if !ok {
-		return errors.New("xray: required router unavailable")
-	}
-	bo, ok := rt.(routing.BalancerOverrider)
-	if !ok {
-		return fmt.Errorf("xray: router %T does not support balancer overrides", rt)
-	}
-	sm, ok := inst.GetFeature(stats.ManagerType()).(stats.Manager)
-	if !ok {
-		return errors.New("xray: required statistics manager unavailable")
-	}
-	c.inbounds, c.outbounds, c.routing, c.balancer, c.stats = im, om, rt, bo, sm
-	return nil
 }
 
 // applyLiveLocked order: sync inbounds, add/replace outbounds, swap rules, then drop outbounds nothing needs.
@@ -347,20 +300,17 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	}
 
 	if (len(old.scopes) > 0 || len(next.scopes) > 0) && !bytes.Equal(marshal(old.scopes), marshal(next.scopes)) {
-		if err := configureScopes(c.inst, next); err != nil {
+		if err := c.inst.routes.configureScopes(c.inst, next); err != nil {
 			return err
 		}
 	}
 
-	if scoped, ok := c.routing.(*scopedRouter); ok {
-		scoped.publication.Lock()
-		scoped.staging = true
-		scoped.publication.Unlock()
-	}
+	c.inst.routes.publication.Lock()
+	c.inst.routes.staging = true
+	c.inst.routes.publication.Unlock()
 
 	if (len(old.observers) > 0 || len(next.observers) > 0) && !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
-		slot := c.inst.GetFeature(extension.ObservatoryType()).(*liveObservatory)
-		if err := slot.configure(c.inst, next); err != nil {
+		if err := c.inst.observers.configure(c.inst, next); err != nil {
 			return err
 		}
 	}
@@ -391,13 +341,13 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 // Publish rules and the exact fallback together. Route lookups retain the old
 // scopes and observers until the table swap has excluded their lookups.
 func (c *Core) publishRouting(ctx context.Context, old, next *Profile, table *router.Config) error {
-	slot := c.inst.GetFeature(extension.ObservatoryType()).(*liveObservatory)
-	if scoped, ok := c.routing.(*scopedRouter); ok && table != nil {
-		obj, err := core.CreateObject(c.inst, table)
+	scoped := c.inst.routes
+	defer c.finishRoutingPublication(next)
+	if table != nil {
+		outer, err := c.inst.newRouter(table)
 		if err != nil {
 			return err
 		}
-		outer := obj.(*router.Router)
 		if err := outer.Start(); err != nil {
 			return err
 		}
@@ -410,7 +360,6 @@ func (c *Core) publishRouting(ctx context.Context, old, next *Profile, table *ro
 		scoped.publication.Lock()
 		previous := scoped.Router
 		scoped.Router = outer
-		c.balancer = outer
 		scoped.retainScopes(next)
 		scoped.publishTable()
 		cleanup := scoped.onIdle
@@ -421,27 +370,17 @@ func (c *Core) publishRouting(ctx context.Context, old, next *Profile, table *ro
 			_ = previous.Close()
 		}
 		scoped.publication.Unlock()
-		c.finishRoutingPublication(scoped, slot, next)
 		return nil
-	}
-	if scoped, ok := c.routing.(*scopedRouter); ok {
-		defer c.finishRoutingPublication(scoped, slot, next)
-	} else {
-		defer slot.retain(next)
 	}
 
 	// Only the tail that differs is rewritten: Xray appends rules in order, so leaving
 	// the unchanged head alone keeps the order and leaves its rules untouched.
-	if table != nil {
-		if err := c.routing.AddRule(xserial.ToTypedMessage(table), false); err != nil {
-			return err
-		}
-	} else if n := commonPrefix(old.rules, next.rules); n < len(old.rules) || n < len(next.rules) {
+	if n := commonPrefix(old.rules, next.rules); n < len(old.rules) || n < len(next.rules) {
 		for i := len(old.rules) - 1; i >= n; i-- {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := c.routing.RemoveRule(old.rules[i].Tag); err != nil {
+			if err := c.inst.routes.RemoveRule(old.rules[i].Tag); err != nil {
 				return err
 			}
 		}
@@ -452,7 +391,7 @@ func (c *Core) publishRouting(ctx context.Context, old, next *Profile, table *ro
 		}
 	}
 
-	if table != nil || old.fallback != next.fallback {
+	if old.fallback != next.fallback {
 		if err := c.setFallback(ctx, next.fallback); err != nil {
 			return err
 		}
@@ -461,7 +400,8 @@ func (c *Core) publishRouting(ctx context.Context, old, next *Profile, table *ro
 	return nil
 }
 
-func (c *Core) finishRoutingPublication(scoped *scopedRouter, slot *liveObservatory, next *Profile) {
+func (c *Core) finishRoutingPublication(next *Profile) {
+	scoped, slot := c.inst.routes, c.inst.observers
 	scoped.publication.Lock()
 	defer scoped.publication.Unlock()
 	scoped.staging = false
@@ -477,7 +417,7 @@ func (c *Core) setFallback(ctx context.Context, f fallback) error {
 		return nil
 	}
 	// The mode is daemon state: finish the atomic override even if the caller cancelled.
-	return c.balancer.SetOverrideTarget(f.balancer, f.target)
+	return c.inst.routes.SetOverrideTarget(f.balancer, f.target)
 }
 
 // Removals go first so a re-added inbound can take over the port of the one it replaces.
@@ -488,7 +428,7 @@ func (c *Core) syncInbounds(ctx context.Context, old, next []item) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := c.inbounds.RemoveHandler(ctx, in.Tag); err != nil {
+			if err := c.inst.removeInbound(ctx, in.Tag); err != nil {
 				return err
 			}
 		}
@@ -504,7 +444,7 @@ func (c *Core) syncInbounds(ctx context.Context, old, next []item) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := core.AddInboundHandler(c.inst, built); err != nil {
+		if err := core.AddInboundHandler(c.inst.Instance, built); err != nil {
 			return err
 		}
 	}
@@ -519,14 +459,15 @@ func (c *Core) addOutbound(ctx context.Context, o item) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return core.AddOutboundHandler(c.inst, built)
+	return core.AddOutboundHandler(c.inst.Instance, built)
 }
 
 func (c *Core) removeOutbound(ctx context.Context, tag string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.outbounds.RemoveHandler(ctx, tag)
+	c.inst.removeOutbound(tag)
+	return nil
 }
 
 func (c *Core) addRule(ctx context.Context, r item) error {
@@ -537,7 +478,7 @@ func (c *Core) addRule(ctx context.Context, r item) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.routing.AddRule(xserial.ToTypedMessage(built), true) // append preserves rule order
+	return c.inst.routes.AddRule(xserial.ToTypedMessage(built), true) // append preserves rule order
 }
 
 func byTag(items []item) map[string]item {
@@ -577,14 +518,4 @@ func freePort() (int, error) {
 	}
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port, nil
-}
-
-func configureScopes(inst *core.Instance, p *Profile) error {
-	if router, ok := inst.GetFeature(routing.RouterType()).(*scopedRouter); ok {
-		return router.configureScopes(inst, p)
-	}
-	if len(p.scopes) > 0 {
-		return errors.New("xray: provider route tables require a router")
-	}
-	return nil
 }

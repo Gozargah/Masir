@@ -252,7 +252,17 @@ func TestLegacyOutboundSettingsRejectAmbiguousEndpointsAndUsers(t *testing.T) {
 }
 
 func TestFlatOutboundSettingsTakePrecedenceOverLegacySettings(t *testing.T) {
-	if err := ValidateOutbound(json.RawMessage(`{"protocol":"socks","settings":{"address":"127.0.0.1","port":443,"servers":[{},{}]}}`)); err != nil {
-		t.Fatal(err)
+	for _, raw := range []string{
+		`{"protocol":"socks","settings":{"address":"127.0.0.1","port":443,"servers":[{},{}]}}`,
+		`{"protocol":"trojan","settings":{"address":"127.0.0.1","port":443,"password":"x","Servers":[]}}`,
+		`{"protocol":"vless","settings":{"address":"127.0.0.1","port":443,"id":"5783a3e7-e373-51cd-8642-c83782b807c5","encryption":"none","vnext":null}}`,
+	} {
+		if err := ValidateOutbound(json.RawMessage(raw)); err != nil {
+			t.Errorf("%s: %v", raw, err)
+		}
+		normalized, err := NormalizeOutbound(json.RawMessage(raw))
+		if err != nil || strings.Contains(strings.ToLower(string(normalized)), `"servers"`) || strings.Contains(string(normalized), `"vnext"`) {
+			t.Errorf("normalized to %s, %v", normalized, err)
+		}
 	}
 }

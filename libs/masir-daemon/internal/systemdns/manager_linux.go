@@ -42,13 +42,14 @@ func New() (*Manager, error) {
 
 // Recover reverts any link still pointing at Masir's loopback resolver after
 // an interrupted takeover (for example a failed rollback followed by a daemon
-// restart). If resolvectl is unavailable there is nothing to recover.
+// restart), and removes the firewall rule a crash left behind. If resolvectl is
+// unavailable there is no link to recover.
 func (m *Manager) Recover() error {
+	errs := []error{m.unblockOutside()}
 	out, err := m.run(context.Background(), "resolvectl", "dns")
 	if err != nil {
-		return nil
+		return errors.Join(errs...)
 	}
-	var errs []error
 	for name, value := range parseResolvectlLinks(string(out)) {
 		if !strings.Contains(" "+value+" ", " "+corelocaldns.Address()+" ") {
 			continue
@@ -103,6 +104,7 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		}
 		m.primary = primary
 		m.synced = true
+		m.blockOutside(ctx, servers[0])
 		m.startWatch(name)
 		return nil
 	}
@@ -122,6 +124,7 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.primary = primary
 	m.synced = true
+	m.blockOutside(ctx, servers[0])
 	m.startWatch(name)
 	return nil
 }
@@ -225,6 +228,9 @@ func (m *Manager) Stop() error {
 	m.stopping = false
 	m.cancel, m.done = nil, nil
 	m.synced = false
+	if err := m.unblockOutside(); err != nil {
+		return err // still active, so a later Stop tries again
+	}
 	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
 		// Keep active/iface/servers so a later Stop retries the revert.
 		return fmt.Errorf("revert systemd-resolved link %s: %w", name, err)
