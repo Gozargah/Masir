@@ -28,7 +28,10 @@ which is how systemd-resolved asks.
 Without systemd-resolved there is no link to configure. Programs then ask the servers in
 `/etc/resolv.conf` themselves: Xray answers what goes into the tunnel, and the table brings
 the rest to Masir. The table is required there. Without `nft` either, the tunnel doesn't
-start, because lookups to the router would leave in plain text. An `/etc/resolv.conf` that
+start, because lookups to the router would leave in plain text. The daemon checks every two
+seconds that the table is still there, since a reload of the system's firewall can remove
+it. If `/etc/resolv.conf` names only the stopped systemd-resolved, nothing could answer, so
+the tunnel doesn't start either. An `/etc/resolv.conf` that
 names only IPv6 resolvers gets no answers, since IPv6 can't be redirected.
 
 The table goes away with the tunnel. After a crash it stays until the daemon starts again,

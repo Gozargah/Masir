@@ -47,6 +47,10 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"Masir isn't allowed to use DNS port 53. Install the background service again."},
 		{status.Error(codes.FailedPrecondition, "configure system DNS: system DNS needs systemd-resolved or nftables: exec: \"nft\": not found"),
 			"Masir can't handle DNS on this system. Install nftables, then connect again."},
+		{status.Error(codes.FailedPrecondition, "configure system DNS: systemd-resolved isn't running, but /etc/resolv.conf still points to it"),
+			"This system's DNS service is stopped. Start systemd-resolved, then connect again."},
+		{status.Error(codes.FailedPrecondition, "configure system DNS: set up the DNS firewall rule: exit status 1: syntax error"),
+			"Nftables refused Masir's DNS rule. Run masir logs to see why."},
 		{status.Error(codes.FailedPrecondition, "an update is already running; pause or stop it first"),
 			"An update is already running. Pause or stop it first."},
 	} {

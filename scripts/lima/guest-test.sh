@@ -226,9 +226,19 @@ if [ -n "${SUB_URL:-}" ]; then
 				bad "lookups do not reach the network after disconnect"
 		fi
 		# Many systems have no systemd-resolved. Then the firewall rule does its work, and
-		# without nft either the tunnel must not start.
+		# without nft either the tunnel must not start. It must not start either while
+		# /etc/resolv.conf still names the stopped service.
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 		systemctl mask --runtime --now systemd-resolved >/dev/null 2>&1
+		mkdir -p /run/masir-test
+		echo 'nameserver 127.0.0.53' >/run/masir-test/resolv.conf
+		mount --bind /run/masir-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
+		systemctl restart masird && sleep 3
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		! ip -br link | grep -qE '^(tun|utun)' && grep -q 'start systemd-resolved' /tmp/connect.log &&
+			ok "masir refuses while DNS points at a stopped systemd-resolved" ||
+			bad "with DNS at a stopped systemd-resolved: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+		echo "nameserver $lan" >/run/masir-test/resolv.conf
 		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
 		if nft --version >/dev/null 2>&1; then
 			answered=""
@@ -236,12 +246,18 @@ if [ -n "${SUB_URL:-}" ]; then
 			ip -br link | grep -qE '^(tun|utun)' && [ "$answered" = " udp tcp" ] &&
 				ok "without systemd-resolved, lookups still go to Masir" ||
 				bad "without systemd-resolved, lookups were answered over:${answered:- nothing}: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+			nft delete table inet masir_dns
+			sleep 5
+			nft list table inet masir_dns >/dev/null 2>&1 && ok "a removed DNS rule comes back" ||
+				bad "a removed DNS rule does not come back"
 		else
 			! ip -br link | grep -qE '^(tun|utun)' && grep -q nftables /tmp/connect.log &&
 				ok "without systemd-resolved and nft, masir refuses and says why" ||
 				bad "without systemd-resolved and nft: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		fi
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
+		umount "$(readlink -f /etc/resolv.conf)"
+		rm -rf /run/masir-test
 		systemctl unmask --runtime systemd-resolved >/dev/null 2>&1
 		systemctl start systemd-resolved
 	fi

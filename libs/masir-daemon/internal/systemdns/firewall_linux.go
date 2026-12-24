@@ -102,8 +102,25 @@ func (m *Manager) unblockOutside() error {
 		}
 		return nil
 	}
-	if out, err := m.run(ctx, "nft", "delete table "+firewallTable); err != nil {
+	return m.deleteTable()
+}
+
+// deleteTable succeeds only when the table is certainly gone.
+func (m *Manager) deleteTable() error {
+	out, err := m.run(context.Background(), "nft", "delete table "+firewallTable)
+	if err != nil && !strings.Contains(string(out), "No such file") {
 		return fmt.Errorf("remove the DNS firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// keepBlocked puts the table back when something removed it, as a reload of the system's
+// own firewall does. The caller holds m.mu.
+func (m *Manager) keepBlocked(ctx context.Context) {
+	out, err := m.run(ctx, "nft", "list table "+firewallTable)
+	if err == nil || !strings.Contains(string(out), "No such file") {
+		return
+	}
+	log.Print("system DNS: the firewall rule was removed; adding it again")
+	m.tryBlockOutside(ctx, m.servers[0])
 }

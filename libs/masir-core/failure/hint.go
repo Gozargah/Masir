@@ -110,6 +110,10 @@ func errorHint(err error, fallback string) string {
 		return "Masir isn't allowed to use DNS port 53. Install the background service again"
 	case strings.Contains(msg, "needs systemd-resolved or nftables"):
 		return "Masir can't handle DNS on this system. Install nftables, then connect again"
+	case strings.Contains(msg, "/etc/resolv.conf still points to it"):
+		return "this system's DNS service is stopped. Start systemd-resolved, then connect again"
+	case strings.Contains(msg, "set up the dns firewall rule"):
+		return "nftables refused Masir's DNS rule. Run masir logs to see why"
 	case strings.Contains(msg, "address already in use"):
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):
