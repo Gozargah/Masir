@@ -48,6 +48,10 @@ helper without saving an interrupted probe as a failed server. Separate helpers
 cost more memory than sharing an instance for bare outbounds, so the global
 limit also applies to individual tests and simultaneous subscription requests.
 
+At most two tests connect to the same server address at once, and tests in a batch start
+up to 200 ms apart, so testing a subscription doesn't look like a scan or an attack. A
+single test someone asked for goes ahead of any batch.
+
 ## Verification
 
 The integration tests use synthetic profiles and loopback HTTP, TCP, and UDP

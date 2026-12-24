@@ -45,7 +45,7 @@
 
 - **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked.
 
-- **Live latency.** The server picker tests what's on screen as you scroll. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
+- **Live latency.** The server picker tests what's on screen once you stop scrolling. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
 
 - **TUN or proxy, your choice.** TUN routes the whole system and answers its DNS through the proxy, restoring your DNS settings when it stops (app-based routings work in TUN mode only); proxy mode gives you Mixed protocol (SOCKS5 + HTTP) on a port, which you can share over your LAN if you choose to.
 

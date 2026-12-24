@@ -138,8 +138,8 @@ func subHint(s *pb.Subscription) string {
 	return hint
 }
 
-// pickNode shows every subscription's configs grouped. Configs on screen are latency
-// tested fresh, each on its own, and a test is cancelled when its row scrolls away.
+// pickNode shows every subscription's configs grouped. Once scrolling pauses, configs on
+// screen are latency tested fresh, each on its own, and a test is cancelled when its row scrolls away.
 // l retests the item under the cursor, a retests everything. It returns the chosen
 // "<sub>/<cfg>" key and whether its fresh probe succeeded.
 func pickNode(all []subNodes, msg, activeKey string) (string, bool, error) {
@@ -150,7 +150,7 @@ func pickNode(all []subNodes, msg, activeKey string) (string, bool, error) {
 	ctx, cancel := context.WithCancel(appCtx)
 	pr := &prober{c: c, ctx: ctx, inflight: map[string]inflight{}, results: map[string]string{},
 		responded: map[string]bool{}, visible: map[string]bool{}, sem: make(chan struct{}, probeWorkers)}
-	defer func() { cancel(); pr.wg.Wait() }()
+	defer func() { cancel(); pr.stop(); pr.wg.Wait() }()
 
 	groups := make([]ui.PickGroup, 0, len(all))
 	for _, s := range all {
@@ -221,7 +221,13 @@ type prober struct {
 	responded map[string]bool   // present once tested this run, true on success
 	visible   map[string]bool
 	nextGen   uint64
+	rows      []string    // visible, top to bottom
+	settle    *time.Timer // starts the tests once scrolling pauses
 }
+
+// scrollPause is how long the list must hold still before the rows on it are tested.
+// Scrolling past a hundred servers shouldn't connect to each of them.
+const scrollPause = 300 * time.Millisecond
 
 func (p *prober) onVisible(values []string) {
 	p.mu.Lock()
@@ -239,10 +245,33 @@ func (p *prober) onVisible(values []string) {
 			p.stopLocked(v)
 		}
 	}
-	for _, v := range values {
+	p.rows = slices.Clone(values)
+	if p.settle == nil { // the list just opened
+		p.settle = time.AfterFunc(0, p.testVisible)
+	} else {
+		p.settle.Reset(scrollPause)
+	}
+}
+
+func (p *prober) testVisible() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.ctx.Err() != nil {
+		return
+	}
+	for _, v := range p.rows {
 		if _, tested := p.responded[v]; !tested {
 			p.startLocked(v)
 		}
+	}
+}
+
+// stop keeps a pending pause from starting tests. Call it once ctx is cancelled.
+func (p *prober) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.settle != nil {
+		p.settle.Stop()
 	}
 }
 

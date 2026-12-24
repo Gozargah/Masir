@@ -111,6 +111,14 @@ func TestProberCancelsRowsThatScrollAway(t *testing.T) {
 		t.Fatal("b is still on screen; its test must keep running")
 	}
 
+	// Rows that only scroll past are never connected to.
+	p.onVisible([]string{"s/b", "s/c", "s/passing"})
+	p.onVisible([]string{"s/b", "s/c"})
+	time.Sleep(scrollPause + 100*time.Millisecond)
+	if n, _ := f.counts("passing"); n != 0 {
+		t.Fatal("a row that scrolled past was tested")
+	}
+
 	// b answers: it's done and isn't tested again while it stays on screen.
 	close(f.gate("b"))
 	eventually(t, "b to finish", func() bool { p.mu.Lock(); defer p.mu.Unlock(); return p.responded["s/b"] })

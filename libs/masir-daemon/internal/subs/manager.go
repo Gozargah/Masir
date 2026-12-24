@@ -526,7 +526,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		if ctx.Err() != nil {
 			break
 		}
-		p := xray.Probe{Tag: c.ID, Outbound: c.Outbound}
+		p := xray.Probe{Tag: c.ID, Outbound: c.Outbound, Servers: c.servers()}
 		if c.Profile != nil {
 			if m.BuildProbeProfile == nil {
 				saveResult(c.ID, 0, errors.New("routing profile probe is unavailable"))
@@ -705,6 +705,25 @@ type endpointShape struct {
 	Protocol       string
 	Settings       json.RawMessage
 	StreamSettings streamShape
+}
+
+// servers lists the addresses the config connects to.
+func (c Config) servers() []string {
+	outbounds := []json.RawMessage{c.Outbound}
+	if c.Profile != nil {
+		outbounds = c.Profile.Outbounds
+	}
+	var out []string
+	for _, raw := range outbounds {
+		var o struct{ Settings json.RawMessage }
+		if json.Unmarshal(raw, &o) != nil {
+			continue
+		}
+		if address, _ := serverAddress(o.Settings); address != "" {
+			out = append(out, strings.ToLower(address))
+		}
+	}
+	return out
 }
 
 type endpointKey struct {
