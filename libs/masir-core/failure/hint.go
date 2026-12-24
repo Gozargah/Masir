@@ -12,6 +12,19 @@ import (
 	"google.golang.org/grpc/status"
 )
 
+// FirstSkipped introduces why a subscription's servers can't be used. The daemon writes
+// what follows it from fixed phrases, so it is safe to show.
+const FirstSkipped = "none of its servers can be used. The first one:"
+
+func skippedHint(msg string) string {
+	_, reason, ok := strings.Cut(msg, FirstSkipped+" ")
+	if !ok {
+		return ""
+	}
+	reason, _, _ = strings.Cut(reason, "; via proxy")
+	return "none of the servers can be used. The first one: " + reason
+}
+
 // Only app-authored text reaches a notice, banner or tooltip. The same error
 // may contain multiple RPC, HTTP and installer diagnostics.
 func errorHint(err error, fallback string) string {
@@ -40,6 +53,9 @@ func errorHint(err error, fallback string) string {
 		return "permission denied. Check your access and try again"
 	case code == codes.AlreadyExists:
 		return "this item already exists"
+	}
+	if hint := skippedHint(err.Error()); hint != "" {
+		return hint
 	}
 	switch {
 	case strings.Contains(msg, "can't be built with the installed geo data"):

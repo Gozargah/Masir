@@ -57,7 +57,8 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			a.subscriptionOverview(p, s)
 			// Keep the server group framed while only its rows scroll and virtualize.
 			ui.Column().Label("Subscription server group").Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
-				configs := s.GetConfigs()
+				configs, notes := s.GetConfigs(), importNotes(s)
+				servers := max(1, len(configs))
 				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
 				cardDivider(p)
 				a.subscriptionNodes.Key = func(i int) any {
@@ -67,6 +68,9 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					if i < len(configs) {
 						return serverKey{s.Id, configs[i].Id}
 					}
+					if n := i - servers; n >= 0 && n < len(notes) {
+						return fmt.Sprintf("note-%d", n)
+					}
 					return nil
 				}
 				a.subscriptionNodes.Label = func(i int) string {
@@ -75,7 +79,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					}
 					return ""
 				}
-				containListScroll(indexedList(&a.subscriptionNodes, max(1, len(configs)), func(i int) {
+				containListScroll(indexedList(&a.subscriptionNodes, servers+len(notes), func(i int) {
+					if i >= servers {
+						importNoteRow(p, notes[i-servers])
+						return
+					}
 					if len(configs) == 0 {
 						label("No servers yet. Refresh to try importing them again.", sizeCaption, 16, 400, p.muted).Style(style.Padding(10, 6))
 						return
@@ -127,6 +135,12 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 			cardDivider(p)
 			subscriptionInfoRow(p, iconCalendar, "Expiry", subscriptionExpiry(s, c.Now()))
 		})
+		if text := importNotesSummary(s); text != "" {
+			ui.Row().Style(style.Gap(6), style.Padding(7, 8), style.Radius(cardRadius), style.Background(p.degradedSurface), style.NoShrink(true)).Children(func() {
+				ui.Icon(iconWarning).Style(style.FontSize(12), style.TextColor(p.degraded), style.NoShrink(true), style.MarginTop(1))
+				label(text, sizeCaption, 15, 400, p.text).Style(style.MaxLines(3), style.Grow(1), style.Basis(0), style.MinWidth(0))
+			})
+		}
 		message := ""
 		if s.LastError != "" {
 			message = failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
@@ -160,6 +174,75 @@ func subscriptionInfoRow(p palette, icon *ui.SVG, title, value string) {
 			label(title, sizeMicro, 12, 500, p.muted)
 			label(value, sizeCaption, 15, 400, p.text).Style(style.MaxLines(2))
 		})
+	})
+}
+
+// importNote is a line under a subscription's servers: a heading, or a server that was
+// left out or may not connect.
+type importNote struct{ heading, name, text string }
+
+func importNotes(s *pb.Subscription) []importNote {
+	var notes []importNote
+	for _, c := range s.GetConfigs() {
+		if c.Warning != "" {
+			if len(notes) == 0 {
+				notes = append(notes, importNote{heading: "MAY NOT CONNECT"})
+			}
+			notes = append(notes, importNote{name: c.Name, text: c.Warning})
+		}
+	}
+	if s.GetSkippedCount() == 0 {
+		return notes
+	}
+	notes = append(notes, importNote{heading: fmt.Sprintf("NOT IMPORTED (%d)", s.SkippedCount)})
+	for _, sk := range s.Skipped {
+		name := sk.Name
+		if name == "" {
+			name = "Unnamed server"
+		}
+		notes = append(notes, importNote{name: name, text: strings.ToUpper(sk.Reason[:min(1, len(sk.Reason))]) + sk.Reason[min(1, len(sk.Reason)):] + "."})
+	}
+	if rest := int(s.SkippedCount) - len(s.Skipped); rest > 0 {
+		notes = append(notes, importNote{text: fmt.Sprintf("And %d more.", rest)})
+	}
+	return notes
+}
+
+func importNotesSummary(s *pb.Subscription) string {
+	warned := 0
+	for _, c := range s.GetConfigs() {
+		if c.Warning != "" {
+			warned++
+		}
+	}
+	count := func(n int) string {
+		if n == 1 {
+			return "1 server"
+		}
+		return fmt.Sprintf("%d servers", n)
+	}
+	skipped := int(s.GetSkippedCount())
+	switch {
+	case skipped > 0 && warned > 0:
+		return count(skipped) + " couldn't be imported and " + count(warned) + " may not connect. The reasons are below the servers."
+	case skipped > 0:
+		return count(skipped) + " couldn't be imported. The reasons are below the servers."
+	case warned > 0:
+		return count(warned) + " may not connect. The reasons are below the servers."
+	}
+	return ""
+}
+
+func importNoteRow(p palette, n importNote) {
+	if n.heading != "" {
+		label(n.heading, sizeMicro, 14, 600, p.muted).Style(style.Padding(10, 6, 2))
+		return
+	}
+	ui.Column().Style(style.Padding(4, 6), style.Gap(1), style.NoShrink(true)).Children(func() {
+		if n.name != "" {
+			label(ltr(n.name), sizeCaption, 16, 500, p.text).Style(style.SingleLine(true))
+		}
+		label(n.text, sizeMicro, 14, 400, p.muted).Style(style.MaxLines(3))
 	})
 }
 

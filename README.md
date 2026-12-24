@@ -43,7 +43,7 @@
 
 - **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears from its subscription, the rule blocks its traffic or uses your active server, as you choose.
 
-- **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked.
+- **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked. Servers masir can't use are listed with the reason instead of silently dropped.
 
 - **Live latency.** The server picker tests what's on screen once you stop scrolling. `l` retests one, `a` retests all, or let `masir use --fastest` pick.
 

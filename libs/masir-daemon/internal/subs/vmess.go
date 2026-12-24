@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -24,6 +25,8 @@ type vmessQR struct {
 	SNI  string `json:"sni"`
 	ALPN string `json:"alpn"`
 	FP   string `json:"fp"`
+	// Some clients write it as a string, others as a boolean or a number.
+	AllowInsecure any `json:"allowInsecure"`
 }
 
 // parseVMessQR returns ok=false when line isn't this format, so it can go to libXray instead.
@@ -41,7 +44,7 @@ func parseVMessQR(line string) (namedOutbound, bool, error) {
 		return namedOutbound{}, true, err
 	}
 	if q.Add == "" || q.ID == "" {
-		return namedOutbound{}, true, errors.New("vmess link without address or id")
+		return namedOutbound{name: q.PS}, true, errors.New("vmess link without address or id")
 	}
 
 	stream := map[string]any{"network": cmp.Or(q.Net, "tcp")}
@@ -91,7 +94,11 @@ func parseVMessQR(line string) (namedOutbound, bool, error) {
 	}
 	var obj map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &obj)
-	return namedOutbound{name: q.PS, raw: obj}, true, nil
+	n := namedOutbound{name: q.PS, raw: obj}
+	if q.TLS == "tls" && truthy(fmt.Sprint(q.AllowInsecure)) {
+		n.warning = checksCertificate
+	}
+	return n, true, nil
 }
 
 // decodeBase64 accepts standard or URL-safe base64, padded or not.

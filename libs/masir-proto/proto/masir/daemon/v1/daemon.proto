@@ -452,6 +452,14 @@ message Subscription {
   Usage usage = 10;                          // unset if the provider doesn't report it
   uint32 config_count = 11;
   repeated SubscriptionConfig configs = 12;
+  uint32 skipped_count = 13;           // servers of the last fetch that masir can't use
+  repeated SkippedServer skipped = 14; // the first of them
+}
+
+message SkippedServer {
+  string name = 1;     // empty when the entry has none
+  string protocol = 2; // empty when unknown
+  string reason = 3;   // for people, e.g. "Masir doesn't support TUIC"; never quotes the link
 }
 
 // Traffic and expiry from the provider's subscription-userinfo header.
@@ -482,6 +490,7 @@ message SubscriptionConfig {
   // Changes whenever this config's runtime settings change, even when its stable ID
   // stays the same across a rotation.
   string content_id = 14;
+  string warning = 15; // a setting left out of the import that may keep it from connecting
 }
 
 message LatencyResult {

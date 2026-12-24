@@ -234,6 +234,14 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
+		{"subscription-skipped", true, func(a *app, tt *ui.Tester) {
+			s := a.subscriptions.subscriptions[0]
+			s.Configs = s.Configs[:min(2, len(s.Configs))]
+			s.Configs[1].Warning = "This server needs the obfs-local plugin, which Masir doesn't support, so it probably won't connect."
+			s.SkippedCount = 2
+			s.Skipped = []*pb.SkippedServer{{Name: "Paris TUIC", Protocol: "tuic", Reason: "Masir doesn't support TUIC"}, {Reason: "it asks to skip certificate checks, which Masir doesn't allow"}}
+			a.openSubscription(s.Id)
+		}},
 		{"subscriptions-healthy", true, func(a *app, tt *ui.Tester) {
 			s := a.subscriptions.subscriptions[0]
 			s.Url = "https://provider.example/sub"

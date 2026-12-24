@@ -3,10 +3,15 @@ package subs
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 )
 
 const (
@@ -436,5 +441,86 @@ func TestEscapedDialerProxyIsValidatedAndStripped(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(string(parsed[0].Outbound)), "dialerproxy") {
 		t.Fatalf("nested mixed-case dialerProxy survived stripping: %s", parsed[0].Outbound)
+	}
+}
+
+func TestParseReportsWhatItSkips(t *testing.T) {
+	const id = "11111111-1111-1111-1111-111111111111"
+	ss := func(user string) string { return "ss://" + base64.StdEncoding.EncodeToString([]byte(user)) }
+	vmess := func(s string) string { return "vmess://" + base64.StdEncoding.EncodeToString([]byte(s)) }
+	body := strings.Join([]string{
+		trojanWS,
+		"https://t.me/provider", "Expires: tomorrow", "# note",
+		"tuic://secret:pw@h.example:443#Paris%20%F0%9F%87%AB",
+		"vless://" + id + "@h.example:443?type=quic#Quic",
+		"hysteria2://secret@h.example:443?insecure=1#Hy",
+		ss("rc4-md5:secret") + "@1.2.3.4:443#Old",
+		"vless://not a link",
+		vmess(`{"ps":"NoHost","id":"` + id + `"}`),
+		vmess(`{"ps":"VmQuic","add":"h","port":443,"id":"` + id + `","net":"quic"}`),
+	}, "\n")
+	configs, skipped, err := parse([]byte(body))
+	if err != nil || len(configs) != 1 {
+		t.Fatalf("configs = %d, %v", len(configs), err)
+	}
+	want := map[string]string{
+		"Paris 🇫": "Masir doesn't support TUIC", "Quic": noQUIC, "Hy": noInsecure,
+		"Old": "it uses an old encryption method that Xray has removed", "": badSettings, "NoHost": badSettings, "VmQuic": noQUIC,
+	}
+	got := map[string]string{}
+	for _, s := range skipped.entries {
+		got[s.Name] = s.Reason
+	}
+	if !maps.Equal(got, want) || skipped.count != len(want) {
+		t.Fatalf("skipped %d = %q\nwant %q", skipped.count, got, want)
+	}
+	if raw, _ := json.Marshal(skipped.entries); strings.Contains(string(raw), "secret") || strings.Contains(string(raw), id) {
+		t.Fatalf("a credential was kept: %s", raw)
+	}
+}
+
+func TestParseReportsSkippedJSON(t *testing.T) {
+	const bad = `{"tag":"Insecure","protocol":"trojan","settings":{"address":"h","port":443,"password":"secret"},"streamSettings":{"security":"tls","tlsSettings":{"allowInsecure":true}}}`
+	_, skipped, err := parse([]byte(`[{"tag":"ok","protocol":"trojan","settings":{"address":"h","port":443,"password":"x"},"streamSettings":{"security":"tls"}},` + bad + `,{"tag":"Tuic","protocol":"tuic"},{"remarks":"Empty"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Skipped{{"Empty", "", badSettings}, {"Insecure", "trojan", noInsecure}, {"Tuic", "tuic", "Masir doesn't support its protocol"}}
+	if !slices.Equal(skipped.entries, want) {
+		t.Fatalf("skipped = %+v", skipped.entries)
+	}
+	_, err = Parse([]byte(bad))
+	if hint := failure.RefreshHint(err, false); !strings.Contains(hint, noInsecure) || strings.Contains(hint, "secret") {
+		t.Fatalf("hint = %q from %v", hint, err)
+	}
+}
+
+func TestParseWarnsAboutDroppedSettings(t *testing.T) {
+	user := "ss://" + base64.StdEncoding.EncodeToString([]byte("aes-256-gcm:pw")) + "@1.2.3.4:443"
+	for link, want := range map[string]string{
+		user + "?plugin=obfs-local%3Bobfs%3Dhttp#a":                "obfs-local plugin",
+		user + "?plugin=%2Fbin%2Fsh%20-c%3Bx#b":                    "needs a plugin",
+		user + "#c":                                                "",
+		"trojan://pw@h.example:443?security=tls&allowInsecure=1#d": checksCertificate,
+		"trojan://pw@h.example:443?security=tls&allowInsecure=0#e": "",
+	} {
+		cs, err := Parse([]byte(link))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cs[0].Warning; (want == "") != (got == "") || !strings.Contains(got, want) {
+			t.Errorf("%s: warning = %q, want %q", link, got, want)
+		}
+	}
+}
+
+func TestSkippedListIsBounded(t *testing.T) {
+	lines := []string{trojanWS}
+	for i := range maxSkipped + 5 {
+		lines = append(lines, fmt.Sprintf("tuic://x@h:1#%d", i))
+	}
+	_, skipped, err := parse([]byte(strings.Join(lines, "\n")))
+	if err != nil || len(skipped.entries) != maxSkipped || skipped.count != maxSkipped+5 {
+		t.Fatalf("kept %d of %d, %v", len(skipped.entries), skipped.count, err)
 	}
 }

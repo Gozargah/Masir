@@ -56,6 +56,10 @@ type Subscription struct {
 	LastError               string                     `json:"lastError,omitempty"`
 	Usage                   *Usage                     `json:"usage,omitempty"`
 	Configs                 []Config                   `json:"configs"`
+	// Skipped lists the servers of the last fetch that masir can't use, up to a limit;
+	// SkippedCount counts all of them.
+	Skipped      []Skipped `json:"skipped,omitempty"`
+	SkippedCount int       `json:"skippedCount,omitempty"`
 
 	// revision advances on every committed subscription mutation in this
 	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
@@ -1065,10 +1069,11 @@ func fetchAndParse(ctx context.Context, client *http.Client, u string) (fetched,
 	if err != nil {
 		return fetched{}, nil, err
 	}
-	configs, err := Parse(f.body)
+	configs, skipped, err := parse(f.body)
 	if err != nil {
 		return fetched{}, nil, err
 	}
+	f.skipped = skipped
 	return f, configs, nil
 }
 
@@ -1102,6 +1107,7 @@ func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
 		}
 	}
 	s.Configs = configs
+	s.Skipped, s.SkippedCount = f.skipped.entries, f.skipped.count
 	s.Usage = f.usage
 	s.ProviderIntervalMinutes = uint32(f.interval / time.Minute)
 	s.UpdatedAt = now

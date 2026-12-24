@@ -319,6 +319,13 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 						a.subscriptionRefreshButton(p, s)
 					})
 				})
+				if n := s.GetSkippedCount(); n > 0 && s.LastError == "" {
+					text := "1 server couldn't be imported"
+					if n > 1 {
+						text = fmt.Sprintf("%d servers couldn't be imported", n)
+					}
+					label(text, sizeCaption, 15, 400, p.degraded)
+				}
 				if s.LastError != "" {
 					ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
 						message := "Refresh failed · Existing nodes kept"

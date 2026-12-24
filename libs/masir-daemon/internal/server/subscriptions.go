@@ -134,6 +134,10 @@ func (srv *Server) toPBSubscription(s *subs.Subscription, includeConfig ...bool)
 		UpdateIntervalMinutes:       uint32(srv.subs.Interval(s).Minutes()),
 		CustomUpdateIntervalMinutes: s.CustomIntervalMinutes,
 		ConfigCount:                 uint32(len(s.Configs)),
+		SkippedCount:                uint32(s.SkippedCount),
+	}
+	for _, sk := range s.Skipped {
+		out.Skipped = append(out.Skipped, &pb.SkippedServer{Name: sk.Name, Protocol: sk.Protocol, Reason: sk.Reason})
 	}
 	if len(includeConfig) > 0 && includeConfig[0] && len(s.Configs) > 0 {
 		out.Configs = make([]*pb.SubscriptionConfig, len(s.Configs))
@@ -174,6 +178,7 @@ func (s *Server) toPBConfig(subID string, c *subs.Config) *pb.SubscriptionConfig
 		BalancerStrategy: strategy,
 		BalancerMembers:  members,
 		ContentId:        c.ContentID(),
+		Warning:          c.Warning,
 	}
 }
 
