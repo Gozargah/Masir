@@ -43,7 +43,7 @@ func TestServiceUnitKeepsTheInstallDirectoryWritable(t *testing.T) {
 		"NoNewPrivileges=yes",
 		"PrivateTmp=yes",
 		"ProtectSystem=full",
-		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN",
+		"CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE",
 		"ReadWritePaths=-" + service.InstallDir(),
 	} {
 		if !strings.Contains(u, want) {

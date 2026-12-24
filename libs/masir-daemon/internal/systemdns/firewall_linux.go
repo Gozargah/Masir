@@ -52,9 +52,15 @@ table %[1]s {
 }`, firewallTable, SocketMark, resolver, skip)
 }
 
-// blockOutside doesn't fail the connection: without nft the tunnel still works, and
-// ordinary lookups still go through it.
-func (m *Manager) blockOutside(ctx context.Context, resolver string) {
+// tryBlockOutside doesn't fail the connection: with systemd-resolved the tunnel still
+// works without nft, and ordinary lookups still go through it.
+func (m *Manager) tryBlockOutside(ctx context.Context, resolver string) {
+	if err := m.blockOutside(ctx, resolver); err != nil {
+		log.Printf("system DNS: %v", err)
+	}
+}
+
+func (m *Manager) blockOutside(ctx context.Context, resolver string) error {
 	var skip []string
 	// The user may come from somewhere other than /etc/passwd, which id knows about.
 	if out, err := m.run(ctx, "id", "-u", "systemd-resolve"); err == nil {
@@ -68,8 +74,9 @@ func (m *Manager) blockOutside(ctx context.Context, resolver string) {
 		skip = append(skip, "ip daddr "+prefix+" accept")
 	}
 	if out, err := m.run(ctx, "nft", firewallRules(resolver, strings.Join(skip, "\n\t\t"))); err != nil {
-		log.Printf("system DNS: can't block lookups outside the tunnel: %v: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("can't block lookups outside the tunnel: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	return nil
 }
 
 func tunPrefix(name string) string {

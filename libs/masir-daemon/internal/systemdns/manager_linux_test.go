@@ -380,3 +380,37 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
+	gone := errors.New("exit status 1")
+	f := &fakeResolvectl{}
+	f.setErr("resolvectl dns utun10 127.0.2.2", gone)
+	m := &Manager{run: f.run}
+
+	// systemd-resolved answers, so it is this link that failed.
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); !errors.Is(err, gone) || m.active {
+		t.Fatalf("err = %v, active = %v", err, m.active)
+	}
+
+	f.setErr("resolvectl dns", gone)
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	rule := "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept")
+	if !f.blocked {
+		t.Fatal("no firewall rule")
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if calls := f.take(); f.blocked || slices.Contains(calls, "resolvectl revert utun10") {
+		t.Fatalf("rule still there = %v, stop calls = %q", f.blocked, calls)
+	}
+
+	// Without the rule either, lookups would leave the tunnel.
+	f.setErr(rule, errors.New("nft is not installed"))
+	err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"})
+	if err == nil || !strings.Contains(err.Error(), "needs systemd-resolved or nftables") || m.active {
+		t.Fatalf("err = %v, active = %v", err, m.active)
+	}
+}

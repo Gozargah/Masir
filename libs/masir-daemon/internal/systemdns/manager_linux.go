@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"os/exec"
 	"slices"
@@ -28,6 +29,7 @@ type Manager struct {
 	primary  bool // last successfully applied Tailscale-primary state
 	synced   bool // applied mode matches primary
 	active   bool
+	unlinked bool // no systemd-resolved: the firewall rule alone brings lookups to Masir
 	stopping bool
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -89,6 +91,9 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		if m.watching() {
 			return nil
 		}
+		if m.unlinked {
+			return m.blockOutside(ctx, servers[0])
+		}
 		// The watcher exited after a failed Stop/revert. Reapply the link
 		// settings and restart monitoring before treating this as a no-op.
 		if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
@@ -104,12 +109,15 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		}
 		m.primary = primary
 		m.synced = true
-		m.blockOutside(ctx, servers[0])
+		m.tryBlockOutside(ctx, servers[0])
 		m.startWatch(name)
 		return nil
 	}
 	if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
-		return err
+		if _, listErr := m.run(ctx, "resolvectl", "dns"); listErr == nil {
+			return err // systemd-resolved works, so this link is the problem
+		}
+		return m.startUnlinked(ctx, name, servers)
 	}
 	m.iface = name
 	m.servers = slices.Clone(servers)
@@ -124,8 +132,24 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.primary = primary
 	m.synced = true
-	m.blockOutside(ctx, servers[0])
+	m.tryBlockOutside(ctx, servers[0])
 	m.startWatch(name)
+	return nil
+}
+
+// startUnlinked is Start for a system without systemd-resolved. Programs then ask the
+// servers in /etc/resolv.conf themselves: Xray answers what goes into the TUN, and the
+// firewall rule brings the rest to Masir's resolver. Without the rule, lookups to a
+// resolver on the local network would leave the tunnel, so it is required here.
+func (m *Manager) startUnlinked(ctx context.Context, name string, servers []string) error {
+	m.iface = name // blockOutside reads the TUN's addresses
+	if err := m.blockOutside(ctx, servers[0]); err != nil {
+		m.iface = ""
+		return fmt.Errorf("system DNS needs systemd-resolved or nftables: %w", err)
+	}
+	log.Print("system DNS: systemd-resolved isn't running; the firewall rule alone keeps lookups in the tunnel")
+	m.servers = slices.Clone(servers)
+	m.active, m.unlinked = true, true
 	return nil
 }
 
@@ -230,6 +254,11 @@ func (m *Manager) Stop() error {
 	m.synced = false
 	if err := m.unblockOutside(); err != nil {
 		return err // still active, so a later Stop tries again
+	}
+	if m.unlinked {
+		m.active, m.unlinked = false, false
+		m.iface, m.servers = "", nil
+		return nil
 	}
 	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
 		// Keep active/iface/servers so a later Stop retries the revert.

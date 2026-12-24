@@ -50,15 +50,21 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
 - `masir daemon enable --user <uid>` installs the service and the unit from the binary
   built for this host's architecture.
 - The service is active, `CapabilityBoundingSet` is exactly
-  `cap_chown cap_dac_override cap_net_admin`, and `ProtectSystem=full`.
+  `cap_chown cap_dac_override cap_net_admin cap_net_bind_service cap_sys_ptrace`,
+  and `ProtectSystem=full`.
 - `masir status` works as the served user over the peer-checked socket.
 - A stray `masir daemon run` is refused ("the masir service owns this socket") and the
   service survives it.
 - Inside the unit's mount namespace `/usr/bin` and `/etc` are read-only, and
   `/usr/local/lib/masir` stays writable for updates.
 - When the host has `python3`, a one-link subscription is served from the host and the
-  guest does `sub add` → `use` → `connect`; a `tun` device must appear and status must
-  say TUN. Without `python3` this step is a `SKIP`, not a failure.
+  guest does `sub add` → `use` → `connect`; a `tun` device must appear and status must say
+  TUN. The local DNS resolver must listen on `127.0.2.2:53`: the script first sets
+  `net.ipv4.ip_unprivileged_port_start` back to 1024, because Lima's 0 lets any process
+  bind port 53 and hides a missing capability. An app rule must match a program the user
+  runs. With systemd-resolved masked, the tunnel must still answer lookups through the
+  nftables rule, or, without `nft`, refuse to start and name it. Without `python3` these
+  steps are a `SKIP`, not a failure.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.

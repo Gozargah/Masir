@@ -41,6 +41,11 @@ uid=$(id -u "$u")
 echo "   host: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"') · kernel $(uname -r) · systemd $(systemctl --version | awk 'NR==1 {print $2}')"
 echo "   user: $u (uid $uid)"
 
+# Lima lets every process bind ports below 1024. Real distributions don't, and with that
+# setting a unit without CAP_NET_BIND_SERVICE passes here and fails for people.
+sysctl -qw net.ipv4.ip_unprivileged_port_start=1024 ||
+	bad "cannot restore the kernel's privileged-port limit; the DNS check proves nothing"
+
 install -m 0755 /tmp/masir /usr/local/bin/masir
 install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 /usr/local/bin/masir daemon enable --user "$uid" >/tmp/enable.log 2>&1 || {
@@ -61,14 +66,10 @@ done
 	bad "the service is not active: $(systemctl show -p Result --value masird)"
 
 caps=$(systemctl show -p CapabilityBoundingSet --value masird 2>/dev/null)
-case "$caps" in
-*cap_chown*cap_dac_override*cap_net_admin* | *cap_net_admin*cap_chown*cap_dac_override* | *cap_dac_override*cap_chown*cap_net_admin* | *cap_chown*cap_net_admin*cap_dac_override* | *cap_net_admin*cap_dac_override*cap_chown* | *cap_dac_override*cap_net_admin*cap_chown*)
-	ok "capabilities are bounded to $caps"
-	;;
-*)
-	bad "CapabilityBoundingSet = ${caps:-empty}, want cap_chown cap_dac_override cap_net_admin"
-	;;
-esac
+want_caps="cap_chown cap_dac_override cap_net_admin cap_net_bind_service cap_sys_ptrace"
+[ "$(printf '%s\n' $caps | sort | tr '\n' ' ')" = "$want_caps " ] &&
+	ok "capabilities are exactly $want_caps" ||
+	bad "CapabilityBoundingSet = ${caps:-empty}, want $want_caps"
 
 [ "$(systemctl show -p ProtectSystem --value masird 2>/dev/null)" = full ] &&
 	ok "ProtectSystem=full" ||
@@ -84,7 +85,7 @@ if [ -f "$unit" ]; then
 	systemctl restart masird
 	sleep 2
 	if /usr/local/bin/masir daemon sync-unit --user "$uid" >/tmp/sync-unit.log 2>&1 &&
-		grep -q '^CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN' "$unit" &&
+		grep -q '^CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE' "$unit" &&
 		[ "$(systemctl is-active masird 2>/dev/null)" = active ]; then
 		ok "daemon sync-unit reconciles an old definition and the service comes back"
 	else
@@ -148,9 +149,30 @@ if [ -n "${SUB_URL:-}" ]; then
 		else
 			bad "no tun device after connect: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		fi
+		if ss -Hlnu 2>/dev/null | grep -qF '127.0.2.2:53 ' && ss -Hlnt 2>/dev/null | grep -qF '127.0.2.2:53 '; then
+			ok "the local DNS resolver listens on 127.0.2.2:53 (UDP and TCP)"
+		else
+			bad "nothing listens on 127.0.2.2:53: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+		fi
 		su - "$u" -c "/usr/local/bin/masir status --no-check" 2>/dev/null | grep -q "TUN" &&
 			ok "status reports TUN mode" ||
 			bad "status does not report TUN mode"
+		# An app rule has to find the program behind a connection, which belongs to another
+		# user than the daemon. The test server carries no traffic, so only a direct rule that
+		# matches lets curl through.
+		if command -v curl >/dev/null 2>&1; then
+			fetch() { su - "$u" -c "curl -s -m 8 -o /dev/null http://1.1.1.1/" >/dev/null 2>&1; }
+			su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+			if fetch; then
+				bad "curl got through without the app rule, so the rule cannot be checked"
+			else
+				su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+				fetch && ok "an app rule matches a program the user runs" || bad "the app rule did not match curl"
+				su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+			fi
+		else
+			note "curl is missing; app rules cannot be checked"
+		fi
 		# Count the DNS packets that leave for the network, past Masir's own rule: Xray's carry
 		# its mark, any other is a leak. systemd-resolved is asked for a name that fails, and
 		# the network's resolver is asked directly. The same lookups after disconnecting prove
@@ -203,6 +225,25 @@ if [ -n "${SUB_URL:-}" ]; then
 			[ "$other" -gt 0 ] && ok "lookups use the network's DNS again after disconnect" ||
 				bad "lookups do not reach the network after disconnect"
 		fi
+		# Many systems have no systemd-resolved. Then the firewall rule does its work, and
+		# without nft either the tunnel must not start.
+		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
+		systemctl mask --runtime --now systemd-resolved >/dev/null 2>&1
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		if nft --version >/dev/null 2>&1; then
+			answered=""
+			for proto in udp tcp; do ask_lan "$proto" && answered="$answered $proto"; done
+			ip -br link | grep -qE '^(tun|utun)' && [ "$answered" = " udp tcp" ] &&
+				ok "without systemd-resolved, lookups still go to Masir" ||
+				bad "without systemd-resolved, lookups were answered over:${answered:- nothing}: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+		else
+			! ip -br link | grep -qE '^(tun|utun)' && grep -q nftables /tmp/connect.log &&
+				ok "without systemd-resolved and nft, masir refuses and says why" ||
+				bad "without systemd-resolved and nft: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+		fi
+		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
+		systemctl unmask --runtime systemd-resolved >/dev/null 2>&1
+		systemctl start systemd-resolved
 	fi
 else
 	note "no subscription server (python3 missing on the host); TUN not tested"
