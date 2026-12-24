@@ -15,8 +15,12 @@ func TestExplainCommonFailures(t *testing.T) {
 		"no space left on device":                          "disk is full",
 		"i/o timeout":                                      "timed out",
 		"address already in use":                           "taken",
-		"configure system DNS: local DNS 127.0.0.1:53 unavailable: bind: address already in use": "local DNS port 53",
-		"failed to load code geosite:category-nope":                                              "geo data",
+		"configure system DNS: local DNS 127.0.0.1:53 unavailable: bind: address already in use":                     "local DNS port 53",
+		"configure system DNS: local DNS 127.0.2.2:53 unavailable: listen udp 127.0.2.2:53: bind: permission denied": "masir daemon enable",
+		"configure system DNS: system DNS needs systemd-resolved or nftables: exec: \"nft\": not found":              "install nftables",
+		"configure system DNS: systemd-resolved isn't running, but /etc/resolv.conf still points to it":              "systemctl start systemd-resolved",
+		"configure system DNS: set up the DNS firewall rule: exit status 1: Error: syntax error":                     "masir logs",
+		"failed to load code geosite:category-nope":                                                                  "geo data",
 	} {
 		if got := explain(msg); !strings.Contains(strings.ToLower(got.plain()), strings.ToLower(want)) {
 			t.Errorf("explain(%q) = %q; missing %q", msg, got.plain(), want)

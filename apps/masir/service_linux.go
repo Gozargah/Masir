@@ -14,10 +14,14 @@ import (
 
 // Restart=on-failure: a clean exit (Shutdown) leaves it stopped, a crash brings it back.
 //
-// The sandbox leaves the daemon three capabilities and the network: CHOWN and DAC_OVERRIDE
-// to create the served user's files and hand them over, and NET_ADMIN for the TUN device
-// and its routes. Tested against a systemd service on Linux: without NET_ADMIN Xray can't
-// create the tunnel, and without the other two a fresh ~/.config/masir can't be made.
+// The sandbox leaves the daemon five capabilities and the network: CHOWN and DAC_OVERRIDE
+// to create the served user's files and hand them over, NET_ADMIN for the TUN device and
+// its routes, NET_BIND_SERVICE for the loopback DNS resolver on port 53, and SYS_PTRACE for
+// app rules: Xray finds the program behind a connection in /proc/<pid>/fd and exe, which
+// the kernel hides from a root without it. Tested against a systemd service on Linux:
+// without NET_ADMIN or NET_BIND_SERVICE the tunnel doesn't start, without CHOWN and
+// DAC_OVERRIDE a fresh ~/.config/masir can't be made, and without SYS_PTRACE no app rule
+// matches. SYS_PTRACE also allows control of other processes; nothing in Masir does that.
 const unitTemplate = `[Unit]
 Description=masir daemon
 After=network-online.target
@@ -34,7 +38,7 @@ PrivateTmp=yes
 ProtectSystem=full
 ProtectControlGroups=yes
 ProtectKernelModules=yes
-CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE
 # /usr is read-only under ProtectSystem=full. The daemon replaces its own binary and the
 # geo data beside it when it updates, so that directory stays writable.
 ReadWritePaths=-%s

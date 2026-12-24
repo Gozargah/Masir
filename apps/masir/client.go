@@ -243,6 +243,14 @@ func explain(msg string) advice {
 		return advice{"Another VPN or TUN app already routes your traffic. Quit it, then run:", []string{"masir connect"}}
 	case strings.Contains(lower, "local dns") && (strings.Contains(lower, "address already in use") || strings.Contains(lower, "only one usage of each socket address")):
 		return advice{text: "Masir's local DNS port 53 is already in use. Stop the other DNS server or VPN using it, then connect again."}
+	case strings.Contains(lower, "local dns") && strings.Contains(lower, "permission denied"):
+		return advice{"The daemon isn't allowed to use port 53 for its local DNS. Install the service again to give it that permission:", []string{"masir daemon enable"}}
+	case strings.Contains(lower, "needs systemd-resolved or nftables"):
+		return advice{text: "Masir can't keep DNS inside the tunnel on this system. Install nftables or turn on systemd-resolved, then connect again."}
+	case strings.Contains(lower, "/etc/resolv.conf still points to it"):
+		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{"sudo systemctl start systemd-resolved"}}
+	case strings.Contains(lower, "set up the dns firewall rule"):
+		return advice{"nftables refused the rule that keeps DNS inside the tunnel. The log says why:", []string{"masir logs"}}
 	case strings.Contains(lower, "address already in use"):
 		if m := portRe.FindStringSubmatch(msg); m != nil {
 			return advice{fmt.Sprintf("Port %s is taken by another program. Quit it, or move masir to another port, for example:", m[1]),

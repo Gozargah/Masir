@@ -106,6 +106,14 @@ func errorHint(err error, fallback string) string {
 		return "administrator permission is required"
 	case strings.Contains(msg, "local dns") && (strings.Contains(msg, "address already in use") || strings.Contains(msg, "only one usage")):
 		return "Masir's local DNS port 53 is busy. Stop the other DNS server or VPN using it, then try again"
+	case strings.Contains(msg, "local dns") && strings.Contains(msg, "permission denied"):
+		return "Masir isn't allowed to use DNS port 53. Install the background service again"
+	case strings.Contains(msg, "needs systemd-resolved or nftables"):
+		return "Masir can't handle DNS on this system. Install nftables, then connect again"
+	case strings.Contains(msg, "/etc/resolv.conf still points to it"):
+		return "this system's DNS service is stopped. Start systemd-resolved, then connect again"
+	case strings.Contains(msg, "set up the dns firewall rule"):
+		return "nftables refused Masir's DNS rule. Run masir logs to see why"
 	case strings.Contains(msg, "address already in use"):
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):

@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -28,6 +30,7 @@ type Manager struct {
 	primary  bool // last successfully applied Tailscale-primary state
 	synced   bool // applied mode matches primary
 	active   bool
+	unlinked bool // no systemd-resolved: the firewall rule alone brings lookups to Masir
 	stopping bool
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -89,6 +92,13 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		if m.watching() {
 			return nil
 		}
+		if m.unlinked {
+			if err := m.blockOutside(ctx, servers[0]); err != nil {
+				return err
+			}
+			m.startWatch(name)
+			return nil
+		}
 		// The watcher exited after a failed Stop/revert. Reapply the link
 		// settings and restart monitoring before treating this as a no-op.
 		if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
@@ -104,12 +114,15 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		}
 		m.primary = primary
 		m.synced = true
-		m.blockOutside(ctx, servers[0])
+		m.tryBlockOutside(ctx, servers[0])
 		m.startWatch(name)
 		return nil
 	}
 	if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
-		return err
+		if _, listErr := m.run(ctx, "resolvectl", "dns"); listErr == nil {
+			return err // systemd-resolved works, so this link is the problem
+		}
+		return m.startUnlinked(ctx, name, servers)
 	}
 	m.iface = name
 	m.servers = slices.Clone(servers)
@@ -124,9 +137,57 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.primary = primary
 	m.synced = true
-	m.blockOutside(ctx, servers[0])
+	m.tryBlockOutside(ctx, servers[0])
 	m.startWatch(name)
 	return nil
+}
+
+// startUnlinked is Start for a system without systemd-resolved. Programs then ask the
+// servers in /etc/resolv.conf themselves: Xray answers what goes into the TUN, and the
+// firewall rule brings the rest to Masir's resolver. Without the rule, lookups to a
+// resolver on the local network would leave the tunnel, so it is required here.
+func (m *Manager) startUnlinked(ctx context.Context, name string, servers []string) error {
+	if onlyResolvedStub() {
+		// Lookups go to an address where nothing answers, and loopback isn't redirected.
+		return errors.New("systemd-resolved isn't running, but /etc/resolv.conf still points to it")
+	}
+	m.iface = name // blockOutside reads the TUN's addresses
+	if err := m.blockOutside(ctx, servers[0]); err != nil {
+		m.iface = ""
+		if errors.Is(err, exec.ErrNotFound) {
+			return fmt.Errorf("system DNS needs systemd-resolved or nftables: %w", err)
+		}
+		return fmt.Errorf("set up the DNS firewall rule: %w", err)
+	}
+	log.Print("system DNS: systemd-resolved isn't running; the firewall rule alone keeps lookups in the tunnel")
+	m.servers = slices.Clone(servers)
+	m.active, m.unlinked = true, true
+	m.startWatch(name)
+	return nil
+}
+
+var resolvConf = "/etc/resolv.conf"
+
+// onlyResolvedStub reports whether every name server is systemd-resolved's own.
+func onlyResolvedStub() bool {
+	data, err := os.ReadFile(resolvConf)
+	if err != nil {
+		// Its file is missing when it hasn't run since boot, and the link to it stays.
+		target, linkErr := os.Readlink(resolvConf)
+		return linkErr == nil && strings.Contains(target, "systemd/resolve/")
+	}
+	stub := false
+	for line := range strings.Lines(string(data)) {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "nameserver" {
+			continue
+		}
+		if f[1] != "127.0.0.53" && f[1] != "127.0.0.54" {
+			return false
+		}
+		stub = true
+	}
+	return stub
 }
 
 // rollbackStart reverts a partially applied link. A failed revert keeps the
@@ -185,7 +246,9 @@ func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
 			return
 		case <-t.C:
 			m.mu.Lock()
-			if m.active && m.iface == name {
+			if m.active && m.iface == name && m.unlinked {
+				m.keepBlocked(ctx)
+			} else if m.active && m.iface == name {
 				primary, err := m.detectTailscalePrimary(ctx)
 				if err == nil && (!m.synced || primary != m.primary) {
 					if err := m.applyMode(ctx, name, primary); err == nil {
@@ -228,6 +291,16 @@ func (m *Manager) Stop() error {
 	m.stopping = false
 	m.cancel, m.done = nil, nil
 	m.synced = false
+	if m.unlinked {
+		// Every lookup is redirected to a listener that closes next, so the rule has to be
+		// gone for certain.
+		if err := m.deleteTable(); err != nil {
+			return err // still active, so a later Stop tries again
+		}
+		m.active, m.unlinked = false, false
+		m.iface, m.servers = "", nil
+		return nil
+	}
 	if err := m.unblockOutside(); err != nil {
 		return err // still active, so a later Stop tries again
 	}

@@ -5,6 +5,9 @@ package systemdns
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -378,5 +381,111 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	start()
 	if err := m.Stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// withoutResolved is a system where resolvectl fails and programs ask nameserver.
+func withoutResolved(t *testing.T, nameserver string) (*Manager, *fakeResolvectl) {
+	t.Helper()
+	oldConf, oldInterval := resolvConf, watchInterval
+	t.Cleanup(func() { resolvConf, watchInterval = oldConf, oldInterval })
+	resolvConf = filepath.Join(t.TempDir(), "resolv.conf")
+	watchInterval = 5 * time.Millisecond
+	if err := os.WriteFile(resolvConf, []byte("# comment\nnameserver "+nameserver+"\noptions edns0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeResolvectl{}
+	f.setErr("resolvectl dns utun10 127.0.2.2", errors.New("exit status 1"))
+	f.setErr("resolvectl dns", errors.New("exit status 1"))
+	return &Manager{run: f.run}, f
+}
+
+func (f *fakeResolvectl) table(set ...bool) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(set) > 0 {
+		f.blocked = set[0]
+	}
+	return f.blocked
+}
+
+func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
+	m, f := withoutResolved(t, "192.168.1.1")
+	start := func() error { return m.Start(context.Background(), "utun10", []string{"127.0.2.2"}) }
+
+	// systemd-resolved answers, so it is this link that failed.
+	f.setErr("resolvectl dns", nil)
+	if err := start(); err == nil || m.active {
+		t.Fatalf("err = %v, active = %v", err, m.active)
+	}
+	f.setErr("resolvectl dns", errors.New("exit status 1"))
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	if !f.table() {
+		t.Fatal("no firewall rule")
+	}
+
+	// A firewall reload removes the table; the watcher puts it back.
+	f.table(false)
+	for deadline := time.Now().Add(2 * time.Second); !f.table(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed firewall rule did not come back")
+		}
+	}
+
+	// Not knowing whether the table is gone keeps the manager responsible for it.
+	const remove = "nft delete table inet masir_dns"
+	f.setErr(remove, errors.New("netlink failed"))
+	if err := m.Stop(); err == nil || !m.active {
+		t.Fatalf("err = %v, active = %v", err, m.active)
+	}
+	f.setErr(remove, nil)
+	f.take()
+	if err := m.Stop(); err != nil || m.active {
+		t.Fatalf("err = %v, active = %v", err, m.active)
+	}
+	if calls := f.take(); f.table() || slices.Contains(calls, "resolvectl revert utun10") {
+		t.Fatalf("rule still there = %v, stop calls = %q", f.table(), calls)
+	}
+}
+
+func TestOnlyResolvedStub(t *testing.T) {
+	withoutResolved(t, "127.0.0.53\nnameserver 192.168.1.1")
+	if onlyResolvedStub() {
+		t.Error("a second name server can still answer")
+	}
+	if err := os.Remove(resolvConf); err != nil {
+		t.Fatal(err)
+	}
+	if onlyResolvedStub() {
+		t.Error("a missing file is not systemd-resolved's")
+	}
+	if err := os.Symlink("../run/systemd/resolve/stub-resolv.conf", resolvConf); err != nil {
+		t.Fatal(err)
+	}
+	if !onlyResolvedStub() {
+		t.Error("a dangling link to systemd-resolved's file was missed")
+	}
+}
+
+func TestManagerWithoutSystemdResolvedRefusesWhatWouldNotWork(t *testing.T) {
+	rule := "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept")
+	for _, tc := range []struct {
+		name, nameserver, want string
+		nftErr                 error
+	}{
+		{"stopped stub", "127.0.0.53", "still points to it", nil},
+		{"no nft", "192.168.1.1", "needs systemd-resolved or nftables", exec.ErrNotFound},
+		{"rule refused", "192.168.1.1", "set up the DNS firewall rule", errors.New("exit status 1")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, f := withoutResolved(t, tc.nameserver)
+			f.setErr(rule, tc.nftErr)
+			err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"})
+			if err == nil || !strings.Contains(err.Error(), tc.want) || m.active || f.table() {
+				t.Fatalf("err = %v, active = %v, rule = %v", err, m.active, f.table())
+			}
+		})
 	}
 }

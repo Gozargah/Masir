@@ -25,6 +25,15 @@ systemd-resolved, whose sockets are bound to a link. The table leaves alone:
 Routing rules can't do this: Linux ignores a failed route for a socket bound to a link,
 which is how systemd-resolved asks.
 
+Without systemd-resolved there is no link to configure. Programs then ask the servers in
+`/etc/resolv.conf` themselves: Xray answers what goes into the tunnel, and the table brings
+the rest to Masir. The table is required there. Without `nft` either, the tunnel doesn't
+start, because lookups to the router would leave in plain text. The daemon checks every two
+seconds that the table is still there, since a reload of the system's firewall can remove
+it. If `/etc/resolv.conf` names only the stopped systemd-resolved, nothing could answer, so
+the tunnel doesn't start either. An `/etc/resolv.conf` that
+names only IPv6 resolvers gets no answers, since IPv6 can't be redirected.
+
 The table goes away with the tunnel. After a crash it stays until the daemon starts again,
 so lookups fail rather than leak; `sudo nft delete table inet masir_dns` removes it by hand.
 
@@ -33,8 +42,8 @@ Limits:
 - Names that only the local network knows (`printer.home`) don't resolve while the tunnel
   is up, as on Windows and macOS.
 - The packages depend on `nftables`. Without the `nft` command (a command-line install on a
-  minimal system) the tunnel still works, and the daemon logs that it can't block
-  these lookups.
+  minimal system) the tunnel still works beside systemd-resolved, and the daemon logs that
+  it can't block these lookups.
 - A program that binds its DNS socket to a network link gets no answer.
 - If Tailscale sends a private domain to a nameserver on the local network, Masir answers
   that lookup, so names only that server knows don't resolve.

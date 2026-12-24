@@ -139,17 +139,21 @@ subscriptions while smoke-testing unless that is the change under test.
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
   seconds of silence that blames an untouched log made a working daemon look broken.
-- **The Linux unit is sandboxed.** `ProtectSystem=full` makes `/usr` read-only, so the
-  unit lists the service's install directory in `ReadWritePaths`: an update replaces the
-  service binary and the geo data there. `CapabilityBoundingSet` is exactly
-  `CAP_CHOWN CAP_DAC_OVERRIDE CAP_NET_ADMIN` — verified on a systemd service in a Linux
-  container (no NET_ADMIN and Xray can't create the tunnel; no CHOWN/DAC_OVERRIDE and a
-  fresh `~/.config/masir` can't be created). Do not grow it without a boot test; the
-  daemon refuses a takeover from an unsupervised daemon (`service.Supervised`), because a
-  clean exit is not restarted. An update reconciles the definition: `masir daemon
-  sync-unit` rewrites it from the service's own binary and restarts the service only when
-  the file changed (the CLI and the app call it after a daemon update). A change to the
-  unit must keep that path working, or existing installs never see it.
+- **The Linux unit is sandboxed.** `ProtectSystem=full` makes `/usr` read-only, so the unit
+  lists the service's install directory in `ReadWritePaths`: an update replaces the service
+  binary and the geo data there. `CapabilityBoundingSet` is exactly `CAP_CHOWN
+  CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_SYS_PTRACE` — verified on a
+  systemd service (no NET_ADMIN and Xray can't create the tunnel; no CHOWN/DAC_OVERRIDE and
+  a fresh `~/.config/masir` can't be created; no NET_BIND_SERVICE and the local DNS
+  resolver can't bind port 53, so the tunnel doesn't start; no SYS_PTRACE and Xray can't
+  see which program owns a connection, so app rules never match). Root in the unit has only
+  these: code that needs another privilege works from a shell with sudo and fails in the
+  service. Do not grow it without a boot test; the daemon refuses a takeover from an
+  unsupervised daemon (`service.Supervised`), because a clean exit is not restarted. An
+  update reconciles the definition: `masir daemon sync-unit` rewrites it from the service's
+  own binary and restarts the service only when the file changed (the CLI and the app call
+  it after a daemon update). A change to the unit must keep that path working, or existing
+  installs never see it.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).
