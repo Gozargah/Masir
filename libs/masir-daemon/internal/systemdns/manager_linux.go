@@ -107,7 +107,7 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		}
 		m.primary = primary
 		m.synced = true
-		m.blockOutside(ctx)
+		m.blockOutside(ctx, servers[0])
 		m.startWatch(name)
 		return nil
 	}
@@ -127,7 +127,7 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.primary = primary
 	m.synced = true
-	m.blockOutside(ctx)
+	m.blockOutside(ctx, servers[0])
 	m.startWatch(name)
 	return nil
 }

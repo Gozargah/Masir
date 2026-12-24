@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,9 +9,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"os"
 	"testing"
 	"time"
 
+	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -346,6 +350,96 @@ func TestFailedLiveOutboundAndRuleRestorePrevious(t *testing.T) {
 
 // Changing the selected server replaces its outbound. What is open keeps the old one.
 func TestReplacedOutboundKeepsItsConnections(t *testing.T) {
+	target := echoServer(t)
+	outs := func(redirect string) string {
+		return baseOutbounds + fmt.Sprintf(`,{"tag":"proxy","protocol":"freedom","settings":{"redirect":%q}}`, redirect)
+	}
+	rule := `{"ruleTag":"all","network":"tcp","outboundTag":"proxy"}`
+	c := startCore(t, profile(t, "", outs(target), rule))
+	conn, err := c.Dial(context.Background(), "tcp", "192.0.2.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exchange(t, conn, "before")
+	apply(t, c, profile(t, "", outs("127.0.0.1:1"), rule))
+	exchange(t, conn, "after its outbound was replaced")
+	time.Sleep(1500 * time.Millisecond) // a removed handler closes once it is idle
+	exchange(t, conn, "a while after its outbound was replaced")
+}
+
+// A retired outbound leaves after a grace period, whether or not something still uses it.
+func TestRetiredOutboundKeepsItsConnections(t *testing.T) {
+	needsPatchedXray(t)
+	outs := baseOutbounds + fmt.Sprintf(`,{"tag":"sub-a","protocol":"freedom","settings":{"redirect":%q}}`, echoServer(t))
+	c := startCore(t, profile(t, "", outs, `{"ruleTag":"all","network":"tcp","outboundTag":"sub-a"}`))
+	conn, err := c.Dial(context.Background(), "tcp", "192.0.2.1:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	exchange(t, conn, "before")
+	handler := c.inst.Outbound.GetHandler("sub-a").(*proxyman.Handler)
+	apply(t, c, profile(t, "", baseOutbounds, ""))
+	c.mu.Lock()
+	r := c.retired["sub-a"]
+	r.expires = time.Now()
+	c.retired["sub-a"] = r
+	c.reapRetired()
+	c.mu.Unlock()
+	if c.inst.Outbound.GetHandler("sub-a") != nil {
+		t.Fatal("the outbound is still there")
+	}
+	time.Sleep(1500 * time.Millisecond)
+	exchange(t, conn, "after the grace period")
+	conn.Close()
+	select {
+	case <-handler.Ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the outbound was never closed")
+	}
+}
+
+// Adding the first rule turns sniffing on, which replaces the proxy port's inbound.
+func TestReplacedInboundKeepsItsConnections(t *testing.T) {
+	needsPatchedXray(t)
+	port := mustFreePort(t)
+	in := func(extra string) string {
+		return fmt.Sprintf(`{"tag":"mixed-in","listen":"127.0.0.1","port":%d,"protocol":"mixed"%s}`, port, extra)
+	}
+	c := startCore(t, profile(t, in(""), baseOutbounds, ""))
+	target := echoServer(t)
+	connect := func() net.Conn {
+		t.Helper()
+		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		fmt.Fprintf(conn, "CONNECT %[1]s HTTP/1.1\r\nHost: %[1]s\r\n\r\n", target)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("CONNECT = %v, %v", resp, err)
+		}
+		return conn
+	}
+	conn := connect()
+	exchange(t, conn, "before")
+	apply(t, c, profile(t, in(`,"sniffing":{"enabled":true,"destOverride":["http"]}`), baseOutbounds, ""))
+	time.Sleep(1500 * time.Millisecond)
+	exchange(t, conn, "after its inbound was replaced")
+	exchange(t, connect(), "through the new inbound")
+}
+
+func needsPatchedXray(t *testing.T) {
+	t.Helper()
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
+}
+
+func echoServer(t *testing.T) string {
+	t.Helper()
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -360,33 +454,22 @@ func TestReplacedOutboundKeepsItsConnections(t *testing.T) {
 			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
 		}
 	}()
-	outs := func(redirect string) string {
-		return baseOutbounds + fmt.Sprintf(`,{"tag":"proxy","protocol":"freedom","settings":{"redirect":%q}}`, redirect)
+	return echo.Addr().String()
+}
+
+func exchange(t *testing.T, conn net.Conn, when string) {
+	t.Helper()
+	if _, err := io.WriteString(conn, "ping"); err != nil {
+		t.Fatalf("%s: %v", when, err)
 	}
-	rule := `{"ruleTag":"all","network":"tcp","outboundTag":"proxy"}`
-	c := startCore(t, profile(t, "", outs(echo.Addr().String()), rule))
-	conn, err := c.Dial(context.Background(), "tcp", "192.0.2.1:80")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	exchange := func(when string) {
-		t.Helper()
-		if _, err := io.WriteString(conn, "ping"); err != nil {
+	got := make(chan error, 1)
+	go func() { _, err := io.ReadFull(conn, make([]byte, 4)); got <- err }()
+	select {
+	case err := <-got:
+		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
-		got := make(chan error, 1)
-		go func() { _, err := io.ReadFull(conn, make([]byte, 4)); got <- err }()
-		select {
-		case err := <-got:
-			if err != nil {
-				t.Fatalf("%s: %v", when, err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: no answer", when)
-		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: no answer", when)
 	}
-	exchange("before")
-	apply(t, c, profile(t, "", outs("127.0.0.1:1"), rule))
-	exchange("after its outbound was replaced")
 }

@@ -4,37 +4,84 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 )
 
-// SocketMark is on every socket Xray opens. Its bits stay clear of those that Tailscale
-// (0xff0000), WireGuard (0xca6c) and Kubernetes (0xc000) use.
+// SocketMark is on every socket Xray dials with. Its bits stay clear of those that
+// Tailscale (0xff0000), WireGuard (0xca6c) and Kubernetes (0xc000) use.
 const SocketMark = 0x353
 
 const firewallTable = "inet masir_dns"
 
-// firewallRules refuses DNS outside the tunnel. systemd-resolved asks a network's own
-// resolver about names under that network's search domain, and a lookup that failed is
-// tried again there, so names would leave the tunnel in plain text. Routes can't stop it:
-// Linux ignores them for a socket bound to a link. Other VPNs keep their DNS.
-var firewallRules = fmt.Sprintf(`add table %[1]s
+// firewallRules keeps DNS inside the tunnel; other VPNs keep theirs. What a program asks
+// the network's own resolver goes to Masir's instead, so it still gets an answer.
+//
+// systemd-resolved is refused rather than redirected. It asks that resolver about names
+// under the network's search domain, on a socket bound to the link, which can't be
+// redirected and would wait for an answer. Routes can't stop it either: Linux ignores
+// them for a bound socket.
+//
+// skip holds the rules for what must not be redirected.
+func firewallRules(resolver, skip string) string {
+	return fmt.Sprintf(`add table %[1]s
 delete table %[1]s
 table %[1]s {
-	chain output {
-		type filter hook output priority filter; policy accept;
+	chain hijack {
+		type nat hook output priority -100; policy accept;
+		%[4]s
 		meta mark %#[2]x accept
 		oif lo accept
 		meta oifkind { "tun", "wireguard", "ovpn", "xfrm" } accept
+		meta nfproto ipv4 meta l4proto { tcp, udp } th dport 53 dnat ip to %[3]s
+	}
+	chain output {
+		type filter hook output priority 0; policy accept;
+		meta mark %#[2]x accept
+		oif lo accept
+		ip daddr 127.0.0.0/8 accept
+		meta oifkind { "tun", "wireguard", "ovpn", "xfrm" } accept
 		meta l4proto { tcp, udp } th dport 53 reject
 	}
-}`, firewallTable, SocketMark)
+	chain leaving {
+		type filter hook postrouting priority 0; policy accept;
+		oif != lo ip daddr 127.0.0.0/8 drop
+	}
+}`, firewallTable, SocketMark, resolver, skip)
+}
 
 // blockOutside doesn't fail the connection: without nft the tunnel still works, and
 // ordinary lookups still go through it.
-func (m *Manager) blockOutside(ctx context.Context) {
-	if out, err := m.run(ctx, "nft", firewallRules); err != nil {
+func (m *Manager) blockOutside(ctx context.Context, resolver string) {
+	var skip []string
+	// The user may come from somewhere other than /etc/passwd, which id knows about.
+	if out, err := m.run(ctx, "id", "-u", "systemd-resolve"); err == nil {
+		skip = append(skip, "meta skuid "+strings.TrimSpace(string(out))+" accept")
+	} else {
+		log.Printf("system DNS: find systemd-resolved's user: %v", err)
+	}
+	// Masir's resolver forwards to the TUN. If that went away, a redirect would send its
+	// queries back to itself.
+	if prefix := tunPrefix(m.iface); prefix != "" {
+		skip = append(skip, "ip daddr "+prefix+" accept")
+	}
+	if out, err := m.run(ctx, "nft", firewallRules(resolver, strings.Join(skip, "\n\t\t"))); err != nil {
 		log.Printf("system DNS: can't block lookups outside the tunnel: %v: %s", err, strings.TrimSpace(string(out)))
 	}
+}
+
+func tunPrefix(name string) string {
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return ""
+	}
+	addrs, _ := iface.Addrs()
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+			return (&net.IPNet{IP: n.IP.Mask(n.Mask), Mask: n.Mask}).String()
+		}
+	}
+	return ""
 }
 
 func (m *Manager) unblockOutside() error {

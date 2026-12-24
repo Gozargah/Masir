@@ -11,12 +11,16 @@ name again with that domain added. So `example.com`, when it failed, left as
 `example.com.home` in plain text. Programs can also ask the router's address directly,
 because the local network's route is more specific than the tunnel's.
 
-The daemon therefore adds one nftables table, `inet masir_dns`, that refuses port 53 on
-every interface except:
+The daemon therefore adds one nftables table, `inet masir_dns`. A program that asks the
+network's resolver gets Masir's instead, which also keeps DNS working where
+`/etc/resolv.conf` names the router. What can't be redirected is refused: IPv6, and
+systemd-resolved, whose sockets are bound to a link. The table leaves alone:
 
 - loopback;
 - VPN interfaces (Tailscale, WireGuard, OpenVPN), so their DNS keeps working;
 - sockets carrying Masir's mark (`0x353`), which Xray needs to look up proxy server names.
+  An outbound with its own `sockopt.mark` replaces it, which matters only for a server on
+  port 53.
 
 Routing rules can't do this: Linux ignores a failed route for a socket bound to a link,
 which is how systemd-resolved asks.
@@ -31,8 +35,11 @@ Limits:
 - The packages depend on `nftables`. Without the `nft` command (a command-line install on a
   minimal system) the tunnel still works, and the daemon logs that it can't block
   these lookups.
+- A program that binds its DNS socket to a network link gets no answer.
+- If Tailscale sends a private domain to a nameserver on the local network, Masir answers
+  that lookup, so names only that server knows don't resolve.
 - Traffic forwarded for containers and virtual machines isn't filtered.
 
-`scripts/lima-test.sh` checks that the network's resolver is out of reach while connected
-and back after disconnecting. To see it yourself, run `tcpdump -ni eth0 port 53` and look
+`scripts/lima-test.sh` counts the DNS packets that leave while connected and after
+disconnecting. To see it yourself, run `tcpdump -ni eth0 port 53` and look
 up a name that doesn't exist.

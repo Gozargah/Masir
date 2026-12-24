@@ -109,6 +109,7 @@ routes with Xray's router and doesn't apply them. Everything else it swaps
 while Xray runs (the DNS client and the observers) needs no patch: `internal/xray/instance.go`
 builds the instance around them.
 
-Removing an outbound closes the connections that use it since v26.12. Masir replaces the
-selected server's outbound with `RemoveHandlerIfCurrent`, which doesn't, so what is open
-finishes on the server it began on.
+`patches/xray-drain-handlers.patch` lets a removed inbound or outbound finish its open
+connections and then close. Since v26.12 a handler takes its connections with it, so
+switching servers, or adding the first routing rule (which replaces the proxy port's
+inbound), would cut them. A TUN inbound still closes at once.

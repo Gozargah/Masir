@@ -136,11 +136,12 @@ fi
 if [ -n "${SUB_URL:-}" ]; then
 	su - "$u" -c "/usr/local/bin/masir sub add '$SUB_URL' --name lima" >/tmp/sub.log 2>&1 ||
 		su - "$u" -c "/usr/local/bin/masir sub update --name lima" >/tmp/sub.log 2>&1
-	node=$(su - "$u" -c "/usr/local/bin/masir sub list --nodes" 2>/dev/null | awk '$2=="lima" {print $1; exit}')
+	node=$(su - "$u" -c "/usr/local/bin/masir sub list --nodes" 2>/dev/null | awk '{for (i=2; i<=NF; i++) if ($i=="lima-test" && $(i-1) ~ /^[0-9a-f]+$/) {print $(i-1); exit}}')
 	if [ -z "$node" ]; then
 		bad "the test subscription did not parse: $(tail -1 /tmp/sub.log)"
 	else
-		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1
+		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1 ||
+			bad "masir use failed: $(tail -1 /tmp/use.log)"
 		su - "$u" -c "/usr/local/bin/masir connect" >/tmp/connect.log 2>&1
 		if ip -br link 2>/dev/null | grep -qE '^(tun|utun)'; then
 			ok "TUN is up after masir connect"
@@ -150,20 +151,50 @@ if [ -n "${SUB_URL:-}" ]; then
 		su - "$u" -c "/usr/local/bin/masir status --no-check" 2>/dev/null | grep -q "TUN" &&
 			ok "status reports TUN mode" ||
 			bad "status does not report TUN mode"
-		# The network's own resolver must be out of reach while the tunnel is up, and back
-		# afterwards: systemd-resolved would send it failed lookups in plain text.
-		lan=$(ip -4 route show default | awk '$1=="default" && / via / {print $3; exit}')
-		lan_dns() { timeout 3 bash -c "exec 3<>/dev/tcp/$lan/53" 2>/dev/null; }
-		if ! command -v nft >/dev/null 2>&1; then
+		# Count the DNS packets that leave for the network, past Masir's own rule: Xray's carry
+		# its mark, any other is a leak. systemd-resolved is asked for a name that fails, and
+		# the network's resolver is asked directly. The same lookups after disconnecting prove
+		# that the count works.
+		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
+		lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
+		count_dns() {
+			nft -f - <<-EOF
+				add table inet masir_test
+				delete table inet masir_test
+				table inet masir_test {
+				 chain out {
+				  type filter hook output priority 10;
+				  oifname != "$dev" accept
+				  ip daddr 127.0.0.0/8 accept
+				  meta mark 0x353 th dport 53 counter accept
+				  th dport 53 counter accept
+				 }
+				}
+			EOF
+			# Xray looks its server up once and remembers it, so count from the start.
+			[ "${1:-}" = restart ] && systemctl restart masird && sleep 5
+			resolvectl flush-caches
+			timeout 12 getent hosts "leak$RANDOM.example.com" >/dev/null 2>&1
+			timeout 3 bash -c "printf x >/dev/udp/$lan/53; exec 3<>/dev/tcp/$lan/53" 2>/dev/null
+			reached=$?
+			set -- $(nft list table inet masir_test | awk '/dport 53 counter/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
+			own=${1:-0} other=${2:-0}
+			nft delete table inet masir_test
+		}
+		if ! nft --version >/dev/null 2>&1; then
 			note "nft is missing; the DNS leak rule cannot be checked"
-		elif lan_dns; then
-			bad "DNS can leave the tunnel for $lan"
 		else
-			ok "DNS cannot leave the tunnel"
+			count_dns restart
+			[ "$own" -gt 0 ] && ok "Xray can look up its server's name" || bad "Xray's own lookup did not get out"
+			count_dns # without the restart, which takes the tunnel down for a moment
+			[ "$other" = 0 ] && ok "no lookup leaves the tunnel" || bad "$other DNS packets left the tunnel"
+			[ "$reached" = 0 ] && ok "a program that asks the network's resolver gets Masir's" ||
+				bad "asking the network's resolver fails instead of reaching Masir's"
+			su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
+			count_dns
+			[ "$other" -gt 0 ] && ok "lookups use the network's DNS again after disconnect" ||
+				bad "lookups do not reach the network after disconnect"
 		fi
-		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
-		lan_dns && ok "the network's DNS is back after disconnect" ||
-			bad "the network's DNS at $lan is still blocked after disconnect"
 	fi
 else
 	note "no subscription server (python3 missing on the host); TUN not tested"

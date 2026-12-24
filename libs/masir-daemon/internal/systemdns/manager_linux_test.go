@@ -25,6 +25,9 @@ func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := name + " " + strings.Join(args, " ")
+	if name == "id" {
+		return []byte("193\n"), nil
+	}
 	if name == "nft" {
 		return f.nft(key)
 	}
@@ -51,7 +54,7 @@ func (f *fakeResolvectl) nft(key string) ([]byte, error) {
 		}
 	case "nft delete table inet masir_dns":
 		f.blocked = false
-	case "nft " + firewallRules:
+	case "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept"):
 		f.blocked = true
 	default:
 		return nil, errors.New("unexpected " + key)
@@ -336,7 +339,7 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	m := &Manager{run: f.run}
 	start := func() {
 		t.Helper()
-		if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil {
+		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -360,7 +363,7 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 		t.Fatalf("Recover = %v, blocked = %v", err, f.blocked)
 	}
 
-	f.setErr("nft "+firewallRules, errors.New("nft is not installed"))
+	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("nft is not installed"))
 	start()
 	if err := m.Stop(); err != nil {
 		t.Fatal(err)

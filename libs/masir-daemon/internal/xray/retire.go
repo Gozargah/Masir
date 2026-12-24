@@ -1,7 +1,6 @@
 package xray
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"time"
@@ -63,7 +62,7 @@ func (c *Core) reapRetired() bool {
 			}
 			continue
 		}
-		_ = c.inst.Outbound.RemoveHandler(context.Background(), tag) // closes it too
+		c.inst.removeOutbound(tag)
 		delete(c.retired, tag)
 		reaped = true
 	}

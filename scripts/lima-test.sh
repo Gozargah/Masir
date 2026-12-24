@@ -80,7 +80,7 @@ trap cleanup EXIT INT TERM
 
 if command -v python3 >/dev/null 2>&1; then
 	cat >"$sub_dir/sub" <<'EOF'
-vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:443?encryption=none&security=none&type=tcp#lima-test
+vless://b831381d-6324-4d53-ad4f-8cda48b30811@www.example.com:443?encryption=none&security=tls&sni=www.example.com&type=tcp#lima-test
 EOF
 	(cd "$sub_dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
 	server_pid=$!

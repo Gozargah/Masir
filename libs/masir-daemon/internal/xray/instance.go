@@ -1,11 +1,13 @@
 package xray
 
 import (
+	"context"
 	"fmt"
 	"slices"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	appdns "github.com/xtls/xray-core/app/dns"
+	"github.com/xtls/xray-core/app/outbound"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/app/routing"
 	clog "github.com/xtls/xray-core/common/log"
@@ -116,6 +118,29 @@ func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns
 		}
 	}
 	return nil
+}
+
+// Xray's own RemoveHandler cuts the connections that still use a handler. The patched
+// dependency has one that lets them finish; stock Xray can only leave an outbound open.
+func (i *instance) removeOutbound(tag string) {
+	handler := i.Outbound.GetHandler(tag)
+	if handler == nil {
+		return
+	}
+	if m, ok := any(i.Outbound).(interface{ DrainHandler(outbound.Handler) }); ok {
+		m.DrainHandler(handler)
+	} else {
+		i.Outbound.RemoveHandlerIfCurrent(handler)
+	}
+}
+
+func (i *instance) removeInbound(ctx context.Context, tag string) error {
+	if m, ok := any(i.Inbound).(interface {
+		DrainHandler(context.Context, string) error
+	}); ok {
+		return m.DrainHandler(ctx, tag)
+	}
+	return i.Inbound.RemoveHandler(ctx, tag)
 }
 
 func (i *instance) newDNS(cfg *appdns.Config) (*appdns.DNS, error) {

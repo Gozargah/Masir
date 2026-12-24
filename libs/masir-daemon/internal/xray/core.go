@@ -428,7 +428,7 @@ func (c *Core) syncInbounds(ctx context.Context, old, next []item) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if err := c.inst.Inbound.RemoveHandler(ctx, in.Tag); err != nil {
+			if err := c.inst.removeInbound(ctx, in.Tag); err != nil {
 				return err
 			}
 		}
@@ -466,10 +466,7 @@ func (c *Core) removeOutbound(ctx context.Context, tag string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// RemoveHandler would also cut the connections that still use it.
-	if handler := c.inst.Outbound.GetHandler(tag); handler != nil {
-		c.inst.Outbound.RemoveHandlerIfCurrent(handler)
-	}
+	c.inst.removeOutbound(tag)
 	return nil
 }
 

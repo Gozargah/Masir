@@ -11,4 +11,4 @@ for module in apps/masir apps/masir-gui libs/masir-daemon libs/masir-core libs/m
  (cd "$root/$module" && go vet ./... && go test "$@" ./...)
 done
 (cd "$MASIR_XRAY_SOURCE" && GOWORK=off go test "$@" ./transport/internet/finalmask/xicmp ./proxy/tun ./proxy/dns \
- ./app/observatory/... ./app/dispatcher ./app/proxyman/outbound)
+ ./app/observatory/... ./app/dispatcher ./app/proxyman/...)
