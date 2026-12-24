@@ -50,7 +50,7 @@ func (f *fakeResolvectl) nft(key string) ([]byte, error) {
 	switch key {
 	case "nft list table inet masir_dns":
 		if !f.blocked {
-			return nil, errors.New("no such table")
+			return []byte("Error: No such file or directory"), errors.New("exit status 1")
 		}
 	case "nft delete table inet masir_dns":
 		f.blocked = false
@@ -359,6 +359,17 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	}
 
 	f.blocked = true // left by a crash
+	f.links = map[string]string{"dns": "Link 4 (masir0): 127.0.2.2\n"}
+	f.setErr(remove, errors.New("busy"))
+	f.take()
+	if err := (&Manager{run: f.run}).Recover(); err == nil {
+		t.Fatal("Recover hid that the rule is still there")
+	}
+	if got := f.take(); !slices.Contains(got, "resolvectl revert masir0") {
+		t.Fatalf("Recover left the link alone: %q", got)
+	}
+	f.setErr(remove, nil)
+	f.links = nil
 	if err := (&Manager{run: f.run}).Recover(); err != nil || f.blocked {
 		t.Fatalf("Recover = %v, blocked = %v", err, f.blocked)
 	}

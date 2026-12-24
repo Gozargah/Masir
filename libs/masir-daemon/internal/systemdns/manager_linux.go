@@ -45,14 +45,11 @@ func New() (*Manager, error) {
 // restart), and removes the firewall rule a crash left behind. If resolvectl is
 // unavailable there is no link to recover.
 func (m *Manager) Recover() error {
-	if err := m.unblockOutside(); err != nil {
-		return err
-	}
+	errs := []error{m.unblockOutside()}
 	out, err := m.run(context.Background(), "resolvectl", "dns")
 	if err != nil {
-		return nil
+		return errors.Join(errs...)
 	}
-	var errs []error
 	for name, value := range parseResolvectlLinks(string(out)) {
 		if !strings.Contains(" "+value+" ", " "+corelocaldns.Address()+" ") {
 			continue

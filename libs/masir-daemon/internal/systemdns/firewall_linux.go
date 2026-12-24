@@ -2,9 +2,11 @@ package systemdns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net"
+	"os/exec"
 	"strings"
 )
 
@@ -86,8 +88,12 @@ func tunPrefix(name string) string {
 
 func (m *Manager) unblockOutside() error {
 	ctx := context.Background()
-	if _, err := m.run(ctx, "nft", "list table "+firewallTable); err != nil {
-		return nil // not there, or no nft
+	if out, err := m.run(ctx, "nft", "list table "+firewallTable); err != nil {
+		// Usually it isn't there, or there is no nft. Don't keep masir on for anything else.
+		if !errors.Is(err, exec.ErrNotFound) && !strings.Contains(string(out), "No such file") {
+			log.Printf("system DNS: can't check for the DNS firewall rule: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
 	if out, err := m.run(ctx, "nft", "delete table "+firewallTable); err != nil {
 		return fmt.Errorf("remove the DNS firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
