@@ -24,11 +24,16 @@ func TestStatusAnimationPaintsWithoutRebuildingPanel(t *testing.T) {
 			tt.Advance(5 * time.Second)
 			before := builds
 			pixels := append([]byte(nil), tt.Image().Pix...)
-			tt.Advance(300 * time.Millisecond)
+			// The pulse is symmetric, so one later frame can look like the first by chance.
+			moved := false
+			for range 2 {
+				tt.Advance(300 * time.Millisecond)
+				moved = moved || !bytes.Equal(pixels, tt.Image().Pix)
+			}
 			if builds != before {
 				t.Errorf("animation rebuilt the panel %d times", builds-before)
 			}
-			if bytes.Equal(pixels, tt.Image().Pix) {
+			if !moved {
 				t.Error("status animation stopped moving")
 			}
 			if !tt.FrameRequested() {
