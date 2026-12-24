@@ -157,13 +157,13 @@ if [ -n "${SUB_URL:-}" ]; then
 		# that the count works.
 		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
-		# Ask the network's resolver for example.com's AAAA record, which Masir answers itself.
-		# $1 is udp or tcp; it succeeds when a reply to this query comes back.
+		# Ask the network's resolver for example.com's AAAA record, which Xray answers without
+		# the server. $1 is udp or tcp; it succeeds when a reply without an error comes back.
 		ask_lan() {
 			local query='\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x1c\x00\x01' at=1
 			[ "$1" = tcp ] && query='\x00\x1d'$query at=3 # TCP puts the length first
-			[ "$(timeout 3 bash -c "exec 3<>/dev/$1/$lan/53 && printf '$query' >&3 && head -c $((at + 1)) <&3" 2>/dev/null |
-				tail -c "+$at" | od -An -tx1 | tr -d ' \n')" = 1234 ]
+			timeout 3 bash -c "exec 3<>/dev/$1/$lan/53 && printf '$query' >&3 && head -c $((at + 3)) <&3" 2>/dev/null |
+				tail -c "+$at" | od -An -tx1 | tr -d ' \n' | grep -qE '^1234..[0-9a-f]0$'
 		}
 		count_dns() {
 			nft -f - <<-EOF
