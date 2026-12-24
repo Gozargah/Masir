@@ -42,6 +42,7 @@ echo "   host: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"') ·
 echo "   user: $u (uid $uid)"
 
 install -m 0755 /tmp/masir /usr/local/bin/masir
+install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 /usr/local/bin/masir daemon enable --user "$uid" >/tmp/enable.log 2>&1 || {
 	bad "masir daemon enable failed: $(tail -1 /tmp/enable.log)"
 	exit 1
@@ -149,6 +150,20 @@ if [ -n "${SUB_URL:-}" ]; then
 		su - "$u" -c "/usr/local/bin/masir status --no-check" 2>/dev/null | grep -q "TUN" &&
 			ok "status reports TUN mode" ||
 			bad "status does not report TUN mode"
+		# The network's own resolver must be out of reach while the tunnel is up, and back
+		# afterwards: systemd-resolved would send it failed lookups in plain text.
+		lan=$(ip -4 route show default | awk '$1=="default" && / via / {print $3; exit}')
+		lan_dns() { timeout 3 bash -c "exec 3<>/dev/tcp/$lan/53" 2>/dev/null; }
+		if ! command -v nft >/dev/null 2>&1; then
+			note "nft is missing; the DNS leak rule cannot be checked"
+		elif lan_dns; then
+			bad "DNS can leave the tunnel for $lan"
+		else
+			ok "DNS cannot leave the tunnel"
+		fi
+		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
+		lan_dns && ok "the network's DNS is back after disconnect" ||
+			bad "the network's DNS at $lan is still blocked after disconnect"
 	fi
 else
 	note "no subscription server (python3 missing on the host); TUN not tested"

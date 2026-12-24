@@ -29,6 +29,7 @@ Source0:        masir-desktop-portable-linux-%{?masir_version}%{!?masir_version:
 Requires:       gtk3
 Requires:       libayatana-appindicator-gtk3
 Requires:       polkit
+Requires:       nftables
 
 %description
 Masir is a desktop application: the tray app for the masir daemon. It turns masir on
