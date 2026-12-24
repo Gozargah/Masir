@@ -54,6 +54,10 @@ func takeErrorLog(cfg *core.Config) (*applog.Config, error) {
 }
 
 func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
+	mask4, mask6, err := applog.ParseMaskAddress(cfg.MaskAddress)
+	if err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(cfg.ErrorLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
@@ -64,6 +68,9 @@ func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
 		sink:   currentLogSink(),
 		level:  cfg.ErrorLogLevel,
 		xray:   xray,
+		mask:   cfg.MaskAddress != "",
+		mask4:  mask4,
+		mask6:  mask6,
 	}, nil
 }
 
@@ -79,6 +86,9 @@ type teeHandler struct {
 	sink   func(level, msg string)
 	level  clog.Severity
 	xray   clog.Handler
+
+	mask         bool // the config's maskAddress
+	mask4, mask6 int
 }
 
 func (*teeHandler) Start() error { return nil }
@@ -106,9 +116,13 @@ func (h *teeHandler) Handle(msg clog.Message) {
 	if gm.Severity > h.level {
 		return
 	}
+	if h.mask {
+		content := &applog.MaskedMsgWrapper{Message: plainText(fmt.Sprint(gm.Content)), Mask4: h.mask4, Mask6: h.mask6}
+		gm = &clog.GeneralMessage{Severity: gm.Severity, Content: content.String()}
+	}
 	h.mu.Lock()
 	if h.logger != nil {
-		h.logger.Print(msg.String())
+		h.logger.Print(gm.String())
 	}
 	h.mu.Unlock()
 
@@ -121,6 +135,10 @@ func (h *teeHandler) Handle(msg clog.Message) {
 	}
 	h.sink(severityLevel(gm.Severity), text)
 }
+
+type plainText string
+
+func (t plainText) String() string { return string(t) }
 
 func severityLevel(s clog.Severity) string {
 	switch s {

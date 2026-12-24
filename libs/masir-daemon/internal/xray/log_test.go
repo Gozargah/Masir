@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	applog "github.com/xtls/xray-core/app/log"
 	clog "github.com/xtls/xray-core/common/log"
 	"github.com/xtls/xray-core/common/platform"
 )
@@ -31,6 +34,29 @@ func TestLogSinkLevels(t *testing.T) {
 	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Info, Content: "a detail"})
 	if gotMsg != "it failed" {
 		t.Fatalf("a message below the level got through: %q", gotMsg)
+	}
+}
+
+func TestErrorLogMasksAddresses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "error.log")
+	var got string
+	SetLogSink(func(_, msg string) { got = msg })
+	t.Cleanup(func() { SetLogSink(nil) })
+	h, err := newErrorLog(&applog.Config{ErrorLogPath: path, ErrorLogLevel: clog.Severity_Warning, MaskAddress: "half"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "failed to dial 192.0.2.7:443"})
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "failed to dial 192.0.*.*:443"
+	if got != want || !strings.Contains(string(file), "[Warning] "+want) {
+		t.Fatalf("sink %q, file %q; want %q", got, file, want)
 	}
 }
 

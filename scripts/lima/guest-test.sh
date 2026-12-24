@@ -157,6 +157,14 @@ if [ -n "${SUB_URL:-}" ]; then
 		# that the count works.
 		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
+		# Ask the network's resolver for example.com's AAAA record, which Masir answers itself.
+		# $1 is udp or tcp; it succeeds when a reply to this query comes back.
+		ask_lan() {
+			local query='\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x1c\x00\x01' at=1
+			[ "$1" = tcp ] && query='\x00\x1d'$query at=3 # TCP puts the length first
+			[ "$(timeout 3 bash -c "exec 3<>/dev/$1/$lan/53 && printf '$query' >&3 && head -c $((at + 1)) <&3" 2>/dev/null |
+				tail -c "+$at" | od -An -tx1 | tr -d ' \n')" = 1234 ]
+		}
 		count_dns() {
 			nft -f - <<-EOF
 				add table inet masir_test
@@ -175,8 +183,8 @@ if [ -n "${SUB_URL:-}" ]; then
 			[ "${1:-}" = restart ] && systemctl restart masird && sleep 5
 			resolvectl flush-caches
 			timeout 12 getent hosts "leak$RANDOM.example.com" >/dev/null 2>&1
-			timeout 3 bash -c "printf x >/dev/udp/$lan/53; exec 3<>/dev/tcp/$lan/53" 2>/dev/null
-			reached=$?
+			answered=""
+			for proto in udp tcp; do ask_lan "$proto" && answered="$answered $proto"; done
 			set -- $(nft list table inet masir_test | awk '/dport 53 counter/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
 			own=${1:-0} other=${2:-0}
 			nft delete table inet masir_test
@@ -185,11 +193,11 @@ if [ -n "${SUB_URL:-}" ]; then
 			note "nft is missing; the DNS leak rule cannot be checked"
 		else
 			count_dns restart
-			[ "$own" -gt 0 ] && ok "Xray can look up its server's name" || bad "Xray's own lookup did not get out"
+			[ "$own" -gt 0 ] && ok "Xray's own lookups get past the rule" || bad "Xray's own lookup did not get out"
 			count_dns # without the restart, which takes the tunnel down for a moment
 			[ "$other" = 0 ] && ok "no lookup leaves the tunnel" || bad "$other DNS packets left the tunnel"
-			[ "$reached" = 0 ] && ok "a program that asks the network's resolver gets Masir's" ||
-				bad "asking the network's resolver fails instead of reaching Masir's"
+			[ "$answered" = " udp tcp" ] && ok "a program that asks the network's resolver gets an answer from Masir" ||
+				bad "asking the network's resolver was answered over:${answered:- nothing}, want udp tcp"
 			su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 			count_dns
 			[ "$other" -gt 0 ] && ok "lookups use the network's DNS again after disconnect" ||
