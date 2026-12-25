@@ -617,7 +617,10 @@ func (a *app) setUpdateChannel(v string) {
 		a.pend.updateChannel.done()
 		a.rememberUpdateChannel(ch)
 		a.onUpdateChannelChanged(ch, true)
-	}, a.pend.updateChannel.revert, func(ctx context.Context) error {
+	}, func() {
+		a.pend.updateChannel.revert()
+		a.runQueuedManualCheck()
+	}, func(ctx context.Context) error {
 		res, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{UpdateChannel: &ch})
 		if err != nil {
 			return err

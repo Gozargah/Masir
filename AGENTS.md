@@ -173,6 +173,12 @@ subscriptions while smoke-testing unless that is the change under test.
   *before* it asks for the height. `settleHeight` resizes at rest when data (a status, a
   banner, the update control) changes the drawn height. Do not call `ui.NewTester` in
   production to measure: it shapes text for another engine.
+- **A toast is the last resort.** The panel is small, so a result that already shows (a row,
+  a badge, a spinner that stops, the footer) gets no toast, and a refused field says why
+  under itself. What is left: a confirmation nothing else gives (2 s, a pill) and a problem
+  (4 s or 6 s). Toasts stay above the page's footer (`toastInset`). `a.notices` outlives the
+  window, so `shell.stop` drops what was seen; a problem raised while the panel is closed
+  waits for the next open.
 - **Inputs belong inside their box.** Build a container, then create its input inside
   `box.Children(func() { ... })`. An input created just before `box.Children` is a sibling
   of the box, so its text is positioned somewhere else. This has bitten the port field and

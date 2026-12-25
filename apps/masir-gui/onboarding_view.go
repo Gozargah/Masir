@@ -153,8 +153,6 @@ func (a *app) welcomeSlide(p palette) {
 }
 
 func (a *app) onboardingTerminal(p palette) {
-	c := ui.Current()
-	copied := ui.NewSignal(false)
 	ui.Column().Style(style.Padding(7, 12), style.Gap(3)).Children(func() {
 		label("Prefer the terminal?", sizeSubhead, 18, 600, p.text)
 		label("Run this to list all commands and options.", sizeCaption, 15, 400, p.muted)
@@ -162,15 +160,8 @@ func (a *app) onboardingTerminal(p palette) {
 			ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Height(onboardingControl), style.Align(style.Center), style.Padding(0, 8), style.Radius(5), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
 				mono(onboardingCLICommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
 			})
-			ui.DynamicOn(copied.Get, func(done bool) {
-				icon := iconCopy
-				if done {
-					icon = iconCheck
-				}
-				onboardingIconButton("onboarding-cli-copy", icon, "Copy command", p).OnClick(func() {
-					c.WriteClipboard(onboardingCLICommand)
-					copied.Set(true)
-				})
+			copyButton("Copy command", onboardingCLICommand, func(icon *ui.SVG, title string) ui.Element {
+				return onboardingIconButton("onboarding-cli-copy", icon, title, p)
 			})
 			onboardingIconButton("onboarding-cli-terminal", iconTerminal, "Open in Terminal", p).OnClick(func() {
 				a.async(func() {

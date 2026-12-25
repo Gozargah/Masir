@@ -70,6 +70,7 @@ func (a *app) resetForOpen() {
 	a.lastSize = time.Time{}
 	a.closeMenu()
 	a.clearHover()
+	a.updates.state.upToDate = false
 	a.prepareStarPromptForOpen()
 	if a.starSyncPending {
 		a.retryStarSync(3)
@@ -97,6 +98,7 @@ func (s *shell) stop() {
 	s.a.stopTraffic()
 	s.a.closeMenu()
 	s.a.clearHover()
+	s.a.forgetSeenNotices()
 	s.a.resetRouter()
 }
 
@@ -155,6 +157,7 @@ func (s *shell) checkForUpdates() {
 	s.a.updates.state.lastForeground = time.Now()
 	s.show()
 	s.a.checkForUpdatesManual()
+	s.a.refreshUI() // the footer says it is checking
 }
 
 // ready puts the tray in place and hooks the app's life. A missing tray is not fatal:

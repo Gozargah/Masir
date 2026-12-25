@@ -37,7 +37,7 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 			a.notifyWarning("Check your settings")
 			tt.Frame()
 			tt.MoveTo(ui.Point{X: 2, Y: 2})
-			tt.Advance(5 * time.Second)
+			tt.Advance(3 * time.Second)
 			if !tt.HasText("Check your settings") {
 				t.Fatal("warning vanished too soon")
 			}
@@ -56,7 +56,11 @@ func TestNotificationsDismissAndExpire(t *testing.T) {
 			a.notifySuccess("Settings saved")
 			tt.Frame()
 			tt.MoveTo(ui.Point{X: 2, Y: 2})
-			tt.Advance(5 * time.Second)
+			tt.Advance(1900 * time.Millisecond)
+			if !tt.HasText("Settings saved") {
+				t.Fatal("success vanished too soon")
+			}
+			tt.Advance(200 * time.Millisecond)
 			if tt.HasText("Settings saved") {
 				t.Fatal("success did not expire")
 			}
@@ -161,7 +165,7 @@ func TestNotificationMotionSettles(t *testing.T) {
 }
 
 func TestSingleLineNotificationCentersItsContents(t *testing.T) {
-	for _, messageText := range []string{"Settings saved", "Copied " + logFollowCommand} {
+	for _, messageText := range []string{"Settings saved", "Update available"} {
 		for _, dark := range []bool{false, true} {
 			name := "light"
 			if dark {
@@ -185,18 +189,17 @@ func TestSingleLineNotificationCentersItsContents(t *testing.T) {
 				if !ok {
 					t.Fatal("missing message")
 				}
-				close, ok := tt.Find("Dismiss notification")
-				if !ok {
-					t.Fatal("missing dismiss")
+				if card.W > message.W+45 || card.H > 30 || abs32(card.X+card.W/2-panelWidth/2) > 0.5 {
+					t.Fatalf("a confirmation is a centered pill as wide as its words: %v", card)
 				}
 				center := card.Y + card.H/2
-				for name, r := range map[string]ui.Rect{"icon": icon, "message": message, "dismiss": close} {
+				for name, r := range map[string]ui.Rect{"icon": icon, "message": message} {
 					if abs32(r.Y+r.H/2-center) > 0.1 {
 						t.Fatalf("%s is not centered: %v, toast %v", name, r, card)
 					}
 				}
-				if gap := message.X - (icon.X + icon.W); abs32(gap-4) > 0.1 {
-					t.Fatalf("icon-to-text gap is %.1f, want 4", gap)
+				if gap := message.X - (icon.X + icon.W); abs32(gap-5) > 0.1 {
+					t.Fatalf("icon-to-text gap is %.1f, want 5", gap)
 				}
 			})
 		}
@@ -270,5 +273,213 @@ func TestNotificationDescriptionUsesTheWholeWidth(t *testing.T) {
 		if err := png.Encode(f, tt.Image()); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A confirmation replaces the one before it and is gone for good on a click.
+func TestConfirmationsReplaceEachOther(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := newTestUI(a.view, panelWidth, 240)
+	tt.Frame()
+	a.notifySuccess("First done")
+	tt.Frame()
+	a.notifySuccess("Second done")
+	tt.Frame()
+	if !tt.HasText("Second done") || tt.HasText("First done") {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+	if err := tt.Click("Notification: Done"); err != nil {
+		t.Fatal(err)
+	}
+	if tt.HasText("First done") || tt.HasText("Second done") || len(a.notices) != 0 {
+		t.Fatalf("a confirmation came back: %q", a.notices)
+	}
+}
+
+// A confirmation shows beside a problem: covering it hid the error, and brought it back later.
+func TestConfirmationNeverHidesAProblem(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := newTestUI(a.view, panelWidth, 240)
+	tt.Frame()
+	a.notifyError("It failed")
+	tt.Frame()
+	a.notifySuccess("It worked")
+	tt.Frame()
+	problem, ok1 := tt.Find("Notification: Error")
+	done, ok2 := tt.Find("Notification: Done")
+	if !ok1 || !ok2 || done.Y < problem.Y+problem.H {
+		t.Fatalf("error %v %v, confirmation %v %v", problem, ok1, done, ok2)
+	}
+}
+
+func TestRepeatedNoticeShowsForItsWholeTimeAgain(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := newTestUI(a.view, panelWidth, 240)
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	for range 3 {
+		a.notifySuccess("Share link copied")
+		tt.Frame()
+		tt.Advance(1500 * time.Millisecond)
+		if !tt.HasText("Share link copied") {
+			t.Fatal("a repeat kept the first one's time")
+		}
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Share link copied") {
+		t.Fatal("the repeat never expired")
+	}
+}
+
+// macOS makes a new window for each open, and Windows and Linux hide the one they have.
+func TestClosingThePanelForgetsWhatWasShown(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		a := newTestApp(ukServers())
+		s := &shell{a: a, open: true}
+		a.panelHidden = func() bool { return !s.open }
+		tt := newTestUI(a.view, panelWidth, 240)
+		tt.Frame()
+		a.notifyError("Seen error")
+		a.notifySuccess("Seen success")
+		tt.Frame()
+
+		s.open = false
+		s.stop()
+		tt.Frame()
+		a.notifySuccess("Finished while closed")
+		a.notifyError("Failed while closed")
+		if persistent {
+			tt.Advance(time.Minute) // nobody is looking: the error's time must not pass
+		} else {
+			tt = newTestUI(a.view, panelWidth, 240)
+		}
+
+		s.open = true
+		bump(a.uiNotices)
+		tt.Frame()
+		tt.Frame()
+		if tt.HasText("Seen error") || tt.HasText("Seen success") || tt.HasText("Finished while closed") {
+			t.Fatalf("persistent=%v: replayed %q", persistent, a.notices)
+		}
+		if !tt.HasText("Failed while closed") {
+			t.Fatalf("persistent=%v: lost the error raised while closed: %q", persistent, a.notices)
+		}
+		tt.MoveTo(ui.Point{X: 2, Y: 2})
+		tt.Advance(6100 * time.Millisecond)
+		if tt.HasText("Failed while closed") || len(a.notices) != 0 {
+			t.Fatalf("persistent=%v: the error never expired: %q", persistent, a.notices)
+		}
+	}
+}
+
+// The footer holds the update button and Settings. A toast must not cover either, nor take
+// clicks beside a pill.
+func TestToastsLeaveTheFooterUsable(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.updates.state.phase = updateAvailable
+	a.refreshUI()
+	tt := newTestUI(a.view, panelWidth, 900)
+	tt.Frame()
+	tt.Frame()
+	tt.Resize(panelWidth, a.restHeight())
+	tt.Frame()
+	a.notifyError(strings.Repeat("The provider could not be reached. ", 30))
+	a.notifySuccess("Share link copied")
+	tt.Frame()
+	pill, ok := tt.Find("Notification: Done")
+	if !ok {
+		t.Fatal("missing confirmation")
+	}
+	for _, name := range []string{a.updateLabel(), "Settings"} {
+		b, ok := tt.Find(name)
+		if !ok || pill.Y+pill.H > b.Y {
+			t.Fatalf("%s %v is under the toast %v", name, b, pill)
+		}
+	}
+	if err := tt.Click("Settings"); err != nil {
+		t.Fatal(err)
+	}
+	if a.path != settingsPath {
+		t.Fatalf("the toasts took the click on Settings, path = %q", a.path)
+	}
+}
+
+func TestFooterFollowsAManualUpdateCheck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.version = "0.1.0"
+	a.applyRelease(f.release)
+	tt := tester(a)
+	release := held(a)
+	a.checkForUpdatesManual()
+	a.refreshUI()
+	tt.Frame()
+	if !tt.HasText("Checking for updates…") || tt.HasText("Masir v0.1.0") {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+	release()
+	tt.Frame()
+	if !tt.HasText("Masir is up to date") || len(a.notices) != 0 {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+	tt.Advance(upToDateFor + 100*time.Millisecond)
+	if !tt.HasText("Masir v0.1.0") || a.updates.state.upToDate {
+		t.Fatalf("the version didn't come back: %q", tt.Texts())
+	}
+}
+
+// A check asked for while the channel is changing answers for the new channel by itself.
+func TestManualCheckRunsOnceTheChannelIsSaved(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	for _, fail := range []bool{false, true} {
+		f := ukServers()
+		f.release = releaseInfo("0.1.0", "0.1.0")
+		a := newTestApp(f)
+		a.applyRelease(f.release)
+		if fail {
+			f.failSettings = errors.New("refused")
+		}
+		release := held(a)
+		a.setBetaUpdates(true)
+		a.checkForUpdatesManual()
+		if f.called("check update force") || !a.updates.state.manualQueued {
+			t.Fatal("the check didn't wait for the channel")
+		}
+		release()
+		if !f.called("check update force") || a.updates.state.manualQueued || a.updates.state.manualActive {
+			t.Fatalf("fail=%v: the check never finished: %+v", fail, f.calls)
+		}
+	}
+}
+
+// The form is gone by then, so its own error line can't say it.
+func TestImportFailureAfterLeavingThePageIsTold(t *testing.T) {
+	f := ukServers()
+	f.failAdd = errors.New("network timeout")
+	a := newTestApp(f)
+	release := held(a)
+	a.openPage(addSubscriptionPath)
+	a.subURL = "https://example.com/sub"
+	a.addSubscription()
+	a.goBack()
+	release()
+	if len(a.notices) != 1 || !strings.HasPrefix(a.notices[0], "Couldn't add the subscription") {
+		t.Fatalf("notices = %q", a.notices)
+	}
+
+	b, _, _ := newLocalApp(t)
+	release = held(b)
+	b.openPage(addSubscriptionPath)
+	b.importServers("{")
+	b.goBack()
+	release()
+	if len(b.notices) != 1 || !strings.HasPrefix(b.notices[0], "Couldn't import the servers") {
+		t.Fatalf("notices = %q", b.notices)
 	}
 }

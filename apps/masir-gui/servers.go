@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"sort"
 	"strings"
@@ -265,8 +264,6 @@ func (a *app) refreshSubscription(id string) {
 					st.refreshCheckedAt = sub.GetCheckedAtMs()
 					recordFailure("Refresh subscription", err.Error())
 					st.err = failure.RefreshHint(err, len(sub.GetConfigs()) > 0)
-				} else {
-					a.notifySuccess("Subscription refreshed")
 				}
 				return
 			}
@@ -311,20 +308,18 @@ func (a *app) addSubscription() {
 			a.subBusy = false
 			same := a.navRev == nav && a.path == addSubscriptionPath
 			if err != nil {
+				hint := reportError("Add subscription", err, "check the subscription link and try again")
 				if same {
-					a.subError = reportError("Add subscription", err, "check the subscription link and try again")
+					a.subError = hint
+				} else {
+					a.actionError("Couldn't add the subscription", hint)
 				}
 				return
 			}
-			msg := "Subscription added"
 			var newSubID string
 			if res != nil && res.Subscription != nil {
 				newSubID = res.Subscription.Id
-				if res.Subscription.Name != "" {
-					msg = fmt.Sprintf("Subscription %q added", res.Subscription.Name)
-				}
 			}
-			a.notifySuccess(msg)
 			if !same {
 				a.refreshLists()
 				return

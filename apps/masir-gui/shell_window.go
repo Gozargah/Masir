@@ -55,6 +55,7 @@ func (s *shell) show() {
 	s.a.askedHeight = float32(height)
 	s.win.SetContentSize(panelWidth, height)
 	s.open = true
+	bump(s.a.uiNotices) // what went wrong while it was closed shows now
 	s.win.Show()
 	s.win.Focus()
 	s.sync()

@@ -82,6 +82,7 @@ type updateState struct {
 	lastForeground time.Time
 	manualQueued   bool // a tray click during an automatic check
 	manualActive   bool
+	upToDate       bool // the footer says so for a moment after a manual check
 	installGen     uint64
 	lastStart      int64
 	// parts counts separate payloads. Only a two-payload update shows part numbers.
@@ -302,10 +303,8 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	st.appCheckGen++
 	st.checking = false
 	st.appChecking = false
-	if st.manualQueued || st.manualActive {
-		st.manualQueued, st.manualActive = false, false
-		a.notify("Update channel changed. Check again for updates.")
-	}
+	// The answer a manual check waits for is about the old channel: ask again.
+	st.manualQueued, st.manualActive = st.manualQueued || st.manualActive, false
 	if st.phase == updateStarting && (st.wantUpdate || st.wantApp) && !st.restarting {
 		st.wantUpdate = false
 		st.wantApp = false
@@ -314,9 +313,11 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 	}
 	if a.busyUpdate() || st.restarting {
 		st.channelDirty = true
+		st.manualQueued = false // the update in progress owns the control
 		return
 	}
 	a.resetChannelCache(forceCheck)
+	a.runQueuedManualCheck()
 }
 
 func (a *app) resetChannelCache(forceCheck bool) {
@@ -645,6 +646,14 @@ func (a *app) runQueuedManualCheck() {
 	}
 }
 
+// notifyAwayFromFooter says something about updates that the main page's footer shows by
+// itself: a notice is for the other pages.
+func (a *app) notifyAwayFromFooter(message string) {
+	if a.path != mainPath {
+		a.notify(message)
+	}
+}
+
 func (a *app) checkForUpdatesManual() {
 	a.checkForUpdatesManualAttempt(true)
 }
@@ -652,16 +661,18 @@ func (a *app) checkForUpdatesManual() {
 func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 	st := &a.updates.state
 	if a.busyUpdate() || st.restarting {
-		a.notify("An update is already in progress")
+		a.notifyAwayFromFooter("An update is already in progress")
 		return
 	}
+	st.upToDate = false
 	if a.pend.updateChannel.inFlight() {
-		a.notify("Saving the update channel. Check again in a moment.")
+		st.manualQueued = true // runs once the channel is saved, or isn't
+		a.notifyAwayFromFooter("Checking for updates…")
 		return
 	}
 	if st.checking || st.appChecking {
 		st.manualQueued = !st.manualActive
-		a.notify("Checking for updates…")
+		a.notifyAwayFromFooter("Checking for updates…")
 		return
 	}
 	a.flushDeferredChannelInvalidation(false)
@@ -771,7 +782,7 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 				return
 			}
 			if offer {
-				a.notify("Update available")
+				a.notifyAwayFromFooter("Update available")
 			} else if staleDaemon {
 				if allowRetry && st.dismissGen == dismissGen && a.reachable && !a.busyUpdate() && !st.restarting {
 					a.checkForUpdatesManualAttempt(false)
@@ -781,7 +792,9 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 			} else if !checkDaemon {
 				a.notifyWarning("Desktop app is up to date. The daemon couldn't be checked.")
 			} else if r := st.rel; r.GetAvailable() && a.ignored(r.GetLatestVersion()) {
-				a.notify("Update " + versionLabel(r.GetLatestVersion()) + " was previously dismissed")
+				// Dismissed while the check ran: the person knows about it.
+			} else if a.path == mainPath && !a.showUpdateControl() {
+				st.upToDate = true
 			} else {
 				a.notifySuccess("Masir is up to date")
 			}

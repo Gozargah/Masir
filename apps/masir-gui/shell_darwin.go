@@ -30,6 +30,7 @@ func (s *shell) show() {
 	})
 	tintPopoverGlass(s.win.NativeHandle(), mygo.Theme.IsDark())
 	s.open = true
+	bump(s.a.uiNotices) // what went wrong while it was closed shows now
 	s.wantHeight, s.lastHeight, s.sizeQueued = height, height, false
 	s.a.askedHeight = float32(height)
 	s.win.OnBlur(func() { s.a.closeMenu() })

@@ -148,6 +148,31 @@ func TestPortFieldTakesANumber(t *testing.T) {
 	if a.portText != "7890" {
 		t.Fatalf("the field shows %q, want the daemon's port back", a.portText)
 	}
+	if a.portErr == "" || len(a.notices) != 0 {
+		t.Fatalf("error %q belongs under the field, notices = %q", a.portErr, a.notices)
+	}
+}
+
+// A refused value says why under its field, until the next edit.
+func TestRefusedPortIsExplainedUnderTheField(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := openSettings(t, a)
+	const why = "The port must be a number from 1024 to 65535."
+	clickInSettings(t, tt, "Port Number")
+	for range 5 {
+		tt.Key(0, ui.KeyBackspace)
+	}
+	tt.Type("80")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if !tt.HasText(why) || tt.HasText("Mixed SOCKS5 / HTTP") {
+		t.Fatalf("error %q not under the field", a.portErr)
+	}
+	tt.Type("1")
+	tt.Frame()
+	if tt.HasText(why) {
+		t.Fatal("the error stayed while typing a new port")
+	}
 }
 
 // The port field drops anything that isn't a digit, and stops at five.
@@ -178,6 +203,13 @@ func TestLogCommandCopiesAndOpensTerminal(t *testing.T) {
 	clickInSettings(t, tt, "Copy the log command")
 	if got := tt.Clipboard(); got != logFollowCommand {
 		t.Fatalf("clipboard = %q, want %q", got, logFollowCommand)
+	}
+	if _, ok := tt.Find("Copied"); !ok || len(a.notices) != 0 {
+		t.Fatalf("the button doesn't say it copied, notices = %q", a.notices)
+	}
+	tt.Advance(2100 * time.Millisecond)
+	if _, ok := tt.Find("Copy the log command"); !ok {
+		t.Fatal("the copy button didn't come back")
 	}
 	clickInSettings(t, tt, "Open in Terminal")
 	if opened != logFollowCommand {
@@ -289,8 +321,14 @@ func TestSettingsFieldsSaveAndRecover(t *testing.T) {
 	if a.dns.text != "1.1.1.1, 8.8.8.8" {
 		t.Fatalf("dns text = %q", a.dns.text)
 	}
+	if a.dns.err != invalidDNSText || len(a.notices) != 0 {
+		t.Fatalf("dns error = %q, notices = %q", a.dns.err, a.notices)
+	}
 
 	a.saveBootstrapDNS("9.9.9.9, 1.1.1.1")
+	if a.dns.err != "" {
+		t.Fatalf("the error outlived a good value: %q", a.dns.err)
+	}
 	if !f.called("dns 9.9.9.9,1.1.1.1") {
 		t.Fatalf("calls = %v", f.calls)
 	}

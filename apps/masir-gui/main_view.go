@@ -18,7 +18,7 @@ func mainPageGap() float32 { return tw(2.5) }
 func (a *app) mainView(p palette) {
 	layer := ui.Box().Key("main-layer").Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Width(panelWidth))
 	layer.Children(func() {
-		col := ui.Column().Key("main-col").Style(style.Padding(12, 12, 10)).Style(style.Gap(mainPageGap()), style.NoShrink(true))
+		col := ui.Column().Key("main-col").Style(style.Padding(12, 12, mainFooterInset)).Style(style.Gap(mainPageGap()), style.NoShrink(true))
 
 		col.Children(func() {
 			a.header(p)
@@ -353,16 +353,53 @@ func panelBar(p palette, field func(), button func()) {
 	})
 }
 
+// The footer's height and the room under it: toasts keep clear of both.
+const (
+	mainFooterInset  float32 = 10
+	mainFooterHeight float32 = 19.5 // tw(6)
+	upToDateFor              = 3 * time.Second
+)
+
+// footerStatus is the version, or how a manual update check is going.
+func (a *app) footerStatus(p palette) {
+	c := ui.Current()
+	const upToDate = "Masir is up to date"
+	ui.DynamicOn(binding(a, func() string {
+		st := &a.updates.state
+		switch {
+		case st.manualActive || st.manualQueued:
+			return "Checking for updates…"
+		case st.upToDate:
+			return upToDate
+		}
+		return ""
+	}), func(status string) {
+		text := status
+		if status == "" {
+			text = "Masir " + versionLabel(a.version)
+		} else {
+			c.Announce(status)
+		}
+		label(text, sizeCaption, 15, 400, p.muted).Style(style.LetterSpacing(0.275))
+		if status == upToDate {
+			ui.OnCleanup(c.After(upToDateFor, func() {
+				a.updates.state.upToDate = false
+				a.refreshUI()
+			}))
+		}
+	})
+}
+
 func (a *app) footer(p palette) {
 	ui.DynamicOn(binding(a, func() bool { return a.showUpdateControl() }), func(bool) {
 		ui.Column().Style(style.NoShrink(true)).Children(func() {
-			ui.Row().Style(style.Padding(0, tw(0.5), 0)).Style(style.MinHeight(tw(6)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Row().Style(style.Padding(0, tw(0.5), 0)).Style(style.MinHeight(mainFooterHeight), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 				if a.showUpdateControl() {
 					ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
 						a.updateControl(p, false)
 					})
 				} else {
-					label("Masir "+versionLabel(a.version), sizeCaption, 15, 400, p.muted).Style(style.LetterSpacing(0.275))
+					a.footerStatus(p)
 				}
 				ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
 					ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {

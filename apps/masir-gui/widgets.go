@@ -113,6 +113,26 @@ func iconButton(key string, icon *ui.SVG, title string, p palette, size iconSize
 	return b
 }
 
+// copyButton copies text and says so in its own place: the icon is a check for a moment.
+func copyButton(title, text string, build func(icon *ui.SVG, title string) ui.Element) {
+	c := ui.Current()
+	copied := ui.NewSignal(false)
+	revert := func() {}
+	ui.DynamicOn(copied.Get, func(done bool) {
+		icon, name := iconCopy, title
+		if done {
+			icon, name = iconCheck, "Copied"
+		}
+		build(icon, name).OnClick(func() {
+			c.WriteClipboard(text)
+			c.Announce("Copied")
+			copied.Set(true)
+			revert()
+			revert = c.After(2*time.Second, func() { copied.Set(false) })
+		})
+	})
+}
+
 // ---- switch ----
 
 type switchSize int

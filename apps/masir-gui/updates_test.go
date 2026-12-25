@@ -1697,7 +1697,7 @@ func TestManualCheckDuringForegroundCheck(t *testing.T) {
 		t.Fatalf("missing forced check after foreground result: %d", len(work))
 	}
 	work[1]()
-	if f.count("check update force") != 1 || len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Masir is up to date" {
+	if f.count("check update force") != 1 || !a.updates.state.upToDate || len(a.notices) != 0 {
 		t.Fatalf("calls=%v notices=%v", f.calls, a.notices)
 	}
 }
@@ -1813,10 +1813,8 @@ func TestManualCheckDoesNotReportUpToDateAfterDaemonRestart(t *testing.T) {
 	// against the new daemon instead of falsely reporting "Masir is up to date".
 	beforeRetry := len(work)
 	work[0]()
-	for _, n := range a.notices {
-		if n == "Masir is up to date" {
-			t.Fatalf("falsely reported up to date after daemon restart: notices=%v", a.notices)
-		}
+	if a.updates.state.upToDate {
+		t.Fatal("falsely reported up to date after daemon restart")
 	}
 	if len(work) <= beforeRetry {
 		t.Fatalf("expected retry check after invalidated release, tasks=%d notices=%v", len(work), a.notices)

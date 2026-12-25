@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -824,7 +825,7 @@ func TestManualUpdateCheck(t *testing.T) {
 		if !f.called("check update force") {
 			t.Fatalf("expected forced check, calls=%v", f.calls)
 		}
-		if len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Masir is up to date" {
+		if !a.updates.state.upToDate || len(a.notices) != 0 {
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})
@@ -840,7 +841,7 @@ func TestManualUpdateCheck(t *testing.T) {
 		if a.updates.state.phase != updateAvailable {
 			t.Fatalf("phase = %v, want updateAvailable", a.updates.state.phase)
 		}
-		if len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Update available" {
+		if len(a.notices) != 0 { // the footer's button is the news
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})
@@ -857,7 +858,7 @@ func TestManualUpdateCheck(t *testing.T) {
 		if a.updates.state.phase != updateAvailable || a.ignored("v0.2.0") {
 			t.Fatalf("phase = %v, ignored = %v", a.updates.state.phase, a.ignored("v0.2.0"))
 		}
-		if len(a.notices) == 0 || a.notices[len(a.notices)-1] != "Update available" {
+		if len(a.notices) != 0 { // the footer's button is the news
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})
@@ -874,6 +875,19 @@ func TestManualUpdateCheck(t *testing.T) {
 		}
 	})
 
+	t.Run("a page without the footer gets a notice", func(t *testing.T) {
+		f := ukServers()
+		f.release = releaseInfo("0.1.0", "0.1.0")
+		a := newTestApp(f)
+		appUpdatesEnabled = func() bool { return false }
+		a.openPage(settingsPath)
+
+		a.checkForUpdatesManual()
+		if a.updates.state.upToDate || !slices.Equal(a.notices, []string{"Masir is up to date"}) {
+			t.Fatalf("notices = %v", a.notices)
+		}
+	})
+
 	t.Run("busy update guard", func(t *testing.T) {
 		f := ukServers()
 		a := newTestApp(f)
@@ -882,7 +896,7 @@ func TestManualUpdateCheck(t *testing.T) {
 		if f.called("check update force") {
 			t.Fatalf("manual check ran while busy: %v", f.calls)
 		}
-		if len(a.notices) == 0 || a.notices[len(a.notices)-1] != "An update is already in progress" {
+		if len(a.notices) != 0 { // the footer shows its progress
 			t.Fatalf("notices = %v", a.notices)
 		}
 	})

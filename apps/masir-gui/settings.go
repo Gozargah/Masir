@@ -42,7 +42,7 @@ func (a *app) syncTextSettings(s *pb.Settings) {
 	if s == nil {
 		return
 	}
-	a.portText = fmt.Sprint(s.GetProxyPort())
+	a.portText, a.portErr = fmt.Sprint(s.GetProxyPort()), ""
 	a.dns = textSetting{text: strings.Join(s.GetDnsServers(), ", ")}
 	a.tunDNS = textSetting{text: strings.Join(s.GetTunDns(), ", ")}
 }
@@ -129,16 +129,18 @@ func (a *app) applyTextSetting(f *textSetting, restore string, req *pb.UpdateSet
 	})
 }
 
+const invalidDNSText = "Enter valid DNS server IP addresses, separated by commas."
+
 // saveBootstrapDNS saves the plain resolvers used for proxy server names. At least one is
 // required; the daemon refuses an empty list.
 func (a *app) saveBootstrapDNS(text string) {
-	a.dns.edited = false
+	a.dns.edited, a.dns.err = false, ""
 	list, err := parseIPList(text)
 	if err != nil || len(list) == 0 {
 		if err == nil {
-			a.notifyWarning("Bootstrap DNS needs at least one address")
+			a.dns.err = "Bootstrap DNS needs at least one address."
 		} else {
-			a.notifyWarning("Enter valid DNS server IP addresses, separated by commas.")
+			a.dns.err = invalidDNSText
 		}
 		a.dns.text = strings.Join(a.status.GetSettings().GetDnsServers(), ", ")
 		return
@@ -154,10 +156,10 @@ func (a *app) saveBootstrapDNS(text string) {
 // saveTunDNS keeps the deprecated tunDns setting; the tunnel advertises
 // Masir's loopback resolver regardless of its value.
 func (a *app) saveTunDNS(text string) {
-	a.tunDNS.edited = false
+	a.tunDNS.edited, a.tunDNS.err = false, ""
 	list, err := parseIPList(text)
 	if err != nil {
-		a.notifyWarning("Enter valid DNS server IP addresses, separated by commas.")
+		a.tunDNS.err = invalidDNSText
 		a.tunDNS.text = strings.Join(a.status.GetSettings().GetTunDns(), ", ")
 		return
 	}
@@ -226,9 +228,9 @@ func (a *app) restoreDefaults() {
 		}
 		a.postUI(func() {
 			a.mutate("Couldn't restore the defaults: ", func() {
-				a.portText, a.portEdited = fmt.Sprint(d.GetProxyPort()), false
-				a.dns.text = strings.Join(d.GetDnsServers(), ", ")
-				a.tunDNS.text = strings.Join(d.GetTunDns(), ", ")
+				a.portText, a.portEdited, a.portErr = fmt.Sprint(d.GetProxyPort()), false, ""
+				a.dns.text, a.dns.err = strings.Join(d.GetDnsServers(), ", "), ""
+				a.tunDNS.text, a.tunDNS.err = strings.Join(d.GetTunDns(), ", "), ""
 				a.notifySuccess("Settings restored to their defaults")
 			}, nil, func(ctx context.Context) error {
 				_, err := a.d.UpdateSettings(ctx, req)
@@ -314,10 +316,10 @@ func digitsOnly(s string) string {
 
 // applyPort saves the port field, or puts the saved port back when it isn't a port.
 func (a *app) applyPort() {
-	a.portEdited = false
+	a.portEdited, a.portErr = false, ""
 	n, err := strconv.Atoi(a.portText)
 	if err != nil || n < 1024 || n > 65535 {
-		a.notifyWarning("The port must be a number from 1024 to 65535")
+		a.portErr = "The port must be a number from 1024 to 65535."
 		a.portText = fmt.Sprint(a.status.GetSettings().GetProxyPort())
 		return
 	}
