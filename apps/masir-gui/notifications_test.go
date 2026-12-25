@@ -452,8 +452,8 @@ func TestManualCheckRunsOnceTheChannelIsSaved(t *testing.T) {
 			t.Fatal("the check didn't wait for the channel")
 		}
 		release()
-		if !f.called("check update force") || a.updates.state.manualQueued || a.updates.state.manualActive {
-			t.Fatalf("fail=%v: the check never finished: %+v", fail, f.calls)
+		if f.count("check update force") != 1 || a.updates.state.manualQueued || a.updates.state.manualActive {
+			t.Fatalf("fail=%v: want one finished check: %+v", fail, f.calls)
 		}
 	}
 }
@@ -481,5 +481,72 @@ func TestImportFailureAfterLeavingThePageIsTold(t *testing.T) {
 	release()
 	if len(b.notices) != 1 || !strings.HasPrefix(b.notices[0], "Couldn't import the servers") {
 		t.Fatalf("notices = %q", b.notices)
+	}
+}
+
+// A second click changes nothing while a check runs: queued behind it, nothing would run it.
+func TestSecondManualCheckDuringAFailedChannelSaveIsNotStuck(t *testing.T) {
+	old := appUpdatesEnabled
+	t.Cleanup(func() { appUpdatesEnabled = old })
+	appUpdatesEnabled = func() bool { return false }
+	f := ukServers()
+	f.release = releaseInfo("0.1.0", "0.1.0")
+	a := newTestApp(f)
+	a.applyRelease(f.release)
+	f.failSettings = errors.New("refused")
+	var work []func()
+	a.async = func(fn func()) { work = append(work, fn) }
+	a.checkForUpdatesManual()
+	a.setBetaUpdates(true)
+	a.checkForUpdatesManual()
+	if len(work) != 2 {
+		t.Fatalf("tasks = %d, want the check and the save", len(work))
+	}
+	work[1]() // the save fails while the check still runs
+	work[0]()
+	if st := &a.updates.state; st.manualQueued || st.manualActive || !st.upToDate {
+		t.Fatalf("queued=%v active=%v upToDate=%v", st.manualQueued, st.manualActive, st.upToDate)
+	}
+}
+
+// The words belong to the footer that said them: neither a visit to another page nor the
+// update button taking its place brings them back.
+func TestUpToDateIsNotSaidAgain(t *testing.T) {
+	for _, instant := range []bool{true, false} {
+		a := newTestApp(ukServers())
+		a.version = "0.1.0"
+		a.motion.instant = instant
+		tt := tester(a)
+		say := func() {
+			a.updates.state.upToDate = true
+			a.refreshUI()
+			tt.Frame()
+			if !tt.HasText("Masir is up to date") {
+				t.Fatalf("instant=%v: texts = %q", instant, tt.Texts())
+			}
+		}
+		gone := func(after string) {
+			a.refreshUI()
+			tt.Frame()
+			tt.Advance(time.Second)
+			if tt.HasText("Masir is up to date") || !tt.HasText("Masir v0.1.0") {
+				t.Fatalf("instant=%v, after %s: texts = %q", instant, after, tt.Texts())
+			}
+		}
+		say()
+		a.openPage(settingsPath)
+		a.refreshUI()
+		tt.Frame()
+		tt.Advance(time.Minute)
+		a.goBack()
+		gone("Settings")
+
+		say()
+		a.updates.state.phase = updateAvailable
+		a.refreshUI()
+		tt.Frame()
+		tt.Advance(time.Minute)
+		a.updates.state.phase = updateIdle
+		gone("the update button")
 	}
 }

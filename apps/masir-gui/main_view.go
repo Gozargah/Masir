@@ -382,10 +382,14 @@ func (a *app) footerStatus(p palette) {
 		}
 		label(text, sizeCaption, 15, 400, p.muted).Style(style.LetterSpacing(0.275))
 		if status == upToDate {
-			ui.OnCleanup(c.After(upToDateFor, func() {
+			cancel := c.After(upToDateFor, func() {
 				a.updates.state.upToDate = false
 				a.refreshUI()
-			}))
+			})
+			ui.OnCleanup(func() {
+				cancel()
+				a.updates.state.upToDate = false // said once, wherever the footer went
+			})
 		}
 	})
 }

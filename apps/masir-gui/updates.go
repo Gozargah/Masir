@@ -316,7 +316,8 @@ func (a *app) onUpdateChannelChanged(ch pb.UpdateChannel, forceCheck bool) {
 		st.manualQueued = false // the update in progress owns the control
 		return
 	}
-	a.resetChannelCache(forceCheck)
+	// A waiting manual check asks the daemon by force itself: one request is enough.
+	a.resetChannelCache(forceCheck && !st.manualQueued)
 	a.runQueuedManualCheck()
 }
 
@@ -666,7 +667,9 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 	}
 	st.upToDate = false
 	if a.pend.updateChannel.inFlight() {
-		st.manualQueued = true // runs once the channel is saved, or isn't
+		// Runs once the channel is saved, or isn't. A check already running answers this
+		// click too: nothing would run one queued behind it.
+		st.manualQueued = !st.manualActive
 		a.notifyAwayFromFooter("Checking for updates…")
 		return
 	}
