@@ -207,7 +207,6 @@ func (a *app) starOnGitHub() {
 				}
 				a.syncTrayMenu()
 			}
-			a.notifySuccess("Thank you for supporting Masir")
 		})
 	})
 }

@@ -210,13 +210,9 @@ func TestStartImportSubscription_Success(t *testing.T) {
 		t.Errorf("import fields not cleared: url=%q, name=%q, interval=%d", a.subURL, a.subName, a.subCustomInterval)
 	}
 
-	// Success toast must be queued:
-	wantToast := `Subscription "My Deep Link Sub" added`
-	if len(a.notices) == 0 || a.notices[len(a.notices)-1] != wantToast {
-		t.Errorf("expected success toast %q, got notices: %v", wantToast, a.notices)
-	}
-	if a.noticeTypes[wantToast] != "success" {
-		t.Errorf("expected notice type 'success', got: %q", a.noticeTypes[wantToast])
+	// The new subscription in the open list is the confirmation:
+	if len(a.notices) != 0 {
+		t.Errorf("unexpected notices: %v", a.notices)
 	}
 }
 

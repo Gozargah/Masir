@@ -165,16 +165,12 @@ func TestSubscriptionRemovalRequiresConfirmationAndUsesRemoveRPC(t *testing.T) {
 	if f.removed != "s1" || a.path != mainPath {
 		t.Fatalf("removed=%s path=%s", f.removed, a.path)
 	}
-	wantToast := `Subscription "marzban" deleted`
-	if !tt.HasText(wantToast) {
-		t.Fatalf("expected toast %q in UI, got texts: %v", wantToast, tt.Texts())
-	}
-	if _, ok := tt.Find("Notification: Notice"); !ok {
-		t.Fatalf("expected 'Notification: Notice' (info toast) in UI")
+	if len(a.notices) != 0 { // the list without it is the confirmation
+		t.Fatalf("notices = %v", a.notices)
 	}
 }
 
-func TestSubscriptionRemovalFromSubscriptionsListReturnsToMainWithToast(t *testing.T) {
+func TestSubscriptionRemovalFromSubscriptionsListReturnsToMain(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
@@ -194,12 +190,8 @@ func TestSubscriptionRemovalFromSubscriptionsListReturnsToMainWithToast(t *testi
 	if a.path != mainPath {
 		t.Fatalf("expected to return to mainPath, got %s", a.path)
 	}
-	wantToast := `Subscription "marzban" deleted`
-	if !tt.HasText(wantToast) {
-		t.Fatalf("expected toast text %q in UI, got texts: %v", wantToast, tt.Texts())
-	}
-	if _, ok := tt.Find("Notification: Notice"); !ok {
-		t.Fatalf("expected 'Notification: Notice' (info toast) in UI")
+	if len(a.notices) != 0 {
+		t.Fatalf("notices = %v", a.notices)
 	}
 }
 
@@ -620,7 +612,8 @@ func TestSubscriptionDetailsRebuildsForSelectionAndError(t *testing.T) {
 	}
 }
 
-func TestRefreshOnDetailsSaysWhenItIsDone(t *testing.T) {
+// The spinner and then the refreshed time say it: a toast would only cover the page.
+func TestRefreshOnDetailsNeedsNoNotice(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
@@ -632,13 +625,13 @@ func TestRefreshOnDetailsSaysWhenItIsDone(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if tt.HasText("Subscription refreshed") {
-		t.Fatal("reported before the refresh finished")
+	if !a.subscriptionRefreshing["s1"] {
+		t.Fatal("the refresh isn't shown as running")
 	}
 	release()
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("Subscription refreshed") {
-		t.Fatalf("no feedback after a refresh: %q", tt.Texts())
+	if a.subscriptionRefreshing["s1"] || !tt.HasText("Last refreshed") || len(a.notices) != 0 {
+		t.Fatalf("refreshing=%v notices=%q", a.subscriptionRefreshing, a.notices)
 	}
 }

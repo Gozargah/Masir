@@ -401,7 +401,6 @@ func (a *app) duplicateServer(key serverKey) {
 			}
 			a.showLocalServers(res.GetSubscriptionId())
 			a.refreshLists()
-			a.notifySuccess("Server copied to My Servers")
 		})
 	})
 }
@@ -414,10 +413,6 @@ func (a *app) showLocalServers(id string) {
 }
 
 func (a *app) deleteServer(key serverKey) {
-	name := "Server"
-	if s, ok := a.subscriptions.byKey[key]; ok {
-		name = fmt.Sprintf("%q", s.cfg.GetName())
-	}
 	a.async(func() {
 		_, err := callRPC(func(ctx context.Context) (*pb.RemoveLocalConfigResponse, error) {
 			return a.d.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: key.cfg})
@@ -429,7 +424,6 @@ func (a *app) deleteServer(key serverKey) {
 				return
 			}
 			a.endServerEdit(key)
-			a.notify(name + " deleted")
 		})
 	})
 }
@@ -671,18 +665,18 @@ func (a *app) importServers(doc string) {
 				recordFailure("Import servers", status.Code(err).String())
 				if same {
 					a.configError = documentHint(err, "Couldn't import this config. Try again.")
+				} else {
+					a.actionError("Couldn't import the servers", documentHint(err, "Try again in a moment."))
 				}
 				return
 			}
-			n := len(res.GetConfigs())
-			msg := fmt.Sprintf("%d servers added to My Servers", n)
-			if n == 1 {
-				msg = "Server added to My Servers"
-			}
 			if res.GetSkipped() > 0 {
+				n := len(res.GetConfigs())
+				msg := fmt.Sprintf("%d servers added to My Servers", n)
+				if n == 1 {
+					msg = "Server added to My Servers"
+				}
 				a.notifyWarning(fmt.Sprintf("%s. %d skipped because Xray can't use them.", msg, res.GetSkipped()))
-			} else {
-				a.notifySuccess(msg)
 			}
 			if same {
 				a.configText = ""

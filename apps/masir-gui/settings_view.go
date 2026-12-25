@@ -74,7 +74,7 @@ func (a *app) advancedSection(p palette) {
 			cardDivider(p)
 			ui.Column().Key("port-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
 				in := labeledInput(p, "port", "Port Number", &a.portText, "7890", iconHash, p.muted, inputHeight, nil, a)
-				in.OnChange(func() { a.portText = digitsOnly(a.portText); a.refreshUI() })
+				in.OnChange(func() { a.portText, a.portErr = digitsOnly(a.portText), ""; a.refreshUI() })
 				in.OnSubmit(func() { a.applyPort(); a.refreshUI() })
 				in.OnFocus(func(on bool) {
 					if on {
@@ -85,7 +85,7 @@ func (a *app) advancedSection(p palette) {
 					a.refreshUI()
 				})
 
-				label("Mixed SOCKS5 / HTTP", sizeCaption, 14.85, 400, p.muted)
+				a.fieldHint(p, "Mixed SOCKS5 / HTTP", func() string { return a.portErr })
 			})
 			cardDivider(p)
 			lan := a.allowLAN()
@@ -381,14 +381,29 @@ func (a *app) selectRow(p palette, key, title, hint, current string, opts []choi
 	})
 }
 
+// fieldHint is the line under a field: what the field is for, or why its last text wasn't
+// saved.
+func (a *app) fieldHint(p palette, hint string, problem func() string) {
+	c := ui.Current()
+	ui.DynamicOn(binding(a, problem), func(problem string) {
+		if problem != "" {
+			label(problem, sizeCaption, 15, 400, p.errorC)
+			c.Announce(problem)
+			return
+		}
+		if hint != "" {
+			label(hint, sizeCaption, 15, 400, p.muted)
+		}
+	})
+}
+
 // settingField is a card row with a title, a hint and a text field under them.
 func (a *app) settingField(p palette, key, title, hint, placeholder string, f *textSetting, commit func(string)) {
 	ui.Column().Key("field-"+key).Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1)), style.NoShrink(true)).Children(func() {
 		in := labeledInput(p, key, title, &f.text, placeholder, iconGlobe, p.muted, inputHeight, nil, a)
-		if hint != "" {
-			label(hint, sizeCaption, 15, 400, p.muted)
-		}
+		a.fieldHint(p, hint, func() string { return f.err })
 
+		in.OnChange(func() { f.err = ""; a.refreshUI() })
 		in.OnSubmit(func() { commit(f.text); a.refreshUI() })
 		in.OnFocus(func(on bool) {
 			if on {
@@ -428,7 +443,6 @@ func (a *app) dnsSection(p palette) {
 const logFollowCommand = "masir logs --follow"
 
 func (a *app) loggingSection(p palette) {
-	c := ui.Current()
 	level := a.logLevel()
 	titled(p, "LOGGING", nil, func() {
 		cardBox(p, func() {
@@ -450,10 +464,8 @@ func (a *app) loggingSection(p palette) {
 					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
 						mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
 					})
-					iconButton("log-copy", iconCopy, "Copy the log command", p, iconSM, variantSubtle, 13).OnClick(func() {
-						defer a.refreshUI()
-						c.WriteClipboard(logFollowCommand)
-						a.notify("Copied " + logFollowCommand)
+					copyButton("Copy the log command", logFollowCommand, func(icon *ui.SVG, title string) ui.Element {
+						return iconButton("log-copy", icon, title, p, iconSM, variantSubtle, 13)
 					})
 					iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
 						defer a.refreshUI()

@@ -203,10 +203,15 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "35", View: "Settings", Title: "Invalid port number", Source: "settings.go:272", setup: func(a *app) {
 			settings(a)
 			a.portText = "80"
+			a.applyPort()
 			a.refreshUI()
-		}, toast: "The port must be a number from 1024 to 65535"},
+		}},
 		{ID: "36", View: "Settings", Title: "Setting save failed", Source: "settings.go:94", setup: settings, toast: "Couldn't save the setting: permission denied"},
-		{ID: "37", View: "Settings", Title: "Bootstrap DNS validation failed", Source: "settings.go:107", setup: settings, scroll: 430, toast: "Bootstrap DNS needs at least one address"},
+		{ID: "37", View: "Settings", Title: "Bootstrap DNS validation failed", Source: "settings.go:107", setup: func(a *app) {
+			settings(a)
+			a.saveBootstrapDNS("")
+			a.refreshUI()
+		}, scroll: 430},
 		{ID: "38", View: "Settings", Title: "Config read failed", Source: "settings.go:65", setup: settings, scroll: 650, toast: "Couldn't read the config: the daemon is unavailable"},
 		{ID: "39", View: "Settings", Title: "Service disabled by the system", Source: "settings_view.go:445", setup: func(a *app) {
 			a.status.ServiceInstalled = true
@@ -265,7 +270,7 @@ func TestErrorSnapshots(t *testing.T) {
 				}
 				if s.toast != "" {
 					switch s.ID {
-					case "33", "34", "35", "37":
+					case "33", "34":
 						a.notifyWarning(s.toast)
 					default:
 						a.notifyError(s.toast)

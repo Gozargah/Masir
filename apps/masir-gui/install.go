@@ -221,16 +221,8 @@ func (a *app) installCommandLine() {
 			if st.installed && st.ours {
 				a.setCLIChoice("done")
 			}
-			switch {
-			case st.installed && !st.ours:
-				a.notify("masir is already installed at " + st.path)
-			case st.needsShell:
-				a.notifySuccess("masir is installed; open a new terminal to use it")
-			case st.installed && st.onPath:
-				a.notifySuccess("masir is installed and on your PATH")
-			case st.installed:
-				a.notifySuccess("masir is installed in " + st.dir + "; add it to your PATH to use it")
-			default:
+			// The Command Line Tool card says it is installed, and what is left to do.
+			if !st.installed {
 				a.notifyWarning("masir was not installed; see the log for why")
 			}
 		})
@@ -267,11 +259,6 @@ func (a *app) installDaemonService() {
 			a.binary = daemonBinary() // the service's copy is the one to start from now
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
-			// Setup already confirms installation in the service card. A
-			// second confirmation here would cover Add Config.
-			if a.path != onboardingPath {
-				a.notifySuccess("The background service is installed")
-			}
 		})
 	})
 }
@@ -299,7 +286,6 @@ func (a *app) startDaemonService() {
 			}
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
-			a.notifySuccess("The background service is starting")
 		})
 	})
 }
@@ -340,7 +326,6 @@ func (a *app) removeDaemonService() {
 			a.binary = daemonBinary()
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
-			a.notifySuccess("The background service is removed")
 			a.noteHandover()
 		})
 	})

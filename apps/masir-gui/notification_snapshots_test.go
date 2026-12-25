@@ -23,7 +23,7 @@ func TestNotificationSnapshots(t *testing.T) {
 			{"error", "Couldn't connect: permission denied"},
 			{"warning", "Adding rules from the panel isn't available yet"},
 			{"success", "Settings restored to their defaults"},
-			{"info", "Copied masir logs --follow"},
+			{"info", "Update available"},
 			{"long-error", strings.Repeat("The provider could not be reached. ", 30) + "End of error."},
 		} {
 			t.Run(theme+"/"+s.kind, func(t *testing.T) {

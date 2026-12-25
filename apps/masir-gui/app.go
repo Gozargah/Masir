@@ -46,6 +46,7 @@ type server struct {
 type textSetting struct {
 	text   string
 	edited bool
+	err    string // why the last text wasn't saved, until the next edit
 }
 
 // app is everything the panel shows and does. It is read and changed on the main thread
@@ -140,8 +141,8 @@ type app struct {
 	collapsedRules         map[string]bool // rule section titles collapsed in rules panel
 	ruleQuery              string
 	notices                []string // toasts waiting for the next frame
-	noticeTypes            map[string]string
-	noticeDetails          map[string]noticeDetail
+	noticeByID             map[string]*notice
+	noticeSeq              uint64
 	dismissed              string // the last_error the person closed
 
 	// The Add Config page: a subscription, or a single config for My Servers.
@@ -158,6 +159,7 @@ type app struct {
 	// Settings form.
 	portText     string // digits only; synced from the daemon when not editing
 	portEdited   bool   // the port field has been typed in
+	portErr      string // why the last port wasn't saved, until the next edit
 	dns          textSetting
 	tunDNS       textSetting
 	noticeMarked bool // the analytics notice has been shown and marked

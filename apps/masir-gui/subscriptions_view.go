@@ -191,10 +191,6 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		return
 	}
 	id, session, nav := st.id, st.session, a.navRev
-	var subName string
-	if s := a.selectedSubscription(); s != nil {
-		subName = subscriptionName(s)
-	}
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -238,11 +234,6 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 				if a.collapsedSubs != nil {
 					delete(a.collapsedSubs, id)
 				}
-				msg := "Subscription deleted"
-				if subName != "" {
-					msg = fmt.Sprintf("Subscription %q deleted", subName)
-				}
-				a.notify(msg)
 			}
 		})
 	})

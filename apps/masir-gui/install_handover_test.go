@@ -41,7 +41,7 @@ func TestRemovingTheServiceWaitsForItsPortsBeforeSwitching(t *testing.T) {
 	if want := daemonBinary(); a.binary != want {
 		t.Fatalf("binary = %q, want %q (built in %s)", a.binary, want, home)
 	}
-	if !hasNotice(a, "The background service is removed") {
+	if len(a.notices) != 0 { // the service card says it is gone
 		t.Fatalf("notices = %v", a.notices)
 	}
 }
@@ -66,9 +66,6 @@ func TestRemovingTheServiceSurfacesAPortThatStayedTaken(t *testing.T) {
 	}
 	if a.binary != before {
 		t.Fatal("the app switched daemons although the ports were never free")
-	}
-	if hasNotice(a, "The background service is removed") {
-		t.Fatalf("success reported for a failed removal: %v", a.notices)
 	}
 }
 
