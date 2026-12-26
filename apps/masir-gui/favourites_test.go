@@ -678,3 +678,99 @@ func TestTrayOpenMenuPromotesHiddenFavourite(t *testing.T) {
 		t.Fatal("sixth favourite row stayed hidden after a removal promoted it")
 	}
 }
+
+// The right-click menu of a server does what its star does: it names the change it will
+// make, saves it, selects nothing, and leaves the list where it is until its next render.
+func TestServerMenuTogglesFavourite(t *testing.T) {
+	a := newTestApp(ukServers())
+	settings := filepath.Join(t.TempDir(), "gui-settings.json")
+	a.guiSettingsFile = settings
+	a.open = sectionServers
+	a.refreshUI()
+	key := serverKey{"s1", "c2"}
+	active, _ := a.activeKey()
+
+	saved := func() []string {
+		t.Helper()
+		data, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s guiSettings
+		if err := json.Unmarshal(data, &s); err != nil {
+			t.Fatal(err)
+		}
+		return s.FavouriteServers
+	}
+
+	tt := openServerMenu(t, a, "🇩🇪 Deutschland")
+	if tt.HasText("Remove from Favourites") {
+		t.Fatal("menu offers to remove a server that is no favourite")
+	}
+	if err := tt.Click("Add to Favourites"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if !a.isFavourite(key) || a.menu.open {
+		t.Fatalf("favourite = %v, menu open = %v", a.isFavourite(key), a.menu.open)
+	}
+	if got := saved(); len(got) != 1 || got[0] != "s1/c2" {
+		t.Fatalf("saved favourites = %v, want [s1/c2]", got)
+	}
+	if now, _ := a.activeKey(); now != active {
+		t.Fatal("the menu selected the server")
+	}
+	if len(favouriteRows(a.serverItems)) != 0 {
+		t.Fatal("the list moved under the pointer")
+	}
+
+	a.refreshUI()
+	tt = openServerMenu(t, a, "🇩🇪 Deutschland") // its row in Favourites, which is first
+	if tt.HasText("Add to Favourites") {
+		t.Fatal("menu offers to add a favourite again")
+	}
+	if err := tt.Click("Remove from Favourites"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if a.isFavourite(key) || len(saved()) != 0 {
+		t.Fatal("the menu did not remove the favourite")
+	}
+	if len(favouriteRows(a.serverItems)) != 1 {
+		t.Fatal("the row left the list before its next render")
+	}
+}
+
+// A menu opened at the panel's end stays inside it, so its last item can be used.
+func TestMenusStayInsideThePanel(t *testing.T) {
+	check := func(t *testing.T, a *app, tt *ui.Tester, m ruleMenu, last string) {
+		t.Helper()
+		m.y = a.restHeight()
+		a.showMenu(m)
+		tt.Advance(time.Second)
+		r, ok := tt.Find(last)
+		if !ok {
+			t.Fatalf("missing %q", last)
+		}
+		// Below it are the menu's own padding and border, then the gap to the edge.
+		if end, want := r.Y+r.H+tw(1)+1, a.restHeight()-4; end < want-0.5 || end > want+0.5 {
+			t.Errorf("menu ends at %v, want %v", end, want)
+		}
+	}
+	for row, last := range map[string]string{"Use 🇩🇪 Deutschland": "Open JSON", "Use Home VPS": "Delete"} {
+		t.Run(last, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			tt := tester(a)
+			localServersSnapshot(a, tt, row)
+			check(t, a, tt, a.menu, last)
+		})
+	}
+	t.Run("rule", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		a.open = sectionRules
+		a.refreshUI()
+		tt := tester(a)
+		tt.Advance(time.Second)
+		check(t, a, tt, ruleMenu{tag: a.rules.rules[0].RuleTag}, "Remove Rule")
+	})
+}
