@@ -741,21 +741,36 @@ func TestServerMenuTogglesFavourite(t *testing.T) {
 	}
 }
 
-// A menu opened on the last row stays inside the panel, so its last item can be used.
-func TestServerMenuStaysInsideThePanel(t *testing.T) {
-	for row, last := range map[string]string{"Use 🇩🇪 Deutschland": "Open JSON", "Use Home VPS": "Delete"} {
-		a := newTestApp(ukServers())
-		tt := tester(a)
-		localServersSnapshot(a, tt, row)
-		a.showMenu(ruleMenu{configKey: a.menu.configKey, config: a.menu.config, x: a.menu.x, y: a.restHeight()})
+// A menu opened at the panel's end stays inside it, so its last item can be used.
+func TestMenusStayInsideThePanel(t *testing.T) {
+	check := func(t *testing.T, a *app, tt *ui.Tester, m ruleMenu, last string) {
+		t.Helper()
+		m.y = a.restHeight()
+		a.showMenu(m)
 		tt.Advance(time.Second)
 		r, ok := tt.Find(last)
 		if !ok {
 			t.Fatalf("missing %q", last)
 		}
 		// Below it are the menu's own padding and border, then the gap to the edge.
-		if end, want := r.Y+r.H+tw(1)+1, a.restHeight()-4; end < want-1 || end > want+1 {
-			t.Errorf("%s: menu ends at %v, want %v", row, end, want)
+		if end, want := r.Y+r.H+tw(1)+1, a.restHeight()-4; end < want-0.5 || end > want+0.5 {
+			t.Errorf("menu ends at %v, want %v", end, want)
 		}
 	}
+	for row, last := range map[string]string{"Use 🇩🇪 Deutschland": "Open JSON", "Use Home VPS": "Delete"} {
+		t.Run(last, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			tt := tester(a)
+			localServersSnapshot(a, tt, row)
+			check(t, a, tt, a.menu, last)
+		})
+	}
+	t.Run("rule", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		a.open = sectionRules
+		a.refreshUI()
+		tt := tester(a)
+		tt.Advance(time.Second)
+		check(t, a, tt, ruleMenu{tag: a.rules.rules[0].RuleTag}, "Remove Rule")
+	})
 }

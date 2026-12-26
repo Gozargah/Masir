@@ -34,8 +34,8 @@ func menuRows(n int, divided bool) float32 {
 	return h
 }
 
-// menuHeight: three items, the divider, the gaps and the padding.
-var menuHeight = 3*menuRowHeight + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
+// menuHeight is the height of the rule menu.
+var menuHeight = menuRows(3, true)
 
 // showMenu opens or moves the context menu. It wakes the menu and the row
 // surfaces, not the page: no list is rebuilt to show it.
