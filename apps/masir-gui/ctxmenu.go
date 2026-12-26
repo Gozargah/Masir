@@ -22,11 +22,12 @@ type ruleMenu struct {
 const (
 	menuWidth       = 124
 	serverMenuWidth = 178 // "Duplicate to My Servers"
+	menuRowHeight   = 24  // fixed, so a menu near the panel's end is placed by its drawn height
 )
 
 // menuRows is the height of a menu with n items and, if divided, the line above the last.
 func menuRows(n int, divided bool) float32 {
-	h := float32(n)*(2*tw(1.5)+12) + float32(n-1)*tw(0.5) + 2*tw(1) + 2
+	h := float32(n)*menuRowHeight + float32(n-1)*tw(0.5) + 2*tw(1) + 2
 	if divided {
 		h += 0.5 + 3*tw(0.5)
 	}
@@ -34,7 +35,7 @@ func menuRows(n int, divided bool) float32 {
 }
 
 // menuHeight: three items, the divider, the gaps and the padding.
-var menuHeight = 3*(2*tw(1.5)+12) + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
+var menuHeight = 3*menuRowHeight + 0.5 + 2*tw(0.5) + 2*tw(0.5) + 2*tw(1) + 2
 
 // showMenu opens or moves the context menu. It wakes the menu and the row
 // surfaces, not the page: no list is rebuilt to show it.
@@ -103,11 +104,11 @@ func (a *app) contextMenu(p palette) {
 			width = serverMenuWidth
 			switch {
 			case k.local:
-				height = menuRows(5, true)
+				height = menuRows(6, true)
 			case k.editable:
-				height = menuRows(3, false)
+				height = menuRows(4, false)
 			default:
-				height = menuRows(1, false)
+				height = menuRows(2, false)
 			}
 		}
 		ui.Overlay(func() {
@@ -192,6 +193,16 @@ func (a *app) serverMenu(p palette, k menuKey) {
 			do()
 		})
 	}
+	favourite, star := "Add to Favourites", iconStar
+	if a.isFavourite(k.key) {
+		favourite, star = "Remove from Favourites", iconStarFilled
+	}
+	// Like the star on the row, this leaves the list as it is until its next render, so
+	// nothing moves under the pointer.
+	a.menuItem(p, "favourite", favourite, star, false).OnClick(func() {
+		a.closeMenu()
+		a.toggleFavourite(k.key)
+	})
 	if !k.local {
 		if k.editable {
 			item("duplicate", "Duplicate to My Servers", iconCopy, func() { a.duplicateServer(k.key) })
@@ -232,7 +243,7 @@ func (a *app) menuItem(p palette, key, text string, icon *ui.SVG, danger bool) u
 	if danger {
 		fg, bg = p.errorC, p.errorC
 	}
-	b := ui.ButtonBase().Key(key).Label(text).Style(s.Padding(tw(1.5), tw(2)), s.Radius(6), s.Gap(tw(2)), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.NoShrink(true), s.TextColor(fg), s.Hover(s.Background(bg), s.TextColor(s.Hex("#ffffff"))), ui.Animate(&ui.Transition{Animation: appMotion(75 * time.Millisecond), Colors: true}))
+	b := ui.ButtonBase().Key(key).Label(text).Style(s.Height(menuRowHeight), s.Padding(0, tw(2)), s.Radius(6), s.Gap(tw(2)), s.Align(s.Center), s.Justify(s.Start), s.Cursor(s.CursorPointer), s.NoShrink(true), s.TextColor(fg), s.Hover(s.Background(bg), s.TextColor(s.Hex("#ffffff"))), ui.Animate(&ui.Transition{Animation: appMotion(75 * time.Millisecond), Colors: true}))
 	b.Children(func() {
 		ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true))
 		ui.Text(text).Style(s.FontSize(sizeSubhead), s.FixedLineHeight(12), s.SingleLine(true))
