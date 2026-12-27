@@ -35,7 +35,7 @@ func TestUpdateAsksForPermissionBeforeItDownloads(t *testing.T) {
 			why := ""
 			ensurePrivilegedFn = func(reason string) error { why = reason; return nil }
 
-			err := ensureCanUpdate("masir update geo")
+			err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, "masir update geo")
 			if (why != "") != tc.wantElevation || (err != nil) != tc.wantRefusal {
 				t.Fatalf("elevated for %q, err = %v", why, err)
 			}
@@ -54,15 +54,60 @@ func TestTheElevatedDaemonGoesOnAsTheOneItReplaces(t *testing.T) {
 	t.Setenv("AppData", t.TempDir())
 	elevated = func() bool { return true }
 	privilegedWait = func(func() bool, time.Duration, string) error { return context.Canceled }
-	for _, running := range []bool{false, true} {
+	for _, tc := range []struct {
+		name           string
+		power, running bool
+		idle           bool
+	}{
+		{name: "started for this command", idle: true},
+		{name: "on", power: true, running: true},
+		{name: "always-on proxy only", running: true},
+		{name: "on, but Xray couldn't start", power: true},
+	} {
 		cachedClient = &versionStatusDaemon{getStatus: func() (*pb.GetStatusResponse, error) {
-			return &pb.GetStatusResponse{Status: &pb.Status{XrayRunning: running}}, nil
+			return &pb.GetStatusResponse{Status: &pb.Status{XrayRunning: tc.running, Settings: &pb.Settings{Power: tc.power}}}, nil
 		}}
-		idle := running
+		idle := !tc.idle
 		startElevatedDaemonFn = func(_ string, i bool, _ *os.File) error { idle = i; return nil }
 		_ = printed(t, func() { _ = ensurePrivileged("masir needs it.") })
-		if idle == running {
-			t.Errorf("Xray running %v: the elevated daemon starts with idle=%v", running, idle)
+		if idle != tc.idle {
+			t.Errorf("%s: the elevated daemon starts with idle=%v", tc.name, idle)
 		}
+	}
+}
+
+func TestWhatAnUpdateAsksPermissionFor(t *testing.T) {
+	client, writable, privileged, silent := cachedClient, writableDirFn, ensurePrivilegedFn, canElevateSilentlyFn
+	t.Cleanup(func() {
+		cachedClient, writableDirFn, ensurePrivilegedFn, canElevateSilentlyFn = client, writable, privileged, silent
+	})
+	const geo = "/home/me/masir"
+	st := &pb.Status{GeoDir: geo, Settings: &pb.Settings{}}
+	cachedClient = &versionStatusDaemon{getStatus: func() (*pb.GetStatusResponse, error) {
+		return &pb.GetStatusResponse{Status: st}, nil
+	}}
+	canElevateSilentlyFn = func() bool { return true }
+	why := ""
+	ensurePrivilegedFn = func(reason string) error { why = reason; return nil }
+	ask := func(target pb.UpdateTarget) string {
+		t.Helper()
+		why = ""
+		if err := ensureCanUpdate(target, "masir update"); err != nil {
+			t.Fatal(err)
+		}
+		return why
+	}
+
+	// The data is the person's; only the program is in a directory of root's.
+	writableDirFn = func(dir string) bool { return dir == geo }
+	if got := ask(pb.UpdateTarget_UPDATE_TARGET_GEO); got != "" {
+		t.Errorf("updating the data asked for permission: %q", got)
+	}
+	if got := ask(pb.UpdateTarget_UPDATE_TARGET_MASIR); got == "" || strings.Contains(got, "TUN") {
+		t.Errorf("updating the program: %q", got)
+	}
+	st.Settings = &pb.Settings{Power: true, Tun: true}
+	if got := ask(pb.UpdateTarget_UPDATE_TARGET_MASIR); !strings.Contains(got, "TUN mode") {
+		t.Errorf("a tunnel that comes on isn't announced: %q", got)
 	}
 }

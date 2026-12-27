@@ -103,7 +103,7 @@ func cmdUpdate(a args) error {
 			return err
 		}
 	}
-	if err := ensureCanUpdate("masir update"); err != nil {
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, "masir update"); err != nil {
 		return err
 	}
 	installCh := ch
@@ -191,7 +191,7 @@ func writableDir(dir string) bool {
 // ensureCanUpdate finds out before a download whether the daemon may replace its files.
 // Without a service it runs as the person, who may not write where masir is installed, as
 // in /usr/local/bin. Then the daemon needs root for the session, as it does for TUN.
-func ensureCanUpdate(retry string) error {
+func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
 	st, err := currentStatus()
 	if err != nil {
 		return err
@@ -200,7 +200,7 @@ func ensureCanUpdate(retry string) error {
 		return nil
 	}
 	dirs := []string{st.GeoDir}
-	if bin, err := self(); err == nil {
+	if bin, err := self(); err == nil && target == pb.UpdateTarget_UPDATE_TARGET_MASIR {
 		dirs = append(dirs, filepath.Dir(bin))
 	}
 	i := slices.IndexFunc(dirs, func(d string) bool {
@@ -213,11 +213,15 @@ func ensureCanUpdate(retry string) error {
 	if !ui.Interactive() && !canElevateSilentlyFn() {
 		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
 	}
+	if set := st.GetSettings(); set.GetPower() && set.GetTun() && !st.TunRunning {
+		// The person's own choice, which this daemon had no right to follow. Say so first.
+		why += "\nTUN mode, which you left on, starts with it."
+	}
 	return ensurePrivilegedFn(why)
 }
 
 func cmdUpdateGeo(a args) error {
-	if err := ensureCanUpdate("masir update geo"); err != nil {
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, "masir update geo"); err != nil {
 		return err
 	}
 	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, a.boolean("force", false), a.boolean("disable-broken-rules", false), pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED); err != nil {
