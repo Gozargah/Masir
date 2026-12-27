@@ -11,7 +11,7 @@ import (
 
 var (
 	unknownCommand  = regexp.MustCompile(`^unknown command "(.*)" for "(.*)"`)
-	invalidArgument = regexp.MustCompile(`^invalid argument "(.*)" for "`)
+	invalidArgument = regexp.MustCompile(`^invalid argument "(.*)" for "[^-]`) // a flag's own error names the flag
 	argumentCount   = regexp.MustCompile(`(\d+) arg\(s\), (?:only )?received (\d+)`)
 )
 
@@ -25,7 +25,7 @@ func usageError(root *cobra.Command, argv []string, err error) error {
 	}
 	path := cmd.CommandPath()
 	usage := func(headline string) error { return advised(headline, "See the usage:", path+" --help") }
-	msg := err.Error()
+	msg := hideAddresses(err.Error())
 
 	if m := unknownCommand.FindStringSubmatch(msg); m != nil {
 		if !cmd.HasAvailableSubCommands() {

@@ -315,7 +315,36 @@ type ownError struct{ error }
 
 func (e ownError) Unwrap() error { return errors.Unwrap(e.error) }
 
-func fail(format string, a ...any) error { return ownError{fmt.Errorf(format, a...)} }
+// fail reports in masir's own words. What is put into them isn't masir's: a value that was
+// typed or a system error may hold a subscription's address, which is a secret.
+func fail(format string, a ...any) error {
+	for i, v := range a {
+		switch v := v.(type) {
+		case string:
+			a[i] = hideAddresses(v)
+		case error:
+			if hidden := hideAddresses(v.Error()); hidden != v.Error() {
+				a[i] = hiddenError{v, hidden}
+			}
+		}
+	}
+	return ownError{fmt.Errorf(format, a...)}
+}
+
+// hiddenError is an error shown without the addresses in it.
+type hiddenError struct {
+	error
+	shown string
+}
+
+func (e hiddenError) Error() string { return e.shown }
+func (e hiddenError) Unwrap() error { return e.error }
+
+var address = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^\s"'<>]+`)
+
+// hideAddresses leaves only the scheme of each address in s: a provider's token can be
+// anywhere after it, and a server's link is all secret.
+func hideAddresses(s string) string { return address.ReplaceAllString(s, "${1}…") }
 
 // staleDaemonAdvice says how to run a daemon that matches this masir: the root service
 // keeps its own copy of masir, which only `daemon enable` or `update` replaces.

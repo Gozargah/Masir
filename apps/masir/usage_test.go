@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/Gozargah/Masir/libs/masir-core/analytics"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 func TestUsageErrorsSayWhatToDo(t *testing.T) {
@@ -25,6 +27,7 @@ func TestUsageErrorsSayWhatToDo(t *testing.T) {
 		{"settings set mixedPort", "needs <key> <value...>"},
 		{"settings get a b", "takes only <key>"},
 		{"status --jsn", "masir status --help"},
+		{"mode --color=banana", "--color"},
 	} {
 		t.Run(tc.typed, func(t *testing.T) {
 			var err error
@@ -56,6 +59,47 @@ func TestMasirsOwnMessagesAreShownAsTheyAre(t *testing.T) {
 	}
 }
 
+// An address may hold a subscription's secret, also when masir quotes it itself.
+func TestAddressesPutIntoMasirsMessagesAreHidden(t *testing.T) {
+	refused := errors.New(`Get "https://example.com/secret": refused`)
+	for _, err := range []error{
+		fail("%q is not an IP address", "https://example.com/secret"),
+		fail("no subscription named %q", "vless://secret@example.com"),
+		fail("rule %q: %v", "a", refused),
+		usageError(rootCmd(), []string{"status"}, errors.New(`unknown command "https://example.com/secret" for "masir status"`)),
+	} {
+		if msg := message(err); strings.Contains(msg, "secret") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("an address leaked: %q", msg)
+		}
+	}
+	if err := fail("couldn't refresh: %w", refused); !errors.Is(err, refused) {
+		t.Error("hiding an address lost the cause")
+	}
+}
+
+func TestWithoutSudoTheSameCommandIsAdvised(t *testing.T) {
+	for want, argv := range map[string][]string{
+		"masir daemon disable --user 1000":            {"/x/masir", "daemon", "disable", "--user", "1000"},
+		"masir daemon enable --user 1001":             {"/x/masir", "daemon", "enable", "--user", "1001", "--confirmed"},
+		"masir daemon restart":                        {"systemctl", "restart", "masird.service"},
+		"masir daemon enable --user " + currentUser(): {"/x/masir", "daemon", "sync-self", "--from", "/tmp/gone"},
+	} {
+		ue, ok := asUserError(sudoFailure(exec.ErrNotFound, argv...))
+		if !ok || len(ue.advice.cmds) != 1 || ue.advice.cmds[0] != want {
+			t.Errorf("%v: got %+v, want %q", argv, ue, want)
+		}
+	}
+}
+
+func TestAnIDWinsOverANameThatLooksLikeIt(t *testing.T) {
+	all := []subNodes{{sub: &pb.Subscription{Id: "1", Name: "2"}}, {sub: &pb.Subscription{Id: "2", Name: "Work"}}}
+	for typed, want := range map[string]string{"1": "1", "2": "2", "work": "2"} {
+		if s, ok := findSub(all, typed); !ok || s.sub.Id != want {
+			t.Errorf("%q found %v, want id %s", typed, s.sub, want)
+		}
+	}
+}
+
 func TestStartSentence(t *testing.T) {
 	for in, want := range map[string]string{
 		"a port is 1-65535":       "A port is 1-65535",
@@ -83,6 +127,7 @@ func TestGitHubRefusalsAreNotSubscriptionProblems(t *testing.T) {
 		{answered("403 Forbidden", "release_rate_limited"), "too many requests"},
 		{answered("429 Too Many Requests", "release_rate_limited"), "too many requests"},
 		{answered("403 Forbidden", "release_http_status"), "may be blocking it"},
+		{analytics.RPCError(releaseFailure{"Gozargah/Masir has no releases yet", "release_not_found"}), "no masir release"},
 		{answered("502 Bad Gateway", "release_http_status"), ""},
 		{errors.New("dial tcp 10.0.0.1:403: refused"), ""},
 	} {

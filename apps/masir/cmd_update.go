@@ -125,12 +125,15 @@ func cmdUpdate(a args) error {
 // githubRefusal says why GitHub didn't give an answer to a check it received, or "" when
 // the failure is another one. The general advice for these statuses is about subscriptions.
 func githubRefusal(err error) string {
+	if errorReason(err) == "release_not_found" {
+		return "GitHub has no masir release to offer."
+	}
 	if errorReason(err) == "release_rate_limited" {
 		// Without an account it allows some requests an hour for each address, which a proxy shares.
 		return "GitHub is answering too many requests from this network. Try again in an hour."
 	}
 	msg := err.Error()
-	for _, code := range []string{"401", "403", "404", "451"} {
+	for _, code := range []string{"401", "403", "451"} {
 		if strings.Contains(msg, "GitHub answered "+code) {
 			return "GitHub refused the request (" + code + "). Something on this network may be blocking it."
 		}
