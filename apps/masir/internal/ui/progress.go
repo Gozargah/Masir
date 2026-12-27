@@ -38,7 +38,7 @@ type Progress struct {
 	stop    chan struct{}
 	stopped chan struct{}
 	active  bool
-	lines   int
+	drawn   drawn
 }
 
 type sample struct {
@@ -55,7 +55,7 @@ func NewProgress(label string) *Progress {
 		stopped: make(chan struct{}),
 		samples: []sample{{at: time.Now()}},
 	}
-	if !styled {
+	if !animated {
 		close(p.stopped)
 		return p
 	}
@@ -142,7 +142,7 @@ func (p *Progress) finish(failed bool, msg string) {
 		msg = Red(Visual(msg))
 	}
 	if active {
-		os.Stdout.WriteString("\r\x1b[K\x1b[?25h" + symbol + " " + msg + "\n")
+		os.Stdout.WriteString(p.eraseLocked() + "\x1b[?25h" + symbol + " " + msg + "\n")
 		return
 	}
 	os.Stdout.WriteString(symbol + " " + msg + "\n")
@@ -151,23 +151,39 @@ func (p *Progress) finish(failed bool, msg string) {
 // drawLocked expects p.mu held.
 func (p *Progress) drawLocked() {
 	line := p.lineLocked()
-	if p.lines > 0 {
-		os.Stdout.WriteString("\x1b[?2026h\r\x1b[K" + line + "\x1b[?2026l")
-	} else {
-		os.Stdout.WriteString("\x1b[?2026h" + line + "\x1b[?2026l")
+	os.Stdout.WriteString("\x1b[?2026h" + p.eraseLocked() + line + "\x1b[?2026l")
+	p.drawn = drawnLines([]string{line})
+}
+
+// eraseLocked removes the line drawn before, which takes several rows if the terminal got
+// narrower since.
+func (p *Progress) eraseLocked() string {
+	if len(p.drawn) == 0 {
+		return ""
 	}
-	p.lines = 1
+	return toFirstRow(p.drawn.rows(TermWidth())) + "\x1b[J"
 }
 
 func (p *Progress) lineLocked() string {
 	speed := p.speedLocked()
 	stats := progressStats(p.done, p.total, speed, p.etaLocked(speed))
 	bar := progressBar(p.done, p.total, 12, p.frame)
-	label := Truncate(p.label, max(TermWidth()-Width(stats)-Width(bar)-5, 8))
-	if label != "" {
+	return progressLine(Magenta(progressFrames[p.frame%len(progressFrames)]), p.label, bar, stats, max(TermWidth()-1, 1))
+}
+
+// progressLine fits a progress line in w columns: one that wraps can't be redrawn in
+// place. A narrow terminal loses the bar first, then the end of the label.
+func progressLine(frame, label, bar, stats string, w int) string {
+	const minLabel = 12
+	room := w - Width(frame) - 1 - Width(stats) - 2
+	if room-Width(bar)-2 >= min(Width(label), minLabel) {
+		room -= Width(bar) + 2
+		stats = bar + "  " + stats
+	}
+	if label = Truncate(label, max(room, 1)); label != "" {
 		label += "  "
 	}
-	return Magenta(progressFrames[p.frame%len(progressFrames)]) + " " + label + bar + "  " + stats
+	return Truncate(frame+" "+label+stats, w)
 }
 
 // progressBar is a thin line: filled cells with progressFill, empty ones with

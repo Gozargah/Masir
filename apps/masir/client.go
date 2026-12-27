@@ -120,7 +120,9 @@ func call[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, erro
 	}
 	// The daemon won't start or change Xray while rules can't be built. It has said what
 	// is wrong; the user decides, and the call that was refused is tried once more.
+	resume := ui.PauseSpinner() // it would draw over the question
 	retry, problems, perr := brokenRulesFlow()
+	resume()
 	if perr != nil {
 		return zero, perr
 	}

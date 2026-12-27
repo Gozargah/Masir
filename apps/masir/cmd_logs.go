@@ -407,6 +407,9 @@ func cmdLogs(a args) error {
 	for {
 		select {
 		case <-ctx.Done():
+			if ui.Interactive() {
+				fmt.Fprintln(os.Stderr) // the terminal shows ^C without ending the line
+			}
 			return nil
 		case <-tick:
 			if err := flush(readLocal(), -1); err != nil {

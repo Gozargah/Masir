@@ -14,9 +14,12 @@ type menuItem struct {
 	sub         []menuItem
 }
 
-// menu is the interactive home for a bare `masir`. Errors are shown and the menu
+// menu is what `masir menu` opens. Errors are shown and the menu
 // comes back; Esc in a step returns here, Esc here quits.
 func menu() error {
+	if !ui.Interactive() { // every question would answer itself, starting with Connect
+		return advised("The menu needs an interactive terminal.", "Everything in it is also a command:", "masir --help")
+	}
 	ui.Intro(ui.Bold(" masir "))
 	last := ""
 	for {

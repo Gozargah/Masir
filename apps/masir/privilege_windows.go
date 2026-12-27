@@ -23,8 +23,6 @@ const elevationAsk = "Windows asks for permission"
 
 const enableTip = "Tip: `masir daemon enable` installs the daemon as a Windows service that starts at boot, so connecting won't ask for permission again."
 
-const elevationHint = "Windows may ask for permission"
-
 // elevated is a variable so tests can be an Administrator without being one.
 var elevated = func() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
