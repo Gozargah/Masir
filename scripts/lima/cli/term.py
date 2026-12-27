@@ -11,6 +11,8 @@ import re
 import subprocess
 import time
 
+from machine import TMUX, as_user, user_env
+
 SPINNER = "◒◐◓◑⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 # What a person should never read: Go and gRPC internals, broken format verbs.
 LEAKS = re.compile(r"rpc error|code = |%!\w?\(|<nil>|goroutine \d+|panic:|exit status \d|"
@@ -32,11 +34,7 @@ class Term:
         os.makedirs(self.dir, exist_ok=True)
         entry = pwd.getpwnam(user)
         os.chown(self.dir, entry.pw_uid, entry.pw_gid)
-        self.base = {
-            "HOME": entry.pw_dir, "USER": user, "LOGNAME": user, "SHELL": "/bin/bash",
-            "PATH": "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8",
-            "XDG_RUNTIME_DIR": f"/run/user/{entry.pw_uid}", "TERM": "xterm-256color",
-        }
+        self.base = {**user_env(user), "TERM": "xterm-256color"}
         self.frames, self.begun, self.log = [], time.time(), []
         rc = os.path.join(self.dir, "rc")
         with open(rc, "w") as f:
@@ -53,8 +51,7 @@ class Term:
     # --- tmux ---
 
     def tmux(self, *args, check=True):
-        r = subprocess.run(["runuser", "-u", self.user, "--", "env", "-i",
-                            *[f"{k}={v}" for k, v in self.base.items()], "tmux", "-u", "-L", "e2e", *args],
+        r = subprocess.run([*as_user(self.user, self.base), TMUX, "-u", "-L", "e2e", *args],
                            capture_output=True, text=True)
         if check and r.returncode:
             raise RuntimeError(f"tmux {args[:3]}: {r.stderr.strip()}")

@@ -10,9 +10,11 @@ import re
 import signal
 import time
 
-from run import PASSWORD, RELEASES, SUBS, scenario, sh
+import machine
+from machine import ASKS, MAC, PASSWORD, sh
+from run import RELEASES, SUBS, scenario
 
-ASKS = r"(?i)\[sudo.*(password|authenticate)"  # sudo's prompt, classic or sudo-rs
+HOST = SUBS.split("/")[2].split(":")[0]  # where the subscriptions and proxies are
 WAIT_SUB = ("wait", r"Name \(leave empty")
 
 
@@ -78,7 +80,7 @@ def b04(r):
     r.run("masir status --json", want='"running":false')
     r.run("masir logs --no-follow", want="(?i)offline|No log")
     r.run("masir daemon stop", want="isn't running")
-    r.check(not os.path.exists(f"{r.home}/.config/masir"), "a read-only command created ~/.config/masir")
+    r.check(not os.path.exists(machine.config_dir(r.home)), "a read-only command created the configuration directory")
     r.run("masir sub", want="No subscriptions yet")
     r.run("masir rules", want=r"Rules \(0\)")
     r.run("masir get-config | head -3", exit=(0, 1))
@@ -222,19 +224,15 @@ def b12(r):
         t, pids = waits(command, pattern)
         os.kill(pids[0], signal.SIGTERM)
         time.sleep(1)
-        alive = os.path.exists(f"/proc/{pids[0]}")
-        r.check(not alive, f"`{command}` ignores SIGTERM while it waits at a prompt")
-        if alive:
+        ignored = machine.alive(pids[0])
+        r.check(not ignored, f"`{command}` ignores SIGTERM while it waits at a prompt")
+        if ignored:
             os.kill(pids[0], signal.SIGKILL)
         t, pids = waits(command, pattern)
         t.close()  # the window closes: SIGHUP, then reads fail
         time.sleep(1.5)
-        if os.path.exists(f"/proc/{pids[0]}"):
-            spent = lambda: sum(int(x) for x in open(f"/proc/{pids[0]}/stat").read().rsplit(")", 1)[1].split()[11:13])
-            before = spent()
-            time.sleep(1)
-            cpu = spent() - before
-            r.check(False, f"`{command}` outlives its closed terminal, using {cpu}% of a CPU")
+        if machine.alive(pids[0]):
+            r.check(False, f"`{command}` outlives its closed terminal, using {machine.cpu(pids[0])}% of a CPU")
             os.kill(pids[0], signal.SIGKILL)
 
 
@@ -295,7 +293,7 @@ def s03(r):
                        ("garbage", "."), ("unsupported", "(?i)can't use|unsupported|no server")):
         r.run(f"masir sub add {SUBS}/{path} --name bad", exit=1, want=want, timeout=60)
     r.run("masir sub add http://nope.invalid/x --name bad", exit=1, timeout=60)
-    r.run("masir sub add http://192.168.5.2:1/x --name bad", exit=1, timeout=60)
+    r.run(f"masir sub add http://{HOST}:1/x --name bad", exit=1, timeout=60)
     r.check("bad" not in r.quiet("masir sub list").stdout, "a failed subscription was saved")
 
 
@@ -440,7 +438,7 @@ def s13(r):
 def s14(r):
     r.fresh()
     r.run("masir server share", exit=1, want="masir server add")
-    r.run("masir server add 'socks://ZTJlOnNlY3JldA@192.168.5.2:18081#Home server'", ("wait", "Use it now"), ("key", "Enter"), want=["Added", "switched to"])
+    r.run(f"masir server add 'socks://ZTJlOnNlY3JldA@{HOST}:18081#Home server'", ("wait", "Use it now"), ("key", "Enter"), want=["Added", "switched to"])
     r.run("masir server add 'tuic://x@example.com:443#Nope'", exit=1, want="can't use this server")
     r.run("masir server share 'home'", want="^socks://")
     r.run("masir server share home | head -1", want="^socks://")
@@ -448,11 +446,11 @@ def s14(r):
     r.run("masir server rename 'Working one' Mine", exit=1, want="masir server copy")
     r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
     r.run("masir server rename 'My copy' Renamed", want="Renamed")
-    r.run("EDITOR='sed -i s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("EDITOR='perl -pi -e s/18081/18082/' masir server edit Renamed", want="Saved")
     r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
     r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
     r.run("masir server remove Twin", want="Removed")
-    r.run("masir sub add 'socks://ZTJlOnNlY3JldA@192.168.5.2:18082#x' --interval 60", exit=1, want="never refreshed")
+    r.run(f"masir sub add 'socks://ZTJlOnNlY3JldA@{HOST}:18082#x' --interval 60", exit=1, want="never refreshed")
     r.run("masir server list", want=["Renamed", "Home server", "servers you added"])
     r.run("masir server remove", ("wait", "Select servers"), r.snap("remove"), ("key", "Space", "Enter"), ("wait", "can't be undone"), ("key", "Left", "Enter"),
           want="Removed")
@@ -523,7 +521,7 @@ def r03(r):
           r.snap("position"), ("key", "Enter"), ("wait", "unsaved"), ("key", "Enter"), want="Rule updated")
     r.run("EDITOR=false masir rules edit video", ("wait", "What do you want"), ("key", "Down", "Down", "Down", "Down", "Enter"), ("sleep", 0.8),
           r.snap("editor fails"), ("key", "Escape"), exit=(0, 130))
-    r.run("EDITOR=\"sed -i s/hulu/disney/\" masir rules edit video", ("wait", "What do you want"),
+    r.run("EDITOR=\"perl -pi -e s/hulu/disney/\" masir rules edit video", ("wait", "What do you want"),
           ("key", "Down", "Down", "Down", "Down", "Enter"), ("wait", "unsaved"), ("key", "C-c"), exit=130)
     r.run("masir rules edit video --domain hbo.com --append -o direct", want="hbo.com")
     r.run("masir rules edit video --rename iran", want="iran")
@@ -567,7 +565,7 @@ def r05(r):
 def r06(r):
     r.fresh()
     r.quiet("masir rules add --domain geosite:category-ir -o direct --name iran; masir rules add --domain a.com -o direct --name fine; masir daemon stop")
-    sh(f"sed -i s/category-ir/nosuchlist/ {r.home}/.config/masir/routing.json")
+    sh(f"perl -pi -e s/category-ir/nosuchlist/ '{machine.config_dir(r.home)}/routing.json'")
     r.run("masir connect --proxy", ("wait", "Turn these rules off"), ("sleep", 1), r.snap("question"), ("key", "Left", "Enter"), exit=(0, 1), timeout=30)
     shown = [s for at, s in r.t.frames if "Turn these rules off" in s]
     r.check(not any(re.search("[◒◐◓◑] Connecting", s) for s in shown), "a spinner draws over the question")
@@ -644,9 +642,9 @@ def v04(r):
     r.check(not (advice and "isn't running" in out), "status advises `masir connect` for a stopped service, and connect refuses")
     r.run("masir sub", exit=(0, 1))
     r.run("masir daemon start", ("wait", "ing the masir service"), *password(), want="running", timeout=40)
-    pid = sh("systemctl show -p MainPID --value masird").stdout
+    pid = machine.service_pid()
     r.run("masir daemon start", exit=0, timeout=40, want="already running")
-    r.check(pid == sh("systemctl show -p MainPID --value masird").stdout, "`daemon start` restarts a service that already runs")
+    r.check(pid == machine.service_pid(), "`daemon start` restarts a service that already runs")
 
 
 @scenario("V05", "service", "TUN through the service: connect, inspect, disconnect", needs="V02")
@@ -654,7 +652,8 @@ def v05(r):
     r.term()
     r.run("masir connect", want="Connected in TUN mode", timeout=60, never="sudo")
     r.run("masir status", want=["TUN", "Local DNS"], timeout=40)
-    r.run("timeout 6 getent ahostsv4 example.com", want="example.com")  # names resolve through the tunnel
+    lookup = "dscacheutil -q host -a name example.com" if MAC else "timeout 6 getent ahostsv4 example.com"
+    r.run(lookup, want="example.com")  # names resolve through the tunnel
     r.run("masir doctor", exit=(0, 1, 2), timeout=60)
     r.run("masir rules test example.com", want="Goes to")
     r.run("masir connect --proxy", want="Connected in proxy mode", timeout=60)
@@ -678,11 +677,11 @@ def v06(r):
 @scenario("V07", "service", "The service crashes while masir is used", needs="V02")
 def v07(r):
     r.term()
-    r.run("masir use", ("wait", "enter confirm"), lambda t: sh("systemctl stop masird"), ("sleep", 1), r.snap("daemon gone"),
+    r.run("masir use", ("wait", "enter confirm"), lambda t: machine.service_stop(), ("sleep", 1), r.snap("daemon gone"),
           ("key", "Enter"), exit=1, timeout=20)
-    sh("systemctl start masird")
+    machine.service_start()
     time.sleep(2)
-    r.run("masir logs", ("wait", "Ctrl-C"), lambda t: sh("systemctl restart masird"), ("sleep", 3), r.snap("after a restart"), ("key", "C-c"),
+    r.run("masir logs", ("wait", "Ctrl-C"), lambda t: machine.service_restart(), ("sleep", 3), r.snap("after a restart"), ("key", "C-c"),
           exit=(0, 130))
 
 
@@ -690,14 +689,14 @@ def v07(r):
 def v08(r):
     r.term()
     r.run("masir daemon disable", ("wait", ASKS), prompt_visible(r, "daemon disable"), ("key", "C-c"), exit=(1, 130), timeout=20)
-    r.check(os.path.exists("/etc/systemd/system/masird.service"), "the service went although sudo was refused")
+    r.check(machine.service_installed(), "the service went although sudo was refused")
     r.run("masir daemon disable", ("wait", ASKS), *password(), want="removed", timeout=60)
     r.run("masir status", want="not running")
 
 
 @scenario("V09", "service", "A user who may not use sudo, and a system without it")
 def v09(r):
-    sh("gpasswd -d e2e-service sudo")
+    machine.allow_sudo("e2e-service", False)
     try:
         r.term()
         def answer(t):  # classic sudo asks for the password first, sudo-rs refuses at once
@@ -711,7 +710,7 @@ def v09(r):
         add(r, "good", use=True)
         r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="sudo isn't installed")
     finally:
-        sh("usermod -aG sudo e2e-service")
+        machine.allow_sudo("e2e-service", True)
 
 
 # --- updates -----------------------------------------------------------------------------

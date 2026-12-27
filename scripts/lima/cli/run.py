@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the command-line scenarios inside a disposable Linux guest, as root.
+"""Runs the command-line scenarios on a disposable Linux or macOS machine, as root.
 
   run.py --out DIR [--only S03,V02 | --only subs] [--list]
 
@@ -20,9 +20,10 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import machine  # noqa: E402
+from machine import sh  # noqa: E402
 from term import Term, Timeout  # noqa: E402
 
-PASSWORD = "e2e-pass"
 SCENARIOS = []
 NEEDS = {}
 SUBS = os.environ.get("E2E_SUBS", "http://192.168.5.2:18080")
@@ -53,10 +54,6 @@ def selected(only):
     return wanted
 
 
-def sh(cmd, **kw):
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True, **kw)
-
-
 class Run:
     """One scenario: its terminal, its checks and its transcript."""
 
@@ -81,16 +78,13 @@ class Run:
 
     def quiet(self, args, timeout=60):
         """masir run by a script: no terminal. Used to set up and to read the state back."""
-        return subprocess.run(["runuser", "-u", self.user, "--", "env", "-i", f"HOME={self.home}",
-                               f"USER={self.user}", "PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8",
-                               f"XDG_RUNTIME_DIR=/run/user/{self.uid}", "sh", "-c", args],
+        return subprocess.run([*machine.as_user(self.user, machine.user_env(self.user)), "sh", "-c", args],
                               capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
 
     def fresh(self):
         """Back to a user who has never run masir. An installed service goes too."""
-        if os.path.exists("/etc/systemd/system/masird.service"):
-            sh("systemctl disable --now masird.service; rm -f /etc/systemd/system/masird.service; "
-               "rm -rf /usr/local/lib/masir; systemctl daemon-reload")
+        if machine.service_installed():
+            machine.service_remove()
         # The session daemon runs as root. [d] keeps the pattern from matching the shell that
         # runs pkill, which has it on its own command line.
         mine = f"-u {self.uid} -x masir", f"-f '[d]aemon run --user {self.uid}( |$)'"
@@ -101,7 +95,7 @@ class Run:
                 if all(sh(f"pgrep {who}").returncode for who in mine):
                     break
                 time.sleep(0.1)
-        shutil.rmtree(f"{self.home}/.config/masir", ignore_errors=True)
+        shutil.rmtree(machine.config_dir(self.home), ignore_errors=True)
 
     def run(self, command, *acts, exit=0, want=(), never=(), timeout=30, frames=(), clean=True):
         """Type command, act (("wait", re) / ("key", ...) / ("type", text) / callables), and
@@ -190,18 +184,6 @@ class Run:
             t.close()
 
 
-def setup_user(name, sudoer):
-    if sh(f"id {name}").returncode:
-        sh(f"useradd -m -s /bin/bash {name}")
-    sh(f"echo '{name}:{PASSWORD}' | chpasswd")
-    sh(f"usermod -aG sudo {name}" if sudoer else f"gpasswd -d {name} sudo")
-    sh(f"loginctl enable-linger {name}")
-    for _ in range(50):
-        if os.path.isdir(f"/run/user/{pwd.getpwnam(name).pw_uid}"):
-            break
-        time.sleep(0.1)
-
-
 def run_group(group, wanted, out, results, lock):
     try:
         run_scenarios(group, wanted, out, results, lock)
@@ -214,7 +196,7 @@ def run_group(group, wanted, out, results, lock):
 
 def run_scenarios(group, wanted, out, results, lock):
     user = f"e2e-{group}"
-    setup_user(user, group in ("service", "updates"))
+    machine.add_user(user, group in ("service", "updates"))
     work = f"/tmp/e2e-{group}"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work, mode=0o755)

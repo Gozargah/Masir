@@ -1,0 +1,47 @@
+name: Command line on macOS
+
+# The scenarios of docs/cli-e2e.md in real terminals. Start it by hand before a release or
+# after a change to the command line; pull requests run it only when they change the scenarios.
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Scenario ids or groups, like V03,U04 or service (empty: all)'
+        default: ''
+  pull_request:
+    paths:
+      - '.github/workflows/cli-macos.yml'
+      - 'scripts/cli-test-macos.sh'
+      - 'scripts/lima/cli/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cli-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scenarios:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
+      - name: Install tmux
+        run: command -v tmux || HOMEBREW_NO_AUTO_UPDATE=1 brew install tmux
+      - name: Run the scenarios
+        env:
+          ONLY: ${{ inputs.only }}
+        run: bash scripts/cli-test-macos.sh "$ONLY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: cli-macos-transcripts
+          path: |
+            dist/cli-macos/transcripts
+            dist/cli-macos/*.log
+          retention-days: 7
