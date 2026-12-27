@@ -159,7 +159,7 @@ def b08(r):
         r.check(highlighted(t) != before, "the first key after leaving a submenu with Escape is lost")
 
     r.run("masir menu", ("wait", "What do you want"), ("key", "Down", "Down", "Down", "Enter"), ("wait", "Add a subscription"),
-          r.snap("submenu"), ("key", "Escape"), ("sleep", 0.8), one_key_after_escape, ("key", "C-c"), ("sleep", 0.5), ("key", "C-c"), exit=(0, 130), timeout=5)
+          r.snap("submenu"), ("key", "Escape"), ("sleep", 0.8), one_key_after_escape, ("key", "C-c"), exit=(0, 130), timeout=5)
     for w in (60, 45):
         r.term(width=w, height=24)
         r.run("masir menu", ("wait", "What do you"), ("key", "Down", "Down", "Down"), r.snap(f"{w} columns, after three downs"),
