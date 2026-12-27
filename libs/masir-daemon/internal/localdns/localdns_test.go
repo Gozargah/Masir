@@ -3,6 +3,7 @@ package localdns
 import (
 	"net"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -31,14 +32,27 @@ func startTestUpstream(t *testing.T, answer string) string {
 	return addr
 }
 
+// freeAddress is a loopback address with a port that is free for both UDP and TCP.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	for range 50 {
+		pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := pc.LocalAddr().String()
+		pc.Close()
+		if Check(addr) == nil {
+			return addr
+		}
+	}
+	t.Fatal("no port is free for both UDP and TCP")
+	return ""
+}
+
 func TestForwardingAndShutdown(t *testing.T) {
 	upstream := startTestUpstream(t, "192.0.2.7")
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := pc.LocalAddr().String()
-	pc.Close()
+	listen := freeAddress(t)
 	s, err := Start(listen, upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -74,12 +88,7 @@ func TestUpstreamFailureReturnsServfail(t *testing.T) {
 	}
 	upstream := pc.LocalAddr().String()
 	pc.Close()
-	pc, err = net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := pc.LocalAddr().String()
-	pc.Close()
+	listen := freeAddress(t)
 	s, err := Start(listen, upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -110,12 +119,7 @@ func TestCheckReportsBusyPort(t *testing.T) {
 
 func TestImmediateCloseReleasesPort(t *testing.T) {
 	upstream := startTestUpstream(t, "192.0.2.7")
-	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := pc.LocalAddr().String()
-	pc.Close()
+	listen := freeAddress(t)
 	s, err := Start(listen, upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -146,12 +150,7 @@ func TestForwardingNonAddressTypes(t *testing.T) {
 	go func() { _ = up.ActivateAndServe() }()
 	t.Cleanup(func() { _ = up.Shutdown() })
 
-	pc2, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listen := pc2.LocalAddr().String()
-	pc2.Close()
+	listen := freeAddress(t)
 	s, err := Start(listen, upstream)
 	if err != nil {
 		t.Fatal(err)
@@ -187,5 +186,46 @@ func TestEndpoint(t *testing.T) {
 	}
 	if _, err := Endpoint("10.10.20.1/32"); err == nil {
 		t.Fatal("expected error for /32 gateway")
+	}
+}
+
+// Turning masir off closes the resolver, and must not wait for a lookup that a slow proxy
+// server has not answered.
+func TestCloseDoesNotWaitForALookup(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			asked := make(chan struct{}, 1)
+			upstream, err := net.ListenPacket("udp", "127.0.0.1:0") // never answers
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upstream.Close()
+			go func() {
+				if _, _, err := upstream.ReadFrom(make([]byte, 512)); err == nil {
+					asked <- struct{}{}
+				}
+			}()
+			listen := freeAddress(t)
+			s, err := Start(listen, upstream.LocalAddr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := dns.Dial(network, listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.WriteMsg(new(dns.Msg).SetQuestion("example.test.", dns.TypeA)); err != nil {
+				t.Fatal(err)
+			}
+			<-asked
+			start := time.Now()
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("close waited %v for a lookup", took)
+			}
+		})
 	}
 }

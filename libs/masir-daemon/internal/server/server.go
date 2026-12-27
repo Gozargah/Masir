@@ -75,6 +75,10 @@ type Server struct {
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
 
+	// prepareTimer builds the next start's Xray a moment after masir turns off. It is nil
+	// until Boot. Guarded by mu.
+	prepareTimer *time.Timer
+
 	shutdownCtx    context.Context
 	shutdownCancel context.CancelFunc
 	shutdownOnce   sync.Once
@@ -176,6 +180,8 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	s.initDiagnostics()
 	m.Diagnostic = s.diagnostic
 	s.heldPorts.Store(true)
+	s.prepareTimer = time.AfterFunc(prepareDelay, s.prepareStart)
+	s.prepareTimer.Stop()
 	s.analytics = analytics.New(analytics.Options{
 		Dir:     dir,
 		Version: Version,
@@ -283,6 +289,7 @@ func (s *Server) beginShutdown() {
 	s.heldPorts.Store(false)
 	_ = s.xray.Close()
 	s.xrayMu.Unlock()
+	s.xray.Settle()
 	// Service/geo replacement must finish (or roll back in-process) before the
 	// process exits; uploads and authentication were cancelled above.
 	s.waitCommits()

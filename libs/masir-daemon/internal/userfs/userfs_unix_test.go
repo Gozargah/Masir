@@ -136,3 +136,21 @@ func TestUnpinnedCallsArePlainFileOperations(t *testing.T) {
 		t.Fatalf("ReadFile = %q, %v", got, err)
 	}
 }
+
+func TestWriteOutputReplacesTheFileLikeWrite(t *testing.T) {
+	file := filepath.Join(pinTemp(t), "xray.json")
+	for _, want := range []string{"one", "two"} {
+		if err := WriteOutput(file, []byte(want)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadFile(file); err != nil || string(got) != want {
+			t.Fatalf("ReadFile = %q, %v; want %q", got, err, want)
+		}
+	}
+	if fi, err := os.Stat(file); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi, err)
+	}
+	if err := WriteOutput(filepath.Join(t.TempDir(), "outside"), nil); err == nil {
+		t.Fatal("wrote outside the pinned directory")
+	}
+}

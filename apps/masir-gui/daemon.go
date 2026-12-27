@@ -14,17 +14,26 @@ import (
 	"google.golang.org/grpc"
 )
 
+// powerGrace is how long a power choice may take before the header says what it waits for.
+const powerGrace = 500 * time.Millisecond
+
+// powerSlowAfter schedules that; tests replace it.
+var powerSlowAfter = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
+
 func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
 
 // setPowerThen changes the connection state and runs success on the UI
 // completion path only if this request still owns the pending choice when the
 // daemon accepts it.
+//
+// The switch never waits for the daemon. A choice made while an earlier one is still
+// being applied replaces it, and goes out when the earlier call returns.
 func (a *app) setPowerThen(on bool, success func()) {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
-	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+	if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
 		return
 	}
 	if on && a.selectionGone() && a.fallback() != pb.Fallback_FALLBACK_DIRECT {
@@ -44,15 +53,47 @@ func (a *app) setPowerThen(on bool, success func()) {
 	a.connection.generation++
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
 	token := a.pend.power.set(on)
+	a.powerSlow = false
+	powerSlowAfter(powerGrace, func() {
+		a.postUI(func() {
+			if a.pend.power.gen == token && a.pend.power.inFlight() {
+				a.powerSlow = true
+				a.syncTrayMenu()
+			}
+		})
+	})
+	a.powerDone = success
 	a.syncTrayMenu()
+	if !a.powerSending {
+		a.powerSending = true
+		a.sendPower()
+	}
+}
+
+// sendPower sends the person's latest choice, one call at a time, until the daemon has
+// answered for the last one they made. An answer to an older choice is not theirs any
+// more: neither its error nor its success is shown.
+func (a *app) sendPower() {
+	on, token := a.pend.power.v, a.pend.power.gen
 	a.async(func() {
 		err := a.power(on)
 		a.postUI(func() {
-			a.busy = ""
+			if a.powerClosed.Load() {
+				return // the quit's Off is the last word, and nobody is left to tell
+			}
+			if a.pend.power.gen != token && (err != nil || a.pend.power.v != on) {
+				a.sendPower()
+				return
+			}
+			success := a.powerDone
+			a.busy, a.powerSending, a.powerDone = "", false, nil
 			if err != nil {
-				a.pend.power.revertFor(token)
-			} else if a.pend.power.doneFor(token) && success != nil {
-				success()
+				a.pend.power.revert()
+			} else {
+				a.pend.power.done()
+				if success != nil {
+					success()
+				}
 			}
 			a.syncTrayMenu()
 			if err != nil {
@@ -115,19 +156,31 @@ var (
 	startServiceNow   = startService
 )
 
+// errQuitting ends a power change that had not reached the daemon when the app quit.
+var errQuitting = errors.New("masir is quitting")
+
 func (a *app) power(on bool) error {
 	if on && !a.connectable() {
 		if err := a.startDaemon(); err != nil {
 			return err
 		}
 	}
+	// Nothing below needs the main thread, which a quit holds while it waits for this.
+	a.powerRPC.Lock()
+	defer a.powerRPC.Unlock()
 	ctx, cancel := rpc()
 	defer cancel()
+	if a.powerClosed.Load() {
+		return errQuitting
+	}
 	if on {
 		// Both default routes use TUN so per-app and other routing rules apply.
 		// Check TUN before turning power on, so a refusal doesn't leave power on.
 		if _, err := a.d.SetTunEnabled(ctx, &pb.SetTunEnabledRequest{Enabled: true}); err != nil {
 			return err
+		}
+		if a.powerClosed.Load() {
+			return errQuitting
 		}
 	}
 	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: on}); err != nil {
@@ -149,14 +202,29 @@ func (a *app) disconnectOnQuit() {
 	if mygo.IsDev() {
 		return
 	}
-	if a.updates.state.relaunching || !a.wantsOn() {
+	if a.updates.state.relaunching || !a.wantsOn() && !a.switchOn() && !a.powerSending {
 		return
 	}
+	// Off has to be the last thing the daemon hears. From here no other change is sent, and
+	// one already on its way is let through first. One still starting the daemon isn't
+	// waited for: that can need this thread, and it will find the door closed.
+	a.powerClosed.Store(true)
+	sent := make(chan struct{})
+	go func() {
+		a.powerRPC.Lock()
+		defer a.powerRPC.Unlock()
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(quitTimeout):
+	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not
-	// hold the quit (it may already be gone).
+	// hold the quit (it may already be gone). One that a power change is starting right now
+	// gets that long to answer: it comes up with the power it saved, which can be on.
 	ctx, cancel := context.WithTimeout(context.Background(), quitTimeout)
 	defer cancel()
-	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}); err != nil {
+	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}, grpc.WaitForReady(a.powerSending)); err != nil {
 		recordFailure("Disconnect on quit", err.Error())
 	}
 }

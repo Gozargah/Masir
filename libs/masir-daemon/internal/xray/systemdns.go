@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 )
 
@@ -114,6 +115,7 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 		if err := m.checkRoute(ctx, name, strings.TrimSuffix(upstream, ":53")); err != nil {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
+		steps.Mark(ctx, "DNS route")
 	}
 	if m.startLocal != nil && m.server == nil {
 		srv, err := m.startLocal(localdns.ListenAddress(), upstream)
@@ -121,6 +123,7 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
 		m.server = srv
+		steps.Mark(ctx, "DNS listener")
 	}
 	// A failed Stop may have restored the OS DNS while keeping the journal, or
 	// left the override in place. Start retries the retained restore and then
@@ -147,6 +150,13 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 	m.active = raw
 	m.pending = false
 	return nil
+}
+
+// settle waits for the OS cache flush that follows a change of the resolver.
+func (m *macDNS) settle() {
+	if s, ok := m.manager.(interface{ Settle() }); ok {
+		s.Settle()
+	}
 }
 
 func (m *macDNS) close() error {

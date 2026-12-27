@@ -1,0 +1,25 @@
+diff --git a/proxy/tun/tun_windows.go b/proxy/tun/tun_windows.go
+--- a/proxy/tun/tun_windows.go
++++ b/proxy/tun/tun_windows.go
+@@ -189,13 +189,18 @@
+ 
+ 	var retryTimes int
+ 	var firstErr error
++	// A new adapter takes Windows a few milliseconds to list in its IP tables, and
++	// someone waits for the TUN: ask again soon, then less and less often.
++	retryDelay := 10 * time.Millisecond
++	retryUntil := time.Now().Add(15 * time.Second)
+ startOver:
+ 	if retryTimes > 0 {
+-		if retryTimes > 15 {
++		if time.Now().After(retryUntil) {
+ 			return windows.ERROR_NOT_FOUND
+ 		}
+-		errors.LogErrorInner(context.Background(), firstErr, "Interface configuration failed, retrying attempt ", retryTimes, "/15")
+-		time.Sleep(time.Second)
++		errors.LogInfoInner(context.Background(), firstErr, "Interface configuration failed, retrying attempt ", retryTimes, " in ", retryDelay)
++		time.Sleep(retryDelay)
++		retryDelay = min(2*retryDelay, time.Second)
+ 	}
+ 	retryTimes++
+ 	for _, family := range []winipcfg.AddressFamily{windows.AF_INET, windows.AF_INET6} {

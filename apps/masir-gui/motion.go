@@ -77,7 +77,16 @@ func (a *app) aimMotion() {
 			// most once a display frame. Asking every 6 ms builds the page two or three
 			// times for a frame the person sees, which a heavy page such as settings cannot
 			// afford.
-			if a.onHeight != nil && (a.lastSize.IsZero() || now.Sub(a.lastSize) >= heightStep) {
+			//
+			// On Windows the frame a resize draws comes from inside the resize (a.resizing),
+			// so it can be told from the display's own, and every one of those takes a height
+			// whatever the display's rate. A step in time instead moves the window on every
+			// third frame at 144 Hz, and skips some at 60 Hz, while the content moves on all.
+			due := a.lastSize.IsZero() || now.Sub(a.lastSize) >= heightStep
+			if a.sizeEveryFrame {
+				due = !a.resizing
+			}
+			if a.onHeight != nil && due {
 				a.lastSize = now
 				a.onHeight(a.windowHeight())
 			}
@@ -96,7 +105,8 @@ func (a *app) aimMotion() {
 	}
 }
 
-// heightStep is how often a window that follows the springs takes a new size:
+// heightStep is how often a window that follows the springs takes a new size, where
+// sizeEveryFrame is off:
 // one per 60 Hz frame. Faster than that draws frames the display never shows.
 const heightStep = 16 * time.Millisecond
 

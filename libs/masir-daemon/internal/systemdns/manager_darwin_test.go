@@ -21,7 +21,7 @@ type fakeBackend struct {
 	beforeSet  func()
 }
 
-func (b *fakeBackend) edit(fn func([]service, func(string, change) error) error) error {
+func (b *fakeBackend) edit(_ context.Context, fn func([]service, func(string, change) error) error) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	next := slices.Clone(b.services)
@@ -166,7 +166,7 @@ func TestNetworkReconcileNewServiceLocationAndExternalChange(t *testing.T) {
 	b.services[0].Managed = false
 	b.services = append(b.services, service{ID: "ethernet", Servers: []string{"10.2.2.2"}, Managed: true})
 	m.mu.Lock()
-	err := m.reconcile()
+	err := m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestNetworkReconcileNewServiceLocationAndExternalChange(t *testing.T) {
 	}
 	b.services[1].Servers = []string{"9.9.9.9"}
 	m.mu.Lock()
-	err = m.reconcile()
+	err = m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -224,14 +224,14 @@ func TestNetworkCommitFailureCanRetryWithoutLosingOwnership(t *testing.T) {
 	b.services = append(b.services, service{ID: "ethernet", Managed: true})
 	b.failCommit = true
 	m.mu.Lock()
-	err := m.reconcile()
+	err := m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err == nil {
 		t.Fatal("commit failure hidden")
 	}
 	b.failCommit = false
 	m.mu.Lock()
-	err = m.reconcile()
+	err = m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -333,7 +333,7 @@ func TestExternalDisableOfDNSProtocolIsLeftAlone(t *testing.T) {
 	start(t, m)
 	b.services[0].Disabled = true
 	m.mu.Lock()
-	err := m.reconcile()
+	err := m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
@@ -355,24 +355,96 @@ func TestCacheFlushRunsOnApplyAndRestoreOnlyWhenChanged(t *testing.T) {
 	flushes := 0
 	m.flushCache = func() { flushes++ }
 	start(t, m)
+	m.Settle()
 	if flushes != 1 {
 		t.Fatalf("flushes after start = %d, want 1", flushes)
 	}
 	// A no-op reconcile should not flush again.
 	m.mu.Lock()
-	err := m.reconcile()
+	err := m.reconcile(context.Background())
 	m.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.Settle()
 	if flushes != 1 {
 		t.Fatalf("flushes after no-op reconcile = %d, want 1", flushes)
 	}
 	if err := m.Stop(); err != nil {
 		t.Fatal(err)
 	}
+	m.Settle()
 	if flushes != 2 {
 		t.Fatalf("flushes after stop = %d, want 2", flushes)
+	}
+}
+
+// recovery.json must describe the override whenever the OS has it, though a start writes
+// it only once: that is all a crashed daemon's successor has.
+func TestStartWritesTheJournalOnceAndItRestores(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Servers: []string{"8.8.8.8"}, Managed: true}}}
+	m := testManager(t, b)
+	saves := 0
+	m.saveHook = func(map[string]record) error { saves++; return nil }
+	start(t, m)
+	if saves != 1 {
+		t.Fatalf("journal writes during start = %d, want 1", saves)
+	}
+	reconcile := func(want int) {
+		t.Helper()
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if err := m.reconcile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if saves != want {
+			t.Fatalf("journal writes = %d, want %d", saves, want)
+		}
+	}
+	reconcile(1) // nothing changed
+	b.services = append(b.services, service{ID: "ethernet", Managed: true})
+	reconcile(2) // a new service
+	b.services[1].Servers = []string{"9.9.9.9"}
+	reconcile(3) // no longer ours: a crash must not restore it
+
+	// Crash: the lock goes with the process, the journal stays.
+	m.cancel()
+	m.watchEnd()
+	<-m.done
+	m.cancel = nil
+	m.release()
+	next := testManager(t, b)
+	next.dir = m.dir
+	if err := next.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.services[0].Servers, []string{"8.8.8.8"}) || !slices.Equal(b.services[1].Servers, []string{"9.9.9.9"}) {
+		t.Fatalf("after recovery: %+v", b.services)
+	}
+}
+
+func TestStopDoesNotWaitForTheCacheFlush(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
+	m := testManager(t, b)
+	began, release := make(chan struct{}, 9), make(chan struct{})
+	flushes := 0
+	m.flushCache = func() { began <- struct{}{}; <-release; flushes++ }
+	start(t, m)
+	<-began
+	// However often the resolver changes meanwhile, one flush follows the last change.
+	for range 3 {
+		if err := m.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		start(t, m)
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	m.Settle()
+	if flushes != 2 {
+		t.Fatalf("flushes after settling = %d, want the running one and one more", flushes)
 	}
 }
 
