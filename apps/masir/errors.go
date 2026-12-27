@@ -48,7 +48,10 @@ type userError struct {
 	details  string // lines under the headline; may be empty
 	advice   advice
 	note     string // a last line, e.g. what was left as it was
+	cause    error  // what it stands for, for the diagnostic log; may be nil
 }
+
+func (e *userError) Unwrap() error { return e.cause }
 
 func (e *userError) Error() string {
 	parts := []string{e.headline}
@@ -129,7 +132,11 @@ type failer interface{ Fail(msg string) }
 // failWith ends a spinner or progress bar with err's headline (after prefix), then shows
 // the rest of the failure under it in the common format.
 func failWith(f failer, prefix string, err error) {
-	cliDiagnostic(strings.TrimRight(prefix, ":. "), err)
+	logged := err
+	if ue, ok := asUserError(err); ok && ue.cause != nil {
+		logged = ue.cause
+	}
+	cliDiagnostic(strings.TrimRight(prefix, ":. "), logged)
 	headline, adv := describe(err)
 	if prefix != "" && !specializedDescribe(err) {
 		headline = actionMessage(err, "try again in a moment")

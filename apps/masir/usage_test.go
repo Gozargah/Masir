@@ -7,8 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
+	"github.com/Gozargah/Masir/libs/masir-core/analytics"
 )
 
 func TestUsageErrorsSayWhatToDo(t *testing.T) {
@@ -73,11 +72,30 @@ func TestStartSentence(t *testing.T) {
 	}
 }
 
-func TestRateLimitIsNotASubscriptionProblem(t *testing.T) {
-	if !rateLimited(status.Error(codes.Unavailable, "GitHub rate limit reached; try again later")) || rateLimited(errors.New("bad gateway")) {
-		t.Error("a rate limit isn't recognized")
+func TestGitHubRefusalsAreNotSubscriptionProblems(t *testing.T) {
+	answered := func(status, reason string) error {
+		return analytics.RPCError(releaseFailure{"GitHub answered " + status, reason})
+	}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{answered("403 Forbidden", "release_rate_limited"), "too many requests"},
+		{answered("429 Too Many Requests", "release_rate_limited"), "too many requests"},
+		{answered("403 Forbidden", "release_http_status"), "may be blocking it"},
+		{answered("502 Bad Gateway", "release_http_status"), ""},
+		{errors.New("dial tcp 10.0.0.1:403: refused"), ""},
+	} {
+		if got := githubRefusal(tc.err); !strings.Contains(got, tc.want) || (tc.want == "") != (got == "") {
+			t.Errorf("%v: got %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
+
+type releaseFailure struct{ msg, reason string }
+
+func (e releaseFailure) Error() string            { return e.msg }
+func (e releaseFailure) DiagnosticReason() string { return e.reason }
 
 func TestLogsDropTheRPCPrefix(t *testing.T) {
 	if got := cleanLogMessage("SetFallback: rpc error: code = FailedPrecondition desc = select a config"); got != "SetFallback: select a config" {

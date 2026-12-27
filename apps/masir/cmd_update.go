@@ -49,8 +49,8 @@ func cmdUpdate(a args) error {
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
 	if err != nil {
-		if rateLimited(err) {
-			err = &userError{headline: "GitHub is answering too many requests from this network. Try again in an hour."}
+		if why := githubRefusal(err); why != "" {
+			err = &userError{headline: why, cause: err}
 		}
 		failWith(sp, "Couldn't check for updates: ", err)
 		return errReported
@@ -122,11 +122,20 @@ func cmdUpdate(a args) error {
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
 }
 
-// rateLimited reports whether GitHub refused to answer for now. Without an account it
-// allows a number of requests an hour for each address, which a proxy shares.
-func rateLimited(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "rate limit") || strings.Contains(msg, "403") || strings.Contains(msg, "429")
+// githubRefusal says why GitHub didn't give an answer to a check it received, or "" when
+// the failure is another one. The general advice for these statuses is about subscriptions.
+func githubRefusal(err error) string {
+	if errorReason(err) == "release_rate_limited" {
+		// Without an account it allows some requests an hour for each address, which a proxy shares.
+		return "GitHub is answering too many requests from this network. Try again in an hour."
+	}
+	msg := err.Error()
+	for _, code := range []string{"401", "403", "404", "451"} {
+		if strings.Contains(msg, "GitHub answered "+code) {
+			return "GitHub refused the request (" + code + "). Something on this network may be blocking it."
+		}
+	}
+	return ""
 }
 
 func releaseNewer(candidate, current string) bool {
