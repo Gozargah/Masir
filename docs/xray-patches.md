@@ -99,6 +99,11 @@ one and failed the macOS DNS check or left Linux's stale interface behind. The
 macOS sockets are created under `ForkLock` with `FD_CLOEXEC`; Linux opens the
 TUN with `O_CLOEXEC`. A probe spawned during setup cannot inherit them.
 
+`patches/xray-tun-loss-test.patch` changes only a test. `TestTCPLossAgain` slept 5 ms and
+expected the stack to still be within the 25 ms it gives an answer. A sleep takes 15 ms or
+more on a busy Windows runner, so the stack rightly sent the segment again and CI failed. The
+test now sets the time itself.
+
 `patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
 locked copy of its probe results, which routing can read while probes update them. The
 observatory also copies the outbound manager's cached tags before sorting them.
