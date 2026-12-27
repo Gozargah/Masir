@@ -93,6 +93,11 @@ one and failed the macOS DNS check or left Linux's stale interface behind. The
 macOS sockets are created under `ForkLock` with `FD_CLOEXEC`; Linux opens the
 TUN with `O_CLOEXEC`. A probe spawned during setup cannot inherit them.
 
+`patches/xray-tun-windows-retry.patch` shortens the wait for a new Wintun adapter. Windows
+lists it in its IP tables a moment after it is created, and Xray slept a whole second before
+it asked again, on every connect that met that moment. It now asks again after 10 ms, then
+less and less often, for the same 15 seconds.
+
 `patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
 locked copy of its probe results, which routing can read while probes update them. The
 observatory also copies the outbound manager's cached tags before sorting them.

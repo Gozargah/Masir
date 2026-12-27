@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
 	corenet "github.com/xtls/xray-core/common/net"
@@ -33,6 +34,9 @@ type Core struct {
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
+
+	prepareMu sync.Mutex // taken before mu; one Prepare at a time
+	standby   *standby   // nil while Xray runs
 }
 
 type systemDNS interface {
@@ -80,8 +84,10 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 			}
 			return beforeErr
 		}
+		steps.Mark(ctx, "DNS off")
 	}
 	err := c.applyLocked(ctx, p)
+	steps.Mark(ctx, "routing")
 	if err != nil && c.inst != nil && c.systemDNS != nil {
 		// A live apply can fail before removing the old inbound, after before()
 		// suspended DNS. Reinstate DNS for the profile that still runs.
@@ -193,7 +199,19 @@ func (c *Core) Dial(ctx context.Context, network, addr string) (net.Conn, error)
 func (c *Core) Close() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.dropStandby()
 	return c.stopLocked()
+}
+
+// Settle waits for what Close leaves running after it returns. The process must not exit
+// before it.
+func (c *Core) Settle() {
+	c.mu.RLock()
+	dns := c.systemDNS
+	c.mu.RUnlock()
+	if s, ok := dns.(interface{ settle() }); ok {
+		s.settle()
+	}
 }
 
 func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
@@ -201,26 +219,35 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := loadConfig(bytes.NewReader(raw))
-	if err != nil {
-		return fmt.Errorf("xray config: %w", err)
+	inst := c.takeStandby(raw)
+	var cfg *core.Config
+	if inst == nil {
+		if cfg, err = loadConfig(bytes.NewReader(raw)); err != nil {
+			return fmt.Errorf("xray config: %w", err)
+		}
 	}
 	if err := c.stopLocked(); err != nil {
+		if inst != nil {
+			_ = inst.Close()
+		}
 		return err
 	}
-	inst, err := newInstance(cfg)
-	if err != nil {
-		return err
+	if inst == nil {
+		if inst, err = newInstance(cfg); err != nil {
+			return err
+		}
 	}
 	if err := inst.routes.configureScopes(inst, p); err != nil {
 		_ = inst.Close()
 		return err
 	}
+	steps.Mark(ctx, "build")
 
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		return err
 	}
+	steps.Mark(ctx, "tunnel")
 	if err := inst.observers.configure(inst, p); err != nil {
 		_ = inst.Close()
 		return err
@@ -265,6 +292,7 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	if err := c.syncInbounds(ctx, old.inbounds, next.inbounds); err != nil {
 		return err
 	}
+	steps.Mark(ctx, "tunnel")
 
 	oldOut := byTag(old.outbounds)
 	nextOut := byTag(next.outbounds)

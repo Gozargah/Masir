@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
@@ -111,7 +112,9 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 		msg = "masir turned on"
 	}
 	wasIdle := false
-	err := s.changeWith(ctx, msg, func(st *store.State) error {
+	start := time.Now()
+	ctx, took := steps.With(ctx)
+	err := s.changeWith(ctx, "", func(st *store.State) error {
 		st.Settings.Power = req.On
 		return nil
 	}, changeHooks{
@@ -137,6 +140,12 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 		s.trackError("power_changed_failed", err, map[string]any{"on": req.On}, false)
 		return nil, err
 	}
+	// The person waited this long; a slow one is a report about one step of it.
+	msg = fmt.Sprintf("%s in %d ms", msg, time.Since(start).Milliseconds())
+	if detail := took.String(); detail != "" {
+		msg += " (" + detail + ")"
+	}
+	s.Log("info", msg)
 	return &pb.SetPowerResponse{}, nil
 }
 
@@ -177,6 +186,15 @@ func (s *Server) SetTunEnabled(ctx context.Context, req *pb.SetTunEnabledRequest
 		err := rootRequired()
 		s.trackError("tun_failed", err, map[string]any{"enabled": true}, false)
 		return nil, err
+	}
+	// Every connect asks for the tunnel before it turns power on. When it is saved already
+	// and what runs matches, composing and applying the same config again only makes the
+	// person wait.
+	s.mu.Lock()
+	same := s.state.Settings.Tun == req.Enabled && s.lastErr == ""
+	s.mu.Unlock()
+	if same {
+		return &pb.SetTunEnabledResponse{}, nil
 	}
 	prevTun := false
 	err := s.changeWith(ctx, fmt.Sprintf("tun enabled: %v", req.Enabled), func(st *store.State) error {

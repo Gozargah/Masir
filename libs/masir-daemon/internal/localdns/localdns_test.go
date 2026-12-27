@@ -3,6 +3,7 @@ package localdns
 import (
 	"net"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 )
@@ -187,5 +188,51 @@ func TestEndpoint(t *testing.T) {
 	}
 	if _, err := Endpoint("10.10.20.1/32"); err == nil {
 		t.Fatal("expected error for /32 gateway")
+	}
+}
+
+// Turning masir off closes the resolver, and must not wait for a lookup that a slow proxy
+// server has not answered.
+func TestCloseDoesNotWaitForALookup(t *testing.T) {
+	for _, network := range []string{"udp", "tcp"} {
+		t.Run(network, func(t *testing.T) {
+			asked := make(chan struct{}, 1)
+			upstream, err := net.ListenPacket("udp", "127.0.0.1:0") // never answers
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer upstream.Close()
+			go func() {
+				if _, _, err := upstream.ReadFrom(make([]byte, 512)); err == nil {
+					asked <- struct{}{}
+				}
+			}()
+			pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			listen := pc.LocalAddr().String()
+			pc.Close()
+			s, err := Start(listen, upstream.LocalAddr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn, err := dns.Dial(network, listen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.WriteMsg(new(dns.Msg).SetQuestion("example.test.", dns.TypeA)); err != nil {
+				t.Fatal(err)
+			}
+			<-asked
+			start := time.Now()
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("close waited %v for a lookup", took)
+			}
+		})
 	}
 }

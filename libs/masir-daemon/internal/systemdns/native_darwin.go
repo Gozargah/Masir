@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/ebitengine/purego"
 )
 
@@ -203,7 +204,7 @@ func (n *native) lockPrefs(prefs uintptr) error {
 	// Never wait indefinitely for another network configuration tool, but tolerate
 	// brief lock contention with configd, airportd, or System Settings.
 	deadline := time.Now().Add(2 * time.Second)
-	for {
+	for wait := 2 * time.Millisecond; ; wait = min(2*wait, 50*time.Millisecond) {
 		if n.prefsLock(prefs, false) {
 			return nil
 		}
@@ -212,7 +213,7 @@ func (n *native) lockPrefs(prefs uintptr) error {
 			return fmt.Errorf("lock network preferences: SystemConfiguration error %d", code)
 		}
 		n.prefsSync(prefs)
-		time.Sleep(50 * time.Millisecond)
+		time.Sleep(wait)
 	}
 }
 
@@ -299,7 +300,7 @@ func (n *native) setProtocolDNS(p, key uintptr, servers []string, enable bool) e
 	return nil
 }
 
-func (n *native) edit(fn func([]service, func(string, change) error) error) error {
+func (n *native) edit(ctx context.Context, fn func([]service, func(string, change) error) error) error {
 	name := n.str("Masir TUN DNS")
 	defer n.release(name)
 	prefs := n.prefsCreate(0, name, 0)
@@ -311,6 +312,7 @@ func (n *native) edit(fn func([]service, func(string, change) error) error) erro
 		return err
 	}
 	defer n.prefsUnlock(prefs)
+	steps.Mark(ctx, "DNS lock")
 	all := n.servicesCopy(prefs)
 	if all == 0 {
 		return n.err("enumerate network services")
@@ -349,8 +351,13 @@ func (n *native) edit(fn func([]service, func(string, change) error) error) erro
 		if id == "" {
 			continue
 		}
-		iface := n.serviceInterface(s)
-		managed := n.isPhysicalInterface(iface) && enabled[id]
+		// Looking an interface up asks the hardware registry, and preferences keep a
+		// service for every adapter this Mac ever had: only ask for the ones in use.
+		var iface uintptr
+		if enabled[id] {
+			iface = n.serviceInterface(s)
+		}
+		managed := n.isPhysicalInterface(iface)
 		p := n.protocolGet(s, dnsType)
 		if p == 0 {
 			// Physical services on macOS can exist without a DNS protocol entity until
@@ -372,6 +379,7 @@ func (n *native) edit(fn func([]service, func(string, change) error) error) erro
 		}
 		services = append(services, service{ID: id, Servers: servers, Managed: managed, Disabled: disabled})
 	}
+	steps.Mark(ctx, "DNS services")
 	changed := false
 	err := fn(services, func(id string, c change) error {
 		p := protocols[id]
@@ -413,9 +421,11 @@ func (n *native) edit(fn func([]service, func(string, change) error) error) erro
 		if !n.prefsCommit(prefs) {
 			return n.err("commit service DNS")
 		}
+		steps.Mark(ctx, "DNS commit")
 		if !n.prefsApply(prefs) {
 			return n.err("apply service DNS")
 		}
+		steps.Mark(ctx, "DNS apply")
 	}
 	return nil
 }

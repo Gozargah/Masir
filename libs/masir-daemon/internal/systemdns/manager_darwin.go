@@ -8,12 +8,15 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 )
 
 type service struct {
@@ -34,7 +37,7 @@ type change struct {
 
 type backend interface {
 	// edit holds the preferences lock through read, mutation, commit and apply.
-	edit(func([]service, func(string, change) error) error) error
+	edit(context.Context, func([]service, func(string, change) error) error) error
 	watch(context.Context, chan<- struct{}) (func(), error)
 }
 
@@ -61,7 +64,8 @@ type Manager struct {
 	b           backend
 	dir         string
 	records     map[string]record
-	ignored     map[string]bool // an external DNS edit wins for this tunnel session
+	journal     map[string]record // what recovery.json holds; nil when that isn't known
+	ignored     map[string]bool   // an external DNS edit wins for this tunnel session
 	servers     []string
 	unlock      func()
 	cancel      context.CancelFunc
@@ -70,6 +74,7 @@ type Manager struct {
 	lock        func(string) (func(), error)
 	checkRoutes func(context.Context, string, []string) error
 	flushCache  func()
+	flushed     chan struct{}                 // closed when the latest flush is done; nil before the first
 	saveHook    func(map[string]record) error // tests inject journal failures
 }
 
@@ -98,6 +103,35 @@ func flushDNSCache() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		_ = exec.CommandContext(ctx, argv[0], argv[1:]...).Run()
 		cancel()
+	}
+}
+
+// flushSoon flushes without making the caller wait for two commands: the resolver has
+// already changed. Flushes run in order, so the last one follows the last change. Expects
+// m.mu held.
+func (m *Manager) flushSoon() {
+	if m.flushCache == nil {
+		return
+	}
+	before, done := m.flushed, make(chan struct{})
+	m.flushed = done
+	go func() {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		m.flushCache()
+	}()
+}
+
+// Settle waits for the latest flush. A process that exits without it can leave answers
+// from the tunnel in the OS cache.
+func (m *Manager) Settle() {
+	m.mu.Lock()
+	flushed := m.flushed
+	m.mu.Unlock()
+	if flushed != nil {
+		<-flushed
 	}
 }
 
@@ -137,13 +171,14 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		m.release()
 		return err
 	}
+	steps.Mark(ctx, "DNS lock")
 	m.servers = slices.Clone(servers)
 	m.ignored = map[string]bool{}
 	watchCtx, cancel := context.WithCancel(context.Background())
 	events := make(chan struct{}, 1)
 	end, err := m.b.watch(watchCtx, events)
 	if err == nil {
-		err = m.reconcile()
+		err = m.reconcile(ctx)
 	}
 	if err != nil {
 		cancel()
@@ -170,7 +205,7 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 			}
 			m.mu.Lock()
 			if watchCtx.Err() == nil {
-				if err := m.reconcile(); err != nil {
+				if err := m.reconcile(watchCtx); err != nil {
 					log.Printf("system DNS: network change: %v; retrying", err)
 					timer.Reset(2 * time.Second)
 					retry = timer.C
@@ -194,6 +229,7 @@ func (m *Manager) acquire() error {
 		return err
 	}
 	m.unlock = unlock
+	m.journal = nil
 	m.records = map[string]record{}
 	raw, err := os.ReadFile(filepath.Join(m.dir, "recovery.json"))
 	if err == nil {
@@ -253,10 +289,10 @@ func matchesOriginal(s service, r record) bool {
 	return s.Disabled == r.Disabled && slices.Equal(s.Servers, r.Original)
 }
 
-func (m *Manager) reconcile() error {
+func (m *Manager) reconcile(ctx context.Context) error {
 	next := map[string]record{}
 	changed := false
-	err := m.b.edit(func(services []service, set func(string, change) error) error {
+	err := m.b.edit(ctx, func(services []service, set func(string, change) error) error {
 		pendingNew := false
 		for _, s := range services {
 			r, owned := m.records[s.ID]
@@ -291,6 +327,7 @@ func (m *Manager) reconcile() error {
 			if err := m.save(); err != nil { // durable before preferences can change
 				return err
 			}
+			steps.Mark(ctx, "DNS journal")
 		}
 		for _, s := range services {
 			if !s.Managed || m.ignored[s.ID] {
@@ -315,11 +352,16 @@ func (m *Manager) reconcile() error {
 		log.Printf("system DNS: no enabled physical network services found to override")
 	}
 	m.records = next
-	if err := m.save(); err != nil {
-		return err
+	// Recovery restores a record whether or not it is pending, so a journal that differs
+	// only in that is as good, and each write waits for the disk.
+	if !sameRecovery(m.journal, next) {
+		if err := m.save(); err != nil {
+			return err
+		}
+		steps.Mark(ctx, "DNS journal")
 	}
-	if changed && m.flushCache != nil {
-		m.flushCache()
+	if changed {
+		m.flushSoon()
 	}
 	return nil
 }
@@ -329,7 +371,7 @@ func (m *Manager) restore() error {
 		return nil
 	}
 	changed := false
-	if err := m.b.edit(func(services []service, set func(string, change) error) error {
+	if err := m.b.edit(context.Background(), func(services []service, set func(string, change) error) error {
 		for _, s := range services {
 			if r, ok := m.records[s.ID]; ok && (matchesInstalled(s, r) || matchesOriginal(s, r)) {
 				// Re-apply even when preferences already show Original: a previous
@@ -349,10 +391,18 @@ func (m *Manager) restore() error {
 		return err
 	}
 	m.records = empty
-	if changed && m.flushCache != nil {
-		m.flushCache()
+	if changed {
+		m.flushSoon()
 	}
 	return nil
+}
+
+// sameRecovery reports whether two journals would restore the same thing.
+func sameRecovery(a, b map[string]record) bool {
+	return a != nil && maps.EqualFunc(a, b, func(x, y record) bool {
+		return slices.Equal(x.Original, y.Original) && slices.Equal(x.Installed, y.Installed) &&
+			x.Disabled == y.Disabled && x.Added == y.Added
+	})
 }
 
 func (m *Manager) save() error {
@@ -365,6 +415,7 @@ func (m *Manager) saveRecords(records map[string]record) error {
 			return err
 		}
 	}
+	m.journal = nil
 	raw, err := json.Marshal(records)
 	if err != nil {
 		return err
@@ -388,6 +439,9 @@ func (m *Manager) saveRecords(records map[string]record) error {
 			return e
 		}
 		err = errors.Join(d.Sync(), d.Close())
+	}
+	if err == nil {
+		m.journal = maps.Clone(records)
 	}
 	return err
 }
