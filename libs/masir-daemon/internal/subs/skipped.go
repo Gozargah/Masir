@@ -54,7 +54,7 @@ func (l *skipList) first() error {
 // break, take a list apart.
 func CleanText(s string) string {
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.In(r, unicode.Cc, unicode.Zl, unicode.Zp) { // the last two break lines too
 			return ' '
 		}
 		return r

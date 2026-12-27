@@ -24,6 +24,13 @@ func TestCleanTextKeepsRealNames(t *testing.T) {
 	if got := CleanText(hostileName + "\xff\u009b1m "); strings.ContainsFunc(got, unicode.IsControl) || !strings.HasPrefix(got, "fast") {
 		t.Errorf("CleanText left control characters: %q", got)
 	}
+	if got := CleanText("two\u2028lines\u2029more"); got != "two lines more" {
+		t.Errorf("CleanText left a line break: %q", got)
+	}
+	// A server without a name is called by its address, which the provider chooses too.
+	if got := fallbackName(Config{Protocol: "socks", Address: "host\x1b[31m", Port: 1080}); strings.ContainsFunc(got, unicode.IsControl) {
+		t.Errorf("fallbackName left control characters: %q", got)
+	}
 }
 
 func TestNamesFromAProviderHoldNoControlCharacters(t *testing.T) {
