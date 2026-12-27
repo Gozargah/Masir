@@ -721,7 +721,9 @@ func ensurePrivileged(why string) error {
 	if err != nil {
 		return err
 	}
-	err = startElevatedDaemonFn(currentUser(), logf)
+	// It goes on as the daemon it replaces: one that was started for this command, with
+	// masir off, mustn't come back with whatever was on when masir last ran.
+	err = startElevatedDaemonFn(currentUser(), !st.XrayRunning, logf)
 	logf.Close()
 	if err != nil {
 		return err

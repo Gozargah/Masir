@@ -367,7 +367,7 @@ func TestEnsurePrivilegedCancellationIsReportedAsCancelled(t *testing.T) {
 	}}
 	elevated = func() bool { return true }
 	started, waited := false, false
-	startElevatedDaemonFn = func(string, *os.File) error {
+	startElevatedDaemonFn = func(string, bool, *os.File) error {
 		started = true
 		return nil
 	}

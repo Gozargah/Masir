@@ -713,7 +713,9 @@ def u04(r):
 @scenario("U05", "updates", "Update without the service: a root-owned copy")
 def u05(r):
     r.fresh()
+    r.quiet("masir connect --proxy; masir daemon stop")  # masir was on when it last ran
     r.term()
     r.run("masir update --yes", ("wait", ASKS), r.snap("before the download"), *password(), want="0.99.1 is installed", timeout=60)
     r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
+    r.run("masir status --no-check", want="masir is off")  # an update doesn't turn it on
     sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")
