@@ -84,6 +84,17 @@ func newTestServer(t *testing.T) *Server {
 	return s
 }
 
+// boot boots s, and shuts it down as the daemon does when the test ends. Without that, a
+// start it still means to prepare would build an Xray while the next test starts one, and
+// Xray keeps some of what it builds in global variables.
+func boot(ctx context.Context, t *testing.T, s *Server, dir string) {
+	t.Helper()
+	t.Cleanup(s.BeginShutdown)
+	if err := s.Boot(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func trojan(host string) string {
 	return fmt.Sprintf(`{"protocol":"trojan","settings":{"servers":[{"address":%q,"port":443,"password":"x"}]},"streamSettings":{"security":"tls"}}`, host)
 }
@@ -407,9 +418,7 @@ func TestBootRestoresSavedState(t *testing.T) {
 	xc := xray.New("")
 	defer xc.Close()
 	s := New(xc, identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
-	if err := s.Boot(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
+	boot(ctx, t, s, dir)
 	if !xc.Running() || !listening(uint32(st.Settings.ProxyPort)) {
 		t.Fatal("boot should bring up xray from the saved power setting")
 	}
@@ -471,9 +480,7 @@ func TestIdleBootWaitsForPower(t *testing.T) {
 	defer xc.Close()
 	s := New(xc, identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
 	s.StartIdle()
-	if err := s.Boot(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
+	boot(ctx, t, s, dir)
 	if xc.Running() || listening(uint32(st.Settings.ProxyPort)) {
 		t.Fatal("an idle daemon must not start xray, even with power and always-on proxy saved on")
 	}
