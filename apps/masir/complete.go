@@ -79,7 +79,36 @@ func completeSettingKeys(_ *cobra.Command, args []string, _ string) ([]string, c
 	}
 	var out []string
 	for _, s := range settingsTable {
+		if s.deprecated {
+			continue
+		}
 		out = append(out, s.key+"\t"+s.desc)
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+// completeSetting offers a setting's key, then the values it takes.
+func completeSetting(c *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
+	if len(args) != 1 {
+		return completeSettingKeys(c, args, typed)
+	}
+	s, err := findSetting(args[0])
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	var out []string
+	for _, v := range s.values() {
+		out = append(out, v.Value+"\t"+v.Hint)
+	}
+	return out, cobra.ShellCompDirectiveNoFileComp
+}
+
+func completeRuleMove(c *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
+	if len(args) == 0 {
+		return completeRules(c, args, typed)
+	}
+	if len(args) > 1 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return []string{"first\tchecked before every other rule", "last\tchecked after every other rule"}, cobra.ShellCompDirectiveNoFileComp
 }

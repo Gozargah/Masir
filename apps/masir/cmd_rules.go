@@ -535,6 +535,9 @@ func cmdRulesList(a args) error {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n%s\n", ui.Bold(fmt.Sprintf("Rules (%d)", len(res.Rules))))
+	if len(res.Rules) > 0 && !st.Settings.GetRulesEnabled() {
+		b.WriteString(ui.Yellow("▲ All rules are off; `masir rules enable --all` turns them back on.") + "\n")
+	}
 	for i, r := range res.Rules {
 		m, _ := parseMatch(r.RuleJson)
 		name, target := ui.Bold(r.RuleTag), ruleTargetText(r, all)

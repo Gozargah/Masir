@@ -3,10 +3,12 @@ package ui
 import (
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/orochaa/go-clack/prompts"
+	"github.com/orochaa/go-clack/prompts/symbols"
 )
 
 // Interrupted reports whether the person asked masir to stop, with Ctrl-C or a signal.
@@ -153,12 +155,17 @@ func (s *Spinner) cancel() {
 	}
 }
 
+// outcome wraps what a finished spinner or progress line says, keeping it on the rail.
+func outcome(msg string) string {
+	return strings.ReplaceAll(Wrap(msg, TermWidth()-railWidth), "\n", "\n"+Gray(symbols.BAR)+" ")
+}
+
 // end stops the spinner, and reports whether it was still running.
 func (s *Spinner) end(msg string, code int) bool {
 	if s.ended.Swap(true) {
 		return false
 	}
 	spinning.CompareAndSwap(s, nil)
-	s.s.Stop(msg, code)
+	s.s.Stop(outcome(msg), code)
 	return true
 }

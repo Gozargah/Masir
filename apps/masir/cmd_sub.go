@@ -26,12 +26,18 @@ func cmdSubAdd(a args) error {
 			return fail("pass the subscription URL: masir sub add <url>")
 		}
 		var err error
-		rawURL, err = ui.Text("Subscription URL", "", validateURL)
+		rawURL, err = ui.Text("Subscription URL or server link", "", validateSource)
 		if err != nil {
 			return err
 		}
-	} else if err := validateURL(rawURL); err != nil {
+	} else if err := validateSource(rawURL); err != nil {
 		return err
+	}
+	if isServerLink(rawURL) {
+		if a.has("interval") {
+			return fail("--interval is for subscriptions; a single server is never refreshed")
+		}
+		return addServers(rawURL, a.str("name"))
 	}
 
 	all, err := loadSubs()
@@ -550,6 +556,17 @@ func findSub(all []subNodes, nameOrID string) (subNodes, bool) {
 		}
 	}
 	return subNodes{}, false
+}
+
+// validateSource accepts what `sub add` can add: a subscription's address or a server's link.
+func validateSource(s string) error {
+	if isServerLink(s) {
+		return nil
+	}
+	if validateURL(s) != nil {
+		return fail("enter an http:// or https:// URL, or a server's share link")
+	}
+	return nil
 }
 
 func validateURL(s string) error {

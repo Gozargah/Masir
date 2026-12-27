@@ -239,14 +239,16 @@ masir settings reset mixedPort
 | `masir disconnect` | Turn masir off; the daemon keeps running |
 | `masir status [--no-check] [--json]` | Daemon, Xray and live connectivity |
 | `masir doctor [--json] [--all]` | Read-only health checks that name the cause and the fix |
-| `masir use [id] [--fastest]` | Switch the active server |
+| `masir use [id\|name] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
-| `masir sub` | List subscriptions with traffic and expiry; `add`, `update`, `rm`, `list --nodes` |
-| `masir rules` | List rules; `add`, `edit`, `rm`, `test`, `check`, `enable`, `disable` |
+| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `update`, `rm`, `test` |
+| `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
+| `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
 | `masir update [--check]` | Install the latest masir release |
 | `masir update geo [--disable-broken-rules]` | Refresh geosite.dat and geoip.dat, unless that would break a rule |
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
+| `masir traffic [--json]` | Download and upload through masir, live |
 | `masir logs [--no-follow] [--level debug\|info\|warn\|error]` | Show recent daemon and Xray activity, then follow it |
 | `masir get-config` | Print the exact Xray config masir runs |
 | `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service |
@@ -287,11 +289,13 @@ Website rules show the site's icon. Masir asks Google for it, only through your 
 
 ## Scripting and the API
 
-Output is plain text whenever it isn't going to a terminal, and status and rules speak JSON:
+Output is plain text whenever it isn't going to a terminal, and the commands that report something speak JSON:
 
 ```sh
 masir status --json | jq '.connectivity.proxy'
 masir rules --json
+masir settings list --json
+masir traffic --json
 masir use --fastest && masir connect --proxy
 ```
 

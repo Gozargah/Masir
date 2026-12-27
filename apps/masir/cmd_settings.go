@@ -2,15 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -21,6 +19,7 @@ type setting struct {
 	key, label, desc string
 	aliases          []string
 	kind             string // "bool", "list", "mode", "level", or "" for text
+	deprecated       bool   // kept for scripts, and not shown
 	get              func(*pb.Settings) string
 	validate         func(string) error
 	// apply turns a value into a change; mode has its own RPC.
@@ -50,6 +49,9 @@ var settingsTable = []setting{
 			return nil
 		},
 		apply: func(r *pb.UpdateSettingsRequest, v string) { n, _ := strconv.Atoi(v); p := uint32(n); r.ProxyPort = &p }},
+	{key: "rulesEnabled", label: "Rules", desc: "use your routing rules; off keeps them saved", aliases: []string{"rules"}, kind: "bool",
+		get:   func(s *pb.Settings) string { return strconv.FormatBool(s.GetRulesEnabled()) },
+		apply: func(r *pb.UpdateSettingsRequest, v string) { b := v == "true"; r.RulesEnabled = &b }},
 	{key: "allowLan", label: "Allow LAN", desc: "let other devices on your network use the proxy", aliases: []string{"lan"}, kind: "bool",
 		get:   func(s *pb.Settings) string { return strconv.FormatBool(s.GetAllowLan()) },
 		apply: func(r *pb.UpdateSettingsRequest, v string) { b := v == "true"; r.AllowLan = &b }},
@@ -78,11 +80,11 @@ var settingsTable = []setting{
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetDnsServers(), ",") },
 		validate: requireIPs(true),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.DnsServers = &pb.StringList{Values: splitList(v)} }},
-	{key: "tunDns", label: "TUN DNS", desc: "Deprecated: the TUN advertises Masir's loopback resolver", kind: "list",
+	{key: "tunDns", label: "TUN DNS", desc: "Deprecated: the TUN advertises Masir's loopback resolver", kind: "list", deprecated: true,
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetTunDns(), ",") },
 		validate: requireIPs(false),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.TunDns = &pb.StringList{Values: splitList(v)} }},
-	{key: "logLevel", label: "Xray log level", desc: "debug, info, warning, error, or none", aliases: []string{"xraylog", "log"}, kind: "level",
+	{key: "logLevel", label: "Xray log level", desc: "how much Xray writes to the log", aliases: []string{"xraylog", "log"}, kind: "level",
 		get: func(s *pb.Settings) string {
 			if s.GetXrayLogLevel() == "" {
 				return "warning"
@@ -129,6 +131,33 @@ var settingsTable = []setting{
 			}
 			r.UpdateChannel = &ch
 		}},
+}
+
+// values are the choices of a setting that has a fixed set of them.
+func (s setting) values() []ui.Option[string] {
+	switch s.kind {
+	case "bool":
+		return []ui.Option[string]{{Label: "On", Value: "on"}, {Label: "Off", Value: "off"}}
+	case "mode":
+		return []ui.Option[string]{
+			{Label: "Proxy", Hint: "route unmatched traffic through the active proxy", Value: "proxy"},
+			{Label: "Direct", Hint: "send unmatched traffic directly without proxy", Value: "direct"},
+		}
+	case "level":
+		return []ui.Option[string]{
+			{Label: "Debug", Hint: "everything, including connection details", Value: "debug"},
+			{Label: "Info", Hint: "startup and notable events", Value: "info"},
+			{Label: "Warning", Hint: "warnings and errors only (default)", Value: "warning"},
+			{Label: "Error", Hint: "errors only", Value: "error"},
+			{Label: "None", Hint: "turn Xray's own logging off", Value: "none"},
+		}
+	case "channel":
+		return []ui.Option[string]{
+			{Label: "Stable", Hint: "tested releases only (default)", Value: "stable"},
+			{Label: "Beta", Hint: "also include pre-releases to try changes early", Value: "beta"},
+		}
+	}
+	return nil
 }
 
 // Subscription refresh intervals, in minutes: the daemon looks for due subscriptions
@@ -234,18 +263,7 @@ func normValue(s setting, v string) (string, error) {
 // applySetting saves one value and reports how it took effect.
 func applySetting(s setting, v string) error {
 	if s.kind == "mode" {
-		f := pb.Fallback_FALLBACK_DIRECT
-		if v == "proxy" {
-			f = pb.Fallback_FALLBACK_PROXY
-		}
-		_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetFallbackResponse, error) {
-			return c.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
-		})
-		if status.Code(err) == codes.FailedPrecondition {
-			msg, _ := describe(err)
-			return advised(sentence(msg), "Pick one with:", "masir use")
-		}
-		if err != nil {
+		if err := setFallback(v); err != nil {
 			return err
 		}
 	} else {
@@ -316,25 +334,29 @@ func cmdSettings(a args) error {
 	if !ui.Interactive() {
 		return cmdSettingsList(a)
 	}
-	last := ""
+	last := settingsTable[0].key
 	for {
 		res, err := loadSettings()
 		if err != nil {
 			return err
 		}
+		const done = "done"
 		opts := make([]ui.Option[string], 0, len(settingsTable)+1)
+		w := 0
 		for _, s := range settingsTable {
-			v := s.get(res.Settings)
-			hint := ui.StripANSI(displayValue(s, v))
-			if v == s.get(res.Defaults) {
-				hint += " (default)"
-			}
-			opts = append(opts, ui.Option[string]{Label: s.label, Hint: hint, Value: s.key})
+			w = max(w, ui.Width(s.label))
 		}
-		opts = append(opts, ui.Option[string]{Label: "Done", Value: ""})
+		for _, s := range settingsTable {
+			if s.deprecated {
+				continue
+			}
+			// The value is part of the label, so all of them show and not only one row's.
+			opts = append(opts, ui.Option[string]{Label: ui.Pad(s.label, w) + "  " + ui.StripANSI(displayValue(s, s.get(res.Settings))), Hint: s.desc, Value: s.key})
+		}
+		opts = append(opts, ui.Option[string]{Label: "Done", Value: done})
 		key, err := ui.Select("Which setting?", opts, last)
-		if err != nil || key == "" {
-			if ui.IsCancel(err) || key == "" {
+		if err != nil || key == done {
+			if ui.IsCancel(err) || key == done {
 				return nil
 			}
 			return err
@@ -372,24 +394,8 @@ func editSetting(s setting, res *pb.GetSettingsResponse) error {
 		var on bool
 		on, err = ui.Confirm(fmt.Sprintf("%s? (%s)", s.label, s.desc), cur == "true")
 		v = strconv.FormatBool(on)
-	case "mode":
-		v, err = ui.Select(s.label+" (catch-all at the end of rules)", []ui.Option[string]{
-			{Label: "Proxy", Hint: "route unmatched traffic through the active proxy", Value: "proxy"},
-			{Label: "Direct", Hint: "send unmatched traffic directly without proxy", Value: "direct"},
-		}, cur)
-	case "level":
-		v, err = ui.Select(s.label, []ui.Option[string]{
-			{Label: "Debug", Hint: "everything, including connection details", Value: "debug"},
-			{Label: "Info", Hint: "startup and notable events", Value: "info"},
-			{Label: "Warning", Hint: "warnings and errors only (default)", Value: "warning"},
-			{Label: "Error", Hint: "errors only", Value: "error"},
-			{Label: "None", Hint: "turn Xray's own logging off", Value: "none"},
-		}, cur)
-	case "channel":
-		v, err = ui.Select(s.label, []ui.Option[string]{
-			{Label: "Stable", Hint: "tested releases only (default)", Value: "stable"},
-			{Label: "Beta", Hint: "also include pre-releases to try changes early", Value: "beta"},
-		}, cur)
+	case "mode", "level", "channel":
+		v, err = ui.Select(s.label+" ("+s.desc+")", s.values(), cur)
 	default:
 		v, err = ui.Text(fmt.Sprintf("%s (%s)", s.label, s.desc), cur, func(in string) error {
 			_, err := normValue(s, in)
@@ -409,22 +415,54 @@ func editSetting(s setting, res *pb.GetSettingsResponse) error {
 	return applySetting(s, v)
 }
 
-func cmdSettingsList(args) error {
+func cmdSettingsList(a args) error {
 	res, err := loadSettings()
 	if err != nil {
 		return err
 	}
-	rows := make([][2]string, len(settingsTable))
-	for i, s := range settingsTable {
+	if a.boolean("json", false) {
+		out := make(map[string]any, len(settingsTable))
+		for _, s := range settingsTable {
+			if s.deprecated {
+				continue
+			}
+			out[s.key] = jsonValue(s, s.get(res.Settings))
+		}
+		b, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
+	var rows [][2]string
+	for _, s := range settingsTable {
+		if s.deprecated {
+			continue
+		}
 		v := s.get(res.Settings)
 		shown := displayValue(s, v)
 		if v == s.get(res.Defaults) {
 			shown += ui.Dim(" (default)")
 		}
-		rows[i] = [2]string{s.label + ui.Dim(" "+s.key), shown}
+		rows = append(rows, [2]string{s.label + ui.Dim(" "+s.key), shown})
 	}
 	ui.Note(ui.Visual(ui.Tree(rows))+"\n\n"+ui.Dim("Change with `masir settings set <key> <value>`."), "Settings")
 	return nil
+}
+
+// jsonValue is a setting's value as the JSON type it stands for.
+func jsonValue(s setting, v string) any {
+	switch s.kind {
+	case "bool":
+		return v == "true"
+	case "list":
+		return append([]string{}, splitList(v)...)
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		return n
+	}
+	return v
 }
 
 func cmdSettingsGet(a args) error {

@@ -115,7 +115,11 @@ def b06(r):
     r.run("masir settings reset mixedPort", want="7890")
     r.run("masir settings reset allowLan", want="off")
     r.run("masir settings reset dnsServers", want="set to")
-    r.run("masir mode", ("wait", "Default routing mode"), ("key", "Enter"), want="mode set to")
+    r.run("masir mode", ("wait", "Default routing mode"), ("key", "Down", "Enter"), want="mode set to direct")
+    r.run("masir mode", ("wait", "Default routing mode"), ("key", "Up", "Enter"), exit=1, want=["Pick one first", "masir sub add"])
+    r.run("masir mode --json", want='{"mode":"direct"}')
+    r.run("masir settings list --json", want='"mixedPort": 7890', never="tunDns")
+    r.run("masir version --json", want='"daemon":"0.99.0"')
     r.term(width=60, height=30)
     r.run("masir settings list", want="mixedPort")
 
@@ -275,13 +279,14 @@ def s01(r):
 
 @scenario("S02", "subs", "Add by typing the URL, with a wrong one first", needs="S01")
 def s02(r):
-    r.run("masir sub add", ("wait", "Subscription URL"), r.snap("url prompt"), ("type", "example"), ("key", "Enter"),
+    r.run("masir sub add", ("wait", "Subscription URL or server link"), r.snap("url prompt"), ("type", "example"), ("key", "Enter"),
           ("wait", "enter an http"), r.snap("wrong url"), ("key", "C-u"), ("type", f"{SUBS}/one"), ("key", "Enter"), WAIT_SUB, ("type", "Mine"), ("key", "Enter"),
           ("wait", "Change active"), ("key", "Enter"), want="Mine")
     r.run(f"masir sub add {SUBS}/one --name mine", exit=1, want="already exists")
     r.run("masir sub add notaurl", exit=1, want="http")
     r.run(f"masir sub add {SUBS}/one --name Two --interval 1", exit=1, want="5 to 43200")
-    r.run("masir sub add 'vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls#x'", exit=0)
+    r.run("masir sub add 'vless://b831381d-6324-4d53-ad4f-8cda48b30811@example.com:443?security=tls#x'", ("wait", "Use it now"), ("key", "Right", "Enter"),
+          want="to your servers")
 
 
 @scenario("S03", "subs", "Providers that fail")
@@ -342,7 +347,7 @@ def s06(r):
 def s07(r):
     ids = nodes(r)
     r.run(f"masir use {ids[0]}", want="switched to")
-    r.run("masir use doesnotexist", exit=1, want="doesnotexist")
+    r.run("masir use doesnotexist", exit=1, want=["doesnotexist", "masir server list"])
     r.run("masir use 'Working one'", want="switched to")
     r.quiet("masir sub remove 'Three hundred'")
     r.run("masir use --fastest", want=["Fastest", "ms"], timeout=60)
@@ -431,6 +436,46 @@ def s13(r):
     r.run("masir disconnect", want="Disconnected")
 
 
+@scenario("S14", "subs", "Servers of your own: add, share, copy, rename, edit, remove")
+def s14(r):
+    r.fresh()
+    r.run("masir server share", exit=1, want="masir server add")
+    r.run("masir server add 'socks://ZTJlOnNlY3JldA@192.168.5.2:18081#Home server'", ("wait", "Use it now"), ("key", "Enter"), want=["Added", "switched to"])
+    r.run("masir server add 'tuic://x@example.com:443#Nope'", exit=1, want="can't use this server")
+    r.run("masir server share 'home'", want="^socks://")
+    r.run("masir server share home | head -1", want="^socks://")
+    add(r, "one")
+    r.run("masir server rename 'Working one' Mine", exit=1, want="masir server copy")
+    r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
+    r.run("masir server rename 'My copy' Renamed", want="Renamed")
+    r.run("EDITOR='sed -i s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
+    r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
+    r.run("masir server remove Twin", want="Removed")
+    r.run("masir sub add 'socks://ZTJlOnNlY3JldA@192.168.5.2:18082#x' --interval 60", exit=1, want="never refreshed")
+    r.run("masir server list", want=["Renamed", "Home server", "servers you added"])
+    r.run("masir server remove", ("wait", "Select servers"), r.snap("remove"), ("key", "Space", "Enter"), ("wait", "can't be undone"), ("key", "Left", "Enter"),
+          want="Removed")
+    r.run("masir server remove nope", exit=1, want="nope")
+    r.run("masir use one", want="switched to")
+
+
+@scenario("S15", "subs", "Edit a subscription, and watch the traffic", needs="S14")
+def s15(r):
+    r.run("masir sub edit 'one server' --rename Office --interval 360", want=["Office", "every 6h"])
+    r.run("masir sub edit Office", ("wait", "What do you want to change"), r.snap("menu"), ("key", "Down", "Enter"), ("wait", "New subscription URL"),
+          ("type", f"{SUBS}/good"), ("key", "Enter"), want=["Saved", "3 servers"], timeout=20)
+    r.run(f"masir sub edit Office --url {SUBS}/status/404", exit=1, want="no longer works")
+    r.run("masir sub edit Office --interval default", want="Saved")
+    r.run("masir sub edit nope --rename x", exit=1, want="nope")
+    r.run("masir traffic", exit=1, want="masir connect")
+    r.quiet("masir settings set mixedPort 7898; masir connect --proxy")
+    r.run("masir traffic", ("wait", "Download: .*/s"), lambda t: r.quiet("curl -s -m 8 -o /dev/null -x http://127.0.0.1:7898 https://www.gstatic.com/generate_204"),
+          ("sleep", 1.5), r.snap("live"), ("key", "C-c"), exit=(0, 130), want="Upload")
+    r.run("masir traffic --json | head -1", want='"downloadBytes"')
+    r.quiet("masir disconnect")
+
+
 # --- rules -------------------------------------------------------------------------------
 
 @scenario("R01", "rules", "Add rules with flags, right and wrong")
@@ -497,7 +542,25 @@ def r04(r):
     r.run("masir rules test netflix.com", exit=1, want="masir connect")
     r.run("masir rules remove nosuch", exit=1, want="nosuch")
     r.run("masir rules remove", ("wait", "Select rules"), ("key", "Space", "Enter"), exit=(0, 1), want="Removed")
-    r.run("masir rules rm iran", exit=(0, 1), want="Removed|no rule")
+    r.run("masir rules rm iran", exit=(0, 1), want="(?i)removed|no rule")
+
+
+@scenario("R05", "rules", "Reorder rules, and turn them all off")
+def r05(r):
+    r.fresh()
+    for name in ("a", "b", "c"):
+        r.quiet(f"masir rules add --domain {name}.com -o direct --name {name}")
+    r.run("masir rules move c first", want="#1 of 3")
+    r.run("masir rules move c 2", want="#2 of 3")
+    order = re.findall(r"^\d\. (\w+)", r.run("masir rules"), re.M)
+    r.check(order == ["a", "c", "b", "default"], f"the order is {order}")
+    r.run("masir rules move c 9", exit=1, want="1 to 3")
+    r.run("masir rules move nope last", exit=1, want="nope")
+    r.run("masir rules disable --all --reason later", exit=1, want="can't be used with --all")
+    r.run("masir rules disable --all", want="All rules are off")
+    r.run("masir rules", want="All rules are off")
+    r.run("masir status --no-check", want="Rules: +OFF")
+    r.run("masir rules enable --all", want="Rules are on")
 
 
 @scenario("R06", "rules", "A rule that can't run, found while connecting")
@@ -595,6 +658,9 @@ def v05(r):
     r.run("masir doctor", exit=(0, 1, 2), timeout=60)
     r.run("masir rules test example.com", want="Goes to")
     r.run("masir connect --proxy", want="Connected in proxy mode", timeout=60)
+    r.run("masir disconnect", want="Disconnected")
+    r.run("masir connect", want=["Connected in TUN mode", "Online"], timeout=60)  # a second time in the same daemon
+    r.run("curl -s -m 6 -o /dev/null -w '%{http_code}\\n' https://1.1.1.1/", want="^[23]")
     r.run("masir disconnect", want="Disconnected")
     r.run("masir logs --no-follow -n 10")
 

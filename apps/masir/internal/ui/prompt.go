@@ -67,6 +67,18 @@ func Confirm(msg string, def bool) (bool, error) {
 	return prompts.Confirm(prompts.ConfirmParams{Context: Context, Message: msg, InitialValue: def})
 }
 
+// fitOption cuts an option to one row of a terminal w columns wide: a list counts its rows,
+// and one that wraps pushes its question off the screen. The hint goes first.
+func fitOption(label, hint string, w int) (string, string) {
+	const around = 8 // "│ ● " before the label, the hint's parentheses, and a margin
+	room := w - around
+	label = Truncate(label, max(room, 1))
+	if room -= Width(label) + 1; room < 8 {
+		return label, ""
+	}
+	return label, Truncate(hint, room)
+}
+
 // Select picks one option; long lists get type-to-filter. Without a terminal it
 // returns initial, or the first option.
 func Select[T comparable](msg string, opts []Option[T], initial T) (T, error) {
@@ -82,7 +94,8 @@ func Select[T comparable](msg string, opts []Option[T], initial T) (T, error) {
 	options := make([]*prompts.SelectOption[int], len(opts))
 	start := 0
 	for i, o := range opts {
-		options[i] = &prompts.SelectOption[int]{Label: o.Label, Hint: o.Hint, Value: i}
+		label, hint := fitOption(o.Label, o.Hint, TermWidth())
+		options[i] = &prompts.SelectOption[int]{Label: label, Hint: hint, Value: i}
 		if o.Value == initial {
 			start = i
 		}
@@ -109,7 +122,8 @@ func MultiSelect[T comparable](msg string, opts []Option[T], initial []T, requir
 	}
 	options := make([]*prompts.MultiSelectOption[int], len(opts))
 	for i, o := range opts {
-		options[i] = &prompts.MultiSelectOption[int]{Label: o.Label, Hint: o.Hint, Value: i, IsSelected: selected[o.Value]}
+		label, hint := fitOption(o.Label, o.Hint, TermWidth())
+		options[i] = &prompts.MultiSelectOption[int]{Label: label, Hint: hint, Value: i, IsSelected: selected[o.Value]}
 	}
 	picked, err := prompts.MultiSelect(prompts.MultiSelectParams[int]{Context: Context, Message: msg, Options: options, Required: required, Filter: len(opts) > 12})
 	if err != nil {

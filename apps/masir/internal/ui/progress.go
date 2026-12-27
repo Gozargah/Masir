@@ -141,6 +141,7 @@ func (p *Progress) finish(failed bool, msg string) {
 		symbol = Red(symbols.STEP_ERROR)
 		msg = Red(Visual(msg))
 	}
+	msg = outcome(msg)
 	if active {
 		os.Stdout.WriteString(p.eraseLocked() + "\x1b[?25h" + symbol + " " + msg + "\n")
 		return
