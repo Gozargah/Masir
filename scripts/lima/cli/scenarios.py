@@ -644,6 +644,7 @@ def v04(r):
     r.run("masir daemon start", ("wait", "ing the masir service"), *password(), want="running", timeout=40)
     pid = machine.service_pid()
     r.run("masir daemon start", exit=0, timeout=40, want="already running")
+    r.check(pid not in ("", "0"), "the service has no process after `daemon start`")
     r.check(pid == machine.service_pid(), "`daemon start` restarts a service that already runs")
 
 

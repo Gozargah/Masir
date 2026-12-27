@@ -16,7 +16,8 @@ if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${MASIR_E2E_DISPOSABLE:-}" != 1 ]; th
 	echo "cli-test-macos: this takes over the machine's masir, users and network; it is for a disposable Mac" >&2
 	exit 2
 fi
-for f in /Library/LaunchDaemons/com.masir.masird.plist /Applications/Masir.app /usr/local/bin/{masir,geoip.dat,geosite.dat}; do
+for f in /Library/LaunchDaemons/com.masir.masird.plist /Library/PrivilegedHelperTools/masir /Applications/Masir.app \
+	/usr/local/bin/{masir,geoip.dat,geosite.dat} /etc/sudoers.d/zz-masir-e2e; do
 	[ ! -e "$f" ] || { echo "cli-test-macos: masir is installed here ($f); this would replace or remove it" >&2; exit 2; }
 done
 [[ "$only" =~ ^[A-Za-z0-9,]*$ ]] || { echo "cli-test-macos: pass ids or groups, like S03,V02" >&2; exit 2; }
@@ -35,6 +36,13 @@ finish() {
 	[ ${#servers[@]} = 0 ] || kill "${servers[@]}" 2>/dev/null || true
 	# Nothing that keeps running, or lets a user whose password is known use sudo, stays.
 	sudo launchctl bootout system/com.masir.masird 2>/dev/null || true
+	# A daemon without the service outlives its terminal. It gets time to take its tunnel down.
+	sudo pkill -TERM -x masir 2>/dev/null || true
+	for _ in {1..50}; do
+		pgrep -x masir >/dev/null || break
+		sleep 0.1
+	done
+	sudo pkill -KILL -x masir 2>/dev/null || true
 	sudo rm -rf /etc/sudoers.d/zz-masir-e2e /Library/LaunchDaemons/com.masir.masird.plist \
 		/Library/PrivilegedHelperTools/masir /usr/local/bin/{masir,geoip.dat,geosite.dat} "$e2e"
 }
