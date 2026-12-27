@@ -170,6 +170,7 @@ func pickNode(all []subNodes, msg, activeKey string) (string, bool, error) {
 				Label:  cfg.Name,
 				Hint:   hint,
 				Search: cfg.Protocol + " " + s.sub.Name + " " + cfg.Address,
+				Opaque: true,
 				Suffix: pr.results[key],
 			})
 		}

@@ -28,3 +28,6 @@ apps/masir-gui/resources/windows-*/
 
 # temporary patched Xray source and workspace
 .xray-patched.*
+
+# Python caches (scripts/lima/cli)
+__pycache__

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -134,10 +135,13 @@ func (w *daemonWindow) add(key string) {
 	w.counts[key]++
 }
 
+// rpcPrefix is what gRPC puts before an error's own words.
+var rpcPrefix = regexp.MustCompile(`rpc error: code = \w+ desc = `)
+
 // cleanLogMessage keeps one record on prefixed lines and keeps terminal control
 // sequences out of its detail.
 func cleanLogMessage(msg string) string {
-	msg = ui.StripANSI(msg)
+	msg = rpcPrefix.ReplaceAllString(ui.StripANSI(msg), "")
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r == '\n':
@@ -407,6 +411,9 @@ func cmdLogs(a args) error {
 	for {
 		select {
 		case <-ctx.Done():
+			if ui.Interactive() {
+				fmt.Fprintln(os.Stderr) // the terminal shows ^C without ending the line
+			}
 			return nil
 		case <-tick:
 			if err := flush(readLocal(), -1); err != nil {

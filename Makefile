@@ -1,4 +1,4 @@
-.PHONY: proto proto-lint notices build snapshot test test-race lima-test gui gui-local gui-dev screenshots preview-onboarding
+.PHONY: proto proto-lint notices build snapshot test test-race lima-test lima-cli-test gui gui-local gui-dev screenshots preview-onboarding
 
 ANALYTICS_PKG := github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics
 -include .env
@@ -42,6 +42,12 @@ test-race:
 #   make lima-test LIMA_FLAGS="--geo --only arch,fedora"
 lima-test:
 	@bash scripts/lima-test.sh $(LIMA_FLAGS)
+
+# The command line in a real terminal, in an Ubuntu guest: prompts, menus, sudo, updates.
+# See docs/cli-e2e.md.
+#   make lima-cli-test LIMA_FLAGS="--only S06,V03"
+lima-cli-test:
+	@bash scripts/lima-cli-test.sh $(LIMA_FLAGS)
 
 # A native first-run preview with an in-memory daemon and simulated service.
 preview-onboarding:

@@ -23,8 +23,6 @@ const elevationAsk = "Windows asks for permission"
 
 const enableTip = "Tip: `masir daemon enable` installs the daemon as a Windows service that starts at boot, so connecting won't ask for permission again."
 
-const elevationHint = "Windows may ask for permission"
-
 // elevated is a variable so tests can be an Administrator without being one.
 var elevated = func() bool { return windows.GetCurrentProcessToken().IsElevated() }
 
@@ -44,13 +42,17 @@ func canElevateSilently() bool { return elevated() }
 // startElevatedDaemon starts `masir daemon run` as Administrator in the background,
 // serving user, until it's stopped or Windows restarts. Windows asks for permission
 // unless this process is already elevated.
-func startElevatedDaemon(user string, log *os.File) error {
+func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	exe, err := self()
 	if err != nil {
 		return err
 	}
+	argv := []string{"daemon", "run", "--user", user}
+	if idle {
+		argv = append(argv, "--idle")
+	}
 	if elevated() {
-		cmd := exec.Command(exe, "daemon", "run", "--user", user)
+		cmd := exec.Command(exe, argv...)
 		cmd.Stdout, cmd.Stderr = log, log
 		cmd.SysProcAttr = detached()
 		if err := cmd.Start(); err != nil {
@@ -60,7 +62,10 @@ func startElevatedDaemon(user string, log *os.File) error {
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
 	file, _ := windows.UTF16PtrFromString(exe)
-	params, _ := windows.UTF16PtrFromString("daemon run --user " + windows.EscapeArg(user))
+	for i, a := range argv {
+		argv[i] = windows.EscapeArg(a)
+	}
+	params, _ := windows.UTF16PtrFromString(strings.Join(argv, " "))
 	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_HIDE); err != nil {
 		if errors.Is(err, windows.ERROR_CANCELLED) {
 			return coded(exitAuthorizationCancelled, fail("Administrator permission was declined"))

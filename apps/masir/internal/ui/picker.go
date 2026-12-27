@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -20,6 +21,7 @@ type PickItem struct {
 	Label  string
 	Hint   string // static text after the label, styled by the caller
 	Search string // more text the filter matches, beside the label
+	Opaque bool   // the value is an internal id: the filter must not match it
 	Suffix string // shown after the label; SetSuffix can change it live
 }
 
@@ -85,7 +87,7 @@ type Picker struct {
 	offset    int
 	errMsg    string
 	frame     int
-	lines     int
+	drawn     drawn
 
 	mu      sync.Mutex
 	suffix  map[string]string
@@ -116,7 +118,9 @@ func indexPickItem(it PickItem) indexedItem {
 	if it.Search != "" {
 		allWords = append(allWords, words(it.Search)...)
 	}
-	allWords = append(allWords, valueWords...)
+	if !it.Opaque {
+		allWords = append(allWords, valueWords...)
+	}
 	return indexedItem{
 		item:    it,
 		spaced:  strings.Join(allWords, " "),
@@ -459,9 +463,9 @@ func (pk *Picker) Run() ([]string, error) {
 	buf := make([]byte, 256)
 	tick := time.Now()
 	for {
-		if pk.p.Context != nil && pk.p.Context.Err() != nil {
+		if err := cmp.Or(pk.p.Context, Context).Err(); err != nil {
 			pk.render(true, "")
-			return nil, pk.p.Context.Err()
+			return nil, err
 		}
 		if readable(fd, 80*time.Millisecond) {
 			n, err := os.Stdin.Read(buf)
@@ -1003,7 +1007,8 @@ func (pk *Picker) itemLine(it PickItem, atCursor bool, liveSuffix string, hasLiv
 }
 
 func (pk *Picker) help(hasHeader bool) string {
-	parts := []string{"↑/↓ navigate"}
+	// What a narrow terminal cuts off is at the end.
+	parts := []string{"↑/↓ navigate", "enter confirm"}
 	if hasHeader {
 		parts = append(parts, "←/→ group")
 	}
@@ -1021,19 +1026,14 @@ func (pk *Picker) help(hasHeader bool) string {
 	default:
 		parts = append(parts, "type to filter")
 	}
-	parts = append(parts, "enter confirm")
 	return strings.Join(parts, " • ")
 }
 
 func (pk *Picker) draw(lines []string, final bool) {
 	var b strings.Builder
 	b.WriteString("\x1b[?2026h")
-	if pk.lines > 0 {
-		b.WriteString("\r")
-		if pk.lines > 1 {
-			fmt.Fprintf(&b, "\x1b[%dA", pk.lines-1)
-		}
-	}
+	previous := pk.drawn.rows(TermWidth())
+	b.WriteString(toFirstRow(previous))
 	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
@@ -1041,7 +1041,7 @@ func (pk *Picker) draw(lines []string, final bool) {
 		b.WriteString(line)
 		b.WriteString("\x1b[K")
 	}
-	if pk.lines > len(lines) {
+	if previous > len(lines) {
 		b.WriteString("\x1b[J")
 	}
 	if final {
@@ -1049,7 +1049,7 @@ func (pk *Picker) draw(lines []string, final bool) {
 	}
 	b.WriteString("\x1b[?2026l")
 	os.Stdout.WriteString(b.String())
-	pk.lines = len(lines)
+	pk.drawn = drawnLines(lines)
 }
 
 func plural(n int, suffix string) string {

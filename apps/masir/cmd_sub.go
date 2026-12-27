@@ -26,12 +26,18 @@ func cmdSubAdd(a args) error {
 			return fail("pass the subscription URL: masir sub add <url>")
 		}
 		var err error
-		rawURL, err = ui.Text("Subscription URL", "", validateURL)
+		rawURL, err = ui.Text("Subscription URL or server link", "", validateSource)
 		if err != nil {
 			return err
 		}
-	} else if err := validateURL(rawURL); err != nil {
+	} else if err := validateSource(rawURL); err != nil {
 		return err
+	}
+	if isServerLink(rawURL) {
+		if a.has("interval") {
+			return fail("--interval is for subscriptions; a single server is never refreshed")
+		}
+		return addServers(rawURL, a.str("name"))
 	}
 
 	all, err := loadSubs()
@@ -492,7 +498,9 @@ func cmdSubRemove(a args) error {
 		if !ok {
 			return fail("no subscription named %q", n)
 		}
-		targets = append(targets, s)
+		if !slices.ContainsFunc(targets, func(t subNodes) bool { return t.sub.Id == s.sub.Id }) {
+			targets = append(targets, s)
+		}
 	}
 	if len(targets) == 0 {
 		if len(all) == 0 {
@@ -534,14 +542,31 @@ func cmdSubRemove(a args) error {
 	return nil
 }
 
-// findSub matches a subscription by name (case-insensitive) or id.
+// findSub matches a subscription by id or name (case-insensitive). An id wins over another
+// subscription that has it as its name.
 func findSub(all []subNodes, nameOrID string) (subNodes, bool) {
 	for _, s := range all {
-		if s.sub.Id == nameOrID || strings.EqualFold(s.sub.Name, nameOrID) {
+		if s.sub.Id == nameOrID {
+			return s, true
+		}
+	}
+	for _, s := range all {
+		if strings.EqualFold(s.sub.Name, nameOrID) {
 			return s, true
 		}
 	}
 	return subNodes{}, false
+}
+
+// validateSource accepts what `sub add` can add: a subscription's address or a server's link.
+func validateSource(s string) error {
+	if isServerLink(s) {
+		return nil
+	}
+	if validateURL(s) != nil {
+		return fail("enter an http:// or https:// URL, or a server's share link")
+	}
+	return nil
 }
 
 func validateURL(s string) error {

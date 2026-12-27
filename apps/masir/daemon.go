@@ -11,7 +11,9 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
@@ -37,6 +39,8 @@ var (
 
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
+	canElevateSilentlyFn     = canElevateSilently
+	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
 	serviceBinaryPath        = service.BinaryPath
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
@@ -44,26 +48,63 @@ var (
 
 func daemonStart(args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
-		s := ui.Spin("Starting the masir service (" + elevationHint + ")")
-		if err := restartService(); err != nil {
-			failWith(s, "Couldn't start the service. ", err)
-			return errReported
+		if daemonAliveFn() { // starting is restarting, which would drop every connection
+			ui.Info("The masir service is already running.")
+			return nil
 		}
-		s.Stop("The masir service is running.")
-		return nil
+		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceFn)
 	}
-	if daemonAlive() {
+	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
 		return nil
 	}
+	return startSessionDaemon("Daemon started in the background.")
+}
+
+// startSessionDaemon starts a daemon that no service supervises, and says done.
+func startSessionDaemon(done string) error {
 	s := ui.Spin("Starting the masir daemon")
 	if err := ensureDaemon(false); err != nil {
 		failWith(s, "", err)
 		return errReported
 	}
-	s.Stop("Daemon started in the background.")
+	s.Stop(done)
 	return nil
 }
+
+// elevatedStep runs work that may ask for a password on this terminal. A spinner would
+// paint over that prompt and over what sudo says about a wrong password, so there is one
+// only when nothing will be asked.
+func elevatedStep(doing, failed, done string, work func() error) error {
+	if canElevateSilentlyFn() {
+		s := ui.Spin(doing)
+		if err := work(); err != nil {
+			failWith(s, failed, err)
+			return errReported
+		}
+		s.Stop(done)
+		return nil
+	}
+	ui.Info(doing + "; " + elevationAsk + ".")
+	if err := work(); err != nil {
+		switch {
+		case cancelled(err):
+			return err
+		case errors.Is(err, errReported): // sudo, or what it ran, said why
+			ui.Error(failed + ".")
+		default:
+			failWith(plainFailer{}, failed, err)
+		}
+		return errReported
+	}
+	ui.Success(done)
+	return nil
+}
+
+// plainFailer lets failWith report a failure that had no spinner.
+type plainFailer struct{}
+
+func (plainFailer) Fail(msg string) { ui.Error(msg) }
 
 func daemonStop(args) error {
 	c, ok := runningDaemon()
@@ -80,22 +121,18 @@ func daemonStop(args) error {
 	return nil
 }
 
-func daemonRestart(a args) error {
+func daemonRestart(args) error {
 	if serviceIsInstalled() {
-		s := ui.Spin("Restarting the masir service (" + elevationHint + ")")
-		if err := restartService(); err != nil {
-			failWith(s, "Couldn't restart the service. ", err)
-			return errReported
-		}
-		s.Stop("Service restarted.")
-		return nil
+		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceFn)
 	}
 	// Without a service this starts a session daemon, which a root client can never
 	// reach (see rootRefusal); the app and the service manager are the ways to do that.
 	if err := rootRestartRefusal(); err != nil {
 		return err
 	}
+	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
+		done = "Daemon restarted."
 		ctx, cancel := rpc()
 		_, err := c.Shutdown(ctx, &pb.ShutdownRequest{})
 		cancel()
@@ -106,7 +143,7 @@ func daemonRestart(a args) error {
 			return err
 		}
 	}
-	return daemonStart(a)
+	return startSessionDaemon(done)
 }
 
 func daemonEnable(a args) error {
@@ -650,7 +687,7 @@ var (
 
 // enableTun turns TUN on, elevating the daemon first when it isn't root.
 func enableTun() error {
-	if err := ensurePrivileged(); err != nil {
+	if err := ensurePrivileged(tunNeedsPrivilege); err != nil {
 		return err
 	}
 	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetTunEnabledResponse, error) {
@@ -659,11 +696,14 @@ func enableTun() error {
 	return err
 }
 
-// ensurePrivileged makes sure a privileged daemon is answering, as TUN needs. If the
+// tunNeedsPrivilege is why TUN asks for a password.
+const tunNeedsPrivilege = "TUN mode routes all system traffic, which needs " + privilegeName + "."
+
+// ensurePrivileged makes sure a privileged daemon is answering, and says why. If the
 // one running isn't, it starts the daemon as root (Administrator on Windows) for this
 // session, which takes over from the background daemon. It installs nothing: `masir
 // daemon enable` is the user's choice, offered once it worked.
-func ensurePrivileged() error {
+func ensurePrivileged(why string) error {
 	st, err := currentStatus()
 	if err != nil {
 		return err
@@ -672,7 +712,7 @@ func ensurePrivileged() error {
 		return nil
 	}
 	if !canElevateSilently() { // only warn when a prompt is actually coming
-		ui.Note("TUN mode routes all system traffic, which needs "+privilegeName+".\n"+elevationNote,
+		ui.Note(why+"\n"+elevationNote,
 			ui.Yellow("▲ Elevated Privileges Required"))
 	}
 	dir, err := paths.ConfigDir()
@@ -684,7 +724,11 @@ func ensurePrivileged() error {
 	if err != nil {
 		return err
 	}
-	err = startElevatedDaemonFn(currentUser(), logf)
+	// It goes on as the daemon it replaces: one that was started for this command, with
+	// masir off, mustn't come back with whatever was on when masir last ran. A daemon that is
+	// on and couldn't start Xray is not off.
+	off := !st.GetSettings().GetPower() && !st.XrayRunning
+	err = startElevatedDaemonFn(currentUser(), off, logf)
 	logf.Close()
 	if err != nil {
 		return err
@@ -932,6 +976,39 @@ func asRoot(args ...string) error {
 	return sudo(append([]string{exe}, args...)...)
 }
 
+// sudoFailure is why sudo itself didn't start to run argv.
+func sudoFailure(err error, argv ...string) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		if cmd := asRootByHand(argv); cmd != "" {
+			return advised("This needs root, and sudo isn't installed.", "Install sudo, or run this as root:", cmd)
+		}
+		return advised("This needs root, and sudo isn't installed.", "Install sudo, or install the masir service once as root:",
+			"masir daemon enable --user "+currentUser())
+	}
+	return fmt.Errorf("run sudo: %w", err)
+}
+
+// asRootByHand is the masir command root can run in place of `sudo argv`, or "" when there
+// is none: the update helpers take files that are gone once masir has failed.
+func asRootByHand(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	if argv[0] == "systemctl" || argv[0] == "launchctl" {
+		return "masir daemon restart"
+	}
+	if len(argv) < 3 || argv[1] != "daemon" {
+		return ""
+	}
+	switch argv[2] {
+	case "enable", "disable", "rollback", "label", "sync-unit":
+		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
+			return a == "--confirmed" // masir's own note that it already asked
+		}), " ")
+	}
+	return ""
+}
+
 // sudo runs argv as root, attached to the terminal for the password prompt. When the
 // command fails, it has already said why (as have sudo and launchctl), so the error
 // reports nothing more.
@@ -943,7 +1020,7 @@ func sudo(argv ...string) error {
 		if errors.As(err, &exit) {
 			return errReported
 		}
-		return fmt.Errorf("sudo %s: %w", filepath.Base(argv[0]), err)
+		return sudoFailure(err, argv...)
 	}
 	return nil
 }

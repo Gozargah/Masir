@@ -14,6 +14,12 @@ active send. Raw ICMP IDs remain reserved until their sockets close, then
 become available for reuse. Reads honor deadlines before a socket opens and
 return EOF after the connection closes.
 
+The patch also gives the process one dialer controller for this binding, which follows the
+TUN that runs. Stock Xray adds a controller at every TUN start and can't remove it, so from
+the second connect on each socket was bound twice. Linux refuses that without
+`CAP_NET_RAW`, which the systemd unit doesn't have: the tunnel came up and nothing passed.
+Sockets are no longer bound once the TUN closes.
+
 On macOS, binding selects a matching non-TUN route, respecting interface scope
 and including connected LAN and local host routes. The daemon snapshots its
 active TUN after the probe acquires a worker slot. If that interface disappears
@@ -92,6 +98,11 @@ reconnect picked a new interface name whose routes conflicted with the stale
 one and failed the macOS DNS check or left Linux's stale interface behind. The
 macOS sockets are created under `ForkLock` with `FD_CLOEXEC`; Linux opens the
 TUN with `O_CLOEXEC`. A probe spawned during setup cannot inherit them.
+
+`patches/xray-tun-loss-test.patch` changes only a test. `TestTCPLossAgain` slept 5 ms and
+expected the stack to still be within the 25 ms it gives an answer. A sleep takes 15 ms or
+more on a busy Windows runner, so the stack rightly sent the segment again and CI failed. The
+test now sets the time itself.
 
 `patches/xray-tun-windows-retry.patch` shortens the wait for a new Wintun adapter. Windows
 lists it in its IP tables a moment after it is created, and Xray slept a whole second before

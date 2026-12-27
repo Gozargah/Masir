@@ -1,0 +1,14 @@
+--- a/proxy/tun/stack_test.go
++++ b/proxy/tun/stack_test.go
+@@ -796,7 +796,10 @@
+ 	for range tcpStart - 1 {
+ 		p.receive()
+ 	}
+-	time.Sleep(tcpTick / 20)
++	// a little more than such an answer takes. A sleep can take longer than the time that is given: 15 ms on Windows
++	c.mu.Lock()
++	c.headAt = time.Now().Add(-tcpTick / 50)
++	c.mu.Unlock()
+ 	p.send(p.seq, tcpAck, has(p, 100, 2000), nil)
+ 	p.silent(tcpTick / 20)
+ 	time.Sleep(tcpTick / 4)

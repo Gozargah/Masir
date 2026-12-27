@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -48,6 +49,9 @@ func cmdUpdate(a args) error {
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
 	if err != nil {
+		if why := githubRefusal(err); why != "" {
+			err = &userError{headline: why, cause: err}
+		}
 		failWith(sp, "Couldn't check for updates: ", err)
 		return errReported
 	}
@@ -102,11 +106,8 @@ func cmdUpdate(a args) error {
 			return err
 		}
 	}
-	if self, err := self(); err == nil && !writableDir(filepath.Dir(self)) {
-		if st, err := currentStatus(); err == nil && !st.Privileged {
-			ui.Note(fmt.Sprintf("The daemon isn't running with %s, so it can't update your copy at %s directly.\nmasir will ask for permission at the end, after the daemon is updated.",
-				privilegeOwner, self), ui.Yellow("▲ Your copy needs permission"))
-		}
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, "masir update"); err != nil {
+		return err
 	}
 	installCh := ch
 	if installCh == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
@@ -119,6 +120,25 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+// githubRefusal says why GitHub didn't give an answer to a check it received, or "" when
+// the failure is another one. The general advice for these statuses is about subscriptions.
+func githubRefusal(err error) string {
+	if errorReason(err) == "release_not_found" {
+		return "GitHub has no masir release to offer."
+	}
+	if errorReason(err) == "release_rate_limited" {
+		// Without an account it allows some requests an hour for each address, which a proxy shares.
+		return "GitHub is answering too many requests from this network. Try again in an hour."
+	}
+	msg := err.Error()
+	for _, code := range []string{"401", "403", "451"} {
+		if strings.Contains(msg, "GitHub answered "+code) {
+			return "GitHub refused the request (" + code + "). Something on this network may be blocking it."
+		}
+	}
+	return ""
 }
 
 func releaseNewer(candidate, current string) bool {
@@ -173,6 +193,11 @@ func syncSelfFromService(src, dst, daemonVersion string) error {
 	return err
 }
 
+var (
+	writableDirFn      = writableDir
+	ensurePrivilegedFn = ensurePrivileged
+)
+
 // writableDir reports whether this user may create a file in dir.
 func writableDir(dir string) bool {
 	f, err := os.CreateTemp(dir, ".masir-write-*")
@@ -185,7 +210,47 @@ func writableDir(dir string) bool {
 	return true
 }
 
+// ensureCanUpdate finds out before a download whether the daemon may replace its files.
+// Without a service it runs as the person, who may not write where masir is installed, as
+// in /usr/local/bin. Then the daemon needs root for the session, as it does for TUN.
+func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
+	st, err := currentStatus()
+	if err != nil {
+		return err
+	}
+	if st.Privileged {
+		return nil
+	}
+	dirs := []string{st.GeoDir}
+	if bin, err := self(); err == nil && target == pb.UpdateTarget_UPDATE_TARGET_MASIR {
+		dirs = append(dirs, filepath.Dir(bin))
+	}
+	i := slices.IndexFunc(dirs, func(d string) bool {
+		return d != "" && !insideAppBundle(filepath.Join(d, "masir")) && !writableDirFn(d)
+	})
+	if i < 0 {
+		return nil
+	}
+	why := fmt.Sprintf("masir is installed in %s, which belongs to %s.", dirs[i], privilegeOwner)
+	if !interactiveFn() && !canElevateSilentlyFn() {
+		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
+	}
+	if set := st.GetSettings(); set.GetPower() && set.GetTun() && !st.TunRunning {
+		// The person's own choice, which this daemon had no right to follow. Say so first.
+		const tun = "TUN mode, which you left on, starts with it."
+		if canElevateSilentlyFn() { // nothing will be asked, so the reason isn't shown
+			ui.Info("The daemon goes on with " + privilegeName + " for this update. " + tun)
+		} else {
+			why += "\n" + tun
+		}
+	}
+	return ensurePrivilegedFn(why)
+}
+
 func cmdUpdateGeo(a args) error {
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, "masir update geo"); err != nil {
+		return err
+	}
 	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, a.boolean("force", false), a.boolean("disable-broken-rules", false), pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED); err != nil {
 		return err
 	}
@@ -795,7 +860,7 @@ func installPath(raw string) string {
 func friendlyUpdateError(raw string) (string, advice) {
 	target := installPath(raw)
 	if target == "" {
-		target = "the daemon's binary"
+		target = "its files"
 	}
 	switch {
 	case strings.Contains(raw, "permission denied"):

@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -24,9 +23,6 @@ const elevationAsk = "sudo asks for your password"
 
 // enableTip says how to stop being asked, once a session daemon runs as root.
 const enableTip = "Tip: `masir daemon enable` starts the daemon as root at boot, so connecting won't ask for your password again."
-
-// elevationHint is how a privileged step announces itself.
-const elevationHint = "sudo may ask for your password"
 
 // elevated is a variable so tests can be root without being root.
 var elevated = func() bool { return os.Geteuid() == 0 }
@@ -71,12 +67,15 @@ func canElevateSilently() bool {
 // sudo runs on this terminal, so it asks for the password here if it needs to and
 // accepts one it remembers: sudo remembers per terminal, so a detached sudo would
 // always find none. Its -b flag then starts the daemon in the background and returns.
-func startElevatedDaemon(user string, log *os.File) error {
+func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	exe, err := self()
 	if err != nil {
 		return err
 	}
 	argv := []string{exe, "daemon", "run", "--user", user}
+	if idle {
+		argv = append(argv, "--idle")
+	}
 	if elevated() {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Stdout, cmd.Stderr = log, log
@@ -96,7 +95,7 @@ func startElevatedDaemon(user string, log *os.File) error {
 		if errors.As(err, &exit) {
 			return fail("root permission wasn't granted")
 		}
-		return fmt.Errorf("run sudo: %w", err)
+		return sudoFailure(err)
 	}
 	return nil
 }

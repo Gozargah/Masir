@@ -22,7 +22,7 @@ type Live struct {
 	hidden  []bool   // a row the caller dropped (a skipped check)
 	results []string // "" while pending; may contain newlines
 	frame   int
-	lines   int
+	drawn   drawn
 	stop    chan struct{}
 	done    chan struct{}
 }
@@ -61,7 +61,7 @@ func NewLiveWithStatus(status func(frame int) string, rows ...LiveRow) *Live {
 		l.stack = append(l.stack, r.Stack)
 		l.hidden = append(l.hidden, false)
 	}
-	if !styled {
+	if !animated {
 		close(l.done)
 		return l
 	}
@@ -101,7 +101,7 @@ func (l *Live) Set(i int, text string) {
 		return
 	}
 	l.results[i] = text
-	if styled {
+	if animated {
 		l.draw()
 	}
 }
@@ -115,14 +115,14 @@ func (l *Live) Hide(i int) {
 		return
 	}
 	l.hidden[i] = true
-	if styled {
+	if animated {
 		l.draw()
 	}
 }
 
 // Stop draws the final rows; pending ones read as skipped.
 func (l *Live) Stop() {
-	if styled {
+	if animated {
 		close(l.stop)
 		<-l.done
 	}
@@ -133,7 +133,7 @@ func (l *Live) Stop() {
 			l.results[i] = Dim("–")
 		}
 	}
-	if styled {
+	if animated {
 		l.draw()
 		os.Stdout.WriteString("\x1b[?25h\n")
 		return
@@ -227,25 +227,23 @@ func (l *Live) value(i int) string {
 func (l *Live) draw() {
 	var b strings.Builder
 	b.WriteString("\x1b[?2026h")
-	if l.lines > 0 {
-		b.WriteString("\r")
-		if l.lines > 1 {
-			fmt.Fprintf(&b, "\x1b[%dA", l.lines-1)
-		}
-	}
+	previous := l.drawn.rows(TermWidth())
+	b.WriteString(toFirstRow(previous))
 	lines := l.render()
 	maxW := max(TermWidth()-1, 1)
 	for i, line := range lines {
+		line = Truncate(line, maxW)
+		lines[i] = line
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
-		b.WriteString(Truncate(line, maxW))
+		b.WriteString(line)
 		b.WriteString("\x1b[K")
 	}
-	if l.lines > len(lines) {
+	if previous > len(lines) {
 		b.WriteString("\x1b[J")
 	}
 	b.WriteString("\x1b[?2026l")
 	os.Stdout.WriteString(b.String())
-	l.lines = len(lines)
+	l.drawn = drawnLines(lines)
 }

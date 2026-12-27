@@ -99,7 +99,7 @@ require (
 	lukechampine.com/blake3 v1.5.3 // indirect
 )
 
-replace github.com/orochaa/go-clack => github.com/gozarman/go-clack v0.0.0-20261110070341-2ff570bc35e7
+replace github.com/orochaa/go-clack => github.com/gozarman/go-clack v0.0.0-20261227053840-d004fed3da80
 
 replace github.com/Gozargah/Masir/libs/masir-core => ../../libs/masir-core
 
