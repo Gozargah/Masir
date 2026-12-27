@@ -21,6 +21,7 @@ type PickItem struct {
 	Label  string
 	Hint   string // static text after the label, styled by the caller
 	Search string // more text the filter matches, beside the label
+	Opaque bool   // the value is an internal id: the filter must not match it
 	Suffix string // shown after the label; SetSuffix can change it live
 }
 
@@ -117,7 +118,9 @@ func indexPickItem(it PickItem) indexedItem {
 	if it.Search != "" {
 		allWords = append(allWords, words(it.Search)...)
 	}
-	allWords = append(allWords, valueWords...)
+	if !it.Opaque {
+		allWords = append(allWords, valueWords...)
+	}
 	return indexedItem{
 		item:    it,
 		spaced:  strings.Join(allWords, " "),
@@ -1004,7 +1007,8 @@ func (pk *Picker) itemLine(it PickItem, atCursor bool, liveSuffix string, hasLiv
 }
 
 func (pk *Picker) help(hasHeader bool) string {
-	parts := []string{"↑/↓ navigate"}
+	// What a narrow terminal cuts off is at the end.
+	parts := []string{"↑/↓ navigate", "enter confirm"}
 	if hasHeader {
 		parts = append(parts, "←/→ group")
 	}
@@ -1022,7 +1026,6 @@ func (pk *Picker) help(hasHeader bool) string {
 	default:
 		parts = append(parts, "type to filter")
 	}
-	parts = append(parts, "enter confirm")
 	return strings.Join(parts, " • ")
 }
 

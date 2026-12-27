@@ -96,15 +96,26 @@ func mainMenu(st *pb.Status) []menuItem {
 			{label: "Add a subscription", run: with(cmdSubAdd)},
 			{label: "List subscriptions", run: with(cmdSubList)},
 			{label: "Update subscriptions", hint: "re-fetch all", run: with(cmdSubUpdate)},
+			{label: "Edit a subscription", hint: "name, address, refresh interval", run: with(cmdSubEdit)},
+			{label: "Test every server", run: with(cmdSubTest)},
 			{label: "Use the fastest proxy", hint: "test every proxy", run: func() error {
 				return cmdUse(args{flags: map[string][]string{"fastest": {"true"}}})
 			}},
 			{label: "Remove subscriptions", run: with(cmdSubRemove)},
 		}},
+		{label: "Servers", hint: "add one from a link, share, copy, change", sub: []menuItem{
+			{label: "Add a server", hint: "from its share link", run: with(cmdServerAdd)},
+			{label: "Share a server", run: with(cmdServerShare)},
+			{label: "Copy a server", hint: "into your own, to change it", run: with(cmdServerCopy)},
+			{label: "Edit a server", hint: "one of your own, in your editor", run: with(cmdServerEdit)},
+			{label: "Remove servers", hint: "your own", run: with(cmdServerRemove)},
+		}},
 		{label: "Rules", hint: "send apps, sites and IPs somewhere specific", sub: []menuItem{
 			{label: "Add a rule", run: with(cmdRulesAdd)},
 			{label: "List rules", run: with(cmdRulesList)},
 			{label: "Edit a rule", run: with(cmdRulesEdit)},
+			{label: "Turn rules off", hint: "they stay saved", run: with(cmdRulesDisable)},
+			{label: "Turn rules on", run: with(cmdRulesEnable)},
 			{label: "Remove rules", run: with(cmdRulesRemove)},
 			{label: "Test a destination", hint: "which rule a site or IP hits", run: func() error {
 				dest, err := ui.Text("Domain or IP to test", "", func(v string) error {
@@ -126,9 +137,27 @@ func mainMenu(st *pb.Status) []menuItem {
 			{label: "Update status", run: with(cmdUpdateStatus)},
 		}},
 		{label: "Status", hint: "daemon, xray and connectivity", run: with(cmdStatus)},
+		{label: "Traffic", hint: "download and upload, live", run: with(cmdTraffic)},
+		{label: "Doctor", hint: "find what is wrong and how to fix it", run: with(cmdDoctor)},
+		{label: "Daemon", hint: "restart it, or run it as a service", sub: daemonMenu(with)},
 		{label: "Logs", hint: "recent activity and live tail", run: with(cmdLogs)},
 		{label: "Quit"},
 	}
+}
+
+// daemonMenu offers what makes sense for how the daemon runs now.
+func daemonMenu(with func(func(args) error) func() error) []menuItem {
+	items := []menuItem{
+		{label: "Restart the daemon", run: with(daemonRestart)},
+		{label: "Stop the daemon", hint: "the proxy and tunnel go off", run: with(daemonStop)},
+	}
+	switch {
+	case serviceIsInstalled():
+		items = append(items, menuItem{label: "Remove the service", hint: elevationAsk, run: with(daemonDisable)})
+	case serviceIsSupported():
+		items = append(items, menuItem{label: "Install as a service", hint: "starts at boot; no password to connect", run: with(daemonEnable)})
+	}
+	return items
 }
 
 // statusLine is the one-line state shown above the menu.

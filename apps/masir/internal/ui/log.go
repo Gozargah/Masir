@@ -17,6 +17,9 @@ var styled = term.IsTerminal(int(os.Stdout.Fd()))
 // animated is on when lines can also be redrawn in place, which a dumb terminal can't.
 var animated = styled && os.Getenv("TERM") != "dumb"
 
+// railWidth is the rail or symbol before a line of text, with its spaces.
+const railWidth = 3
+
 // Colors, re-exported so commands need one import for the whole look.
 var (
 	Bold    = pc.Bold
@@ -33,6 +36,7 @@ var (
 // Each log line sits on clack's rail: a gray "│", then "<symbol>  message"; further
 // lines continue on the rail.
 func logLine(symbol, msg string) {
+	msg = Wrap(msg, TermWidth()-railWidth-1)
 	bar := Gray(symbols.BAR)
 	var b strings.Builder
 	b.WriteString(bar)
@@ -123,7 +127,7 @@ func Message(msg string) {
 	var b strings.Builder
 	b.WriteString(bar)
 	b.WriteByte('\n')
-	for l := range strings.SplitSeq(msg, "\n") {
+	for l := range strings.SplitSeq(Wrap(msg, TermWidth()-railWidth-1), "\n") {
 		b.WriteString(bar)
 		b.WriteString("  ")
 		b.WriteString(l)
@@ -164,6 +168,7 @@ func Note(msg, title string) {
 	inner += 2
 	bar := Gray(symbols.BAR)
 	if inner+4 > TermWidth() {
+		lines = strings.Split(Wrap(msg, TermWidth()-railWidth-1), "\n")
 		var b strings.Builder
 		b.WriteString(bar + "\n")
 		b.WriteString(Green(symbols.STEP_SUBMIT) + "  " + title + "\n")
@@ -191,6 +196,17 @@ func Note(msg, title string) {
 // Tree renders "label: value" pairs as ├─ / └─ branches, padded so values line up.
 // A value may span lines; continuation lines line up under the first.
 func Tree(rows [][2]string) string {
+	if styled {
+		return tree(rows, TermWidth()-treeMargin)
+	}
+	return tree(rows, 0)
+}
+
+// treeMargin is what callers put before a tree: a rail, or an indent.
+const treeMargin = 4
+
+// tree is Tree in w columns; 0 never wraps.
+func tree(rows [][2]string, w0 int) string {
 	widths := make([]int, len(rows))
 	w := 0
 	for i, r := range rows {
@@ -220,6 +236,10 @@ func Tree(rows [][2]string) string {
 			indent += widths[i] + 1 + 1
 		}
 		value := strings.Split(r[1], "\n")
+		// Values that would be a few words wide read worse wrapped than cut by the terminal.
+		if room := w0 - indent; w0 > 0 && room >= 20 {
+			value = strings.Split(Wrap(r[1], room), "\n")
+		}
 		b.WriteString(value[0])
 		lines = append(lines, b.String())
 		for _, extra := range value[1:] {

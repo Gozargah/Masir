@@ -109,6 +109,9 @@ func printStatus(st *pb.Status) {
 		rows = append(rows, [2]string{"Mode", mode})
 	}
 	rows = append(rows, [2]string{"Routing Fallback", fallbackText(set.GetFallback())})
+	if !set.GetRulesEnabled() {
+		rows = append(rows, [2]string{"Rules", ui.Yellow("OFF") + ui.Dim(" (`masir rules enable --all` turns them on)")})
+	}
 	alwaysOn := ui.Gray("OFF")
 	if set.GetAlwaysOnProxy() {
 		alwaysOn = ui.Green("ON") + ui.Dim(" (the proxy stays up while masir is off)")

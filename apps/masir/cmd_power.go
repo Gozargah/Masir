@@ -99,6 +99,13 @@ func cmdMode(a args) error {
 		current = "proxy"
 	}
 	mode := a.arg(0)
+	if a.boolean("json", false) {
+		if mode != "" {
+			return fail("--json prints the current mode; it can't be used to set one")
+		}
+		fmt.Printf("{\"mode\":%q}\n", current)
+		return nil
+	}
 	if mode == "" {
 		if !ui.Interactive() {
 			fmt.Println(current)
@@ -120,9 +127,19 @@ func cmdMode(a args) error {
 	default:
 		return fail("mode must be proxy or direct")
 	}
-	_, err = call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetFallbackResponse, error) {
-		return c.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
-	})
+	set := func() error {
+		_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetFallbackResponse, error) {
+			return c.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
+		})
+		return err
+	}
+	if err = set(); status.Code(err) == codes.FailedPrecondition && ui.Interactive() && st.ActiveConfigId == "" {
+		ui.Info("No server is selected yet. Pick one first.")
+		if err := cmdUse(args{flags: map[string][]string{}}); err != nil {
+			return err
+		}
+		err = set()
+	}
 	if status.Code(err) == codes.FailedPrecondition {
 		msg, _ := describe(err)
 		return advised(sentence(msg), "Pick one with:", "masir use")

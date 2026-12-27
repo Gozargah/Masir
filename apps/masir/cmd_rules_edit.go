@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -602,36 +600,12 @@ func draftSummary(d ruleDraft, total int, all []subNodes) string {
 
 // editJSON opens the match in $VISUAL/$EDITOR and reads it back.
 func editJSON(m ruleMatch) (ruleMatch, error) {
-	f, err := os.CreateTemp("", "masir-rule-*.json")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(f.Name())
 	b, _ := json.MarshalIndent(m, "", "  ")
-	if _, err := f.Write(append(b, '\n')); err != nil {
-		f.Close()
-		return nil, err
-	}
-	f.Close()
-
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
-	}
-	if editor == "" {
-		editor = "vi"
-	}
-	parts := strings.Fields(editor)
-	cmd := exec.Command(parts[0], append(parts[1:], f.Name())...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fail("editor: %v", err)
-	}
-	raw, err := os.ReadFile(f.Name())
+	raw, err := editText("masir-rule-*.json", string(b))
 	if err != nil {
 		return nil, err
 	}
-	out, err := parseMatch(string(raw))
+	out, err := parseMatch(raw)
 	if err != nil {
 		return nil, err
 	}

@@ -32,7 +32,7 @@ func daemonLogPath() string {
 			}
 		}
 	}
-	dir, _ := paths.ConfigDir()
+	dir, _ := paths.ConfigDirNoCreate()
 	return filepath.Join(dir, "masird.log")
 }
 

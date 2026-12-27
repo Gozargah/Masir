@@ -27,9 +27,9 @@ func cmdUse(a args) error {
 		key, err = fastest(all, asJSON)
 		reason = "fastest"
 	case a.arg(0) != "":
-		s, cfg, ok := findNode(all, a.arg(0))
-		if !ok {
-			return fail("outbound node with ID %q not found in any subscription", a.arg(0))
+		s, cfg, err := resolveNode(all, a.arg(0))
+		if err != nil {
+			return err
 		}
 		key = nodeKey(s.sub.Id, cfg.Id)
 		reason = "id"

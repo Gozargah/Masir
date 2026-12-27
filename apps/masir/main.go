@@ -302,25 +302,27 @@ func rootCmd() *cobra.Command {
 		{names: []string{"fastest"}, bool: true, help: "test every proxy and use the fastest"},
 		{names: []string{"json"}, bool: true, help: "one JSON object instead of the confirmation line"},
 	}
-	use := leaf("use [id]", "Switch the active proxy", cmdUse, cobra.MaximumNArgs(1), useFlags...)
+	use := leaf("use [id|name]", "Switch the active proxy", cmdUse, cobra.MaximumNArgs(1), useFlags...)
 	use.ValidArgsFunction = completeNodes
 	use.Example = "# Pick from a list, with live latency\n" +
 		"masir use\n" +
 		"# Test every proxy, use the quickest\n" +
 		"masir use --fastest\n" +
-		"# Use a proxy by its id (from `masir sub list --nodes`)\n" +
+		"# Use a proxy by its name, or by its id (from `masir server list`)\n" +
+		"masir use Frankfurt\n" +
 		"masir use 737e3ea15f56\n" +
 		"# Machine-readable result, for scripts\n" +
 		"masir use 737e3ea15f56 --json"
 
-	mode := leaf("mode [proxy|direct]", "Where traffic no rule matches goes", cmdMode, cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs))
+	mode := leaf("mode [proxy|direct]", "Where traffic no rule matches goes", cmdMode, cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs),
+		flagSpec{names: []string{"json"}, bool: true, help: "print the current mode as JSON"})
 	mode.ValidArgs = []string{"proxy\tunmatched traffic goes through the active proxy", "direct\tunmatched traffic skips the proxy"}
 	mode.Example = "# Everything not matched by a rule uses the proxy\n" +
 		"masir mode proxy\n" +
 		"# Print the current mode\n" +
 		"masir mode"
 
-	subUse := leaf("use [id]", "Same as `masir use`", cmdUse, cobra.MaximumNArgs(1), useFlags...)
+	subUse := leaf("use [id|name]", "Same as `masir use`", cmdUse, cobra.MaximumNArgs(1), useFlags...)
 	subUse.ValidArgsFunction = completeNodes
 	subUpdate := leaf("update [name]", "Refresh one subscription, or all", cmdSubUpdate, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"name"}, help: "only this subscription"})
@@ -332,7 +334,7 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
 	subList.Aliases = []string{"ls"}
-	subAdd := leaf("add [url]", "Add a subscription", cmdSubAdd, cobra.MaximumNArgs(1),
+	subAdd := leaf("add [url]", "Add a subscription, or a single server from its share link", cmdSubAdd, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"name"}, help: "a name; default: the provider's title"},
 		flagSpec{names: []string{"interval"}, help: "refresh every N minutes (5 to 43200); default: the subInterval setting"})
 	subAdd.Example = "# Add a subscription; its name comes from the provider\n" +
@@ -346,7 +348,16 @@ func rootCmd() *cobra.Command {
 		"masir sub test Sweden\n" +
 		"# Machine-readable, for scripts and the widget\n" +
 		"masir sub test --json"
-	sub := group("sub", "List and manage subscriptions", subAdd, subList, subUpdate, subRemove, subUse, subTest)
+	subEdit := leaf("edit [name]", "Change a subscription's name, address or refresh interval", cmdSubEdit, cobra.MaximumNArgs(1),
+		flagSpec{names: []string{"rename"}, help: "a new name"},
+		flagSpec{names: []string{"url"}, help: "a new address; it is fetched before it is saved"},
+		flagSpec{names: []string{"interval"}, help: "refresh every N minutes (5 to 43200), or \"default\""})
+	subEdit.ValidArgsFunction = completeSubs
+	subEdit.Example = "# Choose what to change from a menu\n" +
+		"masir sub edit\n" +
+		"# Rename it, and refresh it every 6 hours\n" +
+		"masir sub edit Work --rename Office --interval 360"
+	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subUpdate, subRemove, subUse, subTest)
 	listByDefault(sub, cmdSubList,
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
@@ -390,6 +401,12 @@ func rootCmd() *cobra.Command {
 	rulesRemove := leaf("remove [names...]", "Remove rules", cmdRulesRemove, cobra.ArbitraryArgs)
 	rulesRemove.Aliases = []string{"rm"}
 	rulesRemove.ValidArgsFunction = completeRules
+	rulesMove := leaf("move <name> <position>", "Move a rule: a number, first, or last; the first match wins", cmdRulesMove, cobra.ExactArgs(2))
+	rulesMove.ValidArgsFunction = completeRuleMove
+	rulesMove.Example = "# Check this rule before every other one\n" +
+		"masir rules move netflix first\n" +
+		"# Make it the third rule\n" +
+		"masir rules move netflix 3"
 	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
 		flagSpec{names: []string{"port"}, help: "Destination port (default 443)"},
 		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"})
@@ -397,10 +414,11 @@ func rootCmd() *cobra.Command {
 		"masir rules test netflix.com\n" +
 		"# Check a UDP destination\n" +
 		"masir rules test 8.8.8.8 --port 53 --network udp"
-	rules := group("rules", "List and manage routing rules", append([]*cobra.Command{rulesAdd, rulesList, rulesEdit, rulesTest, rulesRemove}, rulesCheckCommands()...)...)
+	rules := group("rules", "List and manage routing rules", append([]*cobra.Command{rulesAdd, rulesList, rulesEdit, rulesMove, rulesTest, rulesRemove}, rulesCheckCommands()...)...)
 	listByDefault(rules, cmdRulesList, flagSpec{names: []string{"json"}, bool: true, help: "machine-readable output"})
 
-	settingsList := leaf("list", "Show every setting", cmdSettingsList, cobra.NoArgs)
+	settingsList := leaf("list", "Show every setting", cmdSettingsList, cobra.NoArgs,
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"})
 	settingsList.Aliases = []string{"ls"}
 	settingsGet := leaf("get <key>", "Print one setting", cmdSettingsGet, cobra.ExactArgs(1))
 	settingsSet := leaf("set <key> <value...>", "Change a setting", cmdSettingsSet, cobra.MinimumNArgs(2))
@@ -414,6 +432,7 @@ func rootCmd() *cobra.Command {
 	for _, c := range []*cobra.Command{settingsGet, settingsSet, settingsReset} {
 		c.ValidArgsFunction = completeSettingKeys
 	}
+	settingsSet.ValidArgsFunction = completeSetting
 	settings := group("settings", "View or change settings (a menu in a terminal)",
 		settingsList, settingsGet, settingsSet, settingsReset)
 	settings.Args = cobra.NoArgs
@@ -524,11 +543,14 @@ func rootCmd() *cobra.Command {
 		leaf("doctor", "Check the installation and the network path, and suggest fixes", cmdDoctor, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"},
 			flagSpec{names: []string{"all"}, bool: true, help: "include checks that do not apply here"}),
-		use, mode, sub, rules, settings,
+		use, mode, sub, serverCommands(), rules, settings,
+		leaf("traffic", "Show how much passes through masir, live", cmdTraffic, cobra.NoArgs,
+			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object a second"}),
 		logs,
 		daemonGroup, updateCmd, getConfig,
 		leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
-		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs),
+		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs,
+			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"}),
 		leaf("licenses", "Show the licenses of the software and data masir contains", cmdLicenses, cobra.NoArgs))
 	root.AddCommand(desktopCommands()...)
 	return root
@@ -599,14 +621,25 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 
 func clone(specs []flagSpec) []flagSpec { return append([]flagSpec(nil), specs...) }
 
-func cmdVersion(args) error {
-	fmt.Printf("masir %s\n", version)
+func cmdVersion(a args) error {
+	v := struct {
+		Masir  string `json:"masir"`
+		Daemon string `json:"daemon,omitempty"`
+		Xray   string `json:"xrayCore,omitempty"`
+	}{Masir: version}
 	if c, ok := runningDaemon(); ok {
 		ctx, cancel := rpc()
 		defer cancel()
 		if res, err := c.GetStatus(ctx, nil); err == nil {
-			fmt.Printf("daemon %s\nxray-core %s\n", res.Status.Version, res.Status.XrayVersion)
+			v.Daemon, v.Xray = res.Status.Version, res.Status.XrayVersion
 		}
+	}
+	if a.boolean("json", false) {
+		return json.NewEncoder(os.Stdout).Encode(v)
+	}
+	fmt.Printf("masir %s\n", v.Masir)
+	if v.Daemon != "" {
+		fmt.Printf("daemon %s\nxray-core %s\n", v.Daemon, v.Xray)
 	}
 	return nil
 }

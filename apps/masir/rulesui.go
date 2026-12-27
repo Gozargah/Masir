@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -162,6 +163,12 @@ func cmdRulesEnable(a args) error  { return setRulesEnabled(a, true) }
 
 func setRulesEnabled(a args, enable bool) error {
 	tags := a.pos
+	if a.boolean("all", false) {
+		if len(tags) > 0 {
+			return fail("pass --all or rule names, not both")
+		}
+		return setAllRules(enable)
+	}
 	if len(tags) == 0 {
 		rules, err := listRules()
 		if err != nil {
@@ -213,11 +220,57 @@ func setRulesEnabled(a args, enable bool) error {
 	return nil
 }
 
+// setAllRules turns the rules off or on as a whole. Each keeps its own state for later.
+func setAllRules(enable bool) error {
+	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.UpdateSettingsResponse, error) {
+		return c.UpdateSettings(ctx, &pb.UpdateSettingsRequest{RulesEnabled: &enable})
+	}); err != nil {
+		return err
+	}
+	if enable {
+		ui.Success("Rules are on. Any you turned off one by one stay off.")
+	} else {
+		ui.Success("All rules are off, and stay saved. `masir rules enable --all` turns them back on.")
+	}
+	return nil
+}
+
+// cmdRulesMove changes the order rules are checked in.
+func cmdRulesMove(a args) error {
+	rules, err := listRules()
+	if err != nil {
+		return err
+	}
+	tag := a.arg(0)
+	if rulePosition(rules, tag) < 0 {
+		return fail("no rule named %q", tag)
+	}
+	index := 0
+	switch where := strings.ToLower(a.arg(1)); where {
+	case "first":
+	case "last":
+		index = len(rules) - 1
+	default:
+		n, err := strconv.Atoi(where)
+		if err != nil || n < 1 || n > len(rules) {
+			return fail("a position is first, last, or a number from 1 to %d", len(rules))
+		}
+		index = n - 1
+	}
+	if err := moveRule(tag, moveIntent(tag, rules, index)); err != nil {
+		return err
+	}
+	ui.Success(ui.Visual(fmt.Sprintf("Rule %q is now #%d of %d.", tag, index+1, len(rules))))
+	return nil
+}
+
 func rulesCheckCommands() []*cobra.Command {
 	check := leaf("check", "Check that every enabled rule can run with the installed geo data", cmdRulesCheck, cobra.NoArgs)
 	disable := leaf("disable [names...]", "Turn rules off without removing them", cmdRulesDisable, cobra.ArbitraryArgs,
+		flagSpec{names: []string{"all"}, bool: true, help: "every rule at once; each remembers its own state"},
 		flagSpec{names: []string{"reason"}, help: "kept with the rule, so you remember why"})
-	enable := leaf("enable [names...]", "Turn rules back on", cmdRulesEnable, cobra.ArbitraryArgs)
+	enable := leaf("enable [names...]", "Turn rules back on", cmdRulesEnable, cobra.ArbitraryArgs,
+		flagSpec{names: []string{"all"}, bool: true, help: "undo `disable --all`"})
 	disable.ValidArgsFunction = completeRules
 	enable.ValidArgsFunction = completeRules
 	return []*cobra.Command{check, disable, enable}
