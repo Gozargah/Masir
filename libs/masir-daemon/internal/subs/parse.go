@@ -333,7 +333,7 @@ func newConfig(n namedOutbound) (Config, error) {
 		SourceJSON: source,
 		SourceRef:  n.sourceRef,
 		ID:         configID(outbound),
-		Name:       strings.TrimSpace(name),
+		Name:       CleanText(name),
 		Protocol:   str(o["protocol"]),
 		Outbound:   outbound,
 		Profile:    n.profile,

@@ -299,7 +299,7 @@ func (m *Manager) Add(ctx context.Context, rawURL, name string, customIntervalMi
 	now := m.now()
 	s := &Subscription{
 		ID:                    newID(),
-		Name:                  cmp.Or(strings.TrimSpace(name), f.title, hostOf(u)),
+		Name:                  cmp.Or(CleanText(name), f.title, hostOf(u)),
 		URL:                   u,
 		CustomIntervalMinutes: customIntervalMinutes,
 		CreatedAt:             now,
@@ -345,7 +345,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 			}
 		}
 	}
-	if name != nil && strings.TrimSpace(*name) == "" {
+	if name != nil && CleanText(*name) == "" {
 		return nil, fmt.Errorf("name can't be empty: %w", ErrInvalid)
 	}
 
@@ -356,7 +356,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		return nil, err
 	}
 	if name != nil {
-		s.Name = strings.TrimSpace(*name)
+		s.Name = CleanText(*name)
 	}
 	if customIntervalMinutes != nil {
 		s.CustomIntervalMinutes = *customIntervalMinutes
@@ -1180,8 +1180,10 @@ func (m *Manager) loadCached(id string) (*cachedSub, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return nil, fmt.Errorf("subscription %s: %w", id, err)
 	}
+	s.Name = CleanText(s.Name) // saved by a masir that kept names as they came
 	for i := range s.Configs {
 		c := &s.Configs[i]
+		c.Name = CleanText(c.Name)
 		if len(c.SourceJSON) == 0 && c.SourceRef != "" {
 			c.SourceJSON = s.Sources[c.SourceRef]
 		}
@@ -1275,6 +1277,7 @@ func (m *Manager) readActive() (Active, error) {
 	if err := json.Unmarshal(raw, &a); err != nil {
 		return Active{}, err
 	}
+	a.Name = CleanText(a.Name)
 	if fi2, err := os.Stat(m.activePath); err == nil {
 		m.activeFI, m.activeCache, m.activeKnown = fi2, a, true
 	} else {

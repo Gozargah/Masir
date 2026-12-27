@@ -49,13 +49,20 @@ func (l *skipList) first() error {
 	return errors.New(l.entries[0].Reason)
 }
 
-func cleanName(s string) string {
-	s = strings.TrimSpace(strings.Map(func(r rune) rune {
+// CleanText makes a name safe to show. Names come from providers, and a terminal obeys the
+// control characters in one: they can recolor the screen, rename the window or, with a line
+// break, take a list apart.
+func CleanText(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
 	}, strings.ToValidUTF8(s, "")))
+}
+
+func cleanName(s string) string {
+	s = CleanText(s)
 	if r := []rune(s); len(r) > maxNameLen {
 		s = string(r[:maxNameLen-1]) + "…"
 	}

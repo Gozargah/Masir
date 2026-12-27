@@ -56,8 +56,8 @@ func (s *Server) ImportLocalConfigs(ctx context.Context, req *pb.ImportLocalConf
 	if len(configs) == 0 {
 		return nil, refused
 	}
-	if len(configs) == 1 && req.Name != "" {
-		configs[0].Name = req.Name
+	if len(configs) == 1 && subs.CleanText(req.Name) != "" {
+		configs[0].Name = subs.CleanText(req.Name)
 	}
 	added, err := s.subs.AddLocal(configs)
 	if err != nil {
