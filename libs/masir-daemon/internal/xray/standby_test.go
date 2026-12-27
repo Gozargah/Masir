@@ -142,3 +142,18 @@ func TestPreparedInstanceDoesNotListen(t *testing.T) {
 		}
 	}
 }
+
+// Xray reads certificate files when it is built. A renewed one must not wait for the next
+// change of the config.
+func TestConfigWithCertificateFilesIsNotPrepared(t *testing.T) {
+	c := New("")
+	for config, want := range map[string]bool{
+		`{"outbounds":[{"tag":"direct","protocol":"freedom"}]}`:                                             true,
+		`{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"CertificateFile":"/a.pem"}]}}}]}`: false,
+		`{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"keyFile":"/a.key"}]}}}]}`:         false,
+	} {
+		if got := c.standbyKey([]byte(config)) != ""; got != want {
+			t.Errorf("prepares %s: %v, want %v", config, got, want)
+		}
+	}
+}

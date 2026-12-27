@@ -95,6 +95,22 @@ func (c *Core) dropStandby() {
 	}
 }
 
+// namesLocalFile reports a config that names a certificate, a key or another local file.
+// Xray reads those when it is built, and a renewed one must be read by the next start.
+func namesLocalFile(v any) bool {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			if _, ok := localFileKeys[strings.ToLower(k)]; ok || namesLocalFile(child) {
+				return true
+			}
+		}
+	case []any:
+		return slices.ContainsFunc(t, namesLocalFile)
+	}
+	return false
+}
+
 // standbyKey names everything an instance is built from: the config and the geo files.
 // It is empty for a config that reads other files, which could change unnoticed.
 func (c *Core) standbyKey(raw []byte) string {
@@ -102,6 +118,10 @@ func (c *Core) standbyKey(raw []byte) string {
 		if bytes.Contains(raw, []byte(ref)) {
 			return ""
 		}
+	}
+	var config any
+	if json.Unmarshal(raw, &config) != nil || namesLocalFile(config) {
+		return ""
 	}
 	key := string(raw)
 	for _, name := range []string{"geoip.dat", "geosite.dat"} {

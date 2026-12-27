@@ -137,6 +137,7 @@ type app struct {
 	connection             connectionState
 	busy                   string          // what a running action is called, e.g. "Connecting…"
 	powerSending           bool            // a power call is out; a newer choice follows it
+	powerAnswered          chan struct{}   // closed once the call that is out returns
 	powerDone              func()          // what the latest power choice runs once accepted
 	powerSlow              bool            // the latest power choice is taking long enough to say so
 	query                  string          // search in the server list

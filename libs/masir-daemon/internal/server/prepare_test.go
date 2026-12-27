@@ -45,3 +45,35 @@ func TestNextStartIsWhatTurningOnRuns(t *testing.T) {
 		t.Fatal("an idle daemon prepares a start")
 	}
 }
+
+// Asking for the tunnel that is saved already is a no-op only while Xray is where the
+// saved state has it.
+func TestSameTunSettingStillRepairsAStoppedXray(t *testing.T) {
+	s := newTestServer(t)
+	sub, ids := addSub(t, s, "A")
+	ctx := context.Background()
+	if _, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: sub, ConfigId: ids["A"]}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetPower(ctx, &pb.SetPowerRequest{On: true}); err != nil {
+		t.Fatal(err)
+	}
+	set := func() uint64 {
+		t.Helper()
+		before := s.routingGeneration
+		if _, err := s.SetTunEnabled(ctx, &pb.SetTunEnabledRequest{Enabled: s.state.Settings.Tun}); err != nil {
+			t.Fatal(err)
+		}
+		return uint64(s.routingGeneration - before)
+	}
+	if n := set(); n != 0 {
+		t.Fatalf("applied %d times with nothing to change", n)
+	}
+	// A turn-off that fails after stopping Xray leaves the saved power on.
+	if err := s.xray.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if set(); !s.xray.Running() {
+		t.Fatal("reported success and left Xray stopped")
+	}
+}

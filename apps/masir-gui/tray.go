@@ -18,12 +18,21 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+// trayLit is what the icon and the tooltip show: like the header, the person's choice
+// while it is being applied, unless that takes long.
+func (a *app) trayLit() bool {
+	if a.powerSettling() {
+		return a.switchOn()
+	}
+	return a.connected()
+}
+
 // updateTray shows the state in the menu bar: the logo is green while masir is on.
 func (a *app) updateTray(t *mygo.Tray) {
 	if t == nil {
 		return
 	}
-	on := a.connected()
+	on := a.trayLit()
 	if on != a.trayOn {
 		a.trayOn = on
 		if icon, err := trayIcon(on); err == nil {
@@ -224,7 +233,7 @@ func (a *app) tooltip() string {
 	if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
 		mode = "Direct"
 	}
-	if a.connected() {
+	if a.trayLit() {
 		s := fmt.Sprintf("Masir: Connected · %s", mode)
 		if srv, ok := a.active(); ok {
 			_, name, _ := serverDisplay(srv)

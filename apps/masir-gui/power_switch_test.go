@@ -191,6 +191,9 @@ func TestHeaderNamesTheWaitOnlyWhenItIsLong(t *testing.T) {
 		if got := a.trayFooterState().state; got != tc.trayState {
 			t.Fatalf("on=%v: tray says %q", tc.on, got)
 		}
+		if a.trayLit() != tc.on || !strings.Contains(a.tooltip(), tc.trayState) {
+			t.Fatalf("on=%v: tray icon %v, tooltip %q", tc.on, a.trayLit(), a.tooltip())
+		}
 		late[0]()
 		tt.Frame()
 		if !tt.HasText(tc.waitingTitle) || !tt.HasText(tc.waiting) {
@@ -207,5 +210,10 @@ func TestHeaderNamesTheWaitOnlyWhenItIsLong(t *testing.T) {
 			t.Fatalf("on=%v: a new choice is called slow by the one before it", tc.on)
 		}
 		release()
+		// Answered: a timer still to come has nothing left to say.
+		late[len(late)-1]()
+		if a.powerSlow {
+			t.Fatalf("on=%v: an accepted choice is called slow", tc.on)
+		}
 	}
 }

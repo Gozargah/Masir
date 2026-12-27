@@ -74,7 +74,9 @@ type Manager struct {
 	lock        func(string) (func(), error)
 	checkRoutes func(context.Context, string, []string) error
 	flushCache  func()
+	flushMu     sync.Mutex
 	flushed     chan struct{}                 // closed when the latest flush is done; nil before the first
+	flushWaits  bool                          // the latest flush hasn't begun
 	saveHook    func(map[string]record) error // tests inject journal failures
 }
 
@@ -107,31 +109,48 @@ func flushDNSCache() {
 }
 
 // flushSoon flushes without making the caller wait for two commands: the resolver has
-// already changed. Flushes run in order, so the last one follows the last change. Expects
-// m.mu held.
+// already changed. One flush runs at a time and at most one waits behind it: a flush that
+// hasn't begun follows every change so far.
 func (m *Manager) flushSoon() {
 	if m.flushCache == nil {
 		return
 	}
+	m.flushMu.Lock()
+	defer m.flushMu.Unlock()
+	if m.flushWaits {
+		return
+	}
 	before, done := m.flushed, make(chan struct{})
-	m.flushed = done
+	m.flushed, m.flushWaits = done, true
 	go func() {
 		defer close(done)
 		if before != nil {
 			<-before
 		}
+		m.flushMu.Lock()
+		m.flushWaits = false
+		m.flushMu.Unlock()
 		m.flushCache()
 	}()
 }
 
+// settleTimeout is less than a daemon taking over waits for this one to answer its
+// shutdown. The commands normally take a few hundredths of a second.
+const settleTimeout = 3 * time.Second
+
 // Settle waits for the latest flush. A process that exits without it can leave answers
 // from the tunnel in the OS cache.
 func (m *Manager) Settle() {
-	m.mu.Lock()
+	m.flushMu.Lock()
 	flushed := m.flushed
-	m.mu.Unlock()
-	if flushed != nil {
-		<-flushed
+	m.flushMu.Unlock()
+	if flushed == nil {
+		return
+	}
+	select {
+	case <-flushed:
+	case <-time.After(settleTimeout):
+		log.Printf("system DNS: the cache flush is still running after %s", settleTimeout)
 	}
 }
 

@@ -191,7 +191,8 @@ func (s *Server) SetTunEnabled(ctx context.Context, req *pb.SetTunEnabledRequest
 	// and what runs matches, composing and applying the same config again only makes the
 	// person wait.
 	s.mu.Lock()
-	same := s.state.Settings.Tun == req.Enabled && s.lastErr == ""
+	same := s.state.Settings.Tun == req.Enabled && s.lastErr == "" &&
+		s.xray.Running() == (s.state.Settings.XrayRuns() && !s.idle.Load())
 	s.mu.Unlock()
 	if same {
 		return &pb.SetTunEnabledResponse{}, nil

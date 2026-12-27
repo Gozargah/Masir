@@ -56,7 +56,7 @@ func (a *app) setPowerThen(on bool, success func()) {
 	a.powerSlow = false
 	powerSlowAfter(powerGrace, func() {
 		a.postUI(func() {
-			if a.pend.power.gen == token {
+			if a.pend.power.gen == token && a.pend.power.inFlight() {
 				a.powerSlow = true
 				a.syncTrayMenu()
 			}
@@ -75,8 +75,11 @@ func (a *app) setPowerThen(on bool, success func()) {
 // more: neither its error nor its success is shown.
 func (a *app) sendPower() {
 	on, token := a.pend.power.v, a.pend.power.gen
+	answered := make(chan struct{})
+	a.powerAnswered = answered
 	a.async(func() {
 		err := a.power(on)
+		close(answered)
 		a.postUI(func() {
 			if a.pend.power.gen != token && (err != nil || a.pend.power.v != on) {
 				a.sendPower()
@@ -187,8 +190,16 @@ func (a *app) disconnectOnQuit() {
 	if mygo.IsDev() {
 		return
 	}
-	if a.updates.state.relaunching || !a.wantsOn() && !a.switchOn() {
+	if a.updates.state.relaunching || !a.wantsOn() && !a.switchOn() && !a.powerSending {
 		return
+	}
+	if a.powerSending {
+		// The call that is out may turn masir on, and nothing sends the choice queued
+		// behind it once the app is gone. Off has to be the last thing the daemon hears.
+		select {
+		case <-a.powerAnswered:
+		case <-time.After(quitTimeout):
+		}
 	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not
 	// hold the quit (it may already be gone).

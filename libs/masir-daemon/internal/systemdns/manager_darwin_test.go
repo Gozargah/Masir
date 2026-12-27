@@ -426,17 +426,25 @@ func TestStartWritesTheJournalOnceAndItRestores(t *testing.T) {
 func TestStopDoesNotWaitForTheCacheFlush(t *testing.T) {
 	b := &fakeBackend{services: []service{{ID: "wifi", Managed: true}}}
 	m := testManager(t, b)
-	release := make(chan struct{})
+	began, release := make(chan struct{}, 9), make(chan struct{})
 	flushes := 0
-	m.flushCache = func() { <-release; flushes++ }
+	m.flushCache = func() { began <- struct{}{}; <-release; flushes++ }
 	start(t, m)
+	<-began
+	// However often the resolver changes meanwhile, one flush follows the last change.
+	for range 3 {
+		if err := m.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		start(t, m)
+	}
 	if err := m.Stop(); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
 	m.Settle()
 	if flushes != 2 {
-		t.Fatalf("flushes after settling = %d, want 2", flushes)
+		t.Fatalf("flushes after settling = %d, want the running one and one more", flushes)
 	}
 }
 

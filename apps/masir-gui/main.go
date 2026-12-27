@@ -178,6 +178,7 @@ func (s *shell) ready() {
 	} else {
 		s.tray = t
 		s.a.onTrayMenuChanged = func() {
+			s.a.updateTray(s.tray)
 			if runtime.GOOS == "linux" {
 				if s.tray != nil {
 					s.trayMenu = s.buildTrayMenu()

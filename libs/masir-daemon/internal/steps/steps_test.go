@@ -19,7 +19,7 @@ func TestStepsAddUpAndLeaveOutTheInstantOnes(t *testing.T) {
 	if len(s.steps) != 3 || s.steps[0].took < 1020*time.Millisecond || s.steps[2].took < 3*time.Second {
 		t.Fatalf("steps = %+v", s.steps)
 	}
-	s.steps[0].took, s.steps[2].took = 1020*time.Millisecond, 3*time.Second
+	s.steps[0].took, s.steps[1].took, s.steps[2].took = 1020*time.Millisecond, 0, 3*time.Second
 	if got, want := s.String(), "tunnel 1020, DNS 3000"; got != want {
 		t.Fatalf("String() = %q, want %q", got, want)
 	}

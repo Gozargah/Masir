@@ -104,3 +104,29 @@ func TestQuittingInDevKeepsMasirOn(t *testing.T) {
 		t.Fatalf("a dev quit turned masir off: %v", f.calls)
 	}
 }
+
+// A quit right after On and Off: the On is still out, the Off waits behind it, and the
+// last status says off. The daemon must still end up off.
+func TestQuittingWaitsForAPowerCallThatIsOut(t *testing.T) {
+	packaged(t)
+	f := ukServers()
+	a := newTestApp(f)
+	var call func()
+	a.async = func(fn func()) { call = fn }
+	a.setPower(true)
+	a.setPower(false)
+	first := true
+	a.post = func(fn func()) { // the call reads the status; then the main thread is quitting
+		if first {
+			first = false
+			fn()
+		}
+	}
+	go call()
+
+	a.disconnectOnQuit()
+
+	if got := powerCalls(f); got != "on off" {
+		t.Fatalf("the daemon was asked %q, want off last", got)
+	}
+}
