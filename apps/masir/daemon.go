@@ -11,7 +11,9 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
@@ -973,6 +975,39 @@ func asRoot(args ...string) error {
 	return sudo(append([]string{exe}, args...)...)
 }
 
+// sudoFailure is why sudo itself didn't start to run argv.
+func sudoFailure(err error, argv ...string) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		if cmd := asRootByHand(argv); cmd != "" {
+			return advised("This needs root, and sudo isn't installed.", "Install sudo, or run this as root:", cmd)
+		}
+		return advised("This needs root, and sudo isn't installed.", "Install sudo, or install the masir service once as root:",
+			"masir daemon enable --user "+currentUser())
+	}
+	return fmt.Errorf("run sudo: %w", err)
+}
+
+// asRootByHand is the masir command root can run in place of `sudo argv`, or "" when there
+// is none: the update helpers take files that are gone once masir has failed.
+func asRootByHand(argv []string) string {
+	if len(argv) == 0 {
+		return ""
+	}
+	if argv[0] == "systemctl" || argv[0] == "launchctl" {
+		return "masir daemon restart"
+	}
+	if len(argv) < 3 || argv[1] != "daemon" {
+		return ""
+	}
+	switch argv[2] {
+	case "enable", "disable", "rollback", "label", "sync-unit":
+		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
+			return a == "--confirmed" // masir's own note that it already asked
+		}), " ")
+	}
+	return ""
+}
+
 // sudo runs argv as root, attached to the terminal for the password prompt. When the
 // command fails, it has already said why (as have sudo and launchctl), so the error
 // reports nothing more.
@@ -984,7 +1019,7 @@ func sudo(argv ...string) error {
 		if errors.As(err, &exit) {
 			return errReported
 		}
-		return fmt.Errorf("sudo %s: %w", filepath.Base(argv[0]), err)
+		return sudoFailure(err, argv...)
 	}
 	return nil
 }

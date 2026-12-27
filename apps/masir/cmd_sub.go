@@ -492,7 +492,9 @@ func cmdSubRemove(a args) error {
 		if !ok {
 			return fail("no subscription named %q", n)
 		}
-		targets = append(targets, s)
+		if !slices.ContainsFunc(targets, func(t subNodes) bool { return t.sub.Id == s.sub.Id }) {
+			targets = append(targets, s)
+		}
 	}
 	if len(targets) == 0 {
 		if len(all) == 0 {
@@ -534,10 +536,16 @@ func cmdSubRemove(a args) error {
 	return nil
 }
 
-// findSub matches a subscription by name (case-insensitive) or id.
+// findSub matches a subscription by id or name (case-insensitive). An id wins over another
+// subscription that has it as its name.
 func findSub(all []subNodes, nameOrID string) (subNodes, bool) {
 	for _, s := range all {
-		if s.sub.Id == nameOrID || strings.EqualFold(s.sub.Name, nameOrID) {
+		if s.sub.Id == nameOrID {
+			return s, true
+		}
+	}
+	for _, s := range all {
+		if strings.EqualFold(s.sub.Name, nameOrID) {
 			return s, true
 		}
 	}

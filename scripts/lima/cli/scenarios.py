@@ -58,13 +58,13 @@ def b02(r):
 
 @scenario("B03", "basics", "Mistakes: unknown commands, flags and missing arguments")
 def b03(r):
-    r.run("masir conect", exit=1, want=["(?i)unknown command", "connect"])
-    r.run("masir sub ad", exit=1, want="add")
+    r.run("masir conect", exit=1, want=["no command", "masir connect"])
+    r.run("masir sub ad", exit=1, want="masir sub add")
     r.run("masir daemon", want="restart")
-    r.run("masir daemon reboot", exit=1, want="(?i)unknown")
-    r.run("masir rules lst", exit=1)
+    r.run("masir daemon reboot", exit=1, want="no command")
+    r.run("masir rules lst", exit=1, want="masir rules list")
     r.run("masir status --jsn", exit=1, want="jsn")
-    r.run("masir settings get", exit=1)
+    r.run("masir settings get", exit=1, want="needs <key>")
     r.run("masir settings set mixedPort", exit=1)
     r.run("masir mode banana", exit=1, want="proxy")
     r.run("masir rules test", exit=1)
@@ -94,8 +94,8 @@ def b05(r):
     r.run("masir daemon reload", want="Daemon")
     r.run("masir daemon stop", want="stopped")
     r.run("masir status", want="not running")
-    r.run("masir daemon rollback", exit=1, want="no service")
-    r.run("masir daemon label", exit=1, want="no service")
+    r.run("masir daemon rollback", exit=1, want="(?i)no service")
+    r.run("masir daemon label", exit=1, want="(?i)no service")
     r.run("masir daemon disable", want="nothing to remove")
 
 
@@ -110,7 +110,7 @@ def b06(r):
     r.run("masir settings set allowLan maybe", exit=1, want="on or off")
     r.run("masir settings set dnsServers 1.1.1.1 9.9.9.9", want="1.1.1.1, 9.9.9.9")
     r.run("masir settings set dnsServers nope", exit=1, want="IP")
-    r.run("masir settings set colour red", exit=1, want="unknown setting")
+    r.run("masir settings set colour red", exit=1, want="(?i)unknown setting")
     r.run("masir settings get port", want="7999")
     r.run("masir settings reset mixedPort", want="7890")
     r.run("masir settings reset allowLan", want="off")
@@ -189,14 +189,14 @@ def b10(r):
     r.run("CI=true masir daemon restart")
     r.run("masir mode </dev/null", want="direct|proxy")
     r.run("masir menu </dev/null", exit=1, timeout=8, want="terminal")
-    r.run("masir sub add </dev/null", exit=1, want="pass the subscription URL")
+    r.run("masir sub add </dev/null", exit=1, want="(?i)pass the subscription URL")
     r.run("masir rules enable </dev/null", exit=(0, 1))
     r.run("masir status --json --no-check | python3 -c 'import json,sys; json.load(sys.stdin); print(\"valid\")'", want="valid")
 
 
 @scenario("B11", "basics", "Logs: recent, filtered, followed and stopped", needs="B09")
 def b11(r):
-    r.run("masir logs --no-follow -n 5")
+    r.run("masir logs --no-follow -n 5", never="rpc error")
     r.run("masir logs --level loud", exit=1, want="debug, info, warn")
     r.run("masir logs -n x", exit=1, want="whole number")
     r.run("masir logs", ("wait", "Ctrl-C"), ("sleep", 0.5), ("key", "C-c"), exit=(0, 130), want="Following")
@@ -416,7 +416,7 @@ def s12(r):
     r.run("masir sub remove", ("wait", "Select subscriptions"), ("key", "Space", "Enter"), ("wait", "Remove 1"), ("key", "Left", "Enter"),
           want="Removed")
     r.run("masir sub remove nope", exit=1, want="nope")
-    r.run("masir sub rm 'one server' 'one server'", exit=(0, 1), want="Removed")
+    r.run("masir sub rm 'one server' 'one server'", want="Removed")
 
 
 @scenario("S13", "subs", "The proxy port is taken")
@@ -640,8 +640,10 @@ def v09(r):
                 t.key("Enter")
 
         r.run("masir daemon enable", ("sleep", 1.5), answer, ("sleep", 1), exit=1, timeout=20, want="masir|administrator")
-        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="sudo")
-        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="sudo")
+        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="sudo isn't installed")
+        r.fresh()
+        add(r, "good", use=True)
+        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="sudo isn't installed")
     finally:
         sh("usermod -aG sudo e2e-service")
 
@@ -663,9 +665,9 @@ def u01(r):
     r.run("masir update </dev/null", exit=1, want="--yes")
     for mode in ("ratelimit", "down"):
         server(mode)
-        r.run("masir update --check", exit=1, want="(?i)couldn't check", timeout=60)
+        r.run("masir update --check", exit=1, want="(?i)couldn't check", never="subscription", timeout=60)
     server("")
-    r.run("masir update pause", exit=1, want="no update is in progress")
+    r.run("masir update pause", exit=1, want="(?i)no update is in progress")
     r.run("masir update status")
 
 

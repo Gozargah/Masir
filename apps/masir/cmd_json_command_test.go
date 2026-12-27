@@ -70,9 +70,9 @@ func TestJSONCommandErrorsKeepStdoutEmpty(t *testing.T) {
 		daemon *jsonCommandDaemon
 		want   string
 	}{
-		{"extra arguments", []string{"use", "cfg1", "extra", "--json"}, &jsonCommandDaemon{}, "Accepts at most 1 arg"},
-		{"alias extra arguments", []string{"sub", "use", "cfg1", "extra", "--json"}, &jsonCommandDaemon{}, "Accepts at most 1 arg"},
-		{"list arguments", []string{"sub", "list", "extra", "--json"}, &jsonCommandDaemon{}, "Unknown command"},
+		{"extra arguments", []string{"use", "cfg1", "extra", "--json"}, &jsonCommandDaemon{}, "Too many arguments"},
+		{"alias extra arguments", []string{"sub", "use", "cfg1", "extra", "--json"}, &jsonCommandDaemon{}, "Too many arguments"},
+		{"list arguments", []string{"sub", "list", "extra", "--json"}, &jsonCommandDaemon{}, "takes no arguments"},
 		{"empty", []string{"use", "cfg1", "--json"}, &jsonCommandDaemon{}, "There are no subscriptions"},
 		{"empty fastest", []string{"use", "--fastest", "--json"}, &jsonCommandDaemon{}, "There are no subscriptions"},
 		{"missing id", []string{"use", "--json"}, &jsonCommandDaemon{subs: []*pb.Subscription{sub}}, "pass a proxy id"},

@@ -48,7 +48,10 @@ type userError struct {
 	details  string // lines under the headline; may be empty
 	advice   advice
 	note     string // a last line, e.g. what was left as it was
+	cause    error  // what it stands for, for the diagnostic log; may be nil
 }
+
+func (e *userError) Unwrap() error { return e.cause }
 
 func (e *userError) Error() string {
 	parts := []string{e.headline}
@@ -73,6 +76,19 @@ func sentence(msg string) string {
 	return capitalize(strings.TrimSuffix(msg, ".")) + "."
 }
 
+// startSentence gives a headline its capital. Names that are written in lowercase keep it:
+// masir itself, a setting's key, a flag.
+func startSentence(s string) string {
+	first, _, _ := strings.Cut(s, " ")
+	if first == "masir" || strings.ContainsFunc(first, func(r rune) bool { return r < 'a' || r > 'z' }) {
+		return s
+	}
+	if first == "ip" {
+		return "IP" + s[len(first):]
+	}
+	return capitalize(s)
+}
+
 // advised is a failure with a next step: text says what to do, cmds are what to run.
 func advised(headline, text string, cmds ...string) error {
 	return &userError{headline: headline, advice: advice{text: text, cmds: cmds}}
@@ -80,7 +96,7 @@ func advised(headline, text string, cmds ...string) error {
 
 // printFailure shows a failure in the format above.
 func printFailure(headline, details string, adv advice, note string) {
-	ui.Error(headline)
+	ui.Error(startSentence(headline))
 	printFailureBody(details, adv, note)
 }
 
@@ -116,7 +132,11 @@ type failer interface{ Fail(msg string) }
 // failWith ends a spinner or progress bar with err's headline (after prefix), then shows
 // the rest of the failure under it in the common format.
 func failWith(f failer, prefix string, err error) {
-	cliDiagnostic(strings.TrimRight(prefix, ":. "), err)
+	logged := err
+	if ue, ok := asUserError(err); ok && ue.cause != nil {
+		logged = ue.cause
+	}
+	cliDiagnostic(strings.TrimRight(prefix, ":. "), logged)
 	headline, adv := describe(err)
 	if prefix != "" && !specializedDescribe(err) {
 		headline = actionMessage(err, "try again in a moment")

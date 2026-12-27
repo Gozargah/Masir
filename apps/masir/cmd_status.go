@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,8 +31,11 @@ func cmdStatus(a args) error {
 			fmt.Println(`{"daemon":{"running":false}}`)
 			return nil
 		}
-		fmt.Printf("\n%s %s\n%s\n\n", ui.Bold("Masir Daemon"), ui.Red("○ Inactive (not running)"),
-			ui.Tree([][2]string{{"", ui.Dim("start it with `masir daemon start`, or `masir connect`")}}))
+		hint := "start it with `masir daemon start`, or `masir connect`"
+		if serviceIsInstalled() { // connect leaves a stopped service to its owner
+			hint = "the masir service is stopped; start it with `masir daemon start`"
+		}
+		fmt.Printf("\n%s %s\n%s\n\n", ui.Bold("Masir Daemon"), ui.Red("○ Inactive (not running)"), ui.Tree([][2]string{{"", ui.Dim(hint)}}))
 		return nil
 	}
 	ctx, cancel := rpc()
@@ -210,6 +214,9 @@ type connectivity struct {
 	// SubscriptionIssue is why the active proxy may have stopped: its subscription
 	// expired or used up its traffic.
 	SubscriptionIssue string `json:"subscriptionIssue,omitempty"`
+	// NamesFail says that the tunnel is up and host names don't resolve, which looks like
+	// a filtered network from the outside and isn't.
+	NamesFail bool `json:"namesFail,omitempty"`
 }
 
 // showConnectivity prints the Connectivity section: direct internet and the active
@@ -253,7 +260,16 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 		}
 	}()
 	wg.Wait()
+	conn.NamesFail = !conn.Internet.OK && st.TunRunning && !namesResolve()
 	return conn
+}
+
+// namesResolve reports whether this system can look up a host name.
+var namesResolve = func() bool {
+	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
+	defer cancel()
+	_, err := net.DefaultResolver.LookupHost(ctx, "www.gstatic.com")
+	return err == nil
 }
 
 // probeInternet measures the internet without masir's routing. It has to run in the
@@ -367,6 +383,8 @@ func (c *connectivity) verdict() {
 	switch {
 	case c.Internet.OK && c.Proxy.OK:
 		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
+	case c.Proxy.OK && c.NamesFail:
+		fmt.Println(ui.Red("✖") + " The proxy works, but host names don't resolve. `masir doctor` checks DNS.")
 	case c.Proxy.OK:
 		fmt.Println(ui.Yellow("▲") + " The proxy works, but direct internet doesn't (expected on filtered networks).")
 	case c.Internet.OK && c.Proxy.Skipped == "" && c.SubscriptionIssue != "":
