@@ -684,7 +684,7 @@ var (
 
 // enableTun turns TUN on, elevating the daemon first when it isn't root.
 func enableTun() error {
-	if err := ensurePrivileged(); err != nil {
+	if err := ensurePrivileged(tunNeedsPrivilege); err != nil {
 		return err
 	}
 	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetTunEnabledResponse, error) {
@@ -693,11 +693,14 @@ func enableTun() error {
 	return err
 }
 
-// ensurePrivileged makes sure a privileged daemon is answering, as TUN needs. If the
+// tunNeedsPrivilege is why TUN asks for a password.
+const tunNeedsPrivilege = "TUN mode routes all system traffic, which needs " + privilegeName + "."
+
+// ensurePrivileged makes sure a privileged daemon is answering, and says why. If the
 // one running isn't, it starts the daemon as root (Administrator on Windows) for this
 // session, which takes over from the background daemon. It installs nothing: `masir
 // daemon enable` is the user's choice, offered once it worked.
-func ensurePrivileged() error {
+func ensurePrivileged(why string) error {
 	st, err := currentStatus()
 	if err != nil {
 		return err
@@ -706,7 +709,7 @@ func ensurePrivileged() error {
 		return nil
 	}
 	if !canElevateSilently() { // only warn when a prompt is actually coming
-		ui.Note("TUN mode routes all system traffic, which needs "+privilegeName+".\n"+elevationNote,
+		ui.Note(why+"\n"+elevationNote,
 			ui.Yellow("▲ Elevated Privileges Required"))
 	}
 	dir, err := paths.ConfigDir()
@@ -718,7 +721,11 @@ func ensurePrivileged() error {
 	if err != nil {
 		return err
 	}
-	err = startElevatedDaemonFn(currentUser(), logf)
+	// It goes on as the daemon it replaces: one that was started for this command, with
+	// masir off, mustn't come back with whatever was on when masir last ran. A daemon that is
+	// on and couldn't start Xray is not off.
+	off := !st.GetSettings().GetPower() && !st.XrayRunning
+	err = startElevatedDaemonFn(currentUser(), off, logf)
 	logf.Close()
 	if err != nil {
 		return err

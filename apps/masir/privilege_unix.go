@@ -68,12 +68,15 @@ func canElevateSilently() bool {
 // sudo runs on this terminal, so it asks for the password here if it needs to and
 // accepts one it remembers: sudo remembers per terminal, so a detached sudo would
 // always find none. Its -b flag then starts the daemon in the background and returns.
-func startElevatedDaemon(user string, log *os.File) error {
+func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	exe, err := self()
 	if err != nil {
 		return err
 	}
 	argv := []string{exe, "daemon", "run", "--user", user}
+	if idle {
+		argv = append(argv, "--idle")
+	}
 	if elevated() {
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Stdout, cmd.Stderr = log, log

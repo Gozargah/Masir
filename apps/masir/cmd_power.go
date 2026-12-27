@@ -17,7 +17,7 @@ import (
 func cmdConnect(a args) error {
 	tun := a.boolean("tun", true) && !a.boolean("proxy", false)
 	if tun {
-		if err := ensurePrivileged(); err != nil {
+		if err := ensurePrivileged(tunNeedsPrivilege); err != nil {
 			return err
 		}
 	}

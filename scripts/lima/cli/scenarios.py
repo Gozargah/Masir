@@ -671,17 +671,18 @@ def u01(r):
 
 @scenario("U02", "updates", "Geo data: slow download, pause, resume, stop, leave and come back")
 def u02(r):
+    r.fresh()
     server("slow")
-    r.run("masir update geo", ("wait", "%"), r.snap("downloading"), ("key", "C-c"), exit=(0, 130), want="masir update status")
+    r.run("masir update geo", ("wait", ASKS), *password(), ("wait", "%"), r.snap("downloading"), ("key", "C-c"), exit=(0, 130), want="masir update status")
     r.run("masir update pause", want="Paused")
     r.run("masir update status", want="(?i)paused")
     r.run("masir update resume", ("wait", "%"), ("sleep", 0.5), ("key", "C-c"), exit=(0, 130))
     r.run("masir update stop", want="Stopped")
     r.term(width=60, height=20)
-    r.run("masir update geo", ("wait", "%"), ("sleep", 1), r.snap("60 columns"), lambda t: server(""), exit=(0, 1), timeout=60)
+    r.run("masir update geo", ("wait", "%"), ("sleep", 1), r.snap("60 columns"), lambda t: server(""), exit=0, timeout=60)
     server("")
     r.term()
-    r.run("masir update geo", exit=(0, 1), timeout=60)
+    r.run("masir update geo", timeout=60)
 
 
 @scenario("U03", "updates", "A damaged download", needs="U02")
@@ -712,7 +713,9 @@ def u04(r):
 @scenario("U05", "updates", "Update without the service: a root-owned copy")
 def u05(r):
     r.fresh()
+    r.check(r.quiet("masir connect --proxy && masir daemon stop").returncode == 0, "setup: masir was on when it last ran")
     r.term()
-    r.run("masir update --yes", exit=(0, 1), timeout=60)
-    r.run("masir version")
+    r.run("masir update --yes", ("wait", ASKS), r.snap("before the download"), *password(), want="0.99.1 is installed", timeout=60)
+    r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
+    r.run("masir status --no-check", want="masir is off")  # an update doesn't turn it on
     sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")

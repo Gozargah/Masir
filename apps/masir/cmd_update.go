@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,11 +103,8 @@ func cmdUpdate(a args) error {
 			return err
 		}
 	}
-	if self, err := self(); err == nil && !writableDir(filepath.Dir(self)) {
-		if st, err := currentStatus(); err == nil && !st.Privileged {
-			ui.Note(fmt.Sprintf("The daemon isn't running with %s, so it can't update your copy at %s directly.\nmasir will ask for permission at the end, after the daemon is updated.",
-				privilegeOwner, self), ui.Yellow("▲ Your copy needs permission"))
-		}
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR, "masir update"); err != nil {
+		return err
 	}
 	installCh := ch
 	if installCh == pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
@@ -173,6 +171,11 @@ func syncSelfFromService(src, dst, daemonVersion string) error {
 	return err
 }
 
+var (
+	writableDirFn      = writableDir
+	ensurePrivilegedFn = ensurePrivileged
+)
+
 // writableDir reports whether this user may create a file in dir.
 func writableDir(dir string) bool {
 	f, err := os.CreateTemp(dir, ".masir-write-*")
@@ -185,7 +188,47 @@ func writableDir(dir string) bool {
 	return true
 }
 
+// ensureCanUpdate finds out before a download whether the daemon may replace its files.
+// Without a service it runs as the person, who may not write where masir is installed, as
+// in /usr/local/bin. Then the daemon needs root for the session, as it does for TUN.
+func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
+	st, err := currentStatus()
+	if err != nil {
+		return err
+	}
+	if st.Privileged {
+		return nil
+	}
+	dirs := []string{st.GeoDir}
+	if bin, err := self(); err == nil && target == pb.UpdateTarget_UPDATE_TARGET_MASIR {
+		dirs = append(dirs, filepath.Dir(bin))
+	}
+	i := slices.IndexFunc(dirs, func(d string) bool {
+		return d != "" && !insideAppBundle(filepath.Join(d, "masir")) && !writableDirFn(d)
+	})
+	if i < 0 {
+		return nil
+	}
+	why := fmt.Sprintf("masir is installed in %s, which belongs to %s.", dirs[i], privilegeOwner)
+	if !ui.Interactive() && !canElevateSilentlyFn() {
+		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
+	}
+	if set := st.GetSettings(); set.GetPower() && set.GetTun() && !st.TunRunning {
+		// The person's own choice, which this daemon had no right to follow. Say so first.
+		const tun = "TUN mode, which you left on, starts with it."
+		if canElevateSilentlyFn() { // nothing will be asked, so the reason isn't shown
+			ui.Info("The daemon goes on with " + privilegeName + " for this update. " + tun)
+		} else {
+			why += "\n" + tun
+		}
+	}
+	return ensurePrivilegedFn(why)
+}
+
 func cmdUpdateGeo(a args) error {
+	if err := ensureCanUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, "masir update geo"); err != nil {
+		return err
+	}
 	if err := startUpdate(pb.UpdateTarget_UPDATE_TARGET_GEO, a.boolean("force", false), a.boolean("disable-broken-rules", false), pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED); err != nil {
 		return err
 	}
@@ -795,7 +838,7 @@ func installPath(raw string) string {
 func friendlyUpdateError(raw string) (string, advice) {
 	target := installPath(raw)
 	if target == "" {
-		target = "the daemon's binary"
+		target = "its files"
 	}
 	switch {
 	case strings.Contains(raw, "permission denied"):
