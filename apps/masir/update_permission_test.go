@@ -107,7 +107,8 @@ func TestWhatAnUpdateAsksPermissionFor(t *testing.T) {
 		t.Errorf("updating the program: %q", got)
 	}
 	st.Settings = &pb.Settings{Power: true, Tun: true}
-	if got := ask(pb.UpdateTarget_UPDATE_TARGET_MASIR); !strings.Contains(got, "TUN mode") {
-		t.Errorf("a tunnel that comes on isn't announced: %q", got)
+	// The reason is shown only when sudo asks. When it doesn't, the tunnel is announced alone.
+	if out := printed(t, func() { ask(pb.UpdateTarget_UPDATE_TARGET_MASIR) }); !strings.Contains(out, "TUN mode") {
+		t.Errorf("a tunnel that comes on without a prompt isn't announced: %q", out)
 	}
 }

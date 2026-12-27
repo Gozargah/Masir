@@ -215,7 +215,12 @@ func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
 	}
 	if set := st.GetSettings(); set.GetPower() && set.GetTun() && !st.TunRunning {
 		// The person's own choice, which this daemon had no right to follow. Say so first.
-		why += "\nTUN mode, which you left on, starts with it."
+		const tun = "TUN mode, which you left on, starts with it."
+		if canElevateSilentlyFn() { // nothing will be asked, so the reason isn't shown
+			ui.Info("The daemon goes on with " + privilegeName + " for this update. " + tun)
+		} else {
+			why += "\n" + tun
+		}
 	}
 	return ensurePrivilegedFn(why)
 }
