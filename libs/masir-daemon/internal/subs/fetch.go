@@ -109,13 +109,13 @@ func parseInterval(h string) time.Duration {
 
 // parseTitle reads profile-title, which may be "base64:<encoded>".
 func parseTitle(h string) string {
-	h = strings.TrimSpace(h)
+	h = CleanText(h)
 	if enc, ok := strings.CutPrefix(h, "base64:"); ok {
 		b, err := base64.StdEncoding.DecodeString(enc)
 		if err != nil {
 			return ""
 		}
-		return strings.TrimSpace(string(b))
+		return CleanText(string(b))
 	}
 	return h
 }

@@ -307,9 +307,9 @@ func sourceName(raw json.RawMessage) string {
 		return ""
 	}
 	if named[0].name != "" {
-		return strings.TrimSpace(named[0].name)
+		return CleanText(named[0].name)
 	}
-	return strings.TrimSpace(str(named[0].raw["tag"]))
+	return CleanText(str(named[0].raw["tag"]))
 }
 
 // withSourceName writes c's name into its document, so the JSON a person opens calls the
@@ -474,7 +474,7 @@ func (m *Manager) Duplicate(subID, configID, name string) (Config, error) {
 	if c, err = standalone(c); err != nil {
 		return Config{}, asInvalid(err)
 	}
-	if name = strings.TrimSpace(name); name == "" {
+	if name = CleanText(name); name == "" {
 		m.mu.Lock()
 		s, err := m.loadLocal()
 		m.mu.Unlock()
@@ -522,7 +522,7 @@ func (m *Manager) EditLocal(configID string, name *string, raw []byte, expectedC
 		}
 	}
 	if name != nil {
-		if next.Name = strings.TrimSpace(*name); next.Name == "" {
+		if next.Name = CleanText(*name); next.Name == "" {
 			return Config{}, Config{}, fmt.Errorf("name can't be empty: %w", ErrInvalid)
 		}
 	}
