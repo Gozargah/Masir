@@ -203,6 +203,7 @@ if [ -n "${SUB_URL:-}" ]; then
 			EOF
 			# Xray looks its server up once and remembers it, so count from the start.
 			[ "${1:-}" = restart ] && systemctl restart masird && sleep 5
+			[ "${1:-}" = connect ] && su - "$u" -c "/usr/local/bin/masir connect" >/dev/null 2>&1
 			resolvectl flush-caches
 			timeout 12 getent hosts "leak$RANDOM.example.com" >/dev/null 2>&1
 			answered=""
@@ -224,6 +225,9 @@ if [ -n "${SUB_URL:-}" ]; then
 			count_dns
 			[ "$other" -gt 0 ] && ok "lookups use the network's DNS again after disconnect" ||
 				bad "lookups do not reach the network after disconnect"
+			count_dns connect
+			[ "$own" -gt 0 ] && ok "Xray gets out again after a reconnect in the same daemon" ||
+				bad "Xray's own connections did not get out after a reconnect"
 		fi
 		# Many systems have no systemd-resolved. Then the firewall rule does its work, and
 		# without nft either the tunnel must not start. It must not start either while
