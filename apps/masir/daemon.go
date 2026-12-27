@@ -37,6 +37,7 @@ var (
 
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
+	canElevateSilentlyFn     = canElevateSilently
 	serviceInstallDir        = service.InstallDir
 	serviceBinaryPath        = service.BinaryPath
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
@@ -44,26 +45,63 @@ var (
 
 func daemonStart(args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
-		s := ui.Spin("Starting the masir service (" + elevationHint + ")")
-		if err := restartService(); err != nil {
-			failWith(s, "Couldn't start the service. ", err)
-			return errReported
+		if daemonAliveFn() { // starting is restarting, which would drop every connection
+			ui.Info("The masir service is already running.")
+			return nil
 		}
-		s.Stop("The masir service is running.")
-		return nil
+		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceFn)
 	}
-	if daemonAlive() {
+	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
 		return nil
 	}
+	return startSessionDaemon("Daemon started in the background.")
+}
+
+// startSessionDaemon starts a daemon that no service supervises, and says done.
+func startSessionDaemon(done string) error {
 	s := ui.Spin("Starting the masir daemon")
 	if err := ensureDaemon(false); err != nil {
 		failWith(s, "", err)
 		return errReported
 	}
-	s.Stop("Daemon started in the background.")
+	s.Stop(done)
 	return nil
 }
+
+// elevatedStep runs work that may ask for a password on this terminal. A spinner would
+// paint over that prompt and over what sudo says about a wrong password, so there is one
+// only when nothing will be asked.
+func elevatedStep(doing, failed, done string, work func() error) error {
+	if canElevateSilentlyFn() {
+		s := ui.Spin(doing)
+		if err := work(); err != nil {
+			failWith(s, failed, err)
+			return errReported
+		}
+		s.Stop(done)
+		return nil
+	}
+	ui.Info(doing + "; " + elevationAsk + ".")
+	if err := work(); err != nil {
+		switch {
+		case cancelled(err):
+			return err
+		case errors.Is(err, errReported): // sudo, or what it ran, said why
+			ui.Error(failed + ".")
+		default:
+			failWith(plainFailer{}, failed, err)
+		}
+		return errReported
+	}
+	ui.Success(done)
+	return nil
+}
+
+// plainFailer lets failWith report a failure that had no spinner.
+type plainFailer struct{}
+
+func (plainFailer) Fail(msg string) { ui.Error(msg) }
 
 func daemonStop(args) error {
 	c, ok := runningDaemon()
@@ -80,22 +118,18 @@ func daemonStop(args) error {
 	return nil
 }
 
-func daemonRestart(a args) error {
+func daemonRestart(args) error {
 	if serviceIsInstalled() {
-		s := ui.Spin("Restarting the masir service (" + elevationHint + ")")
-		if err := restartService(); err != nil {
-			failWith(s, "Couldn't restart the service. ", err)
-			return errReported
-		}
-		s.Stop("Service restarted.")
-		return nil
+		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceFn)
 	}
 	// Without a service this starts a session daemon, which a root client can never
 	// reach (see rootRefusal); the app and the service manager are the ways to do that.
 	if err := rootRestartRefusal(); err != nil {
 		return err
 	}
+	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
+		done = "Daemon restarted."
 		ctx, cancel := rpc()
 		_, err := c.Shutdown(ctx, &pb.ShutdownRequest{})
 		cancel()
@@ -106,7 +140,7 @@ func daemonRestart(a args) error {
 			return err
 		}
 	}
-	return daemonStart(a)
+	return startSessionDaemon(done)
 }
 
 func daemonEnable(a args) error {

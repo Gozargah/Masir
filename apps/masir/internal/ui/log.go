@@ -14,6 +14,9 @@ import (
 // pipes can read: no rail or symbols, and warnings and errors on stderr.
 var styled = term.IsTerminal(int(os.Stdout.Fd()))
 
+// animated is on when lines can also be redrawn in place, which a dumb terminal can't.
+var animated = styled && os.Getenv("TERM") != "dumb"
+
 // Colors, re-exported so commands need one import for the whole look.
 var (
 	Bold    = pc.Bold

@@ -6,67 +6,92 @@ import (
 	"github.com/orochaa/go-clack/prompts"
 )
 
-// OnInterrupt runs when a spinner catches Ctrl-C. go-clack's spinner takes the signal
-// for itself, so without this the work behind it would keep running.
-var OnInterrupt = func() {}
+// Interrupted reports whether the person asked masir to stop, with Ctrl-C or a signal.
+// main sets it.
+var Interrupted = func() bool { return false }
 
-var cancelShown atomic.Bool
+var (
+	cancelShown atomic.Bool
+	spinning    atomic.Pointer[Spinner]
+)
 
-// Cancelled tells the user they quit, once, even if a spinner already said so.
+// Cancelled tells the user they quit, once: on the spinner that was running, or as a
+// line of its own.
 func Cancelled() {
+	if s := spinning.Load(); s != nil {
+		s.cancel()
+	}
 	if cancelShown.Swap(true) || !styled {
 		return
 	}
 	Outro(Gray("Cancelled"))
 }
 
-// Spinner is clack's spinner on a terminal. When output is piped it prints only the
-// outcome, as a plain line.
+// Spinner is clack's spinner on a terminal. When output is piped, or the terminal can't
+// redraw a line, it prints only the outcome.
+//
+// It redraws its line all the time, so nothing else may write to the terminal while it
+// runs, least of all a password prompt.
 type Spinner struct {
-	s *prompts.SpinnerController
+	s     *prompts.SpinnerController
+	ended atomic.Bool
 }
 
-func Spin(msg string) *Spinner { return SpinWith(msg, "Cancelled") }
-
-// SpinWith is Spin with what Ctrl-C prints, for work that goes on without the CLI.
-func SpinWith(msg, cancelMsg string) *Spinner {
-	if !styled {
+func Spin(msg string) *Spinner {
+	if !animated {
 		return &Spinner{}
 	}
-	s := prompts.Spinner(prompts.SpinnerOptions{
-		CancelMessage: cancelMsg,
-		OnCancel: func() {
-			cancelShown.Store(true)
-			OnInterrupt()
-		},
-	})
-	s.Start(msg)
-	return &Spinner{s: s}
+	s := &Spinner{s: prompts.Spinner(prompts.SpinnerOptions{
+		IgnoreSignals: true, // main ends the work, and Cancelled this spinner
+		Fit:           func(frame string) string { return Truncate(frame, max(TermWidth()-1, 1)) },
+	})}
+	spinning.Store(s)
+	s.s.Start(msg)
+	return s
 }
 
 func (s *Spinner) Message(msg string) {
-	if s.s != nil && !s.s.IsCancelled {
+	if s.s != nil && !s.ended.Load() {
 		s.s.Message(msg)
 	}
 }
 
 // Stop ends with the green success symbol.
 func (s *Spinner) Stop(msg string) {
-	switch {
-	case s.s == nil:
+	if s.s == nil {
 		Step(msg)
-	case !s.s.IsCancelled:
-		s.s.Stop(msg, 0)
+		return
 	}
+	s.end(msg, 0)
 }
 
-// Fail ends with the red error symbol. Like Error, it puts msg in display order. A
-// spinner the user already cancelled stays as is.
+// Fail ends with the red error symbol. Like Error, it puts msg in display order. Work
+// that failed because the user quit reads as cancelled.
 func (s *Spinner) Fail(msg string) {
 	switch {
 	case s.s == nil:
-		Error(msg)
-	case !s.s.IsCancelled:
-		s.s.Stop(Red(Visual(msg)), 2)
+		if !Interrupted() {
+			Error(msg)
+		}
+	case Interrupted():
+		s.cancel()
+	default:
+		s.end(Red(Visual(msg)), 2)
 	}
+}
+
+func (s *Spinner) cancel() {
+	if s.end("Cancelled", 1) {
+		cancelShown.Store(true)
+	}
+}
+
+// end stops the spinner, and reports whether it was still running.
+func (s *Spinner) end(msg string, code int) bool {
+	if s.ended.Swap(true) {
+		return false
+	}
+	spinning.CompareAndSwap(s, nil)
+	s.s.Stop(msg, code)
+	return true
 }

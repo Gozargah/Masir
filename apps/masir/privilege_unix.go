@@ -25,9 +25,6 @@ const elevationAsk = "sudo asks for your password"
 // enableTip says how to stop being asked, once a session daemon runs as root.
 const enableTip = "Tip: `masir daemon enable` starts the daemon as root at boot, so connecting won't ask for your password again."
 
-// elevationHint is how a privileged step announces itself.
-const elevationHint = "sudo may ask for your password"
-
 // elevated is a variable so tests can be root without being root.
 var elevated = func() bool { return os.Geteuid() == 0 }
 

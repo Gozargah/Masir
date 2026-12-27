@@ -55,7 +55,7 @@ func NewProgress(label string) *Progress {
 		stopped: make(chan struct{}),
 		samples: []sample{{at: time.Now()}},
 	}
-	if !styled {
+	if !animated {
 		close(p.stopped)
 		return p
 	}
@@ -163,11 +163,22 @@ func (p *Progress) lineLocked() string {
 	speed := p.speedLocked()
 	stats := progressStats(p.done, p.total, speed, p.etaLocked(speed))
 	bar := progressBar(p.done, p.total, 12, p.frame)
-	label := Truncate(p.label, max(TermWidth()-Width(stats)-Width(bar)-5, 8))
-	if label != "" {
+	return progressLine(Magenta(progressFrames[p.frame%len(progressFrames)]), p.label, bar, stats, max(TermWidth()-1, 1))
+}
+
+// progressLine fits a progress line in w columns: one that wraps can't be redrawn in
+// place. A narrow terminal loses the bar first, then the end of the label.
+func progressLine(frame, label, bar, stats string, w int) string {
+	const minLabel = 12
+	room := w - Width(frame) - 1 - Width(stats) - 2
+	if room-Width(bar)-2 >= min(Width(label), minLabel) {
+		room -= Width(bar) + 2
+		stats = bar + "  " + stats
+	}
+	if label = Truncate(label, max(room, 1)); label != "" {
 		label += "  "
 	}
-	return Magenta(progressFrames[p.frame%len(progressFrames)]) + " " + label + bar + "  " + stats
+	return Truncate(frame+" "+label+stats, w)
 }
 
 // progressBar is a thin line: filled cells with progressFill, empty ones with

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -85,7 +86,7 @@ type Picker struct {
 	offset    int
 	errMsg    string
 	frame     int
-	lines     int
+	drawn     drawn
 
 	mu      sync.Mutex
 	suffix  map[string]string
@@ -459,9 +460,9 @@ func (pk *Picker) Run() ([]string, error) {
 	buf := make([]byte, 256)
 	tick := time.Now()
 	for {
-		if pk.p.Context != nil && pk.p.Context.Err() != nil {
+		if err := cmp.Or(pk.p.Context, Context).Err(); err != nil {
 			pk.render(true, "")
-			return nil, pk.p.Context.Err()
+			return nil, err
 		}
 		if readable(fd, 80*time.Millisecond) {
 			n, err := os.Stdin.Read(buf)
@@ -1028,12 +1029,8 @@ func (pk *Picker) help(hasHeader bool) string {
 func (pk *Picker) draw(lines []string, final bool) {
 	var b strings.Builder
 	b.WriteString("\x1b[?2026h")
-	if pk.lines > 0 {
-		b.WriteString("\r")
-		if pk.lines > 1 {
-			fmt.Fprintf(&b, "\x1b[%dA", pk.lines-1)
-		}
-	}
+	previous := pk.drawn.rows(TermWidth())
+	b.WriteString(toFirstRow(previous))
 	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
@@ -1041,7 +1038,7 @@ func (pk *Picker) draw(lines []string, final bool) {
 		b.WriteString(line)
 		b.WriteString("\x1b[K")
 	}
-	if pk.lines > len(lines) {
+	if previous > len(lines) {
 		b.WriteString("\x1b[J")
 	}
 	if final {
@@ -1049,7 +1046,7 @@ func (pk *Picker) draw(lines []string, final bool) {
 	}
 	b.WriteString("\x1b[?2026l")
 	os.Stdout.WriteString(b.String())
-	pk.lines = len(lines)
+	pk.drawn = drawnLines(lines)
 }
 
 func plural(n int, suffix string) string {

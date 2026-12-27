@@ -125,7 +125,7 @@ def b07(r):
     port = [("wait", "Which setting"), ("type", "Proxy port"), ("sleep", 0.3), ("key", "Enter"), ("wait", "Proxy port.*\n.*\n?")]
     r.run("masir settings", ("wait", "Which setting"), ("sleep", 0.2), r.snap("menu"), ("key", "Escape"))
     r.run("masir settings", *port, r.snap("port prompt"), ("type", "70000"), ("key", "Enter"), ("wait", "1-65535"),
-          r.snap("after a wrong value"), ("type", "7891"), ("key", "Enter"), ("wait", "set to 7891"),
+          r.snap("after a wrong value"), ("key", "C-u"), ("type", "7891"), ("key", "Enter"), ("wait", "set to 7891"),
           ("wait", "Which setting"), r.snap("back in the menu"), ("key", "Escape"), want="7891")
     r.run("masir settings", *port, ("wait", "Reset to default"), r.snap("changed value"), ("key", "Down", "Enter"),
           ("wait", "set to 7890"), ("key", "Escape"))
@@ -188,7 +188,7 @@ def b10(r):
     r.run("LANG=C LC_ALL=C masir daemon restart")
     r.run("CI=true masir daemon restart")
     r.run("masir mode </dev/null", want="direct|proxy")
-    r.run("masir menu </dev/null", exit=(0, 1), timeout=8)
+    r.run("masir menu </dev/null", exit=1, timeout=8, want="terminal")
     r.run("masir sub add </dev/null", exit=1, want="pass the subscription URL")
     r.run("masir rules enable </dev/null", exit=(0, 1))
     r.run("masir status --json --no-check | python3 -c 'import json,sys; json.load(sys.stdin); print(\"valid\")'", want="valid")
@@ -240,7 +240,7 @@ def b13(r):
     r.run("masir sub add", ("wait", "Subscription URL"), ("key", "C-d"), r.snap("after Ctrl-D"), ("key", "C-c"), exit=130,
           never=r"\^D")
     r.run("masir sub add", ("wait", "Subscription URL"), ("type", "http://exampel.com"), ("key", "Left", "Left", "Left", "C-a"),
-          r.snap("Ctrl-A in a text field"), ("key", "C-u"), r.snap("Ctrl-U in a text field"), ("key", "C-w"), ("key", "C-c"), exit=130)
+          r.snap("Ctrl-A in a text field"), ("key", "C-e", "C-u"), r.snap("Ctrl-U in a text field"), ("key", "C-w"), ("key", "C-c"), exit=130)
     r.check("exampel" not in r.t.history(), "Ctrl-U doesn't clear a text field")
 
 
@@ -276,7 +276,7 @@ def s01(r):
 @scenario("S02", "subs", "Add by typing the URL, with a wrong one first", needs="S01")
 def s02(r):
     r.run("masir sub add", ("wait", "Subscription URL"), r.snap("url prompt"), ("type", "example"), ("key", "Enter"),
-          ("wait", "http"), r.snap("wrong url"), ("type", f"{SUBS}/one"), ("key", "Enter"), WAIT_SUB, ("type", "Mine"), ("key", "Enter"),
+          ("wait", "enter an http"), r.snap("wrong url"), ("key", "C-u"), ("type", f"{SUBS}/one"), ("key", "Enter"), WAIT_SUB, ("type", "Mine"), ("key", "Enter"),
           ("wait", "Change active"), ("key", "Enter"), want="Mine")
     r.run(f"masir sub add {SUBS}/one --name mine", exit=1, want="already exists")
     r.run("masir sub add notaurl", exit=1, want="http")
@@ -323,11 +323,15 @@ def s06(r):
     r.run("masir use", ("wait", "enter confirm"), r.snap("open"), ("key", "End"), r.snap("End"), ("key", "PageUp", "Home"),
           ("key", "/"), ("type", "node 25"), r.snap("search"), ("key", "Escape"), ("key", "/"), ("type", "working"), ("wait", "Working one"),
           ("sleep", 1.5), r.snap("search 2"), ("key", "Enter"), want="Working one")
+    r.run("masir use", ("wait", "enter confirm"), lambda t: t.resize(50, 30), ("sleep", 0.6), r.snap("narrower"),
+          ("key", "Escape"), exit=130)
+    copies = len(re.findall("Choose active", r.t.history()))
+    r.check(copies <= 1, f"a narrower terminal shows {copies} copies of the picker")
+    r.term()
     r.run("masir use", ("wait", "enter confirm"), lambda t: t.resize(70, 14), ("sleep", 0.6), r.snap("resized to 70x14"),
           ("key", "Down", "Down"), r.snap("moving after the resize"), lambda t: t.resize(100, 30), ("sleep", 0.6), r.snap("back to 100x30"),
           ("key", "Escape"), exit=130)
-    copies = len(re.findall("Choose active", r.t.history()))
-    r.check(copies <= 1, f"resizing left {copies} copies of the picker")
+    # Lines that scrolled off a lower terminal come back with its height; nothing can erase them.
     r.run("masir use", ("wait", "enter confirm"), ("type", "q"), ("sleep", 0.2), r.snap("typing a letter"), ("key", "Escape"), exit=130)
 
 
@@ -453,7 +457,7 @@ def r02(r):
     r.run("masir rules add", ("wait", "What should this rule match"), ("key", "Enter"), ("sleep", 0.6), r.snap("nothing picked"),
           ("key", "C-c"), exit=130, want="Cancelled")
     r.run("masir rules add", ("wait", "What should this rule match"), ("key", "Down", "Down", "Down", "Space", "Enter"),
-          ("wait", "Ports"), ("type", "abc"), ("key", "Enter"), ("sleep", 0.6), r.snap("wrong port"), ("type", "8443"), ("key", "Enter"),
+          ("wait", "Ports"), ("type", "abc"), ("key", "Enter"), ("sleep", 0.6), r.snap("wrong port"), ("key", "C-u"), ("type", "8443"), ("key", "Enter"),
           ("wait", "Where should"), ("key", "Down", "Enter"), ("sleep", 1), r.snap("pin without subscriptions"), exit=1, want="masir sub add")
     r.term(width=50, height=20)
     r.run("masir rules add", ("wait", "What should this rule"), ("key", "Down", "Down", "Down"), r.snap("50 columns"), ("key", "C-c"), exit=130)
@@ -540,6 +544,8 @@ def v02(r):
 def v03(r):
     for word in ("reload", "start"):
         r.term()
+        if word == "start":
+            r.run("masir daemon stop", want="stopped")
         r.run(f"masir daemon {word}", ("wait", "ing the masir service"), prompt_visible(r, f"daemon {word}"), ("type", PASSWORD),
               ("key", "Enter"), want="(?i)service (restarted|is running)", timeout=40)
     r.term()
@@ -562,7 +568,7 @@ def v04(r):
     r.run("masir sub", exit=(0, 1))
     r.run("masir daemon start", ("wait", "ing the masir service"), *password(), want="running", timeout=40)
     pid = sh("systemctl show -p MainPID --value masird").stdout
-    r.run("masir daemon start", exit=0, timeout=40)
+    r.run("masir daemon start", exit=0, timeout=40, want="already running")
     r.check(pid == sh("systemctl show -p MainPID --value masird").stdout, "`daemon start` restarts a service that already runs")
 
 

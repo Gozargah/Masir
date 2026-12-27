@@ -64,7 +64,9 @@ func main() {
 	ui.SetupBidi()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	appCtx = ctx
-	ui.OnInterrupt = stop // a spinner catching Ctrl-C also ends the app's work
+	context.AfterFunc(ctx, stop) // a second Ctrl-C ends work that doesn't stop
+	ui.Context = ctx
+	ui.Interrupted = func() bool { return ctx.Err() != nil }
 	// fang parses arguments and renders help; errors that reach it are cobra's usage
 	// errors (unknown command, bad flag), which handleError prints in masir's style.
 	cliLogEnabled = !internalRun() && !elevated()
