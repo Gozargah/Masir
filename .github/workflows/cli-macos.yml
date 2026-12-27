@@ -23,7 +23,9 @@ concurrency:
 
 jobs:
   scenarios:
-    runs-on: macos-latest
+    # Not macos-latest: jobs for it waited 15 minutes for a machine and were cancelled. The
+    # tests in ci.yml run there, so this covers an older macOS as well.
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
