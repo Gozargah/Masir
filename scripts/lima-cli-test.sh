@@ -37,8 +37,11 @@ done
 for tool in limactl python3 go; do
 	command -v "$tool" >/dev/null || { echo "lima-cli-test: $tool is not installed" >&2; exit 2; }
 done
+# A typo should fail now, not after a build and a boot.
+python3 "$root/scripts/lima/cli/run.py" --list --only "$only" >/dev/null || exit 2
 step() { printf '\n==> %s\n' "$*"; }
 arch=$(go env GOARCH)
+if command -v sha256sum >/dev/null; then sha256() { sha256sum "$@"; }; else sha256() { shasum -a 256 "$@"; }; fi
 
 # The masir that is tested (0.99.0), and a signed release of the next version to update to.
 build_release() {
@@ -63,11 +66,11 @@ build_release() {
 		cp "$root/build/geo/$f" "$work/bin/new/"
 		# Newer data that still parses: an unknown protobuf field at the end.
 		{ cat "$root/build/geo/$f"; printf '\240\006\001'; } >"$geo/$f"
-		(cd "$geo" && shasum -a 256 "$f" >"$f.sha256sum")
+		(cd "$geo" && sha256 "$f" >"$f.sha256sum")
 	done
 	archive="masir-cli-linux-0.99.1-$arch.tar.gz"
 	COPYFILE_DISABLE=1 tar -C "$work/bin/new" -czf "$masir/$archive" masir geoip.dat geosite.dat
-	(cd "$masir" && shasum -a 256 "$archive" >checksums.txt)
+	(cd "$masir" && sha256 "$archive" >checksums.txt)
 	(cd "$root/libs/masir-daemon" && go run ./cmd/test-sign sign "$masir/checksums.txt")
 	echo '{"tag_name":"v0.99.1","html_url":"https://github.com/Gozargah/Masir/releases/tag/v0.99.1","published_at":"2026-12-20T10:00:00Z"}' >"$masir/release.json"
 	echo '{"tag_name":"202612260000","html_url":"https://example.com","published_at":"2026-12-26T00:00:00Z"}' >"$geo/release.json"

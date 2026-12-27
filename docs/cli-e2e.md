@@ -22,6 +22,9 @@ called `masir-cli-ubuntu`; it is stopped afterwards (`--keep` leaves it running,
 deletes it). It is separate from `make lima-test`, which checks the systemd unit, the sandbox
 and SELinux ([lima.md](lima.md)).
 
+The scenarios of a group run in order, and some start from what an earlier one left, such as an
+installed service. Choosing one also runs those it needs; `--list` shows them.
+
 Every run leaves a transcript per scenario in `dist/lima-cli/transcripts`: each command, the
 keys pressed, the screens at the moments that matter, and what was left on the terminal. Read
 them even when the checks pass. Awkward wording is easier to see there than to assert.
@@ -86,7 +89,8 @@ def s14(r):
 
 `want` must be on the screen at the end, `never` must not, `frames` must appear at some
 moment. `r.snap(title)` puts the current screen in the transcript. Wait for text rather than
-sleeping, except to show that nothing happens.
+sleeping, except to show that nothing happens. If the scenario starts from what another one
+leaves behind, name that one: `@scenario("S14", "subs", "…", needs="S13")`.
 
 ## What it doesn't cover
 

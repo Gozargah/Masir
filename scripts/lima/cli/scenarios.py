@@ -194,7 +194,7 @@ def b10(r):
     r.run("masir status --json --no-check | python3 -c 'import json,sys; json.load(sys.stdin); print(\"valid\")'", want="valid")
 
 
-@scenario("B11", "basics", "Logs: recent, filtered, followed and stopped")
+@scenario("B11", "basics", "Logs: recent, filtered, followed and stopped", needs="B09")
 def b11(r):
     r.run("masir logs --no-follow -n 5")
     r.run("masir logs --level loud", exit=1, want="debug, info, warn")
@@ -273,7 +273,7 @@ def s01(r):
     r.run("masir sub", want=["Good provider", "Traffic", "Expires"])
 
 
-@scenario("S02", "subs", "Add by typing the URL, with a wrong one first")
+@scenario("S02", "subs", "Add by typing the URL, with a wrong one first", needs="S01")
 def s02(r):
     r.run("masir sub add", ("wait", "Subscription URL"), r.snap("url prompt"), ("type", "example"), ("key", "Enter"),
           ("wait", "http"), r.snap("wrong url"), ("type", f"{SUBS}/one"), ("key", "Enter"), WAIT_SUB, ("type", "Mine"), ("key", "Enter"),
@@ -294,7 +294,7 @@ def s03(r):
     r.check("bad" not in r.quiet("masir sub list").stdout, "a failed subscription was saved")
 
 
-@scenario("S04", "subs", "A slow provider, and giving up on it")
+@scenario("S04", "subs", "A slow provider, and giving up on it", needs="S01")
 def s04(r):
     r.run(f"masir sub add '{SUBS}/slow?s=3' --name Slow", ("wait", "Change active|Set active"), r.snap("done"), ("key", "Enter"), want="Slow",
           frames="Fetching")
@@ -304,7 +304,7 @@ def s04(r):
     r.run(f"masir sub add '{SUBS}/slow?s=2' --name AnotherSlowProviderWithALongName", ("wait", "Change active|Set active", 20), ("key", "Enter"))
 
 
-@scenario("S05", "subs", "Names in Persian, emoji, CJK, very long, and with escape codes")
+@scenario("S05", "subs", "Names in Persian, emoji, CJK, very long, and with escape codes", needs="S01")
 def s05(r):
     r.run(f"masir sub add {SUBS}/names", WAIT_SUB, ("key", "Enter"), ("wait", "Change active|Set active"), ("key", "Left"), ("key", "Enter"),
           ("wait", "enter confirm"), ("sleep", 1.5), r.snap("picker"), ("key", "Down", "Down"), r.snap("two down"), ("key", "Escape"), exit=130)
@@ -331,7 +331,7 @@ def s06(r):
     r.run("masir use", ("wait", "enter confirm"), ("type", "q"), ("sleep", 0.2), r.snap("typing a letter"), ("key", "Escape"), exit=130)
 
 
-@scenario("S07", "subs", "Switch by id, fastest, and in JSON")
+@scenario("S07", "subs", "Switch by id, fastest, and in JSON", needs="S06")
 def s07(r):
     ids = nodes(r)
     r.run(f"masir use {ids[0]}", want="switched to")
@@ -358,7 +358,7 @@ def s08(r):
     r.quiet("masir sub remove 'Three hundred'")
 
 
-@scenario("S09", "subs", "Refresh one, all, and with a provider gone")
+@scenario("S09", "subs", "Refresh one, all, and with a provider gone", needs="S08")
 def s09(r):
     r.run("masir sub update", want="updated")
     add(r, "one")
@@ -461,7 +461,7 @@ def r02(r):
     r.check(copies <= 2, f"the wizard is drawn {copies} times in a 50-column terminal")
 
 
-@scenario("R03", "rules", "Edit a rule from the menu")
+@scenario("R03", "rules", "Edit a rule from the menu", needs="R01")
 def r03(r):
     r.run("masir rules edit nosuch", exit=1, want="nosuch")
     r.run("masir rules edit streaming", ("wait", "What do you want to change"), r.snap("menu"), ("key", "Down", "Down", "Down", "Enter"),
@@ -479,7 +479,7 @@ def r03(r):
           ("type", "2"), r.snap("Tab, then 2"), ("key", "Enter"), ("wait", "unsaved"), ("key", "Escape"), exit=130)
 
 
-@scenario("R04", "rules", "Turn off, turn on, check, test, remove")
+@scenario("R04", "rules", "Turn off, turn on, check, test, remove", needs="R03")
 def r04(r):
     r.run("masir rules disable iran", want="Turned off 1 rule")
     r.run("masir rules", want="off")
@@ -527,7 +527,7 @@ def v01(r):
     r.run("masir connect", ("wait", ASKS), ("sleep", 0.5), ("key", "C-c"), exit=(1, 130), timeout=20)
 
 
-@scenario("V02", "service", "Install the service, answering its question")
+@scenario("V02", "service", "Install the service, answering its question", needs="V01")
 def v02(r):
     r.run("masir daemon enable", ("wait", "Stop it and install"), r.snap("question"), ("key", "Right", "Enter"), exit=1, want="Nothing was installed")
     r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", ASKS), prompt_visible(r, "daemon enable"),
@@ -536,7 +536,7 @@ def v02(r):
     r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), exit=(0, 1), timeout=60)
 
 
-@scenario("V03", "service", "Restart the service: the password prompt under the spinner")
+@scenario("V03", "service", "Restart the service: the password prompt under the spinner", needs="V02")
 def v03(r):
     for word in ("reload", "start"):
         r.term()
@@ -551,7 +551,7 @@ def v03(r):
     r.run("masir daemon restart", ("wait", "ing the masir"), *password(), timeout=40)
 
 
-@scenario("V04", "service", "A stopped service, and what the advice leads to")
+@scenario("V04", "service", "A stopped service, and what the advice leads to", needs="V02")
 def v04(r):
     r.term()
     r.run("masir daemon stop", want="stopped")
@@ -566,7 +566,7 @@ def v04(r):
     r.check(pid == sh("systemctl show -p MainPID --value masird").stdout, "`daemon start` restarts a service that already runs")
 
 
-@scenario("V05", "service", "TUN through the service: connect, inspect, disconnect")
+@scenario("V05", "service", "TUN through the service: connect, inspect, disconnect", needs="V02")
 def v05(r):
     r.term()
     r.run("masir connect", want="Connected in TUN mode", timeout=60, never="sudo")
@@ -579,7 +579,7 @@ def v05(r):
     r.run("masir logs --no-follow -n 10")
 
 
-@scenario("V06", "service", "Run with sudo by habit")
+@scenario("V06", "service", "Run with sudo by habit", needs="V02")
 def v06(r):
     r.term()
     r.run("sudo masir connect", ("wait", ASKS), ("type", PASSWORD), ("key", "Enter"), exit=1, want="without sudo")
@@ -589,7 +589,7 @@ def v06(r):
     r.run("masir daemon label", exit=(0, 1), timeout=40)
 
 
-@scenario("V07", "service", "The service crashes while masir is used")
+@scenario("V07", "service", "The service crashes while masir is used", needs="V02")
 def v07(r):
     r.term()
     r.run("masir use", ("wait", "enter confirm"), lambda t: sh("systemctl stop masird"), ("sleep", 1), r.snap("daemon gone"),
@@ -600,7 +600,7 @@ def v07(r):
           exit=(0, 130))
 
 
-@scenario("V08", "service", "Remove the service")
+@scenario("V08", "service", "Remove the service", needs="V02")
 def v08(r):
     r.term()
     r.run("masir daemon disable", ("wait", ASKS), prompt_visible(r, "daemon disable"), ("key", "C-c"), exit=(1, 130), timeout=20)
@@ -664,7 +664,7 @@ def u02(r):
     r.run("masir update geo", exit=(0, 1), timeout=60)
 
 
-@scenario("U03", "updates", "A damaged download")
+@scenario("U03", "updates", "A damaged download", needs="U02")
 def u03(r):
     server("badsum")
     r.run("masir update --yes", exit=1, want="verify", timeout=60)

@@ -24,15 +24,33 @@ from term import Term, Timeout  # noqa: E402
 
 PASSWORD = "e2e-pass"
 SCENARIOS = []
+NEEDS = {}
 SUBS = os.environ.get("E2E_SUBS", "http://192.168.5.2:18080")
 RELEASES = os.environ.get("E2E_RELEASES", "/opt/e2e/releases")
 
 
-def scenario(ident, group, title):
+def scenario(ident, group, title, needs=None):
+    """Registers a scenario. needs is the one whose result it starts from: choosing this one
+    runs that one first."""
     def wrap(fn):
         SCENARIOS.append((ident, group, title, fn))
+        NEEDS[ident] = needs
         return fn
     return wrap
+
+
+def selected(only):
+    """The ids to run for a comma-separated list of ids and groups; empty means all."""
+    chosen = {x for x in only.split(",") if x}
+    ids = {i: g for i, g, _, _ in SCENARIOS}
+    unknown = chosen - set(ids) - set(ids.values())
+    if unknown:
+        sys.exit(f"no scenario or group is called {', '.join(sorted(unknown))}; --list shows them")
+    wanted = {i for i, g in ids.items() if not chosen or i in chosen or g in chosen}
+    for i in list(wanted):
+        while i := NEEDS[i]:
+            wanted.add(i)
+    return wanted
 
 
 def sh(cmd, **kw):
@@ -73,8 +91,16 @@ class Run:
         if os.path.exists("/etc/systemd/system/masird.service"):
             sh("systemctl disable --now masird.service; rm -f /etc/systemd/system/masird.service; "
                "rm -rf /usr/local/lib/masir; systemctl daemon-reload")
-        sh(f"pkill -u {self.uid} -x masir; pkill -f 'daemon run --user {self.uid}'; sleep .3; "
-           f"pkill -9 -u {self.uid} -x masir; pkill -9 -f 'daemon run --user {self.uid}'")
+        # The session daemon runs as root. [d] keeps the pattern from matching the shell that
+        # runs pkill, which has it on its own command line.
+        mine = f"-u {self.uid} -x masir", f"-f '[d]aemon run --user {self.uid}( |$)'"
+        for signal in ("-TERM", "-KILL"):
+            for who in mine:
+                sh(f"pkill {signal} {who}")
+            for _ in range(20):
+                if all(sh(f"pgrep {who}").returncode for who in mine):
+                    break
+                time.sleep(0.1)
         shutil.rmtree(f"{self.home}/.config/masir", ignore_errors=True)
 
     def run(self, command, *acts, exit=0, want=(), never=(), timeout=30, frames=(), clean=True):
@@ -177,6 +203,16 @@ def setup_user(name, sudoer):
 
 
 def run_group(group, wanted, out, results, lock):
+    try:
+        run_scenarios(group, wanted, out, results, lock)
+    except Exception as e:  # its user or its first cleanup failed: nothing of it was tested
+        with lock:
+            print(f"FAIL  {group}: the group couldn't run", flush=True)
+            traceback.print_exc()
+            results.append((group, "the group couldn't run", 0, [f"{type(e).__name__}: {e}"]))
+
+
+def run_scenarios(group, wanted, out, results, lock):
     user = f"e2e-{group}"
     setup_user(user, group in ("service", "updates"))
     work = f"/tmp/e2e-{group}"
@@ -212,11 +248,11 @@ def main():
     p.add_argument("--only", default="")
     p.add_argument("--list", action="store_true")
     a = p.parse_args()
-    only = {x for x in a.only.split(",") if x}
-    wanted = {i for i, g, _, _ in SCENARIOS if not only or i in only or g in only}
+    wanted = selected(a.only)
     if a.list:
         for i, g, title, _ in SCENARIOS:
-            print(f"{i}  {g:9} {title}")
+            if i in wanted:
+                print(f"{i}  {g:9} {title}" + (f"  (after {NEEDS[i]})" if NEEDS[i] else ""))
         return 0
     os.makedirs(a.out, exist_ok=True)
     results, lock = [], threading.Lock()
