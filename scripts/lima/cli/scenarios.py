@@ -567,8 +567,8 @@ def r06(r):
     r.quiet("masir rules add --domain geosite:category-ir -o direct --name iran; masir rules add --domain a.com -o direct --name fine; masir daemon stop")
     sh(f"perl -pi -e s/category-ir/nosuchlist/ '{machine.config_dir(r.home)}/routing.json'")
     r.run("masir connect --proxy", ("wait", "Turn these rules off"), ("sleep", 1), r.snap("question"), ("key", "Left", "Enter"), exit=(0, 1), timeout=30)
-    shown = [s for at, s in r.t.frames if "Turn these rules off" in s]
-    r.check(not any(re.search("[◒◐◓◑] Connecting", s) for s in shown), "a spinner draws over the question")
+    asking = [s for at, s in r.t.frames if "◆ Turn these rules off" in s]  # answered, it is ◇, and connecting goes on
+    r.check(asking and not any(re.search("[◒◐◓◑] Connecting", s) for s in asking), "a spinner draws over the question")
     r.quiet("masir disconnect")
 
 
