@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -96,7 +95,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 		if errors.As(err, &exit) {
 			return fail("root permission wasn't granted")
 		}
-		return fmt.Errorf("run sudo: %w", err)
+		return sudoFailure(err)
 	}
 	return nil
 }

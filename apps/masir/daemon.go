@@ -973,6 +973,15 @@ func asRoot(args ...string) error {
 	return sudo(append([]string{exe}, args...)...)
 }
 
+// sudoFailure is why sudo itself didn't start.
+func sudoFailure(err error) error {
+	if errors.Is(err, exec.ErrNotFound) {
+		return advised("This needs root, and sudo isn't installed.", "Install sudo, or install the masir service once as root:",
+			"masir daemon enable --user "+currentUser())
+	}
+	return fmt.Errorf("run sudo: %w", err)
+}
+
 // sudo runs argv as root, attached to the terminal for the password prompt. When the
 // command fails, it has already said why (as have sudo and launchctl), so the error
 // reports nothing more.
@@ -984,7 +993,7 @@ func sudo(argv ...string) error {
 		if errors.As(err, &exit) {
 			return errReported
 		}
-		return fmt.Errorf("sudo %s: %w", filepath.Base(argv[0]), err)
+		return sudoFailure(err)
 	}
 	return nil
 }

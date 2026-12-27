@@ -158,6 +158,10 @@ func message(err error) string {
 // specializedDescribe reports whether describe has a failure-specific mapping
 // that a prefixed caller must keep instead of its generic action copy.
 func specializedDescribe(err error) bool {
+	var own ownError
+	if errors.As(err, &own) {
+		return true
+	}
 	if _, ok := asUserError(err); ok {
 		return true
 	}
@@ -185,6 +189,10 @@ func describe(err error) (string, advice) {
 	var se *client.StartError
 	if errors.As(err, &se) {
 		return se.Error(), startAdvice(se)
+	}
+	var own ownError
+	if errors.As(err, &own) && err.Error() == own.Error() { // nothing was wrapped around it
+		return own.Error(), advice{}
 	}
 	st, ok := status.FromError(err)
 	if !ok {
@@ -302,7 +310,12 @@ func explain(msg string) advice {
 // errReported means the command already told the user what went wrong.
 var errReported = errors.New("reported")
 
-func fail(format string, a ...any) error { return fmt.Errorf(format, a...) }
+// ownError is a failure masir described itself, so it is shown as it is.
+type ownError struct{ error }
+
+func (e ownError) Unwrap() error { return errors.Unwrap(e.error) }
+
+func fail(format string, a ...any) error { return ownError{fmt.Errorf(format, a...)} }
 
 // staleDaemonAdvice says how to run a daemon that matches this masir: the root service
 // keeps its own copy of masir, which only `daemon enable` or `update` replaces.

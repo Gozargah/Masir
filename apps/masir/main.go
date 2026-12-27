@@ -157,19 +157,15 @@ func jsonOutput(cmd *cobra.Command) bool {
 func executeCLI(ctx context.Context, argv []string) error {
 	root := rootCmd()
 	root.SetArgs(argv)
-	return fang.Execute(ctx, root, fang.WithVersion(version), fang.WithErrorHandler(func(w io.Writer, styles fang.Styles, err error) {
+	return fang.Execute(ctx, root, fang.WithVersion(version), fang.WithErrorHandler(func(_ io.Writer, _ fang.Styles, err error) {
 		cmd, _, _ := root.Find(argv)
 		if cmd != nil && jsonOutput(cmd) {
-			exitStatus = reportJSON(advised(capitalize(err.Error()), "See the usage:", "masir --help"))
+			exitStatus = reportJSON(usageError(root, argv, err))
 			return
 		}
-		handleError(w, styles, err)
+		lastErr = err.Error()
+		showError(usageError(root, argv, err))
 	}))
-}
-
-func handleError(_ io.Writer, _ fang.Styles, err error) {
-	lastErr = err.Error()
-	printFailure(capitalize(err.Error()), "", advice{"See the usage:", []string{"masir --help"}}, "")
 }
 
 // report prints a command's error the clack way and returns the exit code: 130 when
@@ -555,9 +551,21 @@ func listByDefault(c *cobra.Command, list func(args) error, flags ...flagSpec) {
 
 // group is a command that only holds subcommands.
 func group(use, short string, subs ...*cobra.Command) *cobra.Command {
-	c := &cobra.Command{Use: use, Short: short}
+	c := &cobra.Command{Use: use, Short: short, Args: cobra.NoArgs, SuggestionsMinimumDistance: 2,
+		// Without this, cobra answers an unknown subcommand with help and success.
+		RunE: func(cmd *cobra.Command, _ []string) error { return cmd.Help() }}
 	c.AddCommand(subs...)
 	return c
+}
+
+// onlyLooks reports whether a command reads and prints, and so should leave no trace. The
+// analytics notice, which records that it was shown, waits for a command that does more.
+func onlyLooks(path string) bool {
+	switch path {
+	case "masir version", "masir completion", "masir status", "masir logs", "masir doctor", "masir licenses", "masir daemon stop":
+		return true
+	}
+	return false
 }
 
 // runE runs fn and reports its error itself, so fang's error path is left to cobra's
@@ -576,7 +584,7 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 			exitStatus = reportError(err)
 			return nil
 		}
-		if !jsonOutput(cmd) && !cmd.Hidden && cmd.Name() != "version" && cmd.Name() != "completion" {
+		if !jsonOutput(cmd) && !cmd.Hidden && !onlyLooks(cmd.CommandPath()) {
 			maybeAnalyticsNotice()
 		}
 		if err := fn(a); err != nil {

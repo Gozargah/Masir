@@ -196,7 +196,7 @@ def b10(r):
 
 @scenario("B11", "basics", "Logs: recent, filtered, followed and stopped", needs="B09")
 def b11(r):
-    r.run("masir logs --no-follow -n 5")
+    r.run("masir logs --no-follow -n 5", never="rpc error")
     r.run("masir logs --level loud", exit=1, want="debug, info, warn")
     r.run("masir logs -n x", exit=1, want="whole number")
     r.run("masir logs", ("wait", "Ctrl-C"), ("sleep", 0.5), ("key", "C-c"), exit=(0, 130), want="Following")
@@ -416,7 +416,7 @@ def s12(r):
     r.run("masir sub remove", ("wait", "Select subscriptions"), ("key", "Space", "Enter"), ("wait", "Remove 1"), ("key", "Left", "Enter"),
           want="Removed")
     r.run("masir sub remove nope", exit=1, want="nope")
-    r.run("masir sub rm 'one server' 'one server'", exit=(0, 1), want="Removed")
+    r.run("masir sub rm 'one server' 'one server'", want="Removed")
 
 
 @scenario("S13", "subs", "The proxy port is taken")
@@ -663,7 +663,7 @@ def u01(r):
     r.run("masir update </dev/null", exit=1, want="--yes")
     for mode in ("ratelimit", "down"):
         server(mode)
-        r.run("masir update --check", exit=1, want="(?i)couldn't check", timeout=60)
+        r.run("masir update --check", exit=1, want="(?i)couldn't check", never="subscription", timeout=60)
     server("")
     r.run("masir update pause", exit=1, want="no update is in progress")
     r.run("masir update status")

@@ -73,6 +73,19 @@ func sentence(msg string) string {
 	return capitalize(strings.TrimSuffix(msg, ".")) + "."
 }
 
+// startSentence gives a headline its capital. Names that are written in lowercase keep it:
+// masir itself, a setting's key, a flag.
+func startSentence(s string) string {
+	first, _, _ := strings.Cut(s, " ")
+	if first == "masir" || strings.ContainsFunc(first, func(r rune) bool { return r < 'a' || r > 'z' }) {
+		return s
+	}
+	if first == "ip" {
+		return "IP" + s[len(first):]
+	}
+	return capitalize(s)
+}
+
 // advised is a failure with a next step: text says what to do, cmds are what to run.
 func advised(headline, text string, cmds ...string) error {
 	return &userError{headline: headline, advice: advice{text: text, cmds: cmds}}
@@ -80,7 +93,7 @@ func advised(headline, text string, cmds ...string) error {
 
 // printFailure shows a failure in the format above.
 func printFailure(headline, details string, adv advice, note string) {
-	ui.Error(headline)
+	ui.Error(startSentence(headline))
 	printFailureBody(details, adv, note)
 }
 

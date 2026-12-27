@@ -492,7 +492,9 @@ func cmdSubRemove(a args) error {
 		if !ok {
 			return fail("no subscription named %q", n)
 		}
-		targets = append(targets, s)
+		if !slices.ContainsFunc(targets, func(t subNodes) bool { return t.sub.Id == s.sub.Id }) {
+			targets = append(targets, s)
+		}
 	}
 	if len(targets) == 0 {
 		if len(all) == 0 {

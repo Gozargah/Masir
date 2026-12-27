@@ -49,6 +49,9 @@ func cmdUpdate(a args) error {
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
 	if err != nil {
+		if rateLimited(err) {
+			err = &userError{headline: "GitHub is answering too many requests from this network. Try again in an hour."}
+		}
 		failWith(sp, "Couldn't check for updates: ", err)
 		return errReported
 	}
@@ -117,6 +120,13 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+// rateLimited reports whether GitHub refused to answer for now. Without an account it
+// allows a number of requests an hour for each address, which a proxy shares.
+func rateLimited(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "rate limit") || strings.Contains(msg, "403") || strings.Contains(msg, "429")
 }
 
 func releaseNewer(candidate, current string) bool {
