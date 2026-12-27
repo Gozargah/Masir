@@ -183,9 +183,7 @@ func bootWith(t *testing.T, st store.State, ips []string) (*Server, string) {
 	s := New(xc, identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := s.Boot(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
+	boot(ctx, t, s, dir)
 	return s, geoDir
 }
 

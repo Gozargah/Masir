@@ -5,6 +5,8 @@
       On the Mac or Linux host: subscriptions over HTTP on PORT, a working SOCKS5 proxy on
       PORT+1 and a slow one on PORT+2. Everything listens on loopback only: Lima forwards
       the guest's host.lima.internal there, and an open proxy must not reach the network.
+      With --interface en0 the proxies leave through it: on macOS they run beside masir, and
+      its tunnel would otherwise carry their own traffic back to them.
 
   fixtures.py releases --port 18090 --dir DIR
       In the guest: a stand-in for GitHub's release API. A masir built with this loopback
@@ -122,7 +124,52 @@ class Subs(http.server.BaseHTTPRequestHandler):
 
 # --- a small SOCKS5 proxy ----------------------------------------------------------------
 
-def socks_server(port, delay):
+IP_BOUND_IF = 25  # macOS, <netinet/in.h>
+
+
+def connect(host, port, interface):
+    """A connection to host; through interface, whatever the routes say, when there is one."""
+    if not interface:
+        return socket.create_connection((host, port), timeout=10)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF, socket.if_nametoindex(interface))
+        s.settimeout(10)
+        s.connect((resolve(host, interface), port))
+        return s
+    except OSError:
+        s.close()
+        raise
+
+
+def resolve(host, interface):
+    """host's IPv4 address, asked past the system's resolver, which may be masir's."""
+    try:
+        socket.inet_aton(host)
+        return host
+    except OSError:
+        pass
+    query = b"\x4d\x73\x01\x00\x00\x01" + bytes(6)
+    query += b"".join(bytes([len(l)]) + l for l in host.encode("idna").split(b".")) + b"\x00\x00\x01\x00\x01"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.IPPROTO_IP, IP_BOUND_IF, socket.if_nametoindex(interface))
+        s.settimeout(3)
+        s.sendto(query, ("1.1.1.1", 53))
+        answer = s.recv(4096)
+    at = len(query)
+    for _ in range(struct.unpack("!H", answer[6:8])[0]):
+        while answer[at] and answer[at] < 0xc0:  # a name ends in a zero or a pointer
+            at += answer[at] + 1
+        at += 2 if answer[at] else 1
+        kind, _, _, size = struct.unpack("!HHIH", answer[at:at + 10])
+        at += 10
+        if kind == 1:
+            return socket.inet_ntoa(answer[at:at + 4])
+        at += size
+    raise OSError(f"no address for {host}")
+
+
+def socks_server(port, delay, interface=None):
     class Handler(socketserver.BaseRequestHandler):
         def exact(self, n):
             data = b""
@@ -163,7 +210,7 @@ def socks_server(port, delay):
                 return
             time.sleep(delay)
             try:
-                up = socket.create_connection((host, dport), timeout=10)
+                up = connect(host, dport, interface)
             except OSError:
                 self.request.sendall(b"\x05\x05\x00\x01" + b"\x00" * 6)
                 return
@@ -275,12 +322,13 @@ def main():
     p.add_argument("what", choices=["host", "releases"])
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--node-host", default="192.168.5.2")
+    p.add_argument("--interface")
     p.add_argument("--dir", default=".")
     a = p.parse_args()
     if a.what == "host":
         Subs.routes = subscriptions(a.node_host, a.port)
-        socks_server(a.port + 1, 0)
-        socks_server(a.port + 2, 0.5)
+        socks_server(a.port + 1, 0, a.interface)
+        socks_server(a.port + 2, 0.5, a.interface)
         handler = Subs
     else:
         Releases.root = a.dir

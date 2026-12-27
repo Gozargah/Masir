@@ -666,9 +666,7 @@ func TestBootRecoversInterruptedGeoBeforeReconcile(t *testing.T) {
 	s := New(xc, identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	if err := s.Boot(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
+	boot(ctx, t, s, dir)
 	for name, want := range map[string]string{"geoip.dat": "old-ip", "geosite.dat": "old-site"} {
 		got, err := os.ReadFile(filepath.Join(geoDir, name))
 		if err != nil || string(got) != want {

@@ -181,9 +181,7 @@ func TestBootEndsTheHandoverOnceItHoldsThePorts(t *testing.T) {
 	defer cancel()
 	s := New(xray.New(""), identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
 	t.Cleanup(func() { _ = s.xray.Close() })
-	if err := s.Boot(ctx, dir); err != nil {
-		t.Fatal(err)
-	}
+	boot(ctx, t, s, dir)
 	if !s.xray.Running() {
 		t.Fatal("setup: boot didn't start xray")
 	}
