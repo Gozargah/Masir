@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -110,5 +111,11 @@ func TestWhatAnUpdateAsksPermissionFor(t *testing.T) {
 	// The reason is shown only when sudo asks. When it doesn't, the tunnel is announced alone.
 	if out := printed(t, func() { ask(pb.UpdateTarget_UPDATE_TARGET_MASIR) }); !strings.Contains(out, "TUN mode") {
 		t.Errorf("a tunnel that comes on without a prompt isn't announced: %q", out)
+	}
+	interactiveFn = func() bool { return true }
+	t.Cleanup(func() { interactiveFn = ui.Interactive })
+	canElevateSilentlyFn = func() bool { return false }
+	if got := ask(pb.UpdateTarget_UPDATE_TARGET_MASIR); !strings.Contains(got, "TUN mode") {
+		t.Errorf("the prompt's reason leaves out the tunnel: %q", got)
 	}
 }

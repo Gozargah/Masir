@@ -26,6 +26,9 @@ func TestResolveNode(t *testing.T) {
 			t.Errorf("%q: got %v, %v; want %s", tc.q, cfg, err, tc.want)
 		}
 	}
+	if _, _, err := resolveNode(all, "vless://secret@example.com"); err == nil || strings.Contains(message(err), "secret") {
+		t.Errorf("a server's link is shown again: %v", err)
+	}
 	_, _, err := resolveNode(all, "Frankfurt 1")
 	var ue *userError
 	if !errors.As(err, &ue) || !strings.Contains(ue.details, "s1/aaa") || !strings.Contains(ue.details, "s2/aaa") {

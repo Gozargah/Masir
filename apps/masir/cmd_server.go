@@ -325,7 +325,7 @@ func resolveNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, er
 	case 1:
 		return found[0].sub, found[0].cfg, nil
 	case 0:
-		return subNodes{}, nil, advised(fmt.Sprintf("No server has the id or name %q.", ui.Visual(q)), "See them all:", "masir server list")
+		return subNodes{}, nil, advised(fmt.Sprintf("No server has the id or name %q.", ui.Visual(hideAddresses(q))), "See them all:", "masir server list")
 	}
 	const shown = 8
 	var lines []string

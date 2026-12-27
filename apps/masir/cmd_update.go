@@ -232,7 +232,7 @@ func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
 		return nil
 	}
 	why := fmt.Sprintf("masir is installed in %s, which belongs to %s.", dirs[i], privilegeOwner)
-	if !ui.Interactive() && !canElevateSilentlyFn() {
+	if !interactiveFn() && !canElevateSilentlyFn() {
 		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
 	}
 	if set := st.GetSettings(); set.GetPower() && set.GetTun() && !st.TunRunning {

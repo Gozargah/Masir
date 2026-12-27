@@ -40,6 +40,7 @@ var (
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
 	canElevateSilentlyFn     = canElevateSilently
+	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
 	serviceBinaryPath        = service.BinaryPath
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
