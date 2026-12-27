@@ -378,7 +378,7 @@ func TestEnsurePrivilegedCancellationIsReportedAsCancelled(t *testing.T) {
 
 	var runErr error
 	_, _ = captureCommandOutput(t, func() error {
-		runErr = ensurePrivileged()
+		runErr = ensurePrivileged(tunNeedsPrivilege)
 		return nil
 	})
 	if !started || !waited {
