@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"io"
+	"os"
+	"sync"
 	"sync/atomic"
 
 	"github.com/orochaa/go-clack/prompts"
@@ -31,23 +34,87 @@ func Cancelled() {
 // redraw a line, it prints only the outcome.
 //
 // It redraws its line all the time, so nothing else may write to the terminal while it
-// runs, least of all a password prompt.
+// runs, least of all a prompt: PauseSpinner makes room for one.
 type Spinner struct {
 	s     *prompts.SpinnerController
+	out   *pausable
 	ended atomic.Bool
+}
+
+// PauseSpinner takes the running spinner off the screen, if there is one, and returns what
+// brings it back. It is for work that turns out to need an answer.
+func PauseSpinner() (resume func()) {
+	s := spinning.Load()
+	if s == nil || !s.out.pause() {
+		return func() {}
+	}
+	return s.out.resume
+}
+
+// pausable passes a spinner's frames on, except while it is paused.
+type pausable struct {
+	mu     sync.Mutex
+	w      io.Writer
+	paused bool
+}
+
+func (p *pausable) Write(b []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.paused {
+		return len(b), nil
+	}
+	return p.w.Write(b)
+}
+
+func (p *pausable) pause() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.paused {
+		return false
+	}
+	p.paused = true
+	_, _ = io.WriteString(p.w, "\r\x1b[J\x1b[?25h")
+	return true
+}
+
+func (p *pausable) resume() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.paused = false
+	_, _ = io.WriteString(p.w, "\x1b[?25l")
 }
 
 func Spin(msg string) *Spinner {
 	if !animated {
 		return &Spinner{}
 	}
-	s := &Spinner{s: prompts.Spinner(prompts.SpinnerOptions{
+	out := &pausable{w: os.Stdout}
+	s := &Spinner{out: out, s: prompts.Spinner(prompts.SpinnerOptions{
+		Output:        out,
 		IgnoreSignals: true, // main ends the work, and Cancelled this spinner
-		Fit:           func(frame string) string { return Truncate(frame, max(TermWidth()-1, 1)) },
+		Fit:           fitFrames(TermWidth),
 	})}
 	spinning.Store(s)
 	s.s.Start(msg)
 	return s
+}
+
+// fitFrames returns what cuts each frame of one spinner to the terminal's width. When the
+// terminal got narrower, the frame before has wrapped and only its last row was erased, so
+// the rows above it go first.
+func fitFrames(width func() int) func(string) string {
+	var last drawn
+	return func(frame string) string {
+		w := width()
+		rows := last.rows(w)
+		frame = Truncate(frame, max(w-1, 1))
+		last = drawnLines([]string{frame})
+		if rows > 1 {
+			return toFirstRow(rows) + "\x1b[J" + frame
+		}
+		return frame
+	}
 }
 
 func (s *Spinner) Message(msg string) {

@@ -302,6 +302,9 @@ def s04(r):
     r.check(r.t.history().count("Cancelled") == 1, "Cancelled is shown more than once")
     r.term(width=50, height=24)
     r.run(f"masir sub add '{SUBS}/slow?s=2' --name AnotherSlowProviderWithALongName", ("wait", "Change active|Set active", 20), ("key", "Enter"))
+    r.term()
+    r.run(f"masir sub add '{SUBS}/slow?s=2.5' --name OneMoreSlowProviderWithALongName", ("wait", "Fetching"), ("sleep", 0.5), lambda t: t.resize(40, 24),
+          ("wait", "Change active|Set active", 20), ("key", "Enter"))  # narrower while the spinner runs
 
 
 @scenario("S05", "subs", "Names in Persian, emoji, CJK, very long, and with escape codes", needs="S01")
@@ -495,6 +498,17 @@ def r04(r):
     r.run("masir rules remove nosuch", exit=1, want="nosuch")
     r.run("masir rules remove", ("wait", "Select rules"), ("key", "Space", "Enter"), exit=(0, 1), want="Removed")
     r.run("masir rules rm iran", exit=(0, 1), want="Removed|no rule")
+
+
+@scenario("R06", "rules", "A rule that can't run, found while connecting")
+def r06(r):
+    r.fresh()
+    r.quiet("masir rules add --domain geosite:category-ir -o direct --name iran; masir rules add --domain a.com -o direct --name fine; masir daemon stop")
+    sh(f"sed -i s/category-ir/nosuchlist/ {r.home}/.config/masir/routing.json")
+    r.run("masir connect --proxy", ("wait", "Turn these rules off"), ("sleep", 1), r.snap("question"), ("key", "Left", "Enter"), exit=(0, 1), timeout=30)
+    shown = [s for at, s in r.t.frames if "Turn these rules off" in s]
+    r.check(not any(re.search("[◒◐◓◑] Connecting", s) for s in shown), "a spinner draws over the question")
+    r.quiet("masir disconnect")
 
 
 # --- the service and sudo ----------------------------------------------------------------

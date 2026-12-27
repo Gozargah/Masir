@@ -38,7 +38,7 @@ type Progress struct {
 	stop    chan struct{}
 	stopped chan struct{}
 	active  bool
-	lines   int
+	drawn   drawn
 }
 
 type sample struct {
@@ -142,7 +142,7 @@ func (p *Progress) finish(failed bool, msg string) {
 		msg = Red(Visual(msg))
 	}
 	if active {
-		os.Stdout.WriteString("\r\x1b[K\x1b[?25h" + symbol + " " + msg + "\n")
+		os.Stdout.WriteString(p.eraseLocked() + "\x1b[?25h" + symbol + " " + msg + "\n")
 		return
 	}
 	os.Stdout.WriteString(symbol + " " + msg + "\n")
@@ -151,12 +151,17 @@ func (p *Progress) finish(failed bool, msg string) {
 // drawLocked expects p.mu held.
 func (p *Progress) drawLocked() {
 	line := p.lineLocked()
-	if p.lines > 0 {
-		os.Stdout.WriteString("\x1b[?2026h\r\x1b[K" + line + "\x1b[?2026l")
-	} else {
-		os.Stdout.WriteString("\x1b[?2026h" + line + "\x1b[?2026l")
+	os.Stdout.WriteString("\x1b[?2026h" + p.eraseLocked() + line + "\x1b[?2026l")
+	p.drawn = drawnLines([]string{line})
+}
+
+// eraseLocked removes the line drawn before, which takes several rows if the terminal got
+// narrower since.
+func (p *Progress) eraseLocked() string {
+	if len(p.drawn) == 0 {
+		return ""
 	}
-	p.lines = 1
+	return toFirstRow(p.drawn.rows(TermWidth())) + "\x1b[J"
 }
 
 func (p *Progress) lineLocked() string {
