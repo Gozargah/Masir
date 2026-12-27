@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
@@ -79,6 +80,7 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 		}
 		return status.Error(codes.Internal, "save state: "+err.Error())
 	}
+	steps.Mark(ctx, "save")
 	s.state = next
 	if hooks.commit != nil {
 		hooks.commit(next)
@@ -130,41 +132,16 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	if err != nil {
 		return err
 	}
-	logDir := s.logDir()
-	in := compose.Input{
-		Skip:                 skip,
-		State:                st,
-		Proxy:                runs,
-		Tun:                  tun,
-		LogDir:               logDir,
-		Active:               active.Outbound,
-		ActiveProfile:        active.Profile,
-		ActiveID:             active.ConfigID,
-		ActiveSubscriptionID: active.SubscriptionID,
-		Resolve:              s.resolveTarget,
-	}
+	steps.Mark(ctx, "rules")
+	tunName := ""
 	if tun {
-		in.TunName = s.tunName()
+		tunName = s.tunName()
 	}
-	out, err := compose.Build(in)
+	p, out, err := s.composeLocked(st, active, skip, runs, tunName, tun)
 	if err != nil {
-		return status.Error(codes.Internal, "compose: "+err.Error())
+		return err
 	}
-	managedLog := ""
-	if logDir != "" {
-		managedLog = filepath.Join(logDir, "xray-error.log")
-	}
-	if s.id.Privileged {
-		// Root runs configs it didn't write (a subscription's servers, custom inbounds):
-		// none may point Xray at a file.
-		if err := xray.CheckNoLocalFiles(out.Config, managedLog); err != nil {
-			return status.Error(codes.FailedPrecondition, err.Error())
-		}
-	}
-	p, err := xray.ParseProfile(out.Config, managedLog)
-	if err != nil {
-		return status.Error(codes.Internal, "compose: "+err.Error())
-	}
+	steps.Mark(ctx, "config")
 
 	if collect {
 		s.collectTrafficLocked(ctx)
@@ -183,6 +160,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 			s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": mode}), xrayApplyUnexpected(err))
 			return status.Error(codes.Internal, err.Error())
 		}
+		steps.Mark(ctx, "ports")
 	}
 	if runs {
 		if err := s.applyXray(ctx, p); err != nil {
@@ -197,9 +175,10 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 		s.trackErrorLocked(st, "xray_apply_failed", err, operationProps(ctx, map[string]any{"mode": "off"}), xrayApplyUnexpected(err))
 		return status.Error(codes.Internal, err.Error())
 	}
+	steps.Mark(ctx, "stop") // what Apply timed itself is already counted
 	s.routingGeneration++
 	s.resolved = out.Rules
-	s.running = running{proxy: runs, tun: tun, tunName: in.TunName}
+	s.running = running{proxy: runs, tun: tun, tunName: tunName}
 	if !wasRunning && runs {
 		mode := "proxy"
 		if tun {
@@ -220,11 +199,12 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 		s.running.proxyAddr = net.JoinHostPort(host, strconv.Itoa(st.Settings.ProxyPort))
 	}
 	defer s.changes.notify()
+	s.prepareSoon(runs)
 
 	// xray.json is output: what runs (or would), for people to read. Never read back.
 	if raw, err := p.Marshal(); err == nil {
 		s.config = raw
-		if err := userfs.Write(filepath.Join(s.dir, "xray.json"), raw); err != nil {
+		if err := userfs.WriteOutput(filepath.Join(s.dir, "xray.json"), raw); err != nil {
 			s.Log("warn", "write xray.json: "+err.Error())
 		}
 	}
@@ -232,6 +212,101 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	// apply no longer describes this daemon.
 	s.lastErr = ""
 	return nil
+}
+
+// composeLocked builds the profile st runs as. Expects s.mu held.
+func (s *Server) composeLocked(st store.State, active subs.Active, skip map[string]bool, runs bool, tunName string, tun bool) (*xray.Profile, compose.Output, error) {
+	logDir := s.logDir()
+	out, err := compose.Build(compose.Input{
+		Skip:                 skip,
+		State:                st,
+		Proxy:                runs,
+		Tun:                  tun,
+		TunName:              tunName,
+		LogDir:               logDir,
+		Active:               active.Outbound,
+		ActiveProfile:        active.Profile,
+		ActiveID:             active.ConfigID,
+		ActiveSubscriptionID: active.SubscriptionID,
+		Resolve:              s.resolveTarget,
+	})
+	if err != nil {
+		return nil, out, status.Error(codes.Internal, "compose: "+err.Error())
+	}
+	managedLog := ""
+	if logDir != "" {
+		managedLog = filepath.Join(logDir, "xray-error.log")
+	}
+	if s.id.Privileged {
+		// Root runs configs it didn't write (a subscription's servers, custom inbounds):
+		// none may point Xray at a file.
+		if err := xray.CheckNoLocalFiles(out.Config, managedLog); err != nil {
+			return nil, out, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
+	p, err := xray.ParseProfile(out.Config, managedLog)
+	if err != nil {
+		return nil, out, status.Error(codes.Internal, "compose: "+err.Error())
+	}
+	return p, out, nil
+}
+
+// prepareDelay lets a run of changes made while masir is off end before the next start is
+// prepared for the last of them.
+const prepareDelay = 250 * time.Millisecond
+
+// prepareSoon plans prepareStart after an apply, or drops the plan when Xray runs. An
+// idle daemon only does other work, and may never start Xray. Expects s.mu held.
+func (s *Server) prepareSoon(runs bool) {
+	if s.prepareTimer == nil {
+		return
+	}
+	if runs || s.idle.Load() || s.shuttingDown.Load() {
+		s.prepareTimer.Stop()
+		return
+	}
+	s.prepareTimer.Reset(prepareDelay)
+}
+
+// prepareStart builds the Xray that turning masir on would start, so that doesn't wait
+// for it. An error is left for the start itself, which has somebody to tell.
+func (s *Server) prepareStart() {
+	p := s.nextStart()
+	if p == nil {
+		return
+	}
+	// Excludes a geo update, which can't replace files Windows has open.
+	s.xrayMu.Lock()
+	defer s.xrayMu.Unlock()
+	if s.shuttingDown.Load() {
+		return
+	}
+	_ = s.xray.Prepare(p)
+}
+
+// nextStart is the profile for the saved state with masir on, or nil when Xray runs
+// already or its start would be refused.
+func (s *Server) nextStart() *xray.Profile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.idle.Load() || s.xray.Running() || len(s.ruleProblems) > 0 {
+		return nil
+	}
+	active, err := s.subs.Active()
+	if err != nil {
+		return nil
+	}
+	st := s.state.Clone()
+	st.Settings.Power = true
+	tun, tunName := st.Settings.Tun && s.id.Privileged, ""
+	if tun {
+		tunName = s.tunName()
+	}
+	p, _, err := s.composeLocked(st, active, nil, true, tunName, tun)
+	if err != nil {
+		return nil
+	}
+	return p
 }
 
 // tunName keeps the interface going while it runs. Xray can't rename a TUN through its

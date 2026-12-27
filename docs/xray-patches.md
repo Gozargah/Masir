@@ -104,6 +104,11 @@ expected the stack to still be within the 25 ms it gives an answer. A sleep take
 more on a busy Windows runner, so the stack rightly sent the segment again and CI failed. The
 test now sets the time itself.
 
+`patches/xray-tun-windows-retry.patch` shortens the wait for a new Wintun adapter. Windows
+lists it in its IP tables a moment after it is created, and Xray slept a whole second before
+it asked again, on every connect that met that moment. It now asks again after 10 ms, then
+less and less often, for the same 15 seconds.
+
 `patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
 locked copy of its probe results, which routing can read while probes update them. The
 observatory also copies the outbound manager's cached tags before sorting them.

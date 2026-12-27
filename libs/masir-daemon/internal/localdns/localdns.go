@@ -52,6 +52,7 @@ type Server struct {
 	closed bool
 	udp    *dns.Server
 	tcp    *dns.Server
+	cancel context.CancelFunc // ends the lookups still waiting for an answer
 }
 
 // Check verifies that the local resolver can bind both UDP and TCP on listen.
@@ -79,8 +80,9 @@ func Start(listen, upstream string) (*Server, error) {
 		pc.Close()
 		return nil, fmt.Errorf("local DNS %s unavailable: %w", listen, err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
-		resp, err := forward(req, upstream)
+		resp, err := forward(ctx, req, upstream)
 		if err != nil {
 			msg := new(dns.Msg)
 			msg.SetRcode(req, dns.RcodeServerFailure)
@@ -93,8 +95,9 @@ func Start(listen, upstream string) (*Server, error) {
 	udpReady, tcpReady := make(chan struct{}), make(chan struct{})
 	udpErr, tcpErr := make(chan error, 1), make(chan error, 1)
 	s := &Server{
-		udp: &dns.Server{PacketConn: pc, Handler: handler, NotifyStartedFunc: func() { close(udpReady) }},
-		tcp: &dns.Server{Listener: ln, Handler: handler, NotifyStartedFunc: func() { close(tcpReady) }},
+		udp:    &dns.Server{PacketConn: pc, Handler: handler, NotifyStartedFunc: func() { close(udpReady) }},
+		tcp:    &dns.Server{Listener: ln, Handler: handler, NotifyStartedFunc: func() { close(tcpReady) }},
+		cancel: cancel,
 	}
 	go func() { udpErr <- s.udp.ActivateAndServe() }()
 	go func() { tcpErr <- s.tcp.ActivateAndServe() }()
@@ -114,6 +117,7 @@ func Start(listen, upstream string) (*Server, error) {
 	if udpStartErr != nil || tcpStartErr != nil {
 		// Both goroutines have either started or returned; release both
 		// listeners so a failed start cannot leave port 53 bound.
+		cancel()
 		_ = s.udp.Shutdown()
 		_ = s.tcp.Shutdown()
 		_ = pc.Close()
@@ -126,17 +130,15 @@ func Start(listen, upstream string) (*Server, error) {
 	return s, nil
 }
 
-func forward(req *dns.Msg, upstream string) (*dns.Msg, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func forward(ctx context.Context, req *dns.Msg, upstream string) (*dns.Msg, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	udp := &dns.Client{Net: "udp", Timeout: 5 * time.Second}
-	resp, _, err := udp.ExchangeContext(ctx, req, upstream)
+	resp, err := exchange(ctx, "udp", req, upstream)
 	if err == nil && resp != nil && !resp.Truncated {
 		return resp, nil
 	}
 	// Retry over TCP for truncated answers and when the UDP exchange failed.
-	tcp := &dns.Client{Net: "tcp", Timeout: 5 * time.Second}
-	resp, _, err2 := tcp.ExchangeContext(ctx, req, upstream)
+	resp, err2 := exchange(ctx, "tcp", req, upstream)
 	if err2 != nil {
 		if err != nil {
 			return nil, errors.Join(err, err2)
@@ -146,13 +148,34 @@ func forward(req *dns.Msg, upstream string) (*dns.Msg, error) {
 	return resp, nil
 }
 
+// exchange asks upstream once, and gives up as soon as ctx ends: the DNS client itself
+// only looks at the context's deadline.
+func exchange(ctx context.Context, network string, req *dns.Msg, upstream string) (*dns.Msg, error) {
+	client := &dns.Client{Net: network, Timeout: 5 * time.Second}
+	conn, err := client.DialContext(ctx, upstream)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	resp, _, err := client.ExchangeWithConnContext(ctx, req, conn)
+	return resp, err
+}
+
 // Close stops both listeners. A failure leaves closed false so a later call
 // can retry cleanup.
+//
+// A DNS server's shutdown waits for every lookup it still handles, and one through a slow
+// proxy server takes up to five seconds. The person who turned masir off would wait for
+// it, so those lookups end first.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil
+	}
+	if s.cancel != nil {
+		s.cancel()
 	}
 	var errs []error
 	if s.udp != nil {

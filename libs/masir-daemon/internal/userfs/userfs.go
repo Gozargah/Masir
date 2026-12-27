@@ -63,11 +63,17 @@ func (p *pin) rel(path string) (string, error) {
 
 // Write replaces path with data, mode 0600 (masird's files hold credentials), so a
 // reader sees the old content or the new, never a mix.
-func Write(path string, data []byte) error {
+func Write(path string, data []byte) error { return write(path, data, true) }
+
+// WriteOutput is Write for a file masird never reads back: it doesn't wait for the disk,
+// so a power cut can lose the content.
+func WriteOutput(path string, data []byte) error { return write(path, data, false) }
+
+func write(path string, data []byte, sync bool) error {
 	if p := current(); p != nil {
-		return p.write(path, data)
+		return p.write(path, data, sync)
 	}
-	return writePlain(path, data)
+	return writePlain(path, data, sync)
 }
 
 // MkdirAll creates dir and any missing parents, mode 0700 for dir itself.
@@ -160,7 +166,7 @@ func RemoveAll(path string) error {
 	return p.root.RemoveAll(r)
 }
 
-func (p *pin) write(path string, data []byte) error {
+func (p *pin) write(path string, data []byte, sync bool) error {
 	r, err := p.rel(path)
 	if err != nil {
 		return err
@@ -182,9 +188,11 @@ func (p *pin) write(path string, data []byte) error {
 		f.Close()
 		return err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
+	if sync {
+		if err := f.Sync(); err != nil {
+			f.Close()
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		return err
@@ -192,7 +200,7 @@ func (p *pin) write(path string, data []byte) error {
 	return p.root.Rename(tmp, r)
 }
 
-func writePlain(path string, data []byte) error {
+func writePlain(path string, data []byte, sync bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
@@ -202,9 +210,11 @@ func writePlain(path string, data []byte) error {
 		tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
+	if sync {
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
