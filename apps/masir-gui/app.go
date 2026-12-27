@@ -137,7 +137,8 @@ type app struct {
 	connection             connectionState
 	busy                   string          // what a running action is called, e.g. "Connecting…"
 	powerSending           bool            // a power call is out; a newer choice follows it
-	powerAnswered          chan struct{}   // closed once the call that is out returns
+	powerRPC               sync.Mutex      // held while a power change is on its way to the daemon
+	powerClosed            atomic.Bool     // the app is quitting: only its own Off may still be sent
 	powerDone              func()          // what the latest power choice runs once accepted
 	powerSlow              bool            // the latest power choice is taking long enough to say so
 	query                  string          // search in the server list

@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc"
 )
 
 // packaged makes the test binary look like a build from mygo build, which is
@@ -105,28 +110,99 @@ func TestQuittingInDevKeepsMasirOn(t *testing.T) {
 	}
 }
 
-// A quit right after On and Off: the On is still out, the Off waits behind it, and the
-// last status says off. The daemon must still end up off.
-func TestQuittingWaitsForAPowerCallThatIsOut(t *testing.T) {
+// slowPower is a daemon that takes a while over a power change.
+type slowPower struct {
+	*fakeDaemon
+	began, answer chan struct{}
+}
+
+func (d *slowPower) SetPower(ctx context.Context, r *pb.SetPowerRequest, o ...grpc.CallOption) (*pb.SetPowerResponse, error) {
+	if r.On {
+		close(d.began)
+		<-d.answer
+	}
+	return d.fakeDaemon.SetPower(ctx, r, o...)
+}
+
+// A quit right after On and Off: the daemon is still turning on, the Off waits behind it,
+// and the last status says off. masir must still end up off.
+func TestQuittingWaitsForAPowerChangeOnItsWay(t *testing.T) {
 	packaged(t)
 	f := ukServers()
 	a := newTestApp(f)
-	var call func()
-	a.async = func(fn func()) { call = fn }
+	d := &slowPower{f, make(chan struct{}), make(chan struct{})}
+	a.d = d
+	release := held(a)
 	a.setPower(true)
 	a.setPower(false)
-	first := true
-	a.post = func(fn func()) { // the call reads the status; then the main thread is quitting
-		if first {
-			first = false
-			fn()
-		}
-	}
-	go call()
+	over := make(chan struct{})
+	go func() { defer close(over); _ = a.power(true) }()
+	<-d.began
+	time.AfterFunc(50*time.Millisecond, func() { close(d.answer) })
 
 	a.disconnectOnQuit()
 
+	<-over
+	release()
 	if got := powerCalls(f); got != "on off" {
-		t.Fatalf("the daemon was asked %q, want off last", got)
+		t.Fatalf("the daemon was asked %q, want one off, last", got)
+	}
+}
+
+// A change that still needs the main thread can't be waited for from it, and must not
+// reach the daemon once the quit has turned masir off.
+func TestQuittingStopsAPowerChangeThatNeedsTheMainThread(t *testing.T) {
+	packaged(t)
+	f := ukServers()
+	a := newTestApp(f)
+	release := held(a)
+	a.setPower(true)
+	asked, quit := make(chan struct{}), make(chan struct{})
+	post := a.post
+	a.post = func(fn func()) { close(asked); <-quit; post(fn) }
+	over := make(chan error)
+	go func() { over <- a.power(true) }()
+	<-asked
+
+	start := time.Now()
+	a.disconnectOnQuit()
+	if took := time.Since(start); took >= quitTimeout {
+		t.Fatalf("the quit was held for %v", took)
+	}
+	close(quit)
+	if err := <-over; !errors.Is(err, errQuitting) {
+		t.Fatalf("the change ended with %v", err)
+	}
+	a.post = post
+	release()
+	if got := powerCalls(f); got != "off" {
+		t.Fatalf("the daemon was asked %q, want only the quit's off", got)
+	}
+}
+
+// On, chosen while an Off was out, is queued. It must not follow the quit's Off.
+func TestQuittingDropsAQueuedPowerChoice(t *testing.T) {
+	packaged(t)
+	f, a := connectedApp()
+	var call func()
+	a.async = func(fn func()) { call = fn }
+	a.setPower(false)
+	post := a.post
+	var late []func()
+	a.post = func(fn func()) { late = append(late, fn) }
+	call() // the daemon is off; the main thread has yet to hear
+	a.setPower(true)
+
+	a.disconnectOnQuit()
+
+	a.post, call = post, nil
+	for _, fn := range late {
+		fn()
+	}
+	if call != nil {
+		t.Fatal("the queued choice was sent after the quit")
+	}
+	if got := powerCalls(f); got != "off off" {
+		t.Fatalf("the daemon was asked %q", got)
 	}
 }

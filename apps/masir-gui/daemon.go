@@ -75,12 +75,12 @@ func (a *app) setPowerThen(on bool, success func()) {
 // more: neither its error nor its success is shown.
 func (a *app) sendPower() {
 	on, token := a.pend.power.v, a.pend.power.gen
-	answered := make(chan struct{})
-	a.powerAnswered = answered
 	a.async(func() {
 		err := a.power(on)
-		close(answered)
 		a.postUI(func() {
+			if a.powerClosed.Load() {
+				return // the quit's Off is the last word, and nobody is left to tell
+			}
 			if a.pend.power.gen != token && (err != nil || a.pend.power.v != on) {
 				a.sendPower()
 				return
@@ -156,19 +156,31 @@ var (
 	startServiceNow   = startService
 )
 
+// errQuitting ends a power change that had not reached the daemon when the app quit.
+var errQuitting = errors.New("masir is quitting")
+
 func (a *app) power(on bool) error {
 	if on && !a.connectable() {
 		if err := a.startDaemon(); err != nil {
 			return err
 		}
 	}
+	// Nothing below needs the main thread, which a quit holds while it waits for this.
+	a.powerRPC.Lock()
+	defer a.powerRPC.Unlock()
 	ctx, cancel := rpc()
 	defer cancel()
+	if a.powerClosed.Load() {
+		return errQuitting
+	}
 	if on {
 		// Both default routes use TUN so per-app and other routing rules apply.
 		// Check TUN before turning power on, so a refusal doesn't leave power on.
 		if _, err := a.d.SetTunEnabled(ctx, &pb.SetTunEnabledRequest{Enabled: true}); err != nil {
 			return err
+		}
+		if a.powerClosed.Load() {
+			return errQuitting
 		}
 	}
 	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: on}); err != nil {
@@ -193,13 +205,19 @@ func (a *app) disconnectOnQuit() {
 	if a.updates.state.relaunching || !a.wantsOn() && !a.switchOn() && !a.powerSending {
 		return
 	}
-	if a.powerSending {
-		// The call that is out may turn masir on, and nothing sends the choice queued
-		// behind it once the app is gone. Off has to be the last thing the daemon hears.
-		select {
-		case <-a.powerAnswered:
-		case <-time.After(quitTimeout):
-		}
+	// Off has to be the last thing the daemon hears. From here no other change is sent, and
+	// one already on its way is let through first. One still starting the daemon isn't
+	// waited for: that can need this thread, and it will find the door closed.
+	a.powerClosed.Store(true)
+	sent := make(chan struct{})
+	go func() {
+		a.powerRPC.Lock()
+		defer a.powerRPC.Unlock()
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(quitTimeout):
 	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not
 	// hold the quit (it may already be gone).
