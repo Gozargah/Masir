@@ -145,6 +145,20 @@ const (
 // nativeSwitch is the switch of the design: a rounded track with a white knob that slides
 // and stretches under the pointer. It reports the new value when clicked.
 func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading bool, p palette, set func(bool), source ...func() bool) ui.Element {
+	value := ui.NewSignal(on)
+	if len(source) > 0 {
+		ui.Watch(source[0], func(v, _ bool) { value.Set(v) })
+	}
+	return nativeSwitchOn(value, key, name, size, disabled, loading, p, set)
+}
+
+// switchMotion moves the knob, and its track's colour with it: quick to leave, so the
+// click is answered at once, and soft to land. The knob's place and width share it, which
+// keeps the edge it is pressed against still while it stretches.
+var switchMotion = ui.Animation{Duration: 240 * time.Millisecond, Ease: easeSwitch}
+
+// nativeSwitchOn is nativeSwitch showing a value the caller holds.
+func nativeSwitchOn(value *ui.Signal[bool], key, name string, size switchSize, disabled, loading bool, p palette, set func(bool)) ui.Element {
 	trackW, trackH, pad, knob, travel, stretch := float32(38), float32(22), float32(2), float32(18), float32(16), float32(21)
 	offBG, onBG := p.neutral.Alpha(0.3), p.switchOn
 	knobShadow := style.RGBA(0, 0, 0, 0.25)
@@ -154,23 +168,21 @@ func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading 
 		onBG = p.switchOn.Alpha(0.9)
 		knobShadow = style.RGBA(0, 0, 0, 0.2)
 	}
-	value := ui.NewSignal(on)
-	if len(source) > 0 {
-		ui.Watch(source[0], func(v, _ bool) { value.Set(v) })
-	}
 	sw := ui.ButtonBase().Key(key).Label(name).Disabled(disabled || loading).Style(style.Width(trackW), style.Height(trackH), style.Padding(pad), style.Radius(trackH/2), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer), style.Disabled(style.Opacity(0.65)), style.Background(func() style.Color {
 		if value.Get() {
 			return onBG
 		}
 		return offBG
-	}), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeSwitch}, Colors: true}))
+	}), ui.Animate(&ui.Transition{Animation: switchMotion, Colors: true}))
 	sw.Children(func() {
-		k := ui.Box().Style(style.Width(knob), style.Height(knob), style.Radius(knob/2), style.Background(style.Hex("#ffffff")), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: knobShadow}), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.X(func() float64 {
+		k := ui.Box().Style(style.Width(knob), style.Height(knob), style.Radius(knob/2), style.Background(style.Hex("#ffffff")), style.Shadow(style.BoxShadow{X: 0, Y: 1, Blur: 3, Color: knobShadow}), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center), style.Dynamic(func() style.Attr {
+			// Pressed, the knob stretches towards the middle: from the left edge when off,
+			// and from the right one when on, so it starts that much further left.
 			if value.Get() {
-				return float64(travel)
+				return style.Of(style.X(travel), style.GroupPressed(style.Width(stretch), style.X(travel-(stretch-knob))))
 			}
-			return 0
-		}), style.GroupPressed(style.Width(stretch)), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: 200 * time.Millisecond, Ease: easeSwitch}, Pose: true, Size: true}))
+			return style.Of(style.X(0), style.GroupPressed(style.Width(stretch), style.X(0)))
+		}), ui.Animate(&ui.Transition{Animation: switchMotion, Pose: true, Size: true}))
 		if loading {
 			k.Children(func() { ui.Spinner().Style(style.Width(knob*0.6), style.Height(knob*0.6)) })
 		}

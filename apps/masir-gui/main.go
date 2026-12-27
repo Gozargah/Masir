@@ -85,6 +85,7 @@ func (a *app) resetForOpen() {
 func (s *shell) start() float32 {
 	s.a.resetForOpen()
 	s.a.frameSize = s.frameSize
+	s.a.sizeEveryFrame = s.frameSize && runtime.GOOS == "windows"
 	s.a.onHeight = s.setHeight
 	height := s.a.heightForOpen()
 	s.a.watchTraffic()
@@ -121,7 +122,9 @@ func (s *shell) setHeight(h float32) {
 			return
 		}
 		s.lastHeight = s.wantHeight
+		s.a.resizing = true
 		w.SetContentSize(panelWidth, s.wantHeight)
+		s.a.resizing = false
 	})
 }
 

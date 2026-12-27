@@ -93,6 +93,10 @@ func (a *app) trayConnected() bool {
 func (a *app) trayFooterState() trayFooter {
 	state, tone := "Disconnected", "neutral"
 	switch {
+	case a.reachable && a.powerSettling():
+		if a.switchOn() {
+			state, tone = "Connected", "healthy"
+		}
 	case a.busy != "":
 		state, tone = a.busy, "degraded"
 	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():

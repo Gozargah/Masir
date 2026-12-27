@@ -136,6 +136,9 @@ type app struct {
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
 	busy                   string          // what a running action is called, e.g. "Connecting…"
+	powerSending           bool            // a power call is out; a newer choice follows it
+	powerDone              func()          // what the latest power choice runs once accepted
+	powerSlow              bool            // the latest power choice is taking long enough to say so
 	query                  string          // search in the server list
 	collapsedSubs          map[string]bool // subscription group IDs collapsed in server lists
 	collapsedRules         map[string]bool // rule section titles collapsed in rules panel
@@ -266,6 +269,10 @@ type app struct {
 	serverListH  float32            // the server list's height with no search, so filtering keeps it
 	ruleListH    float32            // the rules list's height with no search, so filtering keeps it
 	pend         pending            // changes shown ahead of the daemon
+
+	// sizeEveryFrame says a frame drawn by a resize is told by resizing, so the window
+	// takes a height in each of the display's frames rather than every heightStep.
+	sizeEveryFrame, resizing bool
 
 	// Rules: the swipe of each row, which row is open, the right-click menu, the app names
 	// and icons, and where the list was last scrolled to.
@@ -742,6 +749,23 @@ func (a *app) stopTraffic() {
 // connected reports whether masir is on and the daemon agrees.
 func (a *app) connected() bool {
 	return a.status != nil && a.status.Settings.GetPower() && a.status.XrayRunning
+}
+
+// switchOn is where the power switch stands: the person's own choice from the moment they
+// make it, whatever the daemon is still doing about it, else what runs.
+func (a *app) switchOn() bool {
+	if on, ok := a.pend.power.get(); ok {
+		return on
+	}
+	return a.connected()
+}
+
+// powerSettling reports that the person just moved the switch and the daemon is still
+// within the time a toggle normally takes. The state they chose shows meanwhile: a
+// "Connecting…" that is gone in a blink reads as a delay.
+func (a *app) powerSettling() bool {
+	_, pending := a.pend.power.get()
+	return pending && !a.powerSlow
 }
 
 // running reports whether the person asked for masir on, whatever Xray says yet.

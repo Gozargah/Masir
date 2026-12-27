@@ -515,10 +515,10 @@ func TestTrayWindowsFeedbackNotifications(t *testing.T) {
 	if !f.called("power off") {
 		t.Fatalf("disconnect click did not power off: %v", f.calls)
 	}
-	// A refused toggle (busy) changes nothing and shows no feedback.
-	a.busy = "Connecting…"
+	// A refused toggle (a service action runs) changes nothing and shows no feedback.
+	a.serviceBusy = true
 	click("tray-connect")
-	a.busy = ""
+	a.serviceBusy = false
 
 	click("routing-direct")
 	click("routing-tunnel")

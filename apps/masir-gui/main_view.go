@@ -71,8 +71,22 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 		return "Disconnected", "The background service is stopped", p.neutral, false
 	case !a.reachable:
 		return "Starting…", "Waiting for the masir daemon", p.degraded, true
+	case a.powerSettling() && !a.switchOn():
+		return "Disconnected", "Ready to connect", p.neutral, false
+	case a.powerSettling() && !a.connected():
+		return "Connected", sessionClock(0), p.healthy, false
+	case a.busy != "" && a.powerSettling(): // back on before the daemon turned it off
+		return "Connected", sessionClock(now.Sub(a.since)), p.healthy, false
+	case a.busy == "Disconnecting…":
+		return a.busy, "Stopping core...", p.degraded, true
 	case a.busy != "":
 		return a.busy, "Starting core...", p.degraded, true
+	case a.switchOn() != a.connected():
+		// The daemon took the choice, and its status is a moment behind.
+		if a.switchOn() {
+			return "Connecting…", "Starting core...", p.degraded, true
+		}
+		return "Disconnected", "Ready to connect", p.neutral, false
 	case a.connected():
 		sub := sessionClock(now.Sub(a.since))
 		if a.since.IsZero() {
@@ -97,7 +111,41 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 	return "Disconnected", "Ready to connect", p.neutral, false
 }
 
+// header holds the status, which is made anew as it changes, and the controls, which are
+// not: a switch made anew on the click that moves it has nowhere to slide from.
 func (a *app) header(p palette) {
+	ui.Row().Style(style.Padding(0, tw(0.5), tw(0.5))).Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+		a.headerStatus(p)
+		ui.Row().Style(style.Align(style.Center), style.Gap(tw(2.5)), style.NoShrink(true)).Children(func() {
+			a.powerSwitch(p)
+			a.subscriptionsButton(p)
+			iconButton("add", iconPlus, "Add Config", p, iconSM, variantGhost, 18).OnClick(func() {
+				defer a.refreshUI()
+				a.openPage(addSubscriptionPath)
+			})
+		})
+	})
+}
+
+func (a *app) powerSwitch(p palette) {
+	shown := binding(a, a.switchOn)
+	value := ui.NewSignal(a.switchOn())
+	ui.Watch(shown, func(on, _ bool) { value.Set(on) })
+	nativeSwitchOn(value, "power", "Connect", switchDefault, false, false, p, func(next bool) {
+		a.setPower(next)
+		a.refreshUI()
+		value.Set(a.switchOn()) // a refused choice goes back
+	}).Disabled(binding(a, func() bool {
+		a.uiSubs.Get()
+		// With the daemon down the server list is unknown, but connect can bring it
+		// up (starting a stopped service, or a root daemon when none is installed);
+		// only an empty list while the daemon answers keeps the switch off. A running
+		// connection can always be ended, even once its last server was removed.
+		return a.serviceBusy || (a.reachable && !a.switchOn() && len(a.subscriptions.servers) == 0)
+	}))
+}
+
+func (a *app) headerStatus(p palette) {
 	ui.Dynamic(func() {
 		a.uiRevision.Get()
 		a.uiStatus.Get()
@@ -110,61 +158,46 @@ func (a *app) header(p palette) {
 			}
 		}
 		connecting := pulse
-		ui.Row().Style(style.Padding(0, tw(0.5), tw(0.5))).Style(style.Gap(tw(2)), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-			detail, _ := a.connectionMessage()
-			status := ui.ButtonBase().Key("test-connection").Label("Test connection").Tooltip(detail+"\nClick to check connection").Style(style.Cursor(style.CursorPointer), style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Disabled(!a.reachable || a.busy != "")
-			status.Children(func() {
-				dot := ui.Box().Style(style.Width(tw(2.5)), style.Height(tw(2.5))).Style(style.Radius(tw(1.25)), style.NoShrink(true)).Style(style.Margin(tw(1.5), 0, 0))
-				statusDot(dot, color, connecting, a.connected(), p)
-				ui.Column().Style(style.MinHeight(31), style.Justify(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-					label(title, sizeTitle, 17, 600, p.text).Style(style.TextAlign(style.Start), style.SingleLine(true))
-					ui.Dynamic(func() {
-						a.uiClock.Get()
-						c := ui.Current()
-						now := c.Now()
-						_, sub, _, _ := a.statusTextAt(now)
-						if a.connected() && !a.since.IsZero() {
-							// The frame scheduler wakes only for the next clock tick.
-							ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
-						}
-						subColor := p.muted
-						if a.connected() && p.dark {
-							subColor = p.text.Alpha(0.65)
-						}
-						if connecting {
-							subColor = p.degraded
-						}
-						w := 400
-						if connecting {
-							w = 500
-						}
-						label(sub, sizeCaption, 14, w, subColor).Style(style.FontFeatures("tnum"), style.SingleLine(true))
-					})
+		on := a.connected()
+		if a.powerSettling() {
+			on = a.switchOn()
+		}
+		detail, _ := a.connectionMessage()
+		status := ui.ButtonBase().Key("test-connection").Label("Test connection").Tooltip(detail+"\nClick to check connection").Style(style.Cursor(style.CursorPointer), style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Disabled(!a.reachable || a.busy != "")
+		status.Children(func() {
+			dot := ui.Box().Style(style.Width(tw(2.5)), style.Height(tw(2.5))).Style(style.Radius(tw(1.25)), style.NoShrink(true)).Style(style.Margin(tw(1.5), 0, 0))
+			statusDot(dot, color, connecting, on, p)
+			ui.Column().Style(style.MinHeight(31), style.Justify(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+				label(title, sizeTitle, 17, 600, p.text).Style(style.TextAlign(style.Start), style.SingleLine(true))
+				ui.Dynamic(func() {
+					a.uiClock.Get()
+					c := ui.Current()
+					now := c.Now()
+					_, sub, _, _ := a.statusTextAt(now)
+					if a.connected() && !a.since.IsZero() {
+						// The frame scheduler wakes only for the next clock tick.
+						ui.OnCleanup(c.After(time.Second-max(0, now.Sub(a.since))%time.Second, a.refreshClock))
+					}
+					subColor := p.muted
+					if on && p.dark {
+						subColor = p.text.Alpha(0.65)
+					}
+					if connecting {
+						subColor = p.degraded
+					}
+					w := 400
+					if connecting {
+						w = 500
+					}
+					label(sub, sizeCaption, 14, w, subColor).Style(style.FontFeatures("tnum"), style.SingleLine(true))
 				})
 			})
-			status.OnClick(func() {
-				defer a.refreshUI()
-				if a.reachable && a.busy == "" {
-					a.testConnection()
-				}
-			})
-			ui.Row().Style(style.Align(style.Center), style.Gap(tw(2.5)), style.NoShrink(true)).Children(func() {
-				on := a.wantsOn() && a.connected() || a.busy == "Connecting…"
-				// With the daemon down the server list is unknown, but connect can bring it
-				// up (starting a stopped service, or a root daemon when none is installed);
-				// only an empty list while the daemon answers keeps the switch off. A running
-				// connection can always be ended, even once its last server was removed.
-				disabled := a.busy != "" || a.serviceBusy || (a.reachable && !on && len(a.subscriptions.servers) == 0)
-				nativeSwitch("power", "Connect", on, switchDefault, disabled, a.busy != "", p, func(next bool) {
-					defer a.refreshUI()
-					a.setPower(next)
-				})
-				a.subscriptionsButton(p)
-				iconButton("add", iconPlus, "Add Config", p, iconSM, variantGhost, 18).OnClick(func() {
-					defer a.refreshUI()
-					a.openPage(addSubscriptionPath)
-				})
-			})
+		})
+		status.OnClick(func() {
+			defer a.refreshUI()
+			if a.reachable && a.busy == "" {
+				a.testConnection()
+			}
 		})
 	})
 }

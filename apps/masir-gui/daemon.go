@@ -14,17 +14,26 @@ import (
 	"google.golang.org/grpc"
 )
 
+// powerGrace is how long a power choice may take before the header says what it waits for.
+const powerGrace = 500 * time.Millisecond
+
+// powerSlowAfter schedules that; tests replace it.
+var powerSlowAfter = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
+
 func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
 
 // setPowerThen changes the connection state and runs success on the UI
 // completion path only if this request still owns the pending choice when the
 // daemon accepts it.
+//
+// The switch never waits for the daemon. A choice made while an earlier one is still
+// being applied replaces it, and goes out when the earlier call returns.
 func (a *app) setPowerThen(on bool, success func()) {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
-	if a.busy != "" || a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+	if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
 		return
 	}
 	if on && a.selectionGone() && a.fallback() != pb.Fallback_FALLBACK_DIRECT {
@@ -44,15 +53,44 @@ func (a *app) setPowerThen(on bool, success func()) {
 	a.connection.generation++
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
 	token := a.pend.power.set(on)
+	a.powerSlow = false
+	powerSlowAfter(powerGrace, func() {
+		a.postUI(func() {
+			if a.pend.power.gen == token {
+				a.powerSlow = true
+				a.syncTrayMenu()
+			}
+		})
+	})
+	a.powerDone = success
 	a.syncTrayMenu()
+	if !a.powerSending {
+		a.powerSending = true
+		a.sendPower()
+	}
+}
+
+// sendPower sends the person's latest choice, one call at a time, until the daemon has
+// answered for the last one they made. An answer to an older choice is not theirs any
+// more: neither its error nor its success is shown.
+func (a *app) sendPower() {
+	on, token := a.pend.power.v, a.pend.power.gen
 	a.async(func() {
 		err := a.power(on)
 		a.postUI(func() {
-			a.busy = ""
+			if a.pend.power.gen != token && (err != nil || a.pend.power.v != on) {
+				a.sendPower()
+				return
+			}
+			success := a.powerDone
+			a.busy, a.powerSending, a.powerDone = "", false, nil
 			if err != nil {
-				a.pend.power.revertFor(token)
-			} else if a.pend.power.doneFor(token) && success != nil {
-				success()
+				a.pend.power.revert()
+			} else {
+				a.pend.power.done()
+				if success != nil {
+					success()
+				}
 			}
 			a.syncTrayMenu()
 			if err != nil {
@@ -149,7 +187,7 @@ func (a *app) disconnectOnQuit() {
 	if mygo.IsDev() {
 		return
 	}
-	if a.updates.state.relaunching || !a.wantsOn() {
+	if a.updates.state.relaunching || !a.wantsOn() && !a.switchOn() {
 		return
 	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not

@@ -387,6 +387,7 @@ func newTestApp(f *fakeDaemon) *app {
 	noticeShown = func() bool { return false }
 	openURL = func(string) error { return nil }
 	nowTime = time.Now
+	powerSlowAfter = func(time.Duration, func()) {} // a slow toggle is a test of its own
 	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
 	a.onboardingDone = true

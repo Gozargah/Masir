@@ -120,7 +120,7 @@ const pageMotionDuration = 300 * time.Millisecond
 
 var (
 	easeApp    = ui.CubicBezier(0.25, 0.1, 0.25, 1)
-	easeSwitch = ui.CubicBezier(0.16, 1, 0.3, 1)
+	easeSwitch = ui.CubicBezier(0.3, 0.7, 0.2, 1)
 )
 
 func appMotion(d time.Duration) ui.Animation { return ui.Animation{Duration: d, Ease: easeApp} }
