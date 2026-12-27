@@ -10,6 +10,9 @@ cloud images on the first run. Run it when a change touches the Linux unit
 (`apps/masir/service_linux.go`), the daemon's privileges, TUN, the update path, or
 SELinux.
 
+`make lima-cli-test` is a separate check of the command line in a real terminal; see
+[cli-e2e.md](cli-e2e.md).
+
 ## Setup
 
 macOS:

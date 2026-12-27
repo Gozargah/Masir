@@ -27,6 +27,7 @@ make screenshots                                   # PNGs of each page in dist/s
 make test                                          # vet + tests for every module
 make test-race                                     # the same with -race
 make lima-test                                     # Linux service checks in Lima VMs
+make lima-cli-test                                 # the CLI in a real terminal, in a Lima VM
 ```
 
 - `make gui-local` builds only `go env GOOS`/`GOARCH`. Use it constantly.
@@ -35,6 +36,9 @@ make lima-test                                     # Linux service checks in Lim
   (`scripts/lima-test.sh`, `docs/lima.md`). It needs `limactl` and, for the Arch guest on
   Apple Silicon, QEMU; it is not part of `make test`. Run it when a change touches
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
+- `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
+  screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
+  when it changes prompts, menus, spinners, sudo steps or CLI wording.
 - `make gui` builds all six targets and is slow; use it when touching build scripts,
   patches, platform code, or before a release.
 - `make screenshots` is one headless test on this machine. `make snapshot` (singular) is
