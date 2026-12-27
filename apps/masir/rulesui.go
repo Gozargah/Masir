@@ -167,6 +167,9 @@ func setRulesEnabled(a args, enable bool) error {
 		if len(tags) > 0 {
 			return fail("pass --all or rule names, not both")
 		}
+		if a.has("reason") {
+			return fail("--reason is kept with a rule; it can't be used with --all")
+		}
 		return setAllRules(enable)
 	}
 	if len(tags) == 0 {

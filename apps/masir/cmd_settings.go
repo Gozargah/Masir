@@ -10,9 +10,6 @@ import (
 	"strconv"
 	"strings"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -266,18 +263,7 @@ func normValue(s setting, v string) (string, error) {
 // applySetting saves one value and reports how it took effect.
 func applySetting(s setting, v string) error {
 	if s.kind == "mode" {
-		f := pb.Fallback_FALLBACK_DIRECT
-		if v == "proxy" {
-			f = pb.Fallback_FALLBACK_PROXY
-		}
-		_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetFallbackResponse, error) {
-			return c.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
-		})
-		if status.Code(err) == codes.FailedPrecondition {
-			msg, _ := describe(err)
-			return advised(sentence(msg), "Pick one with:", "masir use")
-		}
-		if err != nil {
+		if err := setFallback(v); err != nil {
 			return err
 		}
 	} else {
@@ -437,6 +423,9 @@ func cmdSettingsList(a args) error {
 	if a.boolean("json", false) {
 		out := make(map[string]any, len(settingsTable))
 		for _, s := range settingsTable {
+			if s.deprecated {
+				continue
+			}
 			out[s.key] = jsonValue(s, s.get(res.Settings))
 		}
 		b, err := json.MarshalIndent(out, "", "  ")

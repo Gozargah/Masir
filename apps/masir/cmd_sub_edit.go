@@ -72,7 +72,7 @@ func cmdSubEdit(a args) error {
 	})
 	if err != nil {
 		if sp != nil {
-			failWith(sp, "Couldn't change the subscription. ", &userError{headline: subscriptionFailure(err), note: "It still uses its old address."})
+			failWith(sp, "Couldn't change the subscription. ", &userError{headline: subscriptionFailure(err), note: "It still uses its old address.", cause: err})
 			return errReported
 		}
 		return err

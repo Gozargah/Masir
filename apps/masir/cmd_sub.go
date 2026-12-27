@@ -34,6 +34,9 @@ func cmdSubAdd(a args) error {
 		return err
 	}
 	if isServerLink(rawURL) {
+		if a.has("interval") {
+			return fail("--interval is for subscriptions; a single server is never refreshed")
+		}
 		return addServers(rawURL, a.str("name"))
 	}
 

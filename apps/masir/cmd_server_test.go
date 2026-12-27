@@ -36,6 +36,13 @@ func TestResolveNode(t *testing.T) {
 			t.Errorf("%q found a server", q)
 		}
 	}
+	// Changing one can only mean an own server, whatever a provider calls its servers.
+	if s, cfg, err := resolveOwnNode(all, "Frankfurt 1"); err != nil || nodeKey(s.sub.Id, cfg.Id) != "s2/aaa" {
+		t.Errorf("an own server with a provider's name: %v, %v", cfg, err)
+	}
+	if _, _, err := resolveOwnNode(all, "Frankfurt 2"); err == nil || !strings.Contains(err.Error(), "masir server copy bbb") {
+		t.Errorf("a provider's server: %v", err)
+	}
 	if err := mustBeOwn(all[0], all[0].configs[0]); err == nil || !strings.Contains(err.Error(), "masir server copy aaa") {
 		t.Errorf("changing a provider's server: %v", err)
 	}

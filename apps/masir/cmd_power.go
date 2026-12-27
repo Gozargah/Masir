@@ -119,13 +119,22 @@ func cmdMode(a args) error {
 			return err
 		}
 	}
-	f := pb.Fallback_FALLBACK_DIRECT
-	switch mode {
-	case "proxy":
-		f = pb.Fallback_FALLBACK_PROXY
-	case "direct":
-	default:
+	if mode != "proxy" && mode != "direct" {
 		return fail("mode must be proxy or direct")
+	}
+	if err := setFallback(mode); err != nil {
+		return err
+	}
+	ui.Success(fmt.Sprintf("Routing mode set to %s (%s).", mode, appliedNote(st)))
+	return nil
+}
+
+// setFallback sends unmatched traffic to the proxy or direct. The proxy needs a server, so
+// with none selected it offers to pick one first.
+func setFallback(mode string) error {
+	f := pb.Fallback_FALLBACK_DIRECT
+	if mode == "proxy" {
+		f = pb.Fallback_FALLBACK_PROXY
 	}
 	set := func() error {
 		_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetFallbackResponse, error) {
@@ -133,7 +142,8 @@ func cmdMode(a args) error {
 		})
 		return err
 	}
-	if err = set(); status.Code(err) == codes.FailedPrecondition && ui.Interactive() && st.ActiveConfigId == "" {
+	err := set()
+	if status.Code(err) == codes.FailedPrecondition && ui.Interactive() && activeKey() == "" {
 		ui.Info("No server is selected yet. Pick one first.")
 		if err := cmdUse(args{flags: map[string][]string{}}); err != nil {
 			return err
@@ -144,11 +154,7 @@ func cmdMode(a args) error {
 		msg, _ := describe(err)
 		return advised(sentence(msg), "Pick one with:", "masir use")
 	}
-	if err != nil {
-		return err
-	}
-	ui.Success(fmt.Sprintf("Routing mode set to %s (%s).", mode, appliedNote(st)))
-	return nil
+	return err
 }
 
 func currentStatus() (*pb.Status, error) {

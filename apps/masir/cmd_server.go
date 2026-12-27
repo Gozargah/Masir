@@ -200,11 +200,8 @@ func cmdServerRemove(a args) error {
 	own := ownServers(all)
 	var targets []*pb.SubscriptionConfig
 	for _, q := range a.pos {
-		s, cfg, err := resolveNode(all, q)
+		_, cfg, err := resolveOwnNode(all, q)
 		if err != nil {
-			return err
-		}
-		if err := mustBeOwn(s, cfg); err != nil {
 			return err
 		}
 		if !slices.Contains(targets, cfg) {
@@ -244,10 +241,8 @@ func cmdServerRemove(a args) error {
 
 func ownServers(all []subNodes) []*pb.SubscriptionConfig {
 	var own []*pb.SubscriptionConfig
-	for _, s := range all {
-		if s.sub.Local {
-			own = append(own, s.configs...)
-		}
+	for _, s := range ownSubs(all) {
+		own = append(own, s.configs...)
 	}
 	return own
 }
@@ -270,7 +265,7 @@ func chooseServer(q, msg string, own bool) (subNodes, *pb.SubscriptionConfig, er
 	}
 	if q == "" {
 		if own {
-			all = slices.DeleteFunc(all, func(s subNodes) bool { return !s.sub.Local })
+			all = ownSubs(all)
 		}
 		if !slices.ContainsFunc(all, func(s subNodes) bool { return len(s.configs) > 0 }) {
 			return subNodes{}, nil, advised("You haven't added servers of your own.", "Add one from its share link:", "masir server add <link>")
@@ -285,54 +280,79 @@ func chooseServer(q, msg string, own bool) (subNodes, *pb.SubscriptionConfig, er
 		s, cfg, _ := findNode(all, key)
 		return s, cfg, nil
 	}
-	s, cfg, err := resolveNode(all, q)
-	if err == nil && own {
-		err = mustBeOwn(s, cfg)
+	if own {
+		return resolveOwnNode(all, q)
 	}
-	return s, cfg, err
+	return resolveNode(all, q)
 }
 
-// resolveNode finds a server by its id, its whole name, or a part of its name that no other
-// server shares.
-func resolveNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
+// serverMatch is a server and the subscription it is in.
+type serverMatch struct {
+	sub subNodes
+	cfg *pb.SubscriptionConfig
+}
+
+// matchNodes finds the servers q can mean: the one with that id, else those with that whole
+// name, else those with it in their name.
+func matchNodes(all []subNodes, q string) []serverMatch {
 	if s, cfg, ok := findNode(all, q); ok {
-		return s, cfg, nil
+		return []serverMatch{{s, cfg}}
 	}
-	type match struct {
-		s   subNodes
-		cfg *pb.SubscriptionConfig
+	if q = strings.ToLower(strings.TrimSpace(q)); q == "" {
+		return nil
 	}
-	find := func(ok func(name string) bool) []match {
-		var out []match
-		for _, s := range all {
-			for _, c := range s.configs {
-				if ok(c.Name) {
-					out = append(out, match{s, c})
-				}
+	var whole, part []serverMatch
+	for _, s := range all {
+		for _, c := range s.configs {
+			switch name := strings.ToLower(c.Name); {
+			case name == q:
+				whole = append(whole, serverMatch{s, c})
+			case strings.Contains(name, q):
+				part = append(part, serverMatch{s, c})
 			}
 		}
-		return out
 	}
-	q = strings.TrimSpace(q)
-	found := find(func(name string) bool { return strings.EqualFold(name, q) })
-	if len(found) == 0 && q != "" {
-		found = find(func(name string) bool { return strings.Contains(strings.ToLower(name), strings.ToLower(q)) })
+	if len(whole) > 0 {
+		return whole
 	}
-	switch {
-	case len(found) == 1:
-		return found[0].s, found[0].cfg, nil
-	case len(found) == 0:
+	return part
+}
+
+// resolveNode finds the one server q means, or says which ones it could be.
+func resolveNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
+	found := matchNodes(all, q)
+	switch len(found) {
+	case 1:
+		return found[0].sub, found[0].cfg, nil
+	case 0:
 		return subNodes{}, nil, advised(fmt.Sprintf("No server has the id or name %q.", ui.Visual(q)), "See them all:", "masir server list")
 	}
 	const shown = 8
 	var lines []string
 	for _, m := range found[:min(len(found), shown)] {
-		lines = append(lines, fmt.Sprintf("%s  %s (%s)", nodeKey(m.s.sub.Id, m.cfg.Id), m.cfg.Name, m.s.sub.Name))
+		lines = append(lines, fmt.Sprintf("%s  %s (%s)", nodeKey(m.sub.sub.Id, m.cfg.Id), m.cfg.Name, m.sub.sub.Name))
 	}
 	if more := len(found) - shown; more > 0 {
 		lines = append(lines, fmt.Sprintf("and %d more", more))
 	}
 	return subNodes{}, nil, &userError{headline: fmt.Sprintf("%d servers match %q. Use the id of the one you mean:", len(found), ui.Visual(q)), details: strings.Join(lines, "\n")}
+}
+
+// resolveOwnNode is resolveNode for a command that changes a server: a provider's server
+// with the same name isn't one it could mean.
+func resolveOwnNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
+	if own := ownSubs(all); len(matchNodes(own, q)) > 0 {
+		return resolveNode(own, q)
+	}
+	s, cfg, err := resolveNode(all, q)
+	if err != nil {
+		return s, cfg, err
+	}
+	return s, cfg, mustBeOwn(s, cfg)
+}
+
+func ownSubs(all []subNodes) []subNodes {
+	return slices.DeleteFunc(slices.Clone(all), func(s subNodes) bool { return !s.sub.Local })
 }
 
 // editText opens text in $VISUAL or $EDITOR and returns what was saved.

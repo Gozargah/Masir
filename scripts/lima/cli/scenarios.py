@@ -118,7 +118,7 @@ def b06(r):
     r.run("masir mode", ("wait", "Default routing mode"), ("key", "Down", "Enter"), want="mode set to direct")
     r.run("masir mode", ("wait", "Default routing mode"), ("key", "Up", "Enter"), exit=1, want=["Pick one first", "masir sub add"])
     r.run("masir mode --json", want='{"mode":"direct"}')
-    r.run("masir settings list --json", want='"mixedPort": 7890')
+    r.run("masir settings list --json", want='"mixedPort": 7890', never="tunDns")
     r.run("masir version --json", want='"daemon":"0.99.0"')
     r.term(width=60, height=30)
     r.run("masir settings list", want="mixedPort")
@@ -449,6 +449,10 @@ def s14(r):
     r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
     r.run("masir server rename 'My copy' Renamed", want="Renamed")
     r.run("EDITOR='sed -i s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
+    r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
+    r.run("masir server remove Twin", want="Removed")
+    r.run("masir sub add 'socks://ZTJlOnNlY3JldA@192.168.5.2:18082#x' --interval 60", exit=1, want="never refreshed")
     r.run("masir server list", want=["Renamed", "Home server", "servers you added"])
     r.run("masir server remove", ("wait", "Select servers"), r.snap("remove"), ("key", "Space", "Enter"), ("wait", "can't be undone"), ("key", "Left", "Enter"),
           want="Removed")
@@ -552,6 +556,7 @@ def r05(r):
     r.check(order == ["a", "c", "b", "default"], f"the order is {order}")
     r.run("masir rules move c 9", exit=1, want="1 to 3")
     r.run("masir rules move nope last", exit=1, want="nope")
+    r.run("masir rules disable --all --reason later", exit=1, want="can't be used with --all")
     r.run("masir rules disable --all", want="All rules are off")
     r.run("masir rules", want="All rules are off")
     r.run("masir status --no-check", want="Rules: +OFF")
