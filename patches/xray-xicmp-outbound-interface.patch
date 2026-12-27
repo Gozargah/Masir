@@ -1,3 +1,92 @@
+diff --git a/proxy/tun/bind_active.go b/proxy/tun/bind_active.go
+new file mode 100644
+index 00000000..26fd0d56
+--- /dev/null
++++ b/proxy/tun/bind_active.go
+@@ -0,0 +1,42 @@
++package tun
++
++import (
++	"sync"
++	"sync/atomic"
++	"syscall"
++
++	"github.com/xtls/xray-core/transport/internet"
++)
++
++// binding is the updater of the TUN that runs now, whose interface Xray's own sockets are
++// bound to. It is nil while no TUN runs.
++var binding atomic.Pointer[InterfaceUpdater]
++
++// registerBinding adds the process's one dialer controller that binds sockets. Controllers
++// can't be removed, so a TUN that added its own would leave it behind when it closes, and
++// after the next start each socket would be bound twice. Linux refuses to bind a bound
++// socket without CAP_NET_RAW, so then no connection leaves at all.
++var registerBinding = sync.OnceFunc(func() {
++	_ = internet.RegisterDialerController(bindToActive)
++})
++
++func bindToActive(network, address string, c syscall.RawConn) error {
++	if u := binding.Load(); u != nil {
++		return u.BindSocket(network, address, c)
++	}
++	return nil
++}
++
++// activate makes sockets use this updater's interface from now on.
++func (updater *InterfaceUpdater) activate() {
++	binding.Store(updater)
++	registerBinding()
++}
++
++// deactivate stops binding sockets, unless another TUN has taken over. Without a TUN there
++// is no loop to avoid, and nothing follows a change of the default interface anymore.
++func (updater *InterfaceUpdater) deactivate() {
++	if updater != nil {
++		binding.CompareAndSwap(updater, nil)
++	}
++}
+diff --git a/proxy/tun/bind_active_test.go b/proxy/tun/bind_active_test.go
+new file mode 100644
+index 00000000..a217b7c9
+--- /dev/null
++++ b/proxy/tun/bind_active_test.go
+@@ -0,0 +1,35 @@
++package tun
++
++import (
++	"testing"
++
++	"github.com/xtls/xray-core/transport/internet"
++)
++
++func TestReconnectingBindsEachSocketOnce(t *testing.T) {
++	t.Cleanup(func() { binding.Store(nil) })
++	// Neither has an interface to bind to, so binding a socket to a peer elsewhere fails.
++	first := &InterfaceUpdater{fixedName: "missing-first"}
++	second := &InterfaceUpdater{fixedName: "missing-second"}
++	const peer = "192.0.2.1:443"
++
++	first.activate()
++	controllers := len(internet.Controllers)
++	if err := bindToActive("tcp4", peer, nil); err == nil {
++		t.Fatal("a running TUN must bind sockets")
++	}
++	first.deactivate()
++	if err := bindToActive("tcp4", peer, nil); err != nil {
++		t.Fatalf("a socket was bound without a TUN: %v", err)
++	}
++
++	second.activate()
++	if got := len(internet.Controllers); got != controllers {
++		t.Fatalf("the second TUN added %d dialer controllers", got-controllers)
++	}
++	first.deactivate() // closed late, after another TUN has taken over
++	if binding.Load() != second {
++		t.Fatal("the closed TUN stopped the running one from binding sockets")
++	}
++	(*InterfaceUpdater)(nil).deactivate() // a TUN that doesn't bind sockets
++}
 diff --git a/proxy/tun/bind_socket_darwin.go b/proxy/tun/bind_socket_darwin.go
 new file mode 100644
 index 00000000..679fb4b7
@@ -430,19 +519,57 @@ index 97c2e8f1..7bc0fc80 100644
 +	return err
 +}
 diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
-index 2725d8b1..85c02312 100644
+index 2725d8b1..f724be2f 100644
 --- a/proxy/tun/handler.go
 +++ b/proxy/tun/handler.go
-@@ -2,8 +2,6 @@ package tun
+@@ -2,10 +2,7 @@ package tun
  
  import (
  	"context"
 -	"net/netip"
 -	"strings"
  	"sync/atomic"
- 	"syscall"
+-	"syscall"
  
-@@ -123,29 +121,7 @@ func (t *Handler) Start() error {
+ 	"github.com/xtls/xray-core/app/policy"
+ 	proxyman "github.com/xtls/xray-core/app/proxyman/inbound"
+@@ -20,7 +17,6 @@ import (
+ 	"github.com/xtls/xray-core/common/protocol"
+ 	"github.com/xtls/xray-core/common/session"
+ 	"github.com/xtls/xray-core/core/runtime"
+-	"github.com/xtls/xray-core/transport/internet"
+ 	"github.com/xtls/xray-core/transport/internet/stat"
+ )
+ 
+@@ -36,6 +32,8 @@ type Handler struct {
+ 	config *Config
+ 	stack  Stack
+ 	tun    Tun
++	// updater follows the interface that Xray's own sockets are bound to, if this TUN binds them.
++	updater *InterfaceUpdater
+ 
+ 	policyManager   *policy.Instance
+ 	dispatcher      routing.Dispatcher
+@@ -105,12 +103,17 @@ var _ ConnectionHandler = (*Handler)(nil)
+ // Handler implements common.Runnable
+ var _ common.Runnable = (*Handler)(nil)
+ 
+-func (t *Handler) Start() error {
++func (t *Handler) Start() (err error) {
+ 	tunName := t.config.Name
+ 	tunInterface, err := NewTun(t.config)
+ 	if err != nil {
+ 		return err
+ 	}
++	defer func() {
++		if err != nil {
++			t.updater.deactivate()
++		}
++	}()
+ 
+ 	if t.config.AutoOutboundsInterface != "" {
+ 		tunIndex, err := tunInterface.Index()
+@@ -123,29 +126,8 @@ func (t *Handler) Start() error {
  		}
  		updater = &InterfaceUpdater{tunIndex: tunIndex, fixedName: t.config.AutoOutboundsInterface}
  		updater.Update()
@@ -469,10 +596,22 @@ index 2725d8b1..85c02312 100644
 -			}
 -			return controlErr
 -		})
-+		internet.RegisterDialerController(func(network, address string, c syscall.RawConn) error { return updater.BindSocket(network, address, c) })
++		t.updater = updater
++		t.updater.activate()
  	}
  
  	errors.LogInfo(t.ctx, tunName, " created")
+@@ -258,7 +240,9 @@ func (t *Handler) Close() error {
+ 	if t.cancel != nil {
+ 		t.cancel()
+ 	}
+-	return errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
++	err := errors.Combine(common.CloseIfExists(t.stack), common.CloseIfExists(t.tun))
++	t.updater.deactivate() // last: until its routes are gone, an unbound socket would loop into the TUN
++	return err
+ }
+ 
+ // Network implements proxy.Inbound
 diff --git a/proxy/tun/tun_darwin.go b/proxy/tun/tun_darwin.go
 index 330b7c70..47d97396 100644
 --- a/proxy/tun/tun_darwin.go

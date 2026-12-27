@@ -14,6 +14,12 @@ active send. Raw ICMP IDs remain reserved until their sockets close, then
 become available for reuse. Reads honor deadlines before a socket opens and
 return EOF after the connection closes.
 
+The patch also gives the process one dialer controller for this binding, which follows the
+TUN that runs. Stock Xray adds a controller at every TUN start and can't remove it, so from
+the second connect on each socket was bound twice. Linux refuses that without
+`CAP_NET_RAW`, which the systemd unit doesn't have: the tunnel came up and nothing passed.
+Sockets are no longer bound once the TUN closes.
+
 On macOS, binding selects a matching non-TUN route, respecting interface scope
 and including connected LAN and local host routes. The daemon snapshots its
 active TUN after the probe acquires a worker slot. If that interface disappears
