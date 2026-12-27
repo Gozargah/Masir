@@ -47,6 +47,7 @@ def user_env(user):
 
 
 def add_user(name, sudoer):
+    """Creates name if needed. Not for several at a time: macOS then gives them one uid."""
     if MAC:
         if sh(f"id {name}").returncode:
             must(f"sysadminctl -addUser {name} -password {PASSWORD} -home /Users/{name} -shell /bin/bash")
@@ -99,10 +100,12 @@ def alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    return not sh(f"ps -o stat= -p {pid}").stdout.startswith("Z")
+    state = sh(f"ps -o stat= -p {pid}").stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def cpu(pid):
+    """The share of a CPU pid uses; on Linux, the average since it started."""
     return sh(f"ps -o %cpu= -p {pid}").stdout.strip()
 
 

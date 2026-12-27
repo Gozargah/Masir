@@ -425,7 +425,7 @@ def s12(r):
 @scenario("S13", "subs", "The proxy port is taken")
 def s13(r):
     r.quiet("masir settings set mixedPort 7896")
-    r.run("python3 -m http.server 7896 --bind 0.0.0.0 >/dev/null 2>&1 & sleep 0.5")
+    r.run("python3 -m http.server 7896 --bind 127.0.0.1 >/dev/null 2>&1 & sleep 0.5")
     r.run("masir connect --proxy", exit=1, want=["7896", "masir settings set mixedPort"], timeout=40)
     r.run("masir status --no-check")
     r.run("kill %1; sleep 0.3", exit=None)

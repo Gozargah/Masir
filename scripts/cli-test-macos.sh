@@ -16,10 +16,9 @@ if [ "${GITHUB_ACTIONS:-}" != true ] && [ "${MASIR_E2E_DISPOSABLE:-}" != 1 ]; th
 	echo "cli-test-macos: this takes over the machine's masir, users and network; it is for a disposable Mac" >&2
 	exit 2
 fi
-if [ -e /Library/LaunchDaemons/com.masir.masird.plist ] || [ -e /Applications/Masir.app ]; then
-	echo "cli-test-macos: masir is installed here; this would remove it" >&2
-	exit 2
-fi
+for f in /Library/LaunchDaemons/com.masir.masird.plist /Applications/Masir.app /usr/local/bin/{masir,geoip.dat,geosite.dat}; do
+	[ ! -e "$f" ] || { echo "cli-test-macos: masir is installed here ($f); this would replace or remove it" >&2; exit 2; }
+done
 [[ "$only" =~ ^[A-Za-z0-9,]*$ ]] || { echo "cli-test-macos: pass ids or groups, like S03,V02" >&2; exit 2; }
 command -v tmux >/dev/null || { echo "cli-test-macos: tmux is not installed" >&2; exit 2; }
 python3 "$root/scripts/lima/cli/run.py" --list --only "$only" >/dev/null || exit 2
@@ -31,6 +30,15 @@ bash "$root/scripts/lima/cli/build.sh" darwin "$work"
 
 step "installing it and starting the servers"
 e2e=/opt/e2e
+servers=()
+finish() {
+	[ ${#servers[@]} = 0 ] || kill "${servers[@]}" 2>/dev/null || true
+	# Nothing that keeps running, or lets a user whose password is known use sudo, stays.
+	sudo launchctl bootout system/com.masir.masird 2>/dev/null || true
+	sudo rm -rf /etc/sudoers.d/zz-masir-e2e /Library/LaunchDaemons/com.masir.masird.plist \
+		/Library/PrivilegedHelperTools/masir /usr/local/bin/{masir,geoip.dat,geosite.dat} "$e2e"
+}
+trap finish EXIT
 sudo rm -rf "$e2e" /tmp/e2e-out
 sudo mkdir -p "$e2e/build" /usr/local/bin
 sudo cp -R "$work/bin" "$work/releases" "$root/scripts/lima/cli" "$e2e/"
@@ -40,9 +48,6 @@ sudo chmod -R a+rX "$e2e"
 sudo install -m 0755 "$e2e/bin/masir-0.99.0" /usr/local/bin/masir
 sudo install -m 0644 "$e2e/build/geo/geoip.dat" "$e2e/build/geo/geosite.dat" /usr/local/bin/
 interface=$(route -n get default | sed -n 's/.*interface: //p')
-servers=()
-finish() { kill "${servers[@]}" 2>/dev/null || true; }
-trap finish EXIT
 python3 "$e2e/cli/fixtures.py" host --port 18080 --node-host 127.0.0.1 --interface "$interface" >"$work/fixtures.log" 2>&1 &
 servers+=($!)
 python3 "$e2e/cli/fixtures.py" releases --port 18090 --dir "$e2e/releases" >"$work/releases.log" 2>&1 &

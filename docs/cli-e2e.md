@@ -29,11 +29,25 @@ Every run leaves a transcript per scenario in `dist/lima-cli/transcripts`: each 
 keys pressed, the screens at the moments that matter, and what was left on the terminal. Read
 them even when the checks pass. Awkward wording is easier to see there than to assert.
 
+### On macOS
+
+The same scenarios run on macOS from the *Command line on macOS* workflow: start it by hand in
+GitHub's Actions tab, with ids or groups to run only some. A pull request runs it only when it
+changes the scenarios, because macOS runners are scarce. The transcripts are an artifact of
+the run.
+
+`scripts/cli-test-macos.sh` is what it runs. It creates users, replaces masir's service and
+turns the tunnel on, so it is only for a machine nobody uses: it refuses one that has masir,
+and one that isn't a GitHub runner unless `MASIR_E2E_DISPOSABLE=1` says it is disposable.
+
 ## How it works
 
 | File | What it does |
 |---|---|
-| `scripts/lima-cli-test.sh` | Builds masir and a signed release of the next version, boots the guest, runs the scenarios |
+| `scripts/lima-cli-test.sh` | Boots the guest and runs the scenarios in it |
+| `scripts/cli-test-macos.sh` | Runs them on a disposable Mac |
+| `scripts/lima/cli/build.sh` | Builds masir and a signed release of the next version |
+| `scripts/lima/cli/machine.py` | What differs between Linux and macOS: users, sudo, processes, the service |
 | `scripts/lima/cli/scenarios.py` | The scenarios |
 | `scripts/lima/cli/term.py` | A terminal: tmux draws it, so wrapped lines, cursor movement and resizing are real |
 | `scripts/lima/cli/run.py` | Runs the groups, checks each command, writes the transcripts |
@@ -95,6 +109,6 @@ leaves behind, name that one: `@scenario("S14", "subs", "…", needs="S13")`.
 
 ## What it doesn't cover
 
-macOS and Windows terminals, screen readers, mouse input, and real providers. sudo is Ubuntu's
-default (sudo-rs), whose prompt is worded differently from classic sudo; `ASKS` in
-`scenarios.py` accepts both.
+Windows, screen readers, mouse input, and real providers. sudo is each system's own; Ubuntu's
+default (sudo-rs) words its prompt differently from classic sudo, and `ASKS` in `machine.py`
+accepts both.

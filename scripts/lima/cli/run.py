@@ -196,7 +196,6 @@ def run_group(group, wanted, out, results, lock):
 
 def run_scenarios(group, wanted, out, results, lock):
     user = f"e2e-{group}"
-    machine.add_user(user, group in ("service", "updates"))
     work = f"/tmp/e2e-{group}"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work, mode=0o755)
@@ -240,6 +239,11 @@ def main():
     results, lock = [], threading.Lock()
     groups = list(dict.fromkeys(g for i, g, _, _ in SCENARIOS if i in wanted))
     alone = [g for g in groups if g in ("service", "updates")]
+    for g in groups:
+        machine.add_user(f"e2e-{g}", g in alone)
+    uids = [pwd.getpwnam(f"e2e-{g}").pw_uid for g in groups]
+    if len(set(uids)) != len(uids):  # they would share a daemon and stop each other's
+        sys.exit(f"the scenarios' users don't have a uid each: {dict(zip(groups, uids))}")
     threads = [threading.Thread(target=run_group, args=(g, wanted, a.out, results, lock)) for g in groups if g not in alone]
     for t in threads:
         t.start()
