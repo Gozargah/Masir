@@ -220,10 +220,11 @@ func (a *app) disconnectOnQuit() {
 	case <-time.After(quitTimeout):
 	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not
-	// hold the quit (it may already be gone).
+	// hold the quit (it may already be gone). One that a power change is starting right now
+	// gets that long to answer: it comes up with the power it saved, which can be on.
 	ctx, cancel := context.WithTimeout(context.Background(), quitTimeout)
 	defer cancel()
-	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}); err != nil {
+	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}, grpc.WaitForReady(a.powerSending)); err != nil {
 		recordFailure("Disconnect on quit", err.Error())
 	}
 }

@@ -143,14 +143,21 @@ func TestPreparedInstanceDoesNotListen(t *testing.T) {
 	}
 }
 
-// Xray reads certificate files when it is built. A renewed one must not wait for the next
-// change of the config.
-func TestConfigWithCertificateFilesIsNotPrepared(t *testing.T) {
+// Xray reads certificate files and rule files when it is built. A renewed one must not wait
+// for the next change of the config.
+func TestConfigWithLocalFilesIsNotPrepared(t *testing.T) {
 	c := New("")
 	for config, want := range map[string]bool{
 		`{"outbounds":[{"tag":"direct","protocol":"freedom"}]}`:                                             true,
 		`{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"CertificateFile":"/a.pem"}]}}}]}`: false,
 		`{"inbounds":[{"streamSettings":{"tlsSettings":{"certificates":[{"keyFile":"/a.key"}]}}}]}`:         false,
+		`{"routing":{"rules":[{"domain":["geosite:cn","domain:ext.example"],"ip":["geoip:!cn"]}]}}`:         true,
+		`{"routing":{"rules":[{"ip":["ext:a.dat:x"]}]}}`:                                                    false,
+		`{"routing":{"rules":[{"ip":["!ext-ip:a.dat:x"]}]}}`:                                                false,
+		`{"routing":{"rules":[{"domain":["ext-domain:a.dat:x"]}]}}`:                                         false,
+		`{"routing":{"rules":[{"domain":["ext-site:a.dat:x"]}]}}`:                                           false,
+		`{"routing":{"rules":[{"domain":"a.example,ext-site:a.dat:x"}]}}`:                                   false,
+		`{"dns":{"hosts":{"ext-site:a.dat:x":"127.0.0.1"}}}`:                                                false,
 	} {
 		if got := c.standbyKey([]byte(config)) != ""; got != want {
 			t.Errorf("prepares %s: %v, want %v", config, got, want)

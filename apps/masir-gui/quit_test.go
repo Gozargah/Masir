@@ -206,3 +206,66 @@ func TestQuittingDropsAQueuedPowerChoice(t *testing.T) {
 		t.Fatalf("the daemon was asked %q", got)
 	}
 }
+
+// startingDaemon answers nothing until it is up, like a socket nobody listens on yet.
+type startingDaemon struct {
+	*fakeDaemon
+	up <-chan struct{}
+}
+
+func (d *startingDaemon) SetPower(ctx context.Context, r *pb.SetPowerRequest, o ...grpc.CallOption) (*pb.SetPowerResponse, error) {
+	wait := false
+	for _, opt := range o {
+		if f, ok := opt.(grpc.FailFastCallOption); ok {
+			wait = !f.FailFast
+		}
+	}
+	select {
+	case <-d.up:
+		return d.fakeDaemon.SetPower(ctx, r, o...)
+	default:
+	}
+	if !wait {
+		return nil, errors.New("no daemon answers")
+	}
+	select {
+	case <-d.up:
+		return d.fakeDaemon.SetPower(ctx, r, o...)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// A quit while On is still starting the daemon: it comes up with the power it saved, so it
+// has to hear the Off.
+func TestQuittingTurnsOffADaemonThatIsStarting(t *testing.T) {
+	packaged(t)
+	f := ukServers()
+	a := newTestApp(f)
+	up := make(chan struct{})
+	a.d = &startingDaemon{f, up}
+	held(a)
+	a.setPower(true)
+	time.AfterFunc(50*time.Millisecond, func() { close(up) })
+
+	a.disconnectOnQuit()
+
+	if got := powerCalls(f); got != "off" {
+		t.Fatalf("the daemon was asked %q, want the quit's off", got)
+	}
+}
+
+// With nothing being started, a daemon that is gone doesn't hold the quit.
+func TestQuittingDoesNotWaitForADaemonThatIsGone(t *testing.T) {
+	packaged(t)
+	f := ukServers()
+	f.status.Settings.Power = true
+	a := newTestApp(f)
+	a.d = &startingDaemon{f, make(chan struct{})}
+
+	start := time.Now()
+	a.disconnectOnQuit()
+	if took := time.Since(start); took >= quitTimeout {
+		t.Fatalf("the quit was held for %v", took)
+	}
+}

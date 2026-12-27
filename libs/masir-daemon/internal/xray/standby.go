@@ -101,12 +101,28 @@ func namesLocalFile(v any) bool {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, child := range t {
-			if _, ok := localFileKeys[strings.ToLower(k)]; ok || namesLocalFile(child) {
+			if _, ok := localFileKeys[strings.ToLower(k)]; ok || isFileRule(k) || namesLocalFile(child) {
 				return true
 			}
 		}
 	case []any:
 		return slices.ContainsFunc(t, namesLocalFile)
+	case string:
+		return isFileRule(t)
+	}
+	return false
+}
+
+// isFileRule reports a rule that takes its addresses or domains from a file of its own,
+// like "ext:custom.dat:code". Xray lets "!" negate one, and a string hold several.
+func isFileRule(s string) bool {
+	for rule := range strings.SplitSeq(s, ",") {
+		rule = strings.TrimLeft(rule, "! ")
+		for _, prefix := range []string{"ext:", "ext-ip:", "ext-domain:", "ext-site:"} {
+			if strings.HasPrefix(rule, prefix) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -114,11 +130,6 @@ func namesLocalFile(v any) bool {
 // standbyKey names everything an instance is built from: the config and the geo files.
 // It is empty for a config that reads other files, which could change unnoticed.
 func (c *Core) standbyKey(raw []byte) string {
-	for _, ref := range []string{`"ext:`, `"ext-ip:`, `"ext-domain:`} {
-		if bytes.Contains(raw, []byte(ref)) {
-			return ""
-		}
-	}
 	var config any
 	if json.Unmarshal(raw, &config) != nil || namesLocalFile(config) {
 		return ""
