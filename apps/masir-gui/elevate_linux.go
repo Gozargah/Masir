@@ -26,13 +26,23 @@ func elevateDaemon(bin string) error {
 	if err != nil {
 		return err
 	}
-	// The shell puts the daemon in the background, so pkexec returns as soon as the user
-	// has granted permission, and the daemon outlives it.
-	script := fmt.Sprintf("%s daemon run --user %s >/dev/null 2>&1 &", shellQuote(abs), strconv.Itoa(os.Getuid()))
-	if _, err := pkexec("/bin/sh", "-c", script); err != nil {
+	if _, err := pkexec("/bin/sh", "-c", sessionScript(abs, os.Getuid(), sessionLogPath)); err != nil {
 		return err
 	}
 	return nil
+}
+
+// sessionLogPath is the session daemon's log, where macOS keeps it too: a system folder
+// people can't write to, so they can't put a link there. The service logs to the journal.
+const sessionLogPath = "/var/log/masird.log"
+
+// sessionScript is what root runs to start the session's daemon. The shell puts it in the
+// background, so pkexec returns as soon as the user has granted permission, and the daemon
+// outlives it. Only the log is made with the strict umask: the daemon would inherit it. A
+// system that has no room for a log still gets its daemon.
+func sessionScript(bin string, uid int, log string) string {
+	return fmt.Sprintf(`log=%s; (umask 077; : >>"$log") 2>/dev/null || log=/dev/null; %s daemon run --user %d >>"$log" 2>&1 &`,
+		shellQuote(log), shellQuote(bin), uid)
 }
 
 // installService installs the daemon as the systemd service through pkexec, so TUN needs

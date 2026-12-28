@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -528,6 +530,158 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	a3.loadGUISettings()
 	if !a3.disconnectOnQuitEnabled() {
 		t.Fatal("loaded disconnectOnQuit should be true")
+	}
+}
+
+// Quick changes of one setting go to the daemon one at a time, ending on the last of
+// them, and no answer to an earlier one shows in its place.
+func TestTheLastOfQuickSettingChangesWins(t *testing.T) {
+	step := func(a *app) func() bool { // runs one call and its answer
+		var queue []func()
+		a.async = func(fn func()) { queue = append(queue, fn) }
+		return func() bool {
+			if len(queue) == 0 {
+				return false
+			}
+			fn := queue[0]
+			queue = queue[1:]
+			fn()
+			return true
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		set   func(*app, bool)
+		shown func(*app) bool
+		call  string
+	}{
+		{"allow LAN", (*app).setAllowLAN, (*app).allowLAN, "lan "},
+		{"always on", (*app).setAlwaysOnProxy, (*app).alwaysOnProxy, "always on "},
+		{"rules", func(a *app, on bool) { a.setRulesEnabled(!on) }, func(a *app) bool { return !a.rulesOn() }, "rules enabled "},
+		{"DoH", func(a *app, on bool) { a.setDoH(map[bool]string{true: "https://b.test", false: "https://a.test"}[on]) },
+			func(a *app) bool { return a.dohURL() == "https://b.test" }, "doh "},
+		{"log level", func(a *app, on bool) { a.setLogLevel(map[bool]string{true: "debug", false: "error"}[on]) },
+			func(a *app) bool { return a.logLevel() == "debug" }, "log level "},
+		{"gateway", func(a *app, on bool) { a.setGateway(map[bool]string{true: "10.2.0.1/24", false: "10.1.0.1/24"}[on]) },
+			func(a *app) bool { return a.gateway() == "10.2.0.1/24" }, "gateway "},
+		{"interval", func(a *app, on bool) { a.setSubInterval(map[bool]uint32{true: 60, false: 30}[on]) },
+			func(a *app) bool { return a.subInterval() == 60 }, "interval "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			next := step(a)
+			calls := func() (n int) {
+				for _, c := range f.calls {
+					if strings.HasPrefix(c, tc.call) {
+						n++
+					}
+				}
+				return n
+			}
+			tc.set(a, false)
+			tc.set(a, true)
+			tc.set(a, false)
+			tc.set(a, true)
+			next() // the first one's answer
+			old := proto.Clone(f.status).(*pb.Status)
+			old.Revision++
+			a.applyStatus(old) // and a status from before the last
+			if !tc.shown(a) {
+				t.Fatal("an earlier answer replaced the last choice")
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 2 {
+				t.Fatalf("shown=%v, calls=%v, want the first and the last", tc.shown(a), f.calls)
+			}
+
+			// A failure of an earlier call is not the last choice's either.
+			tc.set(a, false)
+			tc.set(a, true)
+			f.failSettings = errFake
+			next()
+			f.failSettings = nil
+			if !tc.shown(a) || len(a.notices) != 0 {
+				t.Fatalf("shown=%v, notices=%v after an earlier call failed", tc.shown(a), a.notices)
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 3 {
+				t.Fatalf("shown=%v, calls=%v after the last one went through", tc.shown(a), f.calls)
+			}
+
+			// The last one's own failure goes back and says so.
+			tc.set(a, false)
+			f.failSettings = errFake
+			for next() {
+			}
+			if len(a.notices) != 1 {
+				t.Fatalf("notices=%v after the last call failed", a.notices)
+			}
+		})
+	}
+}
+
+// A file cut short by a crash is kept aside, not replaced by the next save.
+func TestUnreadableGUISettingsAreKeptAside(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	const cut = `{"favourite_servers": ["s1/`
+	if err := os.WriteFile(a.guiSettingsFile, []byte(cut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.loadGUISettings()
+	a.flushGUISettings()
+	if b, err := os.ReadFile(a.guiSettingsFile + ".corrupt"); err != nil || string(b) != cut {
+		t.Fatalf("the unreadable file is gone: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(a.guiSettingsFile); err != nil || !json.Valid(b) {
+		t.Fatalf("the new file: %q, %v", b, err)
+	}
+}
+
+// A save that fails leaves the settings as they were, and nothing beside them.
+func TestAFailedGUISettingsSaveKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gui-settings.json")
+	for _, step := range []int{1, 2} { // the second replaces a file that is there
+		if err := writeGUISettingsFile(path, guiSettings{OnboardingStep: step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), `"onboarding_step": 2`) {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", fi.Mode(), err)
+	}
+
+	// A directory in the file's place refuses the last step.
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if writeGUISettingsFile(blocked, guiSettings{}) == nil {
+		t.Fatal("replaced a directory")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 2 {
+		t.Fatalf("a failed save left something behind: %v", left)
+	}
+
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		return // a directory's mode stops neither
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if writeGUISettingsFile(path, guiSettings{OnboardingStep: 1}) == nil {
+		t.Fatal("a save into a read-only directory worked")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(saved) {
+		t.Fatalf("the failed save changed the file: %q, %v", b, err)
 	}
 }
 

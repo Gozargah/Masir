@@ -309,7 +309,16 @@ func (a *app) becomePrivileged() error {
 	if err := startRootDaemon(a.daemonPath()); err != nil {
 		return err
 	}
-	return a.waitForRoot("the daemon didn't start with root permission")
+	return a.waitForRoot(rootStartFailure(sessionLogPath))
+}
+
+// rootStartFailure says where the daemon's own words are, on systems that keep them.
+func rootStartFailure(log string) string {
+	msg := "the daemon didn't start with root permission"
+	if log != "" {
+		msg += "; see " + log
+	}
+	return msg
 }
 
 // waitForRoot waits until the daemon answers and reports that it runs as root.
