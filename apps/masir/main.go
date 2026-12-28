@@ -458,6 +458,8 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: you)"},
 		flagSpec{names: []string{"ports"}, bool: true, help: "Wait for the ports the service was using (default: yes)"},
 		flagSpec{names: []string{"stopped"}, bool: true, help: "The service's daemon has already stopped"})
+	_ = disable.Flags().MarkHidden("ports")
+	_ = disable.Flags().MarkHidden("stopped")
 	disable.Aliases = []string{"uninstall"}
 	runDaemon := leaf("run", "Run the daemon in the foreground", daemonRun, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default SUDO_UID"},
