@@ -168,6 +168,9 @@ a moment later. The daemon starts it when it restarts itself into a new version;
 elevated `import-desktop`, `sync-unit`, `install-package` or `rollback` starts it before it
 restarts the service.
 
+- A connection that a program opens meanwhile goes on afterwards on Linux. On Windows and
+  macOS its address goes away with the hold, so it fails at once and the program can try
+  again; on macOS the hold refuses it for that.
 - It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
   off.
 - After 30 seconds (`hold.Limit`) it ends anyway. **A failed update then has network, but

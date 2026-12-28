@@ -237,6 +237,9 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 					c, err := net.DialTimeout("tcp4", "1.1.1.1:80", 20*time.Second)
 					if took := time.Since(start).Round(time.Millisecond); err != nil || took > 500*time.Millisecond {
 						t.Logf("a connection opened at %s took %s: %v", at, took, err)
+						if took > 10*time.Second {
+							t.Error("it hung instead of failing at once")
+						}
 					}
 					if err == nil {
 						c.Close()

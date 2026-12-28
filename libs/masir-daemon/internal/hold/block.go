@@ -20,7 +20,7 @@ const address = "192.0.2.1/30"
 const noResolver = "192.0.2.2"
 
 // block opens the TUN that takes the traffic. It is Xray's, as the daemon's is, so it
-// works wherever that one does. Nothing reads it.
+// works wherever that one does. What arrives there is dropped.
 func block(keepDNS bool) (io.Closer, error) {
 	t, err := tun.NewTun(config(runtime.GOOS, compose.TunName(), keepDNS))
 	if err != nil {
@@ -30,7 +30,10 @@ func block(keepDNS bool) (io.Closer, error) {
 		_ = t.Close()
 		return nil, err
 	}
-	return t, nil
+	if runtime.GOOS == "darwin" {
+		return refuse(t), nil
+	}
+	return t, nil // Linux connections go on afterwards, and Windows ends them itself
 }
 
 func config(goos, name string, keepDNS bool) *tun.Config {
