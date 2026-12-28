@@ -40,7 +40,7 @@ type updateNet struct {
 	*httptest.Server
 	blocked atomic.Bool
 	direct  atomic.Int32 // connections not made through a proxy
-	refuse  atomic.Int32 // the next requests that get a 403
+	refuse  atomic.Int32 // the status the next request gets instead of an answer
 	archive []byte
 	started chan struct{} // half of a /slow download is sent
 	system  *http.Transport
@@ -49,8 +49,8 @@ type updateNet struct {
 func newUpdateNet(t *testing.T) *updateNet {
 	n := &updateNet{archive: bytes.Repeat([]byte("masir"), 1<<16), started: make(chan struct{}, 1)}
 	n.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if n.refuse.Add(-1) >= 0 {
-			http.Error(w, "rate limited", http.StatusForbidden)
+		if code := n.refuse.Swap(0); code != 0 {
+			http.Error(w, "rate limited", int(code))
 			return
 		}
 		switch r.URL.Path {
@@ -395,23 +395,27 @@ func TestAppUpdateLeavesAHungDirectPath(t *testing.T) {
 
 // Many people share a server's address, and GitHub limits its API by address.
 func TestAppUpdateAsksDirectlyWhenTheServerIsRefused(t *testing.T) {
-	n := newUpdateNet(t)
-	a, f, rt := proxyUpdater(t, n)
-	p := newFakeProxy(t, n)
-	a.applyStatus(proxyStatus(f, p, true))
-	n.refuse.Store(1)
-	if resp, err := roundTrip(t, rt, archiveURL); err != nil || resp.StatusCode != http.StatusOK || n.direct.Load() != 1 {
-		t.Fatalf("%v, %v, %d direct", resp, err, n.direct.Load())
-	}
-	rt.rested.Store(nil)
-	n.refuse.Store(1)
-	n.blocked.Store(true)
-	resp, err := roundTrip(t, rt, archiveURL)
-	if err != nil || resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("a refusal with no other path: %v, %v", resp, err)
-	}
-	if b, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(b), "rate limited") {
-		t.Fatalf("the refusal's body: %q, %v", b, err)
+	for _, code := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			n := newUpdateNet(t)
+			a, f, rt := proxyUpdater(t, n)
+			p := newFakeProxy(t, n)
+			a.applyStatus(proxyStatus(f, p, true))
+			n.refuse.Store(int32(code))
+			if resp, err := roundTrip(t, rt, archiveURL); err != nil || resp.StatusCode != http.StatusOK || n.direct.Load() != 1 {
+				t.Fatalf("%v, %v, %d direct", resp, err, n.direct.Load())
+			}
+			rt.rested.Store(nil)
+			n.refuse.Store(int32(code))
+			n.blocked.Store(true)
+			resp, err := roundTrip(t, rt, archiveURL)
+			if err != nil || resp.StatusCode != code {
+				t.Fatalf("a refusal with no other path: %v, %v", resp, err)
+			}
+			if b, err := io.ReadAll(resp.Body); err != nil || !strings.Contains(string(b), "rate limited") {
+				t.Fatalf("the refusal's body: %q, %v", b, err)
+			}
+		})
 	}
 }
 
