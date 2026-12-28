@@ -133,6 +133,11 @@ func (a *app) subscriptionsView(p palette) {
 }
 func (a *app) subscriptionsBody(p palette) {
 	subs := providerSubscriptions(a.subscriptions.subscriptions)
+	listed := subs
+	if a.movableSubs {
+		// With My Servers, so that what a move goes next to is what the list shows.
+		listed = a.subscriptions.subscriptions
+	}
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			add := func() {
@@ -154,14 +159,9 @@ func (a *app) subscriptionsBody(p palette) {
 				})
 			}, add)
 		})
-		if len(subs) == 0 {
+		if len(listed) == 0 {
 			label("No subscriptions yet. Add a subscription to import servers.", sizeBody, 18, 400, p.muted).Style(style.Padding(0, pageInset, pageInset))
 			return
-		}
-		listed := subs
-		if a.movableSubs {
-			// With My Servers, so that what a move goes next to is what the list shows.
-			listed = a.subscriptions.subscriptions
 		}
 		a.subscriptionList.Key = func(i int) any {
 			if i < 0 || i >= len(listed) {

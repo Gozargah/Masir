@@ -320,6 +320,26 @@ func TestOlderDaemonListsWithoutMoves(t *testing.T) {
 	}
 }
 
+// My Servers alone is still a list of the page, with no provider to refresh. An older daemon
+// has no place for it there.
+func TestMyServersIsShownWithoutOtherSubscriptions(t *testing.T) {
+	const empty = "No subscriptions yet. Add a subscription to import servers."
+	a, d := orderedApp(t)
+	d.subs = d.subs[2:3]
+	a.refreshLists()
+	tt := openSubscriptions(a)
+	rectOf(t, tt, "Open My Servers")
+	if _, refresh := tt.Find("Refresh all subscriptions"); refresh || tt.HasText(empty) {
+		t.Fatalf("refresh %v, texts %q", refresh, tt.Texts())
+	}
+	a.d = d.fakeDaemon
+	a.refreshLists()
+	tt.Advance(time.Second)
+	if _, card := tt.Find("Open My Servers"); card || !tt.HasText(empty) {
+		t.Fatalf("beside an older daemon: card %v, texts %q", card, tt.Texts())
+	}
+}
+
 func TestMyServersCardOpensItsServers(t *testing.T) {
 	a, _ := orderedApp(t)
 	tt := openSubscriptions(a)
