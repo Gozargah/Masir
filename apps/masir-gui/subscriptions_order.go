@@ -49,32 +49,13 @@ func (a *app) canMoveSubscriptions() bool {
 	return a.movableSubs && len(a.subscriptions.subscriptions) > 1
 }
 
-// reorderSubscriptions lets the rows of the page, which shows listed, be dragged and gives
-// them their menu.
-func (a *app) reorderSubscriptions(listed []*pb.Subscription) {
-	l := &a.subscriptionList
-	l.Reorder, l.Menu = nil, nil
-	if !a.canMoveSubscriptions() {
-		return
+// reorderSubscriptions lets the rows of the page, which shows listed, be dragged.
+func (a *app) reorderSubscriptions(p palette, listed []*pb.Subscription) {
+	a.subscriptionList.Reorder, a.subscriptionList.Lifted = nil, liftedRow(p, cardRadius)
+	if a.canMoveSubscriptions() {
+		ids := subscriptionIDs(listed)
+		a.subscriptionList.Reorder = func(rows []int, to int) { a.dragOrder(&a.subscriptionOrder, ids, rows, to) }
 	}
-	l.Reorder = func(rows []int, to int) { a.dragOrder(&a.subscriptionOrder, rows, to) }
-	l.Menu = func(row int, at ui.Point, keys bool) {
-		a.showMenu(ruleMenu{sub: listed[row].Id, focus: keys, x: at.X, y: at.Y})
-	}
-}
-
-// subscriptionMoveButton opens the same menu without a secondary button, or a mouse.
-func (a *app) subscriptionMoveButton(p palette, s *pb.Subscription) {
-	if !a.canMoveSubscriptions() {
-		return
-	}
-	b := ui.ButtonBase().Key("move-"+s.Id).Label("Move "+subscriptionName(s)).Tooltip("Move subscription").Style(style.Width(16), style.Height(16), style.NoShrink(true)).Style(style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer))
-	b.Style(style.Hover(style.Background(p.cardHover)))
-	b.Children(func() { ui.Icon(iconMove).Style(style.FontSize(12), style.TextColor(p.muted)) })
-	b.OnClick(func() {
-		at := b.Bounds()
-		a.showMenu(ruleMenu{sub: s.Id, focus: b.FocusVisible(), x: at.X + at.W - moveMenuWidth, y: at.Y + at.H + 2})
-	})
 }
 
 // localSubscriptionCard is My Servers among the subscriptions: it has a place in the order,
@@ -95,7 +76,6 @@ func (a *app) localSubscriptionCard(p palette, s *pb.Subscription) {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6)).Children(func() {
 					label("Servers you added", sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 					label(nodeCount(s.ConfigCount), sizeCaption, 14, 400, p.muted)
-					a.subscriptionMoveButton(p, s)
 				})
 			})
 		})

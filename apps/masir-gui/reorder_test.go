@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -95,28 +96,16 @@ func openSubscriptions(a *app) *ui.Tester {
 	return tt
 }
 
-func TestStepMove(t *testing.T) {
-	order := []string{"a", "b", "c", "d"}
-	for _, tc := range []struct {
-		id   string
-		step moveStep
-		want string // empty: the item does nothing
-	}{
-		{"a", moveTop, ""}, {"a", moveUp, ""}, {"a", moveDown, "b a c d"}, {"a", moveBottom, "b c d a"},
-		{"b", moveTop, "b a c d"}, {"b", moveUp, "b a c d"}, {"c", moveUp, "a c b d"}, {"c", moveTop, "c a b d"},
-		{"c", moveDown, "a b d c"}, {"c", moveBottom, "a b d c"},
-		{"d", moveDown, ""}, {"d", moveBottom, ""}, {"d", moveUp, "a b d c"}, {"gone", moveTop, ""},
-	} {
-		m, ok := stepMove(order, tc.id, tc.step)
-		if ok != (tc.want != "") {
-			t.Errorf("%s step %d: ok = %v", tc.id, tc.step, ok)
-		} else if got := strings.Join(m.apply(order), " "); ok && got != tc.want {
-			t.Errorf("%s step %d = %s, want %s", tc.id, tc.step, got, tc.want)
-		}
+// dragOnto drags the row label over the row to, and drops it before that row or after it.
+func dragOnto(t *testing.T, tt *ui.Tester, label, to string, after bool) {
+	t.Helper()
+	target := rectOf(t, tt, to)
+	at := ui.Point{X: target.X + target.W/2, Y: target.Y + 3}
+	if after {
+		at.Y = target.Y + target.H - 3
 	}
-	if _, ok := stepMove([]string{"only"}, "only", moveBottom); ok {
-		t.Error("a single item can move")
-	}
+	tt.Drag(rectOf(t, tt, label).Center(), at)
+	tt.Advance(time.Second)
 }
 
 func TestDragMove(t *testing.T) {
@@ -151,9 +140,7 @@ func TestDraggingASubscriptionReordersEverything(t *testing.T) {
 	active, _ := a.activeKey()
 	stars := len(a.favouriteServers())
 	tt := openSubscriptions(a)
-	from, to := rectOf(t, tt, "Open Gamma"), rectOf(t, tt, "Open Alpha")
-	tt.Drag(from.Center(), ui.Point{X: to.X + to.W/2, Y: to.Y + 3})
-	tt.Advance(time.Second)
+	dragOnto(t, tt, "Open Gamma", "Open Alpha", false)
 
 	const want = "gamma alpha beta my"
 	if shownOrder(a) != want || groupOrder(a) != want {
@@ -187,66 +174,47 @@ func TestDraggingASubscriptionReordersEverything(t *testing.T) {
 	}
 }
 
-func TestSubscriptionMenuMovesWithoutADrag(t *testing.T) {
+// My Servers has a place among the subscriptions, and a row dropped where it was stays.
+func TestDraggingMyServersAndDroppingInPlace(t *testing.T) {
 	a, d := orderedApp(t)
 	tt := openSubscriptions(a)
+	dragOnto(t, tt, "Open My Servers", "Open Gamma", true)
+	if shownOrder(a) != "alpha beta gamma my" || groupOrder(a) != "alpha beta gamma my" {
+		t.Fatalf("order = %s, groups %s", shownOrder(a), groupOrder(a))
+	}
+	dragOnto(t, tt, "Open Beta", "Open Alpha", true)
+	dragOnto(t, tt, "Open Beta", "Open Gamma", false)
+	if want := []string{"my>"}; !reflect.DeepEqual(d.moves, want) {
+		t.Fatalf("moves = %q, want %q", d.moves, want)
+	}
 	if err := tt.RightClick("Open Beta"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Advance(time.Second)
-	if a.menu.sub != "beta" || a.path != subscriptionsPath {
-		t.Fatalf("menu = %+v on %s", a.menu, a.path)
-	}
-	click(t, tt, "Move Up")
-	if shownOrder(a) != "beta alpha my gamma" || a.menu.open {
-		t.Fatalf("order = %s, menu open %v", shownOrder(a), a.menu.open)
-	}
-
-	// Beta is first now, so the items that would do nothing are disabled.
-	click(t, tt, "Move Beta")
-	click(t, tt, "Move to Top")
-	if len(d.moves) != 1 || !a.menu.open {
-		t.Fatalf("a disabled item did something: %q, open %v", d.moves, a.menu.open)
-	}
-	click(t, tt, "Move to Bottom")
-	if shownOrder(a) != "alpha my gamma beta" {
-		t.Fatalf("order = %s", shownOrder(a))
-	}
-	click(t, tt, "Move My Servers")
-	click(t, tt, "Move Down")
-	if shownOrder(a) != "alpha gamma my beta" || groupOrder(a) != "alpha gamma my beta" {
-		t.Fatalf("My Servers didn't move: %s", shownOrder(a))
-	}
-	if want := []string{"beta>alpha", "beta>", "my>beta"}; !reflect.DeepEqual(d.moves, want) {
-		t.Fatalf("moves = %q, want %q", d.moves, want)
+	if a.menu.open || len(tt.Menu()) != 0 {
+		t.Fatal("a subscription has a menu to move it with")
 	}
 }
 
-func TestSubscriptionMenuWorksFromTheKeyboard(t *testing.T) {
+// The rows of a list built anew under a drag are not the ones the drag knows.
+func TestDragEndsWithTheListItBeganIn(t *testing.T) {
 	a, d := orderedApp(t)
 	tt := openSubscriptions(a)
-	if err := tt.Focus("Move Alpha"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(ui.Shift, ui.KeyF10)
+	to := rectOf(t, tt, "Open Alpha")
+	drop := ui.Point{X: to.X + to.W/2, Y: to.Y + 3}
+	tt.Press(rectOf(t, tt, "Open Gamma").Center(), 0)
+	tt.MoveTo(drop)
+	tt.Frame()
+	d.subs = d.subs[1:] // Alpha is removed by another client
+	a.refreshLists()
+	tt.Frame()
+	tt.Release(drop)
 	tt.Advance(time.Second)
-	if !a.menu.open || a.menu.sub != "alpha" || !tt.Focused("Move Down") {
-		t.Fatalf("open %v; the first item that does something has no focus", a.menu.open)
+	if len(d.moves) != 0 || shownOrder(a) != "beta my gamma" {
+		t.Fatalf("moves = %q, order %s", d.moves, shownOrder(a))
 	}
-	tt.Key(0, ui.KeyEscape)
-	tt.Advance(time.Second)
-	if a.menu.open || a.path != subscriptionsPath {
-		t.Fatalf("Escape left the menu open=%v on %s", a.menu.open, a.path)
-	}
-	if err := tt.Focus("Move Alpha"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Key(0, ui.KeyEnter)
-	tt.Advance(time.Second)
-	tt.Key(0, ui.KeyEnter)
-	tt.Advance(time.Second)
-	if !reflect.DeepEqual(d.moves, []string{"alpha>my"}) {
-		t.Fatalf("moves = %q", d.moves)
+	dragOnto(t, tt, "Open Gamma", "Open Beta", false)
+	if shownOrder(a) != "gamma beta my" {
+		t.Fatalf("the next drag gave %s", shownOrder(a))
 	}
 }
 
@@ -306,8 +274,7 @@ func TestOlderDaemonListsWithoutMoves(t *testing.T) {
 		defer func() { a.d = d.fakeDaemon }()
 		return send(ctx, m)
 	}
-	click(t, tt, "Move Beta")
-	click(t, tt, "Move to Top")
+	dragOnto(t, tt, "Open Beta", "Open Alpha", false)
 	if a.movableSubs || len(a.notices) != 0 {
 		t.Fatalf("movable %v, notices %+v", a.movableSubs, a.notices)
 	}
@@ -317,17 +284,7 @@ func TestOlderDaemonListsWithoutMoves(t *testing.T) {
 	for _, name := range []string{"Open Alpha", "Open Beta", "Open Gamma"} {
 		rectOf(t, tt, name)
 	}
-	if _, ok := tt.Find("Move Beta"); ok {
-		t.Fatal("a move is still offered")
-	}
-	if err := tt.RightClick("Open Beta"); err != nil {
-		t.Fatal(err)
-	}
-	if a.menu.open {
-		t.Fatal("the menu still opens")
-	}
-	from, to := rectOf(t, tt, "Open Gamma"), rectOf(t, tt, "Open Alpha")
-	tt.Drag(from.Center(), ui.Point{X: to.X + to.W/2, Y: to.Y + 3})
+	dragOnto(t, tt, "Open Gamma", "Open Alpha", false)
 	if len(d.moves) != 1 {
 		t.Fatalf("moves = %q", d.moves)
 	}
@@ -342,21 +299,39 @@ func TestMyServersCardOpensItsServers(t *testing.T) {
 	}
 }
 
-// The move button is as easy to hit as the refresh button beside it, and the menu fits its
-// longest item.
-func TestMoveMenuLayout(t *testing.T) {
-	a, _ := orderedApp(t)
-	tt := openSubscriptions(a)
-	move, refresh := rectOf(t, tt, "Move Alpha"), rectOf(t, tt, "Refresh Alpha")
-	if move.W != refresh.W || move.H != refresh.H || move.Center().Y != refresh.Center().Y || move.X+move.W > refresh.X {
-		t.Fatalf("move %+v, refresh %+v", move, refresh)
+// MyGo gives a list the ID of one that is gone: built anew twice under a drag, the list
+// takes the drop, with rows of the first.
+func TestDropIsTakenOnlyByTheListTheDragBeganIn(t *testing.T) {
+	built := ui.NewSignal(0)
+	var drops []int
+	var st listState
+	tt := newTestUI(func() {
+		ui.Dynamic(func() {
+			n := built.Get()
+			st.Lifted = liftedRow(paletteFor(), 0)
+			st.Reorder = func([]int, int) { drops = append(drops, n) }
+			indexedList(&st, 4, func(i int) { ui.Textf("Row %d", i).Style(s.Height(30)) }).Style(s.Height(200))
+		})
+	}, 200, 300)
+	tt.Frame()
+	for n := 1; n < 12; n++ {
+		from, to := rectOf(t, tt, "Row 3").Center(), rectOf(t, tt, "Row 0").Center()
+		to.Y -= 10
+		tt.Press(from, 0)
+		tt.MoveTo(to)
+		tt.Frame()
+		for i := range n { // some number of times gives the ID again
+			built.Set(n*100 + i)
+			tt.Frame()
+		}
+		tt.Release(to)
+		tt.Frame()
 	}
-	click(t, tt, "Move Gamma")
-	if tt.Focused("Move to Top") {
-		t.Fatal("a mouse click left a focus ring in the menu")
+	if len(drops) != 0 {
+		t.Fatalf("a list took a drag that began in another: %v", drops)
 	}
-	first, last := rectOf(t, tt, "Move to Top"), rectOf(t, tt, "Move to Bottom")
-	if first.H != menuRowHeight || last.H != menuRowHeight || first.X < 0 || last.X+last.W > panelWidth || last.Y+last.H > a.restHeight() {
-		t.Fatalf("first %+v, last %+v in a panel of %v", first, last, a.restHeight())
+	tt.Drag(rectOf(t, tt, "Row 3").Center(), rectOf(t, tt, "Row 0").Center())
+	if len(drops) != 1 {
+		t.Fatalf("drops = %v", drops)
 	}
 }

@@ -169,7 +169,7 @@ func (a *app) subscriptionsBody(p palette) {
 			}
 			return listed[i].Id
 		}
-		a.reorderSubscriptions(listed)
+		a.reorderSubscriptions(p, listed)
 		containListScroll(indexedList(&a.subscriptionList, len(listed), func(i int) {
 			if listed[i].Local {
 				a.localSubscriptionCard(p, listed[i])
@@ -317,7 +317,6 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 					ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
 						label(subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 						label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
-						a.subscriptionMoveButton(p, s)
 						a.subscriptionRefreshButton(p, s)
 					})
 				})

@@ -6,13 +6,12 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/egoist/mygo/ui"
 )
 
 // What a list the person can reorder needs, whatever it holds: a move as the daemon takes
-// it, the drag and the menu that make one, and the list showing it before the daemon has
-// answered. A list is known here by the IDs of its items, in order.
+// it, the drag that makes one, and the list showing it before the daemon has answered. A
+// list is known here by the IDs of its items, in order. Dragging is the only way to move a
+// row in the app; the command line has the moves by name.
 
 // orderMove puts ids, as a block, before the item before, or last when it is empty. The
 // daemon takes a neighbour and not a position, which may be another item's by then.
@@ -52,34 +51,6 @@ func dragMove(order []string, rows []int, to int) (orderMove, bool) {
 		m.before = order[to]
 	}
 	return m, len(m.ids) > 0 && !slices.Equal(m.apply(order), order)
-}
-
-type moveStep int
-
-const (
-	moveTop moveStep = iota
-	moveUp
-	moveDown
-	moveBottom
-	moveSteps
-)
-
-// stepMove is the move of a menu item for id. It is false when it would do nothing.
-func stepMove(order []string, id string, step moveStep) (orderMove, bool) {
-	i, last := slices.Index(order, id), len(order)-1
-	if i < 0 || i == 0 && step <= moveUp || i == last && step >= moveDown {
-		return orderMove{}, false
-	}
-	m := orderMove{ids: []string{id}}
-	switch {
-	case step == moveTop:
-		m.before = order[0]
-	case step == moveUp:
-		m.before = order[i-1]
-	case step == moveDown && i+2 <= last:
-		m.before = order[i+2]
-	}
-	return m, true
 }
 
 // arrange returns items in order, by the ID each has in it. Those it doesn't name stay
@@ -132,9 +103,11 @@ func (o *orderedList) order() []string {
 	return order
 }
 
-// drag is what a listState's Reorder calls.
-func (a *app) dragOrder(o *orderedList, rows []int, to int) {
-	if m, ok := dragMove(o.order(), rows, to); ok {
+// dragOrder is what a listState's Reorder calls: rows of the list, which shows the items
+// listed, were dropped before the row to. listed may lack items of the order, as one that is
+// being removed, so rows are not places in the order.
+func (a *app) dragOrder(o *orderedList, listed []string, rows []int, to int) {
+	if m, ok := dragMove(listed, rows, to); ok {
 		a.moveOrder(o, m)
 	}
 }
@@ -182,48 +155,5 @@ func (a *app) sendMove(o *orderedList) {
 			// A list read before the move may still be on its way; this one replaces it.
 			o.reload()
 		})
-	})
-}
-
-const moveMenuRows = int(moveSteps)
-
-// moveMenuItems are the menu's items that move id in o, so that a drag is never needed.
-// Those that would do nothing are disabled. focus puts the keyboard on the first that isn't.
-func (a *app) moveMenuItems(p palette, o *orderedList, id string, focus bool) {
-	ui.DynamicOn(func() [moveSteps]bool {
-		a.uiMenu.Get()
-		a.uiSubs.Get()
-		a.uiRules.Get()
-		var can [moveSteps]bool
-		for step := range moveSteps {
-			_, can[step] = stepMove(o.order(), id, step)
-		}
-		return can
-	}, func(can [moveSteps]bool) {
-		for step, it := range [moveSteps]struct {
-			key, text string
-			icon      *ui.SVG
-		}{
-			{"move-top", "Move to Top", iconMoveTop},
-			{"move-up", "Move Up", iconMoveUp},
-			{"move-down", "Move Down", iconMoveDown},
-			{"move-bottom", "Move to Bottom", iconMoveBottom},
-		} {
-			if !can[step] {
-				a.disabledMenuItem(p, it.key, it.text, it.icon)
-				continue
-			}
-			item := a.menuItem(p, it.key, it.text, it.icon, false)
-			if focus {
-				item.AutoFocus()
-				focus = false
-			}
-			item.OnClick(func() {
-				a.closeMenu()
-				if m, ok := stepMove(o.order(), id, moveStep(step)); ok {
-					a.moveOrder(o, m)
-				}
-			})
-		}
 	})
 }

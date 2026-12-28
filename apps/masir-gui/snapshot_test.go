@@ -234,8 +234,8 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
-		{"subscriptions-move-dark", true, func(a *app, tt *ui.Tester) { subscriptionMoveSnapshot(a, tt, "Move Primary") }},
-		{"subscriptions-move-light", false, func(a *app, tt *ui.Tester) { subscriptionMoveSnapshot(a, tt, "Move My Servers") }},
+		{"subscriptions-order-dark", true, subscriptionOrderSnapshot},
+		{"subscriptions-order-light", false, subscriptionOrderSnapshot},
 		{"subscription-skipped", true, func(a *app, tt *ui.Tester) {
 			s := a.subscriptions.subscriptions[0]
 			s.Configs = s.Configs[:min(2, len(s.Configs))]
@@ -757,8 +757,9 @@ func subscriptionSnapshotData(a *app) {
 	a.refreshUI()
 }
 
-// subscriptionMoveSnapshot is a daemon that keeps the order, so My Servers is on the page.
-func subscriptionMoveSnapshot(a *app, tt *ui.Tester, open string) {
+// subscriptionOrderSnapshot is a daemon that keeps the order, so My Servers is on the page,
+// with the last subscription being dragged above it.
+func subscriptionOrderSnapshot(a *app, tt *ui.Tester) {
 	subscriptionSnapshotData(a)
 	subs := a.subscriptions.subscriptions
 	a.subscriptions.subscriptions = []*pb.Subscription{subs[0], {Id: "local", Name: "My Servers", Local: true, ConfigCount: 3}, subs[1], subs[2]}
@@ -768,10 +769,12 @@ func subscriptionMoveSnapshot(a *app, tt *ui.Tester, open string) {
 	a.openPage(subscriptionsPath)
 	tt.Frame()
 	tt.Advance(time.Second)
-	if err := tt.Click(open); err != nil {
-		panic(err)
-	}
-	tt.Advance(time.Second)
+	subs = a.subscriptions.subscriptions
+	from, _ := tt.Find("Open " + subs[3].Name)
+	to, _ := tt.Find("Open " + subs[1].Name)
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
 }
 
 func headerSessionSnapshot(a *app, tt *ui.Tester) {

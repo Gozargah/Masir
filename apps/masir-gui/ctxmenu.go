@@ -9,22 +9,19 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// ruleMenu holds a rule, config or subscription context menu and its position in the window.
+// ruleMenu holds a rule or config context menu and its position in the window.
 type ruleMenu struct {
 	open          bool
 	confirmRemove bool
 	configKey     serverKey
 	config        *pb.SubscriptionConfig
 	tag           string
-	sub           string // a subscription, on its page
-	focus         bool   // opened with the keyboard, which goes on in the menu
 	x, y          float32
 }
 
 const (
 	menuWidth       = 124
 	serverMenuWidth = 178 // "Duplicate to My Servers"
-	moveMenuWidth   = 148 // "Move to Bottom"
 	menuRowHeight   = 24  // fixed, so a menu near the panel's end is placed by its drawn height
 )
 
@@ -68,10 +65,6 @@ func (a *app) validateMenu() {
 		}
 		return
 	}
-	if a.menu.sub != "" && a.subscriptionByID(a.menu.sub) == nil {
-		a.closeMenu()
-		return
-	}
 	if a.menu.tag != "" && a.ruleByTag(a.menu.tag) == nil {
 		a.closeMenu()
 	}
@@ -86,8 +79,6 @@ type menuKey struct {
 	local    bool // one of the person's own servers
 	editable bool // the daemon keeps such servers
 	tag      string
-	sub      string
-	focus    bool
 	key      serverKey
 	x, y     float32
 }
@@ -95,7 +86,7 @@ type menuKey struct {
 func (a *app) menuKeyOf() menuKey {
 	a.uiMenu.Get()
 	m := &a.menu
-	return menuKey{open: m.open, config: m.config != nil, local: m.config != nil && a.isLocal(m.configKey.sub), editable: a.localServers, tag: m.tag, sub: m.sub, focus: m.focus, key: m.configKey, x: m.x, y: m.y}
+	return menuKey{open: m.open, config: m.config != nil, local: m.config != nil && a.isLocal(m.configKey.sub), editable: a.localServers, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
 }
 
 // contextMenu draws the menu above everything: a small panel of the design's look, with
@@ -105,13 +96,10 @@ func (a *app) contextMenu(p palette) {
 		if !k.open {
 			return
 		}
-		if !k.config && k.sub == "" && a.ruleByTag(k.tag) == nil {
+		if !k.config && a.ruleByTag(k.tag) == nil {
 			return
 		}
 		height, width := menuHeight, float32(menuWidth)
-		if k.sub != "" {
-			height, width = menuRows(moveMenuRows, false), moveMenuWidth
-		}
 		if k.config {
 			width = serverMenuWidth
 			switch {
@@ -143,18 +131,7 @@ func (a *app) contextMenu(p palette) {
 			// It pops in: fades and grows from 95% over 100ms. The key changes
 			// only when the menu opens or moves.
 			m.Style(s.Enter(s.Opacity(0), s.Scale(0.95)), ui.Animate(&ui.Transition{Animation: appMotion(100 * time.Millisecond), Opacity: true, Pose: true}))
-			m.OnKey(func(ev ui.KeyEvent) bool {
-				if ev.Key != ui.KeyEscape {
-					return false
-				}
-				a.closeMenu()
-				return true
-			})
 			m.Children(func() {
-				if k.sub != "" {
-					a.moveMenuItems(p, &a.subscriptionOrder, k.sub, k.focus)
-					return
-				}
 				if k.config {
 					a.serverMenu(p, k)
 					return
@@ -272,15 +249,6 @@ func (a *app) menuItem(p palette, key, text string, icon *ui.SVG, danger bool) u
 		ui.Text(text).Style(s.FontSize(sizeSubhead), s.FixedLineHeight(12), s.SingleLine(true))
 	})
 	return b
-}
-
-// disabledMenuItem is an item that would do nothing now: it keeps its place in the menu.
-func (a *app) disabledMenuItem(p palette, key, text string, icon *ui.SVG) {
-	b := ui.ButtonBase().Key(key).Label(text).Disabled(true).Style(s.Height(menuRowHeight), s.Padding(0, tw(2)), s.Gap(tw(2)), s.Align(s.Center), s.Justify(s.Start), s.NoShrink(true), s.TextColor(p.tertiary), s.Opacity(0.6))
-	b.Children(func() {
-		ui.Icon(icon).Style(s.FontSize(12), s.NoShrink(true))
-		ui.Text(text).Style(s.FontSize(sizeSubhead), s.FixedLineHeight(12), s.SingleLine(true))
-	})
 }
 
 func (a *app) ruleByTag(tag string) *pb.RoutingRule {

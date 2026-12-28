@@ -15,9 +15,9 @@ type listState struct {
 	// Reorder makes the rows draggable: rows were dropped before the row to, or last when
 	// it is the number of rows. See dragOrder.
 	Reorder func(rows []int, to int)
-	// Menu opens a row's context menu at a point of the window, for the keyboard when keys
-	// is set. Unlike an OnPointer inside the row, it leaves a press there free to drag it.
-	Menu      func(row int, at ui.Point, keys bool)
+	// Lifted goes with Reorder: how a row looks while it is dragged. It passes over
+	// the others, so it needs an opaque background.
+	Lifted    s.Attr
 	list      *ui.ListElement[int, any]
 	resume    *ui.ScrollState
 	resumeRow int
@@ -26,11 +26,21 @@ type listState struct {
 	align     s.Alignment
 }
 
+// liftedRow is a list row's look while it is dragged.
+func liftedRow(p palette, radius float32) s.Attr {
+	return s.Of(s.Background(p.popup), s.Radius(radius), s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.16)}, s.BoxShadow{Y: 6, Blur: 16, Color: s.RGBA(0, 0, 0, 0.24)}))
+}
+
 func indexedList(st *listState, count int, row func(int)) ui.Element {
 	items := make([]int, count)
 	for i := range items {
 		items[i] = i
 	}
+	reorder, lifted := st.Reorder, st.Lifted
+	// The list may be built anew under a drag, with other rows at its indexes. A drop is
+	// taken only by the list its drag began in.
+	dragged := false
 	list := ui.List(items, func(i int) any {
 		if st.Key != nil {
 			return st.Key(i)
@@ -38,26 +48,22 @@ func indexedList(st *listState, count int, row func(int)) ui.Element {
 		return i
 	}, func(i int, r ui.ListRow) {
 		row(i)
-		if st.Menu == nil {
+		if reorder == nil {
 			return
 		}
-		// MyGo finds the row that was asked for its menu, and shows none of its own as the
-		// menu it builds is left empty: the app draws the menu.
-		el, menu := r.Element(), st.Menu
-		var press *ui.Point
-		el.OnMenuPress(func(at ui.Point) { press = &at })
-		el.ContextMenu(func(*ui.Menu) {
-			if press != nil {
-				menu(i, *press, false)
-				press = nil
-				return
-			}
-			b := el.Bounds()
-			menu(i, ui.Point{X: b.X + tw(2), Y: b.Y + b.H/2}, true)
-		})
+		up := ui.NewSignal(false)
+		r.Element().OnDragging(func(on bool) {
+			dragged = dragged || on
+			up.Set(on)
+		}).Style(s.When(up, lifted))
 	})
-	if st.Reorder != nil {
-		list.Reorder(st.Reorder)
+	if reorder != nil {
+		list.Reorder(func(rows []int, to int) {
+			if dragged {
+				dragged = false
+				reorder(rows, to)
+			}
+		})
 	}
 	st.list = list
 	if st.scroll == nil || st.pending {
