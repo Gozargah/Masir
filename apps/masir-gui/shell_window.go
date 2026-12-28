@@ -32,7 +32,10 @@ func (s *shell) show() {
 			BackgroundColor:   "light-dark(#f5f5f7, #1e1e1e)",
 			Content:           ui.View(s.a.view),
 		})
-		s.win.OnBlur(func() { s.a.closeMenu() })
+		s.win.OnBlur(func() {
+			s.a.closeMenu()
+			s.a.leaveLatency()
+		})
 		s.win.OnClose(func(e *mygo.CloseEvent) {
 			if s.quitting { // quitting closes it for good
 				return
@@ -49,7 +52,10 @@ func (s *shell) show() {
 		})
 		// Coming back to the window is a moment to ask whether a new release is out, as
 		// opening the panel is on macOS. The check never blocks the focus.
-		s.win.OnFocus(func() { s.a.checkForUpdateOnForeground() })
+		s.win.OnFocus(func() {
+			s.a.returnLatency()
+			s.a.checkForUpdateOnForeground()
+		})
 	}
 	s.wantHeight, s.lastHeight, s.sizeQueued = height, height, false
 	s.a.askedHeight = float32(height)

@@ -105,11 +105,11 @@ func (a *app) contextMenu(p palette) {
 			width = serverMenuWidth
 			switch {
 			case k.local:
-				height = menuRows(6, true)
+				height = menuRows(7, true)
 			case k.editable:
-				height = menuRows(4, false)
+				height = menuRows(5, false)
 			default:
-				height = menuRows(2, false)
+				height = menuRows(3, false)
 			}
 		}
 		ui.Overlay(func() {
@@ -206,6 +206,11 @@ func (a *app) serverMenu(p palette, k menuKey) {
 	a.menuItem(p, "favourite", favourite, star, false).OnClick(func() {
 		a.closeMenu()
 		a.toggleFavourite(k.key)
+	})
+	item("test-latency", "Test Latency", iconZap, func() {
+		if srv, ok := a.subscriptions.byKey[k.key]; ok {
+			a.testServers(srv)
+		}
 	})
 	if !k.local {
 		if k.editable {
