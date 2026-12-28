@@ -102,6 +102,7 @@ func (s *shell) stop() {
 	s.a.closeMenu()
 	s.a.clearHover()
 	s.a.forgetSeenNotices()
+	s.a.keepRuleDraft()
 	s.a.resetRouter()
 }
 

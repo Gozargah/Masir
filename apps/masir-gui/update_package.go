@@ -227,7 +227,7 @@ func (a *app) offerPackageInstall(version, format string, files packageFiles) {
 // installPackageFiles checks the helper, then asks for the password once.
 func (a *app) installPackageFiles(version, format string, files packageFiles) {
 	st := &a.updates.state
-	st.tunWasOn = a.status.GetTunRunning()
+	st.tunWasOn = a.tunnelToRestore()
 	a.async(func() {
 		bin, err := helperTrusted()
 		if err != nil {

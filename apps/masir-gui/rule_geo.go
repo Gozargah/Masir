@@ -224,7 +224,7 @@ func (a *app) ruleGeoEditor(p palette, d ruleCondition) {
 				return
 			}
 			ui.Column().Style(style.Grow(1), style.Padding(12), style.Gap(6), style.Justify(style.Center), style.Align(style.Center)).Children(func() {
-				message := "No " + catalog.noun + " installed. Update geo data in Settings."
+				message := "No " + catalog.noun + " installed. Try refreshing the list."
 				switch {
 				case st.loading && !st.loaded:
 					ui.Spinner().Style(style.Width(14), style.Height(14))

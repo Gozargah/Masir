@@ -191,6 +191,23 @@ func TestDaemonPanicUsesStableStackFingerprint(t *testing.T) {
 	}
 }
 
+func TestAPanicIsRecordedWhileTheStateLockIsHeld(t *testing.T) {
+	s := analyticsServer(t)
+	s.initDiagnostics()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.RecordPanic(context.Background(), "SetPower", "boom", []byte("goroutine 1 [running]:\n"))
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("recording a panic waited for the lock its handler holds")
+	}
+}
+
 func TestApplyAnalyticsSettingOptOutPurgesWithoutEvent(t *testing.T) {
 	s := analyticsServer(t)
 	s.track("daemon_started", nil)

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,13 +29,17 @@ import (
 )
 
 const (
-	DefaultInterval   = 12 * time.Hour
-	retryAfterFailure = 30 * time.Minute
-	checkEvery        = 5 * time.Minute
-	fetchTimeout      = 30 * time.Second
-	latencyWorkers    = 8
-	latencyTimeout    = 8 * time.Second
+	DefaultInterval = 12 * time.Hour
+	checkEvery      = 5 * time.Minute
+	fetchTimeout    = 30 * time.Second
+	latencyWorkers  = 8
+	latencyTimeout  = 8 * time.Second
 )
+
+// retryDelays is how long to wait after each failed refresh in a row; the last one repeats.
+// The first are short because the network may just not be up yet, as when a laptop wakes.
+// A variable for tests.
+var retryDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -62,8 +68,9 @@ type Subscription struct {
 	Skipped      []Skipped `json:"skipped,omitempty"`
 	SkippedCount int       `json:"skippedCount,omitempty"`
 
-	// revision advances on every committed subscription mutation in this
-	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
+	// revision advances in this process whenever a fetch replaces the configs or the URL
+	// changes, so an out-of-lock fetch cannot overwrite a newer one. A failed refresh or a
+	// new name leaves it alone: neither makes a fetch that is still running out of date.
 	revision uint64
 }
 
@@ -95,7 +102,12 @@ func (c Config) Active(subscriptionID string) Active {
 // refreshTimeout bounds one subscription's manual or background refresh: a direct fetch, a retry
 // through the proxy, and parsing. Refreshes run in parallel, so one dead provider never
 // holds up the others. A variable for tests.
-var refreshTimeout = 30 * time.Second
+var refreshTimeout = 45 * time.Second
+
+// directTimeout bounds the direct attempt while a proxy can take over. A blocked provider
+// often just never answers, and waiting longer would leave the proxy no time to try. A
+// variable for tests.
+var directTimeout = 10 * time.Second
 
 func (s *Subscription) interval(def time.Duration) time.Duration {
 	if s.CustomIntervalMinutes > 0 {
@@ -104,16 +116,17 @@ func (s *Subscription) interval(def time.Duration) time.Duration {
 	return def
 }
 
-func (s *Subscription) due(now time.Time, def time.Duration) bool {
+// due reports whether s should refresh now. retryAt is when a failed one gets its next try;
+// it is zero when this process hasn't seen it fail.
+func (s *Subscription) due(now time.Time, def time.Duration, retryAt time.Time) bool {
 	if s.Local() {
 		return false // nothing to fetch
 	}
 	last := cmp.Or(s.CheckedAt, s.CreatedAt)
-	wait := s.interval(def)
-	if s.LastError != "" {
-		wait = min(wait, retryAfterFailure)
+	if s.LastError != "" && !now.Before(cmp.Or(retryAt, last.Add(retryDelays[0]))) {
+		return true
 	}
-	return now.Sub(last) >= wait
+	return now.Sub(last) >= s.interval(def)
 }
 
 func (s *Subscription) config(id string) (Config, bool) {
@@ -159,6 +172,12 @@ func cloneSub(s *Subscription) *Subscription {
 	return &cp
 }
 
+// refreshFailure counts a subscription's failed refreshes in a row.
+type refreshFailure struct {
+	count   int
+	retryAt time.Time
+}
+
 type Manager struct {
 	interval   atomic.Int64 // default refresh interval (a time.Duration); 0 means DefaultInterval
 	dir        string
@@ -171,13 +190,18 @@ type Manager struct {
 	activeFI    os.FileInfo
 	activeCache Active
 	activeKnown bool
+	failures    map[string]refreshFailure // by subscription ID; only since this process started
+	wake        chan struct{}             // a failure was planned that Run may be sleeping past
 
 	// Log reports background activity. OnChange runs after a subscription's configs
-	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
-	// set before Run; OnChange is called without the manager's lock held.
+	// change or it's removed, so whoever pins configs can rebuild. OnRefresh runs in its
+	// place, if set, after scheduled refreshes that all brought the servers there were.
+	// All are optional and set before Run; OnChange and OnRefresh are called without the
+	// manager's lock held.
 	Log               func(level, msg string)
 	Diagnostic        func(context.Context, string, string, error)
 	OnChange          func(ctx context.Context)
+	OnRefresh         func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
 
 	now func() time.Time
@@ -194,12 +218,40 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 		activePath: activePath,
 		direct:     &http.Client{Timeout: fetchTimeout},
 		subCache:   make(map[string]*cachedSub),
+		failures:   make(map[string]refreshFailure),
+		wake:       make(chan struct{}, 1),
 		now:        time.Now,
 	}
 	if proxyDial != nil {
 		m.viaProxy = &http.Client{Timeout: fetchTimeout, Transport: &http.Transport{DialContext: proxyDial}}
 	}
+	m.removeLeftovers()
 	return m, nil
+}
+
+// removeLeftovers deletes what a crash during a save left behind: a hidden copy of a
+// subscription or of the selection, credentials included, that outlives what it was a
+// copy of. What can't be deleted now is tried again at the next start.
+func (m *Manager) removeLeftovers() {
+	remove := func(dir string, ours func(target string) bool) {
+		entries, err := userfs.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if target, ok := userfs.TempTarget(e.Name()); ok && e.Type().IsRegular() && ours(target) {
+				_ = userfs.Remove(filepath.Join(dir, e.Name()))
+			}
+		}
+	}
+	remove(m.dir, func(target string) bool {
+		id, ok := strings.CutSuffix(target, ".json")
+		return ok && validID(id)
+	})
+	// The selection is saved in a folder that other files are saved in too, by writers
+	// that may be at work: only its own copies are this manager's to delete.
+	active := filepath.Base(m.activePath)
+	remove(filepath.Dir(m.activePath), func(target string) bool { return target == active })
 }
 
 func (m *Manager) List() ([]Subscription, error) {
@@ -213,6 +265,11 @@ func (m *Manager) List() ([]Subscription, error) {
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.listLocked()
+}
+
+// listLocked is ListWithErrors with m.mu held.
+func (m *Manager) listLocked() ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -309,6 +366,10 @@ func (m *Manager) Add(ctx context.Context, rawURL, name string, customIntervalMi
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Again: another call may have saved the same URL during the download.
+	if err := m.checkUniqueURLLocked(u, ""); err != nil {
+		return nil, err
+	}
 	if err := m.save(s); err != nil {
 		return nil, err
 	}
@@ -362,12 +423,16 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.CustomIntervalMinutes = *customIntervalMinutes
 	}
 	if newURL != "" {
+		// Again: another call may have saved the same URL during the download.
+		if err := m.checkUniqueURLLocked(newURL, id); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 		s.URL = newURL
 		s.CheckedAt = m.now()
 		s.applyFetch(f, configs, s.CheckedAt)
-	}
-	if newURL != "" || name != nil || customIntervalMinutes != nil {
 		s.revision++
+		delete(m.failures, id)
 	}
 	err = m.save(s)
 	m.mu.Unlock()
@@ -375,7 +440,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		return nil, err
 	}
 	if newURL != "" {
-		m.configsChanged(ctx, s, true)
+		m.configsChanged(context.WithoutCancel(ctx), s, true)
 	}
 	return s, nil
 }
@@ -388,6 +453,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	err := userfs.Remove(m.path(id))
 	delete(m.subCache, id)
+	delete(m.failures, id)
 	m.mu.Unlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("subscription %q: %w", id, ErrNotFound)
@@ -431,22 +497,27 @@ func (m *Manager) Find(subID, configID, name string) (Config, bool) {
 
 // Update re-fetches now. On failure the old configs stay and LastError records why.
 func (m *Manager) Update(ctx context.Context, id string) (*Subscription, error) {
-	return m.update(ctx, id, true)
+	s, _, err := m.update(ctx, id, true)
+	return s, err
 }
 
-func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscription, error) {
+// update also reports whether the fetch brought other servers than there were.
+func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscription, changed bool, _ error) {
 	cur, err := m.Get(id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if cur.Local() {
-		return nil, errLocalSubscription
+		return nil, false, errLocalSubscription
 	}
 	// Keep the fetch budget separate from applying the saved configs: a fetch
 	// finishing near its deadline must not cancel the subsequent rebuild.
 	fetchCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	f, configs, ferr := m.download(fetchCtx, cur.URL)
 	cancel()
+	if err := ctx.Err(); err != nil && ferr != nil {
+		return nil, false, err // the caller gave up; that says nothing about the provider
+	}
 
 	m.mu.Lock()
 	s, err := m.load(id) // re-read: it may have changed or gone while we fetched
@@ -455,38 +526,59 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		if ferr != nil && m.Diagnostic != nil {
 			m.Diagnostic(ctx, "error", "Fetch before subscription reload failed", ferr)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if s.URL != cur.URL || s.revision != cur.revision {
 		// A concurrent Alter/Update replaced the subscription while this fetch
 		// ran. Never commit stale provider data over the newer definition.
 		m.mu.Unlock()
-		return s, nil
+		return s, false, nil
 	}
 	s.CheckedAt = m.now()
 	if ferr != nil {
 		s.LastError = ferr.Error()
+		m.failed(id, s.CheckedAt)
 	} else {
+		had := s.Configs
 		s.applyFetch(f, configs, s.CheckedAt)
+		s.revision++
+		delete(m.failures, id)
+		changed = !sameServers(had, s.Configs)
 	}
-	s.revision++
 	err = m.save(s)
 	m.mu.Unlock()
 	if ferr != nil {
 		if err != nil && m.Diagnostic != nil {
 			m.Diagnostic(ctx, "error", "Save failed refresh", err)
 		}
-		return nil, ferr
+		return nil, false, ferr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
+		return nil, false, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
-	m.configsChanged(ctx, s, notify)
-	return s, nil
+	// The new servers are saved, so what runs must follow even if the caller has just left.
+	m.configsChanged(context.WithoutCancel(ctx), s, notify)
+	return s, changed, nil
+}
+
+// sameServers reports whether a and b hold the same servers, as far as what runs can depend
+// on them: a rule or the selection finds one by its ID, or else the first with its name. So
+// the order counts only among servers that share a name.
+func sameServers(a, b []Config) bool {
+	type server struct{ id, content string }
+	byName := func(configs []Config) map[string][]server {
+		named := make(map[string][]server, len(configs))
+		for _, c := range configs {
+			named[c.Name] = append(named[c.Name], server{c.ID, configContentID(c)})
+		}
+		return named
+	}
+	return maps.EqualFunc(byName(a), byName(b), slices.Equal[[]server])
 }
 
 // TestLatency probes the subscription's configs (all, or just configIDs) and
-// saves each result before reporting it. Probes cut short by ctx aren't saved.
+// saves each result before reporting it. Probes cut short by ctx aren't saved. report is
+// called from another goroutine, one result at a time, and never after TestLatency returns.
 func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []string, probeURL string, currentTunName func() string, report func(configID string, l Latency)) error {
 	s, err := m.Get(subID)
 	if err != nil {
@@ -512,16 +604,37 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var saveErr error
 	opt := xray.LatencyOptions{URL: probeURL, Timeout: latencyTimeout, CurrentTunName: currentTunName}
 	expectedContent := make(map[string]string, len(configs))
 	for _, c := range configs {
 		expectedContent[c.ID] = configContentID(c)
 	}
-	saveResult := func(id string, d time.Duration, err error) {
-		if saveErr != nil {
-			return
+	// Each save writes and syncs the whole subscription, so the results that arrive during
+	// one are saved together by the next. The channel has room for them all: a probe never
+	// waits for the disk.
+	finished := make(chan latencyResult, len(configs))
+	saved := make(chan error, 1)
+	go func() {
+		var saveErr error
+		for first := range finished {
+			batch := []latencyResult{first}
+			for len(finished) > 0 {
+				batch = append(batch, <-finished)
+			}
+			if saveErr != nil {
+				continue
+			}
+			if batch, saveErr = m.saveLatencies(subID, batch, expectedContent); saveErr != nil {
+				cancel()
+				continue
+			}
+			for _, r := range batch {
+				report(r.configID, r.Latency)
+			}
 		}
+		saved <- saveErr
+	}()
+	saveResult := func(id string, d time.Duration, err error) {
 		l := Latency{Ms: d.Milliseconds(), TestedAt: m.now()}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -529,13 +642,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 			}
 			l = Latency{Error: err.Error(), TestedAt: l.TestedAt}
 		}
-		var saved bool
-		saved, saveErr = m.saveLatency(subID, id, expectedContent[id], l)
-		if saveErr != nil {
-			cancel()
-		} else if saved {
-			report(id, l)
-		}
+		finished <- latencyResult{id, l}
 	}
 	var probes []xray.Probe
 	for _, c := range configs {
@@ -562,33 +669,47 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		probes = append(probes, p)
 	}
 	xray.MeasureEach(ctx, probes, opt, latencyWorkers, saveResult)
-	return saveErr
+	close(finished)
+	return <-saved
 }
 
-func (m *Manager) saveLatency(subID, configID, contentID string, result Latency) (bool, error) {
+type latencyResult struct {
+	configID string
+	Latency
+}
+
+// saveLatencies saves results in one write and returns those it kept: not the ones whose
+// config the provider dropped or changed while its probe ran, or that are out of date.
+// contentIDs holds what each config was when it was probed.
+func (m *Manager) saveLatencies(subID string, results []latencyResult, contentIDs map[string]string) ([]latencyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cs, err := m.loadCached(subID)
 	if err != nil {
-		return false, err
-	}
-	idx, ok := cs.byID[configID]
-	if !ok {
-		return false, nil // the provider dropped or replaced this config during the probe
-	}
-	if configContentID(cs.sub.Configs[idx]) != contentID {
-		return false, nil // the config's settings changed while its probe ran
+		return nil, err
 	}
 	cur := cloneSub(cs.sub)
-	cfg := &cur.Configs[idx]
-	if cfg.Latency != nil && cfg.Latency.TestedAt.After(result.TestedAt) {
-		return false, nil
+	var kept []latencyResult
+	for _, r := range results {
+		idx, ok := cs.byID[r.configID]
+		if !ok || configContentID(cur.Configs[idx]) != contentIDs[r.configID] {
+			continue
+		}
+		cfg := &cur.Configs[idx]
+		if cfg.Latency != nil && cfg.Latency.TestedAt.After(r.TestedAt) {
+			continue
+		}
+		l := r.Latency
+		cfg.Latency = &l
+		kept = append(kept, r)
 	}
-	cfg.Latency = &result
+	if len(kept) == 0 {
+		return nil, nil
+	}
 	if err := m.save(cur); err != nil {
-		return false, fmt.Errorf("save latency: %w", err)
+		return nil, fmt.Errorf("save latency: %w", err)
 	}
-	return true, nil
+	return kept, nil
 }
 
 func sameActive(a, b Active) bool {
@@ -633,6 +754,22 @@ func (m *Manager) SetActive(a Active) error {
 	return m.writeActive(a)
 }
 
+// ReplaceDamagedActive saves a over a selection file that can't be read, and keeps that
+// file as active.json.bad. If it can't save, the damaged file goes back: without a
+// selection, traffic for the proxy would go out directly.
+func (m *Manager) ReplaceDamagedActive(a Active) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bad := m.activePath + ".bad"
+	if err := userfs.Rename(m.activePath, bad); err != nil {
+		return fmt.Errorf("move the damaged selection aside: %w", err)
+	}
+	if err := m.writeActive(a); err != nil {
+		return errors.Join(err, userfs.Rename(bad, m.activePath))
+	}
+	return nil
+}
+
 // Run refreshes due subscriptions until ctx is done.
 // SetInterval sets how often subscriptions without their own interval refresh.
 func (m *Manager) SetInterval(d time.Duration) {
@@ -652,16 +789,61 @@ func (m *Manager) defaultInterval() time.Duration {
 }
 
 func (m *Manager) Run(ctx context.Context) {
-	t := time.NewTicker(checkEvery)
-	defer t.Stop()
 	for {
 		m.refreshDue(ctx)
 		select {
+		case <-m.wake: // its own failures are in the plan that follows
+		default:
+		}
+		t := time.NewTimer(m.nextCheck())
+		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
+		case <-m.wake: // a refresh the person asked for failed: its retry may come first
+			t.Stop()
 		}
 	}
+}
+
+// failed plans the next try of a subscription whose refresh failed at now. Expects m.mu held.
+func (m *Manager) failed(id string, now time.Time) {
+	f := m.failures[id]
+	delay := retryDelays[min(f.count, len(retryDelays)-1)]
+	f.count++
+	// Spread them out: everything that failed with the network would come back at once.
+	f.retryAt = now.Add(delay + mrand.N(delay/10))
+	m.failures[id] = f
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
+}
+
+// nextCheck is how long Run sleeps: until the next retry, if that comes before the regular
+// check. A retry that is already past has had its turn, and waits for the regular check.
+func (m *Manager) nextCheck() time.Duration {
+	all, _ := m.List()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	wait, now := checkEvery, m.now()
+	sooner := func(at time.Time) {
+		if d := at.Sub(now); d > 0 {
+			wait = min(wait, d)
+		}
+	}
+	for _, f := range m.failures {
+		sooner(f.retryAt)
+	}
+	// A failure saved before this process started is retried as due says, with no count here.
+	for i := range all {
+		s := &all[i]
+		if _, counted := m.failures[s.ID]; !counted && !s.Local() && s.LastError != "" {
+			sooner(cmp.Or(s.CheckedAt, s.CreatedAt).Add(retryDelays[0]))
+		}
+	}
+	return wait
 }
 
 func (m *Manager) refreshDue(ctx context.Context) {
@@ -673,14 +855,18 @@ func (m *Manager) refreshDue(ctx context.Context) {
 	def := m.defaultInterval()
 	var wg sync.WaitGroup
 	var refreshed atomic.Int32
+	var changed atomic.Bool
 	for _, s := range all {
-		if !s.due(m.now(), def) {
+		m.mu.RLock()
+		retryAt := m.failures[s.ID].retryAt
+		m.mu.RUnlock()
+		if !s.due(m.now(), def, retryAt) {
 			continue
 		}
 		wg.Add(1)
 		go func(s Subscription) {
 			defer wg.Done()
-			u, err := m.update(ctx, s.ID, false)
+			u, other, err := m.update(ctx, s.ID, false)
 			if err != nil {
 				if m.Diagnostic != nil {
 					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh "+s.ID, err)
@@ -689,13 +875,20 @@ func (m *Manager) refreshDue(ctx context.Context) {
 				}
 			} else {
 				refreshed.Add(1)
+				if other {
+					changed.Store(true)
+				}
 				m.log("info", fmt.Sprintf("subscription %s refreshed (%d configs)", u.Name, len(u.Configs)))
 			}
 		}(s)
 	}
 	wg.Wait()
 	if refreshed.Load() > 0 {
-		m.changed(ctx)
+		if changed.Load() || m.OnRefresh == nil {
+			m.changed(ctx)
+		} else {
+			m.OnRefresh(ctx)
+		}
 		debug.FreeOSMemory()
 	}
 }
@@ -1048,7 +1241,13 @@ func (m *Manager) changed(ctx context.Context) {
 // download fetches and parses url directly, then through the proxy if that fails
 // (censored provider domains, or an ISP serving a block page).
 func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
-	f, configs, err := fetchAndParse(ctx, m.direct, u)
+	directCtx, cancel := ctx, context.CancelFunc(func() {})
+	if m.viaProxy != nil {
+		directCtx, cancel = context.WithTimeout(ctx, directTimeout)
+	}
+	f, configs, err := fetchAndParse(directCtx, m.direct, u)
+	cutShort := err != nil && directCtx.Err() != nil && ctx.Err() == nil
+	cancel()
 	if err == nil {
 		// Parsing cannot be interrupted; reject a result that outlived its budget
 		// before any diagnostic persistence can delay the return.
@@ -1069,6 +1268,18 @@ func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, er
 			m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy", err)
 		}
 		return f, configs, nil
+	}
+	if cutShort {
+		// Nothing took over after all, so the provider gets the time that is left: all of
+		// it when the proxy isn't running, the rest when the proxy's own server is what
+		// failed, as it does once a subscription's servers have expired.
+		f, configs, err = fetchAndParse(ctx, m.direct, u)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if err == nil {
+			return f, configs, nil
+		}
 	}
 	if errors.Is(perr, xray.ErrNotRunning) {
 		return fetched{}, nil, wrapFetch(err)
@@ -1127,7 +1338,13 @@ func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
 }
 
 func (m *Manager) checkUniqueURL(u, exceptID string) error {
-	all, err := m.List()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.checkUniqueURLLocked(u, exceptID)
+}
+
+func (m *Manager) checkUniqueURLLocked(u, exceptID string) error {
+	all, _, err := m.listLocked()
 	if err != nil {
 		return err
 	}
