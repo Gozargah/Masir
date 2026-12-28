@@ -63,7 +63,7 @@ func (a *app) subscriptionSection(p palette, titled bool) {
 		}
 		cardBox(p, func() {
 			ui.Column().Label("Subscription link fields").Style(style.Padding(tw(2), tw(2.5)), style.Gap(tw(1.5))).Children(func() {
-				nameIn := labeledInput(p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, inputHeight, nil, a).AutoFocus()
+				nameIn := labeledInput(p, "sub-name", "Label (Optional)", &a.subName, "e.g. My Server Group", iconTag, p.muted, inputHeight, nil, a)
 				nameIn.OnSubmit(func() { a.addSubscription(); a.refreshUI() })
 				enter := field(p, "sub-url", "Subscription URL", &a.subURL, "https://example.com/sub/...", iconLink, p.muted, func() {
 					iconButton("paste", iconClipboard, "Paste from clipboard", p, iconXS, variantSubtle, 14).OnClick(func() {
@@ -72,7 +72,7 @@ func (a *app) subscriptionSection(p palette, titled bool) {
 							a.subURL = s
 						}
 					})
-				}, a)
+				}, a).AutoFocus() // the label is optional, the link isn't
 				enter.OnSubmit(func() { a.addSubscription(); a.refreshUI() })
 			})
 		})

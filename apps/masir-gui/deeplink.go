@@ -110,25 +110,37 @@ func (a *app) startImportSubscription(subURL, name string, interval uint32) {
 	a.refreshUI()
 }
 
-// openImportSubscription opens the app UI with the import form filled in.
-func (s *shell) openImportSubscription(rawURL, name string, interval uint32) {
+// openForDeeplink brings the panel up for a link that was clicked somewhere else.
+func (s *shell) openForDeeplink() {
 	if !s.open {
 		s.show()
 	} else if s.win != nil {
 		s.win.Focus()
 	}
+}
+
+// openImportSubscription opens the app UI with the import form filled in.
+func (s *shell) openImportSubscription(rawURL, name string, interval uint32) {
+	s.openForDeeplink()
 	s.a.startImportSubscription(rawURL, name, interval)
 	s.sync()
 }
 
-// handleDeeplink parses a deeplink and triggers the corresponding action once the app is ready.
-func (s *shell) handleDeeplink(rawURL string) {
+// openDeeplink does what a link asks for, or says that it can't. The person just left the
+// page the link was on, so doing nothing would look like Masir didn't open.
+func (s *shell) openDeeplink(rawURL string) {
 	dl, err := parseDeeplink(rawURL)
 	if err != nil {
 		log.Printf("deeplink: %v", err)
+		s.openForDeeplink()
+		s.a.actionError("This import link isn't valid", "Copy the subscription link and add it here instead.")
+		s.sync()
 		return
 	}
-	mygo.App.WhenReady(func() {
-		s.openImportSubscription(dl.url, dl.name, dl.interval)
-	})
+	s.openImportSubscription(dl.url, dl.name, dl.interval)
+}
+
+// handleDeeplink opens a link once the app is ready.
+func (s *shell) handleDeeplink(rawURL string) {
+	mygo.App.WhenReady(func() { s.openDeeplink(rawURL) })
 }
