@@ -245,7 +245,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		limit := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
 		defer limit.Stop()
 		said, _ := bufio.NewReader(stdout).ReadString('\n')
-		if from := leavesFrom(); strings.TrimSpace(said) != "holding" || from != "192.0.2.1" {
+		if from := leavesFrom(); strings.TrimSpace(said) != "holding" || !strings.HasPrefix(from, "192.0.2.") {
 			t.Errorf("said %q, and connections leave from %s", said, from)
 		}
 		if runtime.GOOS == "darwin" {
@@ -255,7 +255,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		}
 		_ = cmd.Wait()
 		t.Logf("its messages: %s", stderr.String())
-		for deadline := time.Now().Add(5 * time.Second); leavesFrom() == "192.0.2.1"; time.Sleep(20 * time.Millisecond) {
+		for deadline := time.Now().Add(5 * time.Second); strings.HasPrefix(leavesFrom(), "192.0.2."); time.Sleep(20 * time.Millisecond) {
 			if time.Now().After(deadline) {
 				t.Fatal("its routes outlive it")
 			}

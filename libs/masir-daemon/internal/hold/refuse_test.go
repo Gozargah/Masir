@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/netip"
+	"sync"
 	"testing"
 	"time"
 
@@ -80,6 +81,8 @@ func TestRefusal(t *testing.T) {
 
 type fakeTun struct {
 	tun.Tun
+	mu      sync.Mutex
+	late    []byte // arrives while the routes go away
 	in      chan []byte
 	written [][]byte
 	closed  bool
@@ -94,6 +97,8 @@ func (f *fakeTun) ReadPacket(b []byte) ([]byte, error) {
 }
 
 func (f *fakeTun) WritePacket(header, _ []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.closed {
 		return io.ErrClosedPipe
 	}
@@ -101,10 +106,27 @@ func (f *fakeTun) WritePacket(header, _ []byte) error {
 	return nil
 }
 
-func (f *fakeTun) Close() error { f.closed = true; close(f.in); return nil }
+func (f *fakeTun) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.written)
+}
+
+func (f *fakeTun) Close() error {
+	before := f.count()
+	f.in <- f.late
+	for deadline := time.Now().Add(5 * time.Second); f.count() == before && time.Now().Before(deadline); {
+		time.Sleep(time.Millisecond)
+	}
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	close(f.in)
+	return nil
+}
 
 func TestConnectionsAreRefusedWhenTheHoldEnds(t *testing.T) {
-	f := &fakeTun{in: make(chan []byte)}
+	f := &fakeTun{in: make(chan []byte), late: connect("192.0.2.1:4", "1.1.1.1:443", 0x02)}
 	r := refuse(f)
 	first := connect("192.0.2.1:1", "1.1.1.1:443", 0x02)
 	for _, p := range [][]byte{first, first, connect("192.0.2.1:2", "1.1.1.1:443", 0x02), connect("192.0.2.1:3", "1.1.1.1:443", 0x10)} {
@@ -118,13 +140,13 @@ func TestConnectionsAreRefusedWhenTheHoldEnds(t *testing.T) {
 			break
 		}
 	}
-	if len(f.written) != 0 {
+	if f.count() != 0 {
 		t.Fatal("refused while traffic is held: programs would give up")
 	}
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.written) != 2 || !f.closed {
+	if len(f.written) != 3 || !f.closed {
 		t.Fatalf("%d refused, closed %v", len(f.written), f.closed)
 	}
 }

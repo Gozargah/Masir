@@ -17,6 +17,7 @@ type refusing struct {
 	tun.Tun
 	mu      sync.Mutex
 	answers map[string][]byte // by addresses and ports, as a program repeats its packet
+	ending  bool              // answer at once: the routes still lead here for a moment
 }
 
 // maxAnswers bounds what a program that opens connections in a loop can add.
@@ -33,7 +34,9 @@ func refuse(t tun.Tun) *refusing {
 			}
 			key, answer := refusal(p)
 			r.mu.Lock()
-			if answer != nil && len(r.answers) < maxAnswers {
+			if answer != nil && r.ending {
+				_ = t.WritePacket(answer, nil)
+			} else if answer != nil && len(r.answers) < maxAnswers {
 				r.answers[key] = answer
 			}
 			r.mu.Unlock()
@@ -44,6 +47,7 @@ func refuse(t tun.Tun) *refusing {
 
 func (r *refusing) Close() error {
 	r.mu.Lock()
+	r.ending = true
 	n := len(r.answers)
 	for _, a := range r.answers {
 		_ = r.Tun.WritePacket(a, nil)
