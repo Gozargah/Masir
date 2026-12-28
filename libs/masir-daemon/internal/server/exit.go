@@ -227,7 +227,23 @@ func (s *Server) prepareExit(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.saveExitDeviceLocked(d)
+	if err := s.saveExitDeviceLocked(d); err != nil {
+		s.giveUpDevice(d)
+		return err
+	}
+	return nil
+}
+
+// giveUpDevice removes a device that Masir no longer uses from Cloudflare, through the
+// selected server. It is only tidiness, so nobody waits for it and a failure changes nothing.
+func (s *Server) giveUpDevice(d warp.Device) {
+	go func() {
+		ctx, cancel := context.WithTimeout(s.shutdownCtx, s.exitService.registerTimeout)
+		defer cancel()
+		if err := s.warpService().Delete(ctx, d); err != nil {
+			s.Log("info", "a WARP device that isn't used any more is still registered: "+err.Error())
+		}
+	}()
 }
 
 func (s *Server) saveExitDeviceLocked(d warp.Device) error {
@@ -303,17 +319,16 @@ func (s *Server) RenewExitDevice(ctx context.Context, _ *pb.RenewExitDeviceReque
 	}
 	old, err := s.replaceExitDevice(ctx, next)
 	if err != nil {
+		s.mu.Lock()
+		saved := s.exit.device
+		s.mu.Unlock()
+		if saved == nil || saved.ID != next.ID { // without one from before, it stays
+			s.giveUpDevice(next)
+		}
 		return nil, err
 	}
 	if old != nil {
-		// Only tidiness, so nobody waits for it and a failure changes nothing.
-		go func() {
-			ctx, cancel := context.WithTimeout(s.shutdownCtx, s.exitService.registerTimeout)
-			defer cancel()
-			if err := s.warpService().Delete(ctx, *old); err != nil {
-				s.Log("info", "the previous WARP device is still registered: "+err.Error())
-			}
-		}()
+		s.giveUpDevice(*old)
 	}
 	return &pb.RenewExitDeviceResponse{}, nil
 }

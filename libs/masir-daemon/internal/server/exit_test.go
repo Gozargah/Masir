@@ -347,7 +347,7 @@ func TestExitDeviceIsNeverRenewedDirectly(t *testing.T) {
 			if seen := direct(); len(seen) != 0 {
 				t.Fatalf("left from the person's own address: %v", seen)
 			}
-			if e.logged("the previous WARP device is still registered") {
+			if e.logged("a WARP device that isn't used any more is still registered") {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -983,5 +983,45 @@ func TestLatencyTestEndsWhenTheExitHopComesOn(t *testing.T) {
 	}
 	if n := len(direct()); n != before {
 		t.Fatal("a new test sent a health check directly")
+	}
+}
+
+// A renewal can fail after Cloudflare has made the device. Nobody would know of it any more,
+// so it is given up again, and the device from before stays.
+func TestDeviceOfAFailedRenewalIsGivenUp(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	e.selectServer(e.server.Outbound)
+	on(t, e.Server)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	next := e.state.Clone()
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = busy.Close() })
+	if err := next.AddInbound("extra", fmt.Appendf(nil, `{"listen":"127.0.0.1","port":%d,"protocol":"socks"}`, busy.Addr().(*net.TCPAddr).Port)); err != nil {
+		t.Fatal(err)
+	}
+	e.state = next // can't run
+	e.mu.Unlock()
+	if _, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{}); err == nil {
+		t.Fatal("the renewal worked")
+	}
+	if d, err := warp.Load(e.dir); err != nil || d.ID != e.peer.Device.ID {
+		t.Fatalf("saved %q, %v", d.ID, err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		e.api.mu.Lock()
+		deleted := slices.Clone(e.api.deleted)
+		e.api.mu.Unlock()
+		if slices.Equal(deleted, []string{"device-1"}) {
+			return
+		}
+		if time.Now().After(deadline) || len(deleted) > 0 {
+			t.Fatalf("gave up %v, want the new device", deleted)
+		}
 	}
 }

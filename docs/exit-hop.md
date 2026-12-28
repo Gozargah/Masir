@@ -126,8 +126,10 @@ so turning it on again asks Cloudflare for nothing.
 
 Masir never replaces the device by itself. If the file is missing or damaged, traffic stays
 blocked and Masir asks you to get a new one. A new device is registered first, and the old one is
-then removed from Cloudflare if it answers. That request too goes only through a proxy server; if
-none is selected by then, the old device stays registered.
+then removed from Cloudflare if it answers. That request too goes only through a proxy server. Masir
+makes it once and doesn't keep the old device's keys: if no proxy server is selected by then, or
+Masir is stopped at that moment, the old device stays registered and Masir can't remove it later. All
+that Masir ever told Cloudflare about it is a public key, through your server.
 
 Cloudflare doesn't document this registration service, and may change, limit or block it. A
 device that is already registered doesn't need it again. But Cloudflare's answer dates a free
