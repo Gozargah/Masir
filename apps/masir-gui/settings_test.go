@@ -676,6 +676,18 @@ func TestTheLastOfQuickSettingChangesWins(t *testing.T) {
 	}
 }
 
+// Restoring the defaults shows nothing ahead of the daemon, so a refusal has nothing to put
+// back; it only says so.
+func TestRestoreDefaultsRefused(t *testing.T) {
+	f := ukServers()
+	f.failSettings = errFake
+	a := newTestApp(f)
+	a.restoreDefaults()
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't restore the defaults" {
+		t.Fatalf("notices %q", a.notices)
+	}
+}
+
 // A file cut short by a crash is kept aside, not replaced by the next save.
 func TestUnreadableGUISettingsAreKeptAside(t *testing.T) {
 	a := newTestApp(ukServers())

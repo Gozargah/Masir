@@ -658,6 +658,56 @@ func TestTrayFallbackStaleFailureKeepsNewerChoice(t *testing.T) {
 	}
 }
 
+// The tray's menu stays open for the next choice. A refusal of the one before it is about
+// something nobody asks for any more, so nothing says that the mode didn't change when it did.
+func TestTraySupersededFailureIsSilent(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.panelHidden = func() bool { return true }
+	oldShow := showTrayNotification
+	t.Cleanup(func() { showTrayNotification = oldShow })
+	var told []string
+	showTrayNotification = func(body string) { told = append(told, body) }
+	s := &shell{a: a}
+
+	for _, tc := range []struct {
+		name          string
+		first, second func()
+		fail          *error
+		want          string
+	}{
+		{"mode",
+			func() { a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil, s.trayFailed) },
+			func() { a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil, s.trayFailed) },
+			&f.failFallback, "Couldn't change the mode"},
+		{"server",
+			func() { a.selectServerThen(server{key: serverKey{"s1", "c2"}}, nil, s.trayFailed) },
+			func() { a.selectServerThen(server{key: serverKey{"s1", "c1"}}, nil, s.trayFailed) },
+			&f.failSelect, "Couldn't select that server"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queued []func()
+			a.async = func(fn func()) { queued = append(queued, fn) }
+			told, a.notices, a.noticeByID = nil, nil, nil
+			tc.first()
+			tc.second()
+			if len(queued) != 2 {
+				t.Fatalf("queued RPCs = %d, want 2", len(queued))
+			}
+			*tc.fail = errors.New("denied")
+			queued[0]()
+			if len(told) != 0 || len(a.notices) != 0 {
+				t.Fatalf("the replaced choice said %q, notices %q", told, a.notices)
+			}
+			// The choice that stands still says that it was refused.
+			queued[1]()
+			if len(told) != 1 || told[0] != tc.want || len(a.notices) != 1 {
+				t.Fatalf("the refused choice said %q, notices %q", told, a.notices)
+			}
+		})
+	}
+}
+
 func TestPendingOptionOwnershipTokens(t *testing.T) {
 	var o opt[string]
 	first := o.set("a")

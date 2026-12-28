@@ -362,20 +362,26 @@ func (a *app) ruleList() []*pb.RoutingRule {
 // It fetches no lists: the daemon announces every change with a status of a new revision,
 // and applyStatus fetches them for that.
 func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx context.Context) error) {
-	a.mutateThen(failPrefix, settle, revert, nil, call)
+	a.mutateThen(failPrefix, settle, func() bool {
+		if revert != nil {
+			revert()
+		}
+		return true
+	}, nil, call)
 }
 
 // mutateThen is mutate for a change made outside the panel: failed also hears of a refusal,
-// to report it where the change was made.
-func (a *app) mutateThen(failPrefix string, settle, revert func(), failed func(title string, err error), call func(ctx context.Context) error) {
+// to report it where the change was made. revert reports whether the change was still the
+// person's latest choice; a refusal of one they have replaced is not news to them.
+func (a *app) mutateThen(failPrefix string, settle func(), revert func() bool, failed func(title string, err error), call func(ctx context.Context) error) {
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		err := call(ctx)
 		a.postUI(func() {
 			if err != nil {
-				if revert != nil {
-					revert()
+				if !revert() {
+					return
 				}
 				a.fail(failPrefix, err)
 				if failed != nil {
@@ -433,10 +439,12 @@ func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil, nil) }
 func (a *app) setFallbackThen(f pb.Fallback, success func(), failed func(title string, err error)) {
 	token := a.pend.fallback.set(f)
 	a.syncTrayMenu()
-	revert := func() {
-		if a.pend.fallback.revertFor(token) {
-			a.syncTrayMenu()
+	revert := func() bool {
+		if !a.pend.fallback.revertFor(token) {
+			return false
 		}
+		a.syncTrayMenu()
+		return true
 	}
 	settle := func() {
 		if a.pend.fallback.doneFor(token) && success != nil {
@@ -462,10 +470,12 @@ func (a *app) selectServerThen(s server, success func(), failed func(title strin
 	a.requestHeight() // the list folds away, and the window with it
 	token := a.pend.active.set(s.key)
 	a.syncTrayMenu()
-	revert := func() {
-		if a.pend.active.revertFor(token) {
-			a.syncTrayMenu()
+	revert := func() bool {
+		if !a.pend.active.revertFor(token) {
+			return false
 		}
+		a.syncTrayMenu()
+		return true
 	}
 	settle := func() {
 		if a.pend.active.doneFor(token) && success != nil {
