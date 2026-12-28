@@ -11,11 +11,17 @@ import (
 )
 
 func DialContext(ctx context.Context, endpoint string) (net.Conn, error) {
+	if err := refused(endpoint); err != nil {
+		return nil, err
+	}
 	return winio.DialPipeContext(ctx, endpoint)
 }
 
 // Alive reports whether something accepts connections on endpoint.
 func Alive(endpoint string) bool {
+	if refused(endpoint) != nil {
+		return false
+	}
 	timeout := 500 * time.Millisecond
 	conn, err := winio.DialPipe(endpoint, &timeout)
 	if err != nil {

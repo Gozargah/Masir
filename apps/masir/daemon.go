@@ -86,7 +86,7 @@ func awaitRunningService() error {
 // startSessionDaemon starts a daemon that no service supervises, and says done.
 func startSessionDaemon(done string) error {
 	s := ui.Spin("Starting the masir daemon")
-	if err := ensureDaemon(false); err != nil {
+	if err := daemonEnsure(false); err != nil {
 		failWith(s, "", err)
 		return errReported
 	}
@@ -267,7 +267,7 @@ func daemonRestart(args) error {
 		if err != nil {
 			return err
 		}
-		if err := waitFor(func() bool { return !daemonAlive() }, 10*time.Second, "the daemon didn't stop"); err != nil {
+		if err := waitFor(func() bool { return !daemonAliveFn() }, 10*time.Second, "the daemon didn't stop"); err != nil {
 			return err
 		}
 	}
