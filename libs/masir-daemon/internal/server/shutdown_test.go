@@ -100,3 +100,23 @@ func TestBeginShutdownBoundsCollectionWaitingForStateLock(t *testing.T) {
 		t.Fatal("shutdown did not signal stopped")
 	}
 }
+
+func TestOnlyARestartHoldsTraffic(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		s := newTestServer(t)
+		held := 0
+		s.HoldTrafficWith(func() {
+			held++
+			select {
+			case <-s.Stopped():
+				t.Error("traffic is held only after the tunnel went down")
+			default:
+			}
+		})
+		s.restart.Store(restart)
+		s.BeginShutdown()
+		if want := map[bool]int{true: 1, false: 0}[restart]; held != want {
+			t.Errorf("restart=%v held traffic %d times, want %d", restart, held, want)
+		}
+	}
+}

@@ -489,3 +489,30 @@ func TestManagerWithoutSystemdResolvedRefusesWhatWouldNotWork(t *testing.T) {
 		})
 	}
 }
+
+func TestLookupsStayBlockedForTheNextDaemon(t *testing.T) {
+	old := tailscaleInterface
+	tailscaleInterface = func() string { return "" }
+	defer func() { tailscaleInterface = old }()
+
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	m.Leave()
+	if err := m.Stop(); err != nil { // the daemon's own cleanup follows
+		t.Fatal(err)
+	}
+	if !f.table() {
+		t.Fatal("lookups can leave between the two daemons")
+	}
+	next := &Manager{run: f.run}
+	next.Adopt()
+	if !f.table() {
+		t.Fatal("adopting removed the rule")
+	}
+	if err := next.Recover(); err != nil || f.table() {
+		t.Fatal("without a tunnel the rule stays and names don't resolve", err)
+	}
+}

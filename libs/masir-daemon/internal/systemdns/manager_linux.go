@@ -266,6 +266,30 @@ func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
 	}
 }
 
+// Leave ends the takeover but keeps the firewall rule, for the daemon that starts next to
+// Adopt. Until then names don't resolve, which is the point: the network's own resolver
+// would be asked outside the tunnel. The link's settings end with the link.
+func (m *Manager) Leave() {
+	m.mu.Lock()
+	cancel, done := m.cancel, m.done
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cancel, m.done = nil, nil
+	m.active, m.unlinked, m.synced = false, false, false
+	m.iface, m.servers = "", nil
+}
+
+// Adopt has nothing to prepare: Start replaces the rule in one step, and without a Start,
+// Recover removes it.
+func (m *Manager) Adopt() {}
+
 func (m *Manager) Stop() error {
 	m.mu.Lock()
 	if !m.active {

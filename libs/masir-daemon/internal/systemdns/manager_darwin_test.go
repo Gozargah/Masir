@@ -564,3 +564,62 @@ func TestFailedStopRetainsRecoveryAndRetries(t *testing.T) {
 		t.Fatalf("recovery journal = %q, %v; want cleared", raw, err)
 	}
 }
+
+func TestTheNextDaemonAdoptsWhatThePreviousLeft(t *testing.T) {
+	manual := []string{"8.8.8.8"}
+	left := func(t *testing.T) (*fakeBackend, *Manager) {
+		b := &fakeBackend{services: []service{{ID: "wifi", Servers: manual, Managed: true}}}
+		m := testManager(t, b)
+		start(t, m)
+		m.Leave()
+		if err := m.Stop(); err != nil { // the daemon's own cleanup follows
+			t.Fatal(err)
+		}
+		if !slices.Equal(b.services[0].Servers, captureDNS) {
+			t.Fatal("leaving gave the resolver back", b.services)
+		}
+		next := testManager(t, b)
+		next.dir = m.dir
+		return b, next
+	}
+	t.Run("adopt", func(t *testing.T) {
+		b, next := left(t)
+		b.beforeSet = func() {
+			if !slices.Equal(b.services[0].Servers, captureDNS) {
+				t.Error("the network's resolver came back in between")
+			}
+		}
+		next.Adopt()
+		start(t, next)
+		b.beforeSet = nil
+		if err := next.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(b.services[0].Servers, manual) {
+			t.Fatal("the original resolver is lost", b.services)
+		}
+	})
+	t.Run("no tunnel comes", func(t *testing.T) {
+		b, next := left(t)
+		next.Adopt()
+		if err := next.Recover(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(b.services[0].Servers, manual) {
+			t.Fatal(b.services)
+		}
+	})
+	t.Run("other resolver", func(t *testing.T) {
+		b, next := left(t)
+		next.Adopt()
+		if err := next.Start(context.Background(), "utun10", []string{"9.9.9.9"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := next.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(b.services[0].Servers, manual) {
+			t.Fatal("the original resolver is lost", b.services)
+		}
+	})
+}

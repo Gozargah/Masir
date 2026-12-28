@@ -11,6 +11,8 @@ import (
 
 type fakeMacManager struct {
 	starts, stops int
+	recovers      int
+	leaves        int
 	name          string
 	servers       []string
 	stopFail      bool
@@ -27,6 +29,8 @@ func (m *fakeMacManager) Start(_ context.Context, name string, servers []string)
 	}
 	return nil
 }
+func (m *fakeMacManager) Recover() error { m.recovers++; return nil }
+func (m *fakeMacManager) Leave()         { m.leaves++ }
 func (m *fakeMacManager) Stop() error {
 	m.stops++
 	if m.stopFail {
@@ -224,5 +228,31 @@ func TestMacDNSReappliesRunningTunAfterFailedStop(t *testing.T) {
 	}
 	if backend.starts != 2 || m.pending || m.active == "" {
 		t.Fatalf("starts=%d pending=%v active=%q", backend.starts, m.pending, m.active)
+	}
+}
+
+func TestMacDNSLeavesTheSystemResolverToTheNextDaemon(t *testing.T) {
+	backend := new(fakeMacManager)
+	server := new(fakeLocalServer)
+	m := &macDNS{manager: backend, active: "utun42", server: server}
+	c := &Core{systemDNS: m}
+	if err := c.CloseHeld(); err != nil {
+		t.Fatal(err)
+	}
+	if backend.leaves != 1 || !server.closed || m.active != "" {
+		t.Fatal(backend, server, m.active)
+	}
+	if err := c.RecoverSystemDNS(); err != nil || backend.recovers != 1 {
+		t.Fatal(backend, err)
+	}
+	m.active = "utun42"
+	if err := c.RecoverSystemDNS(); err != nil || backend.recovers != 1 {
+		t.Fatal("restored the resolver of a running tunnel", err)
+	}
+	// A restore that failed before still has to finish.
+	m.pending = true
+	m.leave()
+	if backend.leaves != 1 {
+		t.Fatal(backend)
 	}
 }

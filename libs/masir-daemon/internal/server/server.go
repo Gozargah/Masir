@@ -11,6 +11,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/hold"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/rulecheck"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -101,6 +102,8 @@ type Server struct {
 
 	stopOnce sync.Once
 	stopped  chan struct{}
+
+	holdTraffic func() // see HoldTrafficWith; nil when there is no tunnel to hold it for
 
 	geoMu    sync.RWMutex
 	geoCache map[string]geoCacheEntry
@@ -252,6 +255,14 @@ func (s *Server) Shutdown(ctx context.Context, _ *pb.ShutdownRequest) (*pb.Shutd
 	return &pb.ShutdownResponse{}, nil
 }
 
+// trafficHeld is a variable for tests.
+var trafficHeld = hold.Active
+
+// HoldTrafficWith sets what keeps traffic from leaving around the tunnel while the daemon
+// restarts into a new version. It is called right before the tunnel goes down, and returns
+// once it is safe to do that. Call it before Boot.
+func (s *Server) HoldTrafficWith(f func()) { s.holdTraffic = f }
+
 // BeginShutdown tears down what the daemon serves and tells its clients to go: every
 // stream ends, so a graceful stop can finish. Shutdown uses it after saying why; a
 // supervisor's signal (launchd's bootout, systemd's stop) uses it directly, because
@@ -296,9 +307,16 @@ func (s *Server) beginShutdown() {
 	// Tear the TUN and proxy down before answering. A new daemon waits for the reply
 	// before taking the socket, so returning first would let it start while the old TUN
 	// still held its address.
+	if s.restart.Load() && s.holdTraffic != nil {
+		s.holdTraffic()
+	}
 	s.xrayMu.Lock()
 	s.heldPorts.Store(false)
-	_ = s.xray.Close()
+	if trafficHeld() {
+		_ = s.xray.CloseHeld()
+	} else {
+		_ = s.xray.Close()
+	}
 	s.xrayMu.Unlock()
 	s.xray.Settle()
 	// Service/geo replacement must finish (or roll back in-process) before the

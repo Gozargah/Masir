@@ -17,14 +17,19 @@ import (
 
 // EnableSystemDNS is called only by the privileged daemon, after it owns its
 // socket. Tests and temporary latency-test instances never alter system DNS.
-func (c *Core) EnableSystemDNS() error {
+//
+// It restores what a crashed daemon left, unless adopt says that the previous one left it
+// for this one (see CloseHeld). Then RecoverSystemDNS has to follow.
+func (c *Core) EnableSystemDNS(adopt bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, err := systemdns.New()
 	if err != nil {
 		return err
 	}
-	if err := m.Recover(); err != nil {
+	if adopt {
+		m.Adopt()
+	} else if err := m.Recover(); err != nil {
 		return err
 	}
 	c.systemDNS = &macDNS{
@@ -38,12 +43,24 @@ func (c *Core) EnableSystemDNS() error {
 	return nil
 }
 
+// RecoverSystemDNS restores the system's DNS unless a tunnel is using it.
+func (c *Core) RecoverSystemDNS() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := c.systemDNS.(*macDNS); ok && m.active == "" && !m.pending {
+		return m.manager.Recover()
+	}
+	return nil
+}
+
 type localServer interface{ Close() error }
 
 type macDNS struct {
 	manager interface {
 		Start(context.Context, string, []string) error
 		Stop() error
+		Recover() error
+		Leave()
 	}
 	startLocal func(listen, upstream string) (localServer, error)
 	checkLocal func(listen string) error
@@ -157,6 +174,21 @@ func (m *macDNS) settle() {
 	if s, ok := m.manager.(interface{ Settle() }); ok {
 		s.Settle()
 	}
+}
+
+// leave closes the local resolver without giving the system's DNS back.
+func (m *macDNS) leave() {
+	if m.active == "" || m.pending {
+		return // nothing taken over, or a restore that close has to finish
+	}
+	m.manager.Leave()
+	if m.server != nil {
+		if err := m.server.Close(); err != nil {
+			log.Printf("system DNS: close local DNS: %v", err)
+		}
+		m.server = nil
+	}
+	m.active = ""
 }
 
 func (m *macDNS) close() error {

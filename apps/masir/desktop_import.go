@@ -28,10 +28,29 @@ func daemonImportDesktop(a args) error {
 	fmt.Println("authorized")
 	ctx, cancel := context.WithTimeout(appCtx, 4*time.Minute)
 	defer cancel()
-	return masird.InstallDesktopOffline(ctx, source, user, version, stopOfflineService, func() error {
+	stop, resume := heldRestart(user, stopOfflineService, func() error {
 		if err := service.EnsureBinaryReady(service.BinaryPath()); err != nil {
 			return err
 		}
 		return startOfflineService()
 	})
+	return masird.InstallDesktopOffline(ctx, source, user, version, stop, resume)
+}
+
+// heldRestart holds traffic from stop until the service runs again, and lets it go when
+// the service can't be stopped or started.
+func heldRestart(user string, stop, resume func() error) (heldStop, heldResume func() error) {
+	release := func() {}
+	letGo := func(err error) error {
+		if err != nil {
+			release()
+		}
+		return err
+	}
+	return func() error {
+			release = holdTrafficFn(user)
+			return letGo(stop())
+		}, func() error {
+			return letGo(resume())
+		}
 }

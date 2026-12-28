@@ -41,6 +41,8 @@ var (
 
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
+	holdTrafficFn            = holdTraffic
+	applyServiceDefinitionFn = applyServiceDefinition
 	installBinaryFn          = installBinary
 	installServiceFn         = installService
 	waitServiceReadyFn       = waitServiceReady
@@ -320,7 +322,13 @@ func daemonRollback(args) error {
 	if _, err := os.Stat(prev); err != nil {
 		return fail("there is no previous version to restore")
 	}
-	if err := rollbackServiceBinary(bin, stopServiceForInstallFn, restartServiceFn, labelServiceBinary); err != nil {
+	release := func() {}
+	stop := func() (bool, error) {
+		release = holdTrafficFn("")
+		return stopServiceForInstallFn()
+	}
+	if err := rollbackServiceBinary(bin, stop, restartServiceFn, labelServiceBinary); err != nil {
+		release()
 		return err
 	}
 	if err := serviceAnswers("", "The previous masir version is back in place, but the service hasn't answered yet."); err != nil {
@@ -1208,8 +1216,37 @@ func syncServiceUnit(user string) error {
 
 func applySyncedServiceUnit(user string, retry bool) error {
 	return syncServiceUnitWith(user, func(path, text string) error {
-		return applyServiceDefinition(path, text, retry)
+		return applyHeld(path, text, user, retry)
 	})
+}
+
+// applyHeld writes the definition, and holds traffic when that restarts the service.
+func applyHeld(path, text, user string, retry bool) error {
+	if old, err := os.ReadFile(path); err == nil && string(old) == text && !retry {
+		return nil
+	}
+	release := holdTrafficFn(user)
+	err := applyServiceDefinitionFn(path, text, retry)
+	if err != nil {
+		release()
+	}
+	return err
+}
+
+// daemonHold keeps traffic from leaving around the tunnel until the daemon that runs now
+// has been replaced by one with a tunnel, or half a minute has passed. See holdTraffic.
+func daemonHold(a args) error {
+	return masird.RunHold(appCtx, serviceSocket(a.str("user")), os.Stdout)
+}
+
+// holdTraffic starts that in the background, for work with root rights that is about to
+// restart the service for an update. Call the result if the service didn't start again.
+func holdTraffic(user string) (release func()) {
+	exe, err := self()
+	if err != nil {
+		return func() {}
+	}
+	return masird.HoldTraffic(exe, user)
 }
 
 func syncServiceUnitWith(user string, apply func(string, string) error) error {
