@@ -22,6 +22,10 @@ import (
 // retryEvery is how often a config that failed to apply in the background is retried.
 const retryEvery = 15 * time.Second
 
+// maxRetryTicks is the longest pause between those retries, in ticks of retryEvery, while
+// an earlier config runs.
+const maxRetryTicks = int(10 * time.Minute / retryEvery)
+
 type Server struct {
 	diagnosticPath string
 	pb.UnimplementedDaemonServiceServer
@@ -38,6 +42,8 @@ type Server struct {
 	resolved          []compose.ResolvedRule // user rules as last applied
 	running           running                // what the last successful apply brought up
 	lastErr           string                 // why what runs doesn't match the state, from a background apply
+	retryPause        int                    // ticks of retryEvery between retries, 0 before the first
+	retryIn           int                    // ticks left until the next one
 	config            []byte                 // the composed Xray config, as written to xray.json
 	// ruleProblems are the enabled rules the geo data can't build, as of the last check
 	// (see gate); suspended is the subset the running config leaves out.
@@ -390,12 +396,36 @@ func (s *Server) retryFailed(ctx context.Context) {
 		case <-t.C:
 		}
 		s.mu.Lock()
-		if s.lastErr != "" {
-			_ = s.reconcileLocked(ctx)
-		}
+		s.retryLocked(ctx)
 		s.mu.Unlock()
 	}
 }
+
+// retryLocked is one tick of retryFailed. It reports whether it applied the state again.
+//
+// A config that can't start stops the one that runs before that one is brought back, so
+// each retry drops every connection. While one runs, the retries get rarer. With nothing
+// running there is nothing to interrupt, and a boot recovers as soon as it can.
+// Expects s.mu held.
+func (s *Server) retryLocked(ctx context.Context) bool {
+	if s.lastErr == "" {
+		return false
+	}
+	if s.retryIn > 1 && s.xray.Running() {
+		s.retryIn--
+		return false
+	}
+	pause := min(max(2*s.retryPause, 2), maxRetryTicks)
+	if err := s.reconcileLocked(ctx); err != nil && s.xray.Running() {
+		s.retryPause, s.retryIn = pause, pause
+	} else {
+		s.resetRetryLocked()
+	}
+	return true
+}
+
+// resetRetryLocked makes the next failure's first retry come after retryEvery again.
+func (s *Server) resetRetryLocked() { s.retryPause, s.retryIn = 0, 0 }
 
 var Version = "dev" // overridden via -ldflags "-X .../server.Version=0.1.0"
 

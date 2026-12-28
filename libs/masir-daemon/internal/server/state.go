@@ -99,6 +99,7 @@ func (s *Server) recordApplyFailureLocked(ctx context.Context, action string, er
 		return
 	}
 	s.lastErr = status.Convert(err).Message()
+	s.resetRetryLocked()
 	s.diagnostic(ctx, "error", action, err)
 	s.changes.notify()
 }
@@ -211,6 +212,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	// What runs now matches what is saved, so an error from an earlier background
 	// apply no longer describes this daemon.
 	s.lastErr = ""
+	s.resetRetryLocked()
 	return nil
 }
 
@@ -349,6 +351,7 @@ func (s *Server) reconcileLocked(ctx context.Context) error {
 // moved, fallen back to proxy, or the selection may have followed a rotated config.
 func (s *Server) subscriptionsChanged(ctx context.Context) {
 	s.mu.Lock()
+	s.resetRetryLocked() // what failed before may work with the new servers
 	_ = s.reconcileLocked(ctx)
 	s.mu.Unlock()
 	s.refreshSubscriptionCounts()
