@@ -229,6 +229,93 @@ if [ -n "${SUB_URL:-}" ]; then
 			[ "$own" -gt 0 ] && ok "Xray gets out again after a reconnect in the same daemon" ||
 				bad "Xray's own connections did not get out after a reconnect"
 		fi
+		# A restart into a new version must not let traffic out around the tunnel. Count what
+		# leaves for an address that only the prober asks, past Xray's own packets, which carry
+		# its mark. A plain restart, which nothing holds traffic for, proves that the count works.
+		probe=1.0.0.1
+		service_socket=$(ss -Hlx | awk '/masir/ && /\.sock/ {for (i=1; i<=NF; i++) if ($i ~ /masir.*\.sock$/) {print $i; exit}}')
+		leaked() {
+			nft -f - <<-EOF
+				add table inet masir_test
+				delete table inet masir_test
+				table inet masir_test {
+				 chain out {
+				  type filter hook output priority 10;
+				  oifname "$dev" ip daddr $probe meta mark != 0x353 counter accept
+				 }
+				}
+			EOF
+			(while :; do
+				timeout 0.3 bash -c "echo x >/dev/udp/$probe/9; echo x >/dev/tcp/$probe/80" 2>/dev/null
+				sleep 0.02
+			done) &
+			local prober=$!
+			sleep 0.5
+			"$@" >/tmp/restart.log 2>&1
+			sleep "${settle:-5}"
+			kill "$prober" 2>/dev/null
+			wait "$prober" 2>/dev/null
+			leaks=$(nft list table inet masir_test | awk '/counter packets/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
+			nft delete table inet masir_test
+		}
+		# What the app and the CLI ask for once an update is in place: an empty gRPC message.
+		new_version() {
+			printf '\0\0\0\0\0' >/tmp/empty.grpc
+			su - "$u" -c "curl -sS -m 15 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart"
+		}
+		tunnel_up() { ip -br link | grep -qE '^(tun|utun)'; }
+		held() { pgrep -f 'daemon hold' >/dev/null; }
+		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
+			note "nft or curl with HTTP/2 is missing; restarts into a new version cannot be checked"
+		else
+			leaked systemctl restart masird
+			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
+				bad "no packet left during a plain restart, so the next checks prove nothing"
+			leaked new_version
+			[ "$leaks" = 0 ] && tunnel_up && ok "no traffic leaves while a new version starts" ||
+				bad "$leaks packets left while a new version started: $(tail -1 /tmp/restart.log)"
+			journalctl -u masird --since -15s -o cat | grep 'traffic was held for' || bad "nothing held traffic"
+			held && bad "the hold outlived the restart" || ok "the hold ends once the tunnel is back"
+			cp "$unit" /tmp/unit.before
+			echo '# older' >>"$unit"
+			systemctl daemon-reload
+			leaked /usr/local/bin/masir daemon sync-unit --user "$uid"
+			[ "$leaks" = 0 ] && tunnel_up && ok "no traffic leaves while an update applies a new unit" ||
+				bad "$leaks packets left while a new unit was applied: $(tail -1 /tmp/restart.log)"
+
+			# New versions that don't work. The network has to come back without the tunnel.
+			service_bin=/usr/local/lib/masir/masir
+			broken() { # $1 is what `daemon run` does
+				cp -a "$service_bin" "$service_bin.works" # with its SELinux label
+				printf '#!/bin/sh\n[ "$2" = run ] && { %s; }\nexec %s.works "$@"\n' "$1" "$service_bin" >/tmp/broken
+				install -m 0755 /tmp/broken "$service_bin.new" && mv "$service_bin.new" "$service_bin"
+			}
+			repair() {
+				mv "$service_bin.works" "$service_bin"
+				systemctl reset-failed masird 2>/dev/null
+				systemctl restart masird
+				sleep 4
+				tunnel_up || bad "the tunnel is not back after the broken version"
+			}
+			direct() { # without the tunnel, the hold or the DNS rule in the way
+				! held && ! tunnel_up && ! nft list table inet masir_dns >/dev/null 2>&1 &&
+					su - "$u" -c "curl -s -m 8 -o /dev/null http://1.1.1.1/"
+			}
+			broken 'exec sleep 300'
+			settle=20 leaked new_version
+			[ "$leaks" = 0 ] && held && ok "traffic waits for a new version that hangs" ||
+				bad "with a version that hangs, $leaks packets left before the limit"
+			sleep 14
+			direct && ok "the network works again when that version never starts" ||
+				bad "no network after a version that hangs: $(ip -br link | tr '\n' ' ')"
+			repair
+			broken 'exit 1'
+			new_version
+			sleep 8
+			direct && ok "the network works again after a version that crashes" ||
+				bad "no network after a version that crashes: $(ip -br link | tr '\n' ' ')"
+			repair
+		fi
 		# Many systems have no systemd-resolved. Then the firewall rule does its work, and
 		# without nft either the tunnel must not start. It must not start either while
 		# /etc/resolv.conf still names the stopped service.
