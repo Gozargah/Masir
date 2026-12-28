@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 
 	coreanalytics "github.com/Gozargah/Masir/libs/masir-core/analytics"
 	"github.com/Gozargah/Masir/libs/masir-core/client"
@@ -365,6 +367,7 @@ func main() {
 	defer conn.Close()
 
 	a := newApp(d, "")
+	mygo.Updater.SetHTTPClient(&http.Client{Transport: newUpdateTransport(&a.localProxy, netproxy.Transport())})
 	demo := os.Getenv("MASIR_DEMO")
 	a.starPromptDemo = demo == "star"
 	ctx, cancel := context.WithCancel(context.Background())

@@ -108,6 +108,7 @@ type app struct {
 	// What the daemon last said.
 	reachable   bool
 	status      *pb.Status
+	localProxy  localProxy // where the app updater's requests go while it runs
 	refreshRev  uint64
 	listRefresh uint64
 	down, up    uint64 // bytes per second
@@ -442,6 +443,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
 	a.status = st
+	a.localProxy.follow(st) // before observeUpdates, which may ask the app feed
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false
 		a.connection.generation++
@@ -490,6 +492,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.localProxy.follow(nil)
 	a.trackStarConnection()
 	a.down, a.up = 0, 0
 	if changed {
