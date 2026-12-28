@@ -317,7 +317,7 @@ func TestAppUpdateTakesAProxyThatStartsMeanwhile(t *testing.T) {
 func TestAppUpdateLeavesADeadServer(t *testing.T) {
 	n := newUpdateNet(t)
 	a, f, rt := proxyUpdater(t, n)
-	rt.wait = 50 * time.Millisecond
+	rt.wait = time.Second // also what the path that works gets, so not too short for -race
 	hung, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -378,10 +378,11 @@ func TestAppUpdateLeavesAHungDirectPath(t *testing.T) {
 		t.Cleanup(func() { silent.Close() })
 		return c, nil
 	}
+	rt.wait = time.Second // the proxy gets it too, so not too short for -race
 	p := newFakeProxy(t, n)
 	a.applyStatus(proxyStatus(f, p, true))
 	rt.rest(a.localProxy.addr.Load())
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // MyGo's wait, shorter
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // MyGo's wait, shorter
 	defer cancel()
 	body, err := mygoGet(ctx, archiveURL)
 	if err != nil {
