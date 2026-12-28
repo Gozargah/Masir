@@ -253,8 +253,9 @@ func (a *app) installDaemonService() {
 		a.postUI(func() {
 			defer func() { a.serviceBusy = false }()
 			if err != nil {
+				// Masir may be installed all the same: the command also reports a service
+				// that didn't answer in time. What is there now is read below either way.
 				a.fail("Couldn't install the background service: ", err)
-				return
 			}
 			a.binary = daemonBinary() // the service's copy is the one to start from now
 			a.serviceChecked = time.Time{}
@@ -277,12 +278,11 @@ func (a *app) startDaemonService() {
 	}
 	a.serviceBusy = true
 	a.async(func() {
-		err := startService(bin)
+		err := startServiceFn(bin)
 		a.postUI(func() {
 			defer func() { a.serviceBusy = false }()
 			if err != nil {
-				a.fail("Couldn't start the background service: ", err)
-				return
+				a.fail("Couldn't start the background service: ", err) // it may still be on its way up
 			}
 			a.serviceChecked = time.Time{}
 			a.refreshServiceState()
@@ -337,6 +337,7 @@ const handoverPortTimeout = 15 * time.Second
 // Tests replace the service operations to avoid permission prompts and real ports.
 var (
 	installServiceFn = installService
+	startServiceFn   = startService
 	removeServiceFn  = uninstallService
 	daemonPortWait   = func() error { return masird.WaitPortsFree("", handoverPortTimeout) }
 )
