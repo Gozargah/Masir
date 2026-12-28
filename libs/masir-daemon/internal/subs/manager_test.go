@@ -585,6 +585,25 @@ func TestSlowProviderIsNotCutShortWithoutAProxy(t *testing.T) {
 	}
 }
 
+// A subscription whose servers have all expired is the one that most needs its refresh,
+// and then the proxy runs but reaches nothing.
+func TestSlowProviderIsAskedAgainWhenTheProxyFails(t *testing.T) {
+	previousDirect := directTimeout
+	directTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { directTimeout = previousDirect })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(4 * directTimeout)
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(slow.Close)
+	m := newTestManager(t, func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("the proxy's server doesn't answer")
+	})
+	if _, err := m.Add(context.Background(), slow.URL, "", 0); err != nil {
+		t.Fatalf("a slow provider failed behind a dead proxy: %v", err)
+	}
+}
+
 func TestAlterAndRemove(t *testing.T) {
 	ctx := context.Background()
 	p := newProvider(t, trojanWS)

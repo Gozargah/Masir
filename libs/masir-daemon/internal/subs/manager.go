@@ -1209,17 +1209,19 @@ func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, er
 		}
 		return f, configs, nil
 	}
-	if errors.Is(perr, xray.ErrNotRunning) {
-		if cutShort {
-			// Nothing can take over after all, so the provider gets the full time.
-			f, configs, err = fetchAndParse(ctx, m.direct, u)
-			if err == nil {
-				err = ctx.Err()
-			}
-			if err == nil {
-				return f, configs, nil
-			}
+	if cutShort {
+		// Nothing took over after all, so the provider gets the time that is left: all of
+		// it when the proxy isn't running, the rest when the proxy's own server is what
+		// failed, as it does once a subscription's servers have expired.
+		f, configs, err = fetchAndParse(ctx, m.direct, u)
+		if err == nil {
+			err = ctx.Err()
 		}
+		if err == nil {
+			return f, configs, nil
+		}
+	}
+	if errors.Is(perr, xray.ErrNotRunning) {
 		return fetched{}, nil, wrapFetch(err)
 	}
 	return fetched{}, nil, wrapFetch(fmt.Errorf("%v; via proxy: %v", err, perr))
