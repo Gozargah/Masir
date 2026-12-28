@@ -18,6 +18,7 @@ type jsonCommandDaemon struct {
 	subs       []*pb.Subscription
 	selectErr  error
 	selections int
+	testErrs   map[string]error // by subscription id
 }
 
 func (f *jsonCommandDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest, ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
