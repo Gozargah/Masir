@@ -36,7 +36,7 @@ var ignoredRPCs = map[string]bool{
 // list refreshes, streams, and latency batches must stay quiet.
 var measuredRPCs = map[string]bool{
 	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true,
-	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "SetRuleEnabled": true,
+	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "MoveRules": true, "SetRuleEnabled": true,
 	"AddInbound": true, "RemoveInbound": true, "AlterInbound": true,
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,
 	"UpdateSubscription": true, "AddSubscription": true, "RemoveSubscription": true, "AlterSubscription": true, "SelectConfig": true,

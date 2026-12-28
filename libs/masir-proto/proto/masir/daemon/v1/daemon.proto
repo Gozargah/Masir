@@ -39,6 +39,9 @@ service DaemonService {
   rpc RemoveRouting(RemoveRoutingRequest) returns (RemoveRoutingResponse);
   rpc AlterRouting(AlterRoutingRequest) returns (AlterRoutingResponse);
   rpc MoveRouting(MoveRoutingRequest) returns (MoveRoutingResponse);
+  // Changes the order rules are checked in, where the first match wins, and applies it to
+  // what runs. Tags, targets and whether a rule is on stay as they are.
+  rpc MoveRules(MoveRulesRequest) returns (MoveRulesResponse);
   rpc TestRouting(TestRoutingRequest) returns (TestRoutingResponse);
   // CheckRules verifies every enabled rule against the installed geo data, the same
   // check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -381,7 +384,12 @@ message SetRuleEnabledRequest {
 message SetRuleEnabledResponse {}
 
 message ListRoutingRulesRequest {}
-message ListRoutingRulesResponse { repeated RoutingRule rules = 1; }
+message ListRoutingRulesResponse {
+  // In the order they are checked, those that are off among them.
+  repeated RoutingRule rules = 1;
+  // Whether this daemon has MoveRules.
+  bool supports_moving_rules = 2;
+}
 
 // rule_json is an xray field rule without outboundTag/balancerTag; the target picks the outbound.
 message AddRoutingRequest { string rule_json = 1; string rule_tag = 2; bool prepend = 3; string target = 4;
@@ -404,8 +412,16 @@ message AlterRoutingRequest {
 message AlterRoutingResponse {}
 
 // Moves the rule so it ends up at index (0 is first); an index past the end makes it last.
+// MoveRules names a neighbour instead, which doesn't go stale; this stays for older clients.
 message MoveRoutingRequest { string rule_tag = 1; uint32 index = 2; }
 message MoveRoutingResponse {}
+
+// Puts the rules in rule_tags, as a block in the order given, before the one with
+// before_rule_tag, or at the end when it is empty, as MoveSubscriptions does.
+// NOT_FOUND when a tag or before_rule_tag is no longer there, and INVALID_ARGUMENT when
+// rule_tags is empty, repeats a tag or contains before_rule_tag; nothing is moved then.
+message MoveRulesRequest { repeated string rule_tags = 1; string before_rule_tag = 2; }
+message MoveRulesResponse {}
 
 message TestRoutingRequest { string domain = 1; string ip = 2; uint32 port = 3; string network = 4; string inbound_tag = 5; }
 // matched is false when no rule applies and xray falls back to the first outbound.

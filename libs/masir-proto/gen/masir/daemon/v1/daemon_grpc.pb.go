@@ -41,6 +41,7 @@ const (
 	DaemonService_RemoveRouting_FullMethodName             = "/masir.daemon.v1.DaemonService/RemoveRouting"
 	DaemonService_AlterRouting_FullMethodName              = "/masir.daemon.v1.DaemonService/AlterRouting"
 	DaemonService_MoveRouting_FullMethodName               = "/masir.daemon.v1.DaemonService/MoveRouting"
+	DaemonService_MoveRules_FullMethodName                 = "/masir.daemon.v1.DaemonService/MoveRules"
 	DaemonService_TestRouting_FullMethodName               = "/masir.daemon.v1.DaemonService/TestRouting"
 	DaemonService_CheckRules_FullMethodName                = "/masir.daemon.v1.DaemonService/CheckRules"
 	DaemonService_SetRuleEnabled_FullMethodName            = "/masir.daemon.v1.DaemonService/SetRuleEnabled"
@@ -120,6 +121,9 @@ type DaemonServiceClient interface {
 	RemoveRouting(ctx context.Context, in *RemoveRoutingRequest, opts ...grpc.CallOption) (*RemoveRoutingResponse, error)
 	AlterRouting(ctx context.Context, in *AlterRoutingRequest, opts ...grpc.CallOption) (*AlterRoutingResponse, error)
 	MoveRouting(ctx context.Context, in *MoveRoutingRequest, opts ...grpc.CallOption) (*MoveRoutingResponse, error)
+	// Changes the order rules are checked in, where the first match wins, and applies it to
+	// what runs. Tags, targets and whether a rule is on stay as they are.
+	MoveRules(ctx context.Context, in *MoveRulesRequest, opts ...grpc.CallOption) (*MoveRulesResponse, error)
 	TestRouting(ctx context.Context, in *TestRoutingRequest, opts ...grpc.CallOption) (*TestRoutingResponse, error)
 	// CheckRules verifies every enabled rule against the installed geo data, the same
 	// check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -435,6 +439,16 @@ func (c *daemonServiceClient) MoveRouting(ctx context.Context, in *MoveRoutingRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(MoveRoutingResponse)
 	err := c.cc.Invoke(ctx, DaemonService_MoveRouting_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) MoveRules(ctx context.Context, in *MoveRulesRequest, opts ...grpc.CallOption) (*MoveRulesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveRulesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveRules_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -872,6 +886,9 @@ type DaemonServiceServer interface {
 	RemoveRouting(context.Context, *RemoveRoutingRequest) (*RemoveRoutingResponse, error)
 	AlterRouting(context.Context, *AlterRoutingRequest) (*AlterRoutingResponse, error)
 	MoveRouting(context.Context, *MoveRoutingRequest) (*MoveRoutingResponse, error)
+	// Changes the order rules are checked in, where the first match wins, and applies it to
+	// what runs. Tags, targets and whether a rule is on stay as they are.
+	MoveRules(context.Context, *MoveRulesRequest) (*MoveRulesResponse, error)
 	TestRouting(context.Context, *TestRoutingRequest) (*TestRoutingResponse, error)
 	// CheckRules verifies every enabled rule against the installed geo data, the same
 	// check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -1011,6 +1028,9 @@ func (UnimplementedDaemonServiceServer) AlterRouting(context.Context, *AlterRout
 }
 func (UnimplementedDaemonServiceServer) MoveRouting(context.Context, *MoveRoutingRequest) (*MoveRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MoveRouting not implemented")
+}
+func (UnimplementedDaemonServiceServer) MoveRules(context.Context, *MoveRulesRequest) (*MoveRulesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveRules not implemented")
 }
 func (UnimplementedDaemonServiceServer) TestRouting(context.Context, *TestRoutingRequest) (*TestRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TestRouting not implemented")
@@ -1515,6 +1535,24 @@ func _DaemonService_MoveRouting_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).MoveRouting(ctx, req.(*MoveRoutingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_MoveRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveRulesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveRules(ctx, req.(*MoveRulesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2242,6 +2280,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "MoveRouting",
 			Handler:    _DaemonService_MoveRouting_Handler,
+		},
+		{
+			MethodName: "MoveRules",
+			Handler:    _DaemonService_MoveRules_Handler,
 		},
 		{
 			MethodName: "TestRouting",
