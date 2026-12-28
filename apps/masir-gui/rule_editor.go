@@ -56,6 +56,7 @@ type rulePageState struct {
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
 	busy, more, removing               bool
+	removingAt                         time.Time // when removing began
 }
 
 type cachedRuleEntries struct {
@@ -654,6 +655,9 @@ func (a *app) ruleEditView(p palette) {
 						if st.removing {
 							remove := ui.Button("Remove").Key("confirm-editor-remove").Label("Confirm remove rule").Style(style.Height(28), style.Grow(1), style.Basis(0), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC)).Disabled(binding(a, func() bool { return st.busy }))
 							remove.OnClick(func() {
+								if !confirmReady(st.removingAt) {
+									return
+								}
 								defer a.refreshUI()
 								st.removing = false
 								a.deleteSelectedRule()
@@ -667,7 +671,7 @@ func (a *app) ruleEditView(p palette) {
 							})
 							trash.OnClick(func() {
 								defer a.refreshUI()
-								st.removing = true
+								st.removing, st.removingAt = true, ui.Current().Now()
 							})
 						}
 						ui.Button("Cancel").Key("cancel-rule").Label("Cancel rule editing").Style(style.Height(28), style.Grow(1), style.Basis(0)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
@@ -816,11 +820,14 @@ func (a *app) ruleDetailsBody(p palette) {
 			if !st.removing {
 				button("remove-rule", "Remove rule", false, st.busy, false, p).OnClick(func() {
 					defer a.refreshUI()
-					st.removing = true
+					st.removing, st.removingAt = true, ui.Current().Now()
 				})
 			} else {
 				label("Remove this rule?", sizeCaption, 15, 500, p.errorC)
 				button("confirm-remove-rule", "Remove", true, st.busy, st.busy, p).OnClick(func() {
+					if !confirmReady(st.removingAt) {
+						return
+					}
 					defer a.refreshUI()
 					a.deleteSelectedRule()
 				})

@@ -951,6 +951,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 	if f.called("remove r1") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -976,6 +977,7 @@ func TestRightClickOpensTheRuleMenu(t *testing.T) {
 	if f.called("remove r2") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -1114,6 +1116,7 @@ func TestRemovedRuleLeavesAtOnceAndReturnsIfRefused(t *testing.T) {
 	_ = tt.RightClick(ltr("bank.test"))
 	tt.Advance(time.Second)
 	_ = tt.Click("Remove Rule")
+	tt.Advance(confirmGuard)
 	_ = tt.Click("Remove")
 	tt.Advance(time.Second)
 	if tt.HasText(ltr("bank.test")) || !tt.HasText("rules") {
