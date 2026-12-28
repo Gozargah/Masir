@@ -114,6 +114,8 @@ func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, err
 	for _, k := range a.list("unset") {
 		if mapped, ok := flagKeys[k]; ok {
 			k = mapped
+		} else if !isMatcher(k, orig.match, d.match) {
+			return d, fail("unknown matcher %q; one of: %s", k, strings.Join(orderedFlags, ", "))
 		}
 		delete(d.match, k)
 	}
@@ -136,6 +138,13 @@ func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, err
 		d.name = a.str("rename")
 	}
 	return d, nil
+}
+
+// isMatcher reports whether key names something a rule can match: one the wizard knows, or
+// one that a rule here has from its JSON.
+func isMatcher(key string, rules ...ruleMatch) bool {
+	return slices.ContainsFunc(matcherKinds, func(k matcherKind) bool { return k.key == key }) ||
+		slices.ContainsFunc(rules, func(m ruleMatch) bool { _, ok := m[key]; return ok })
 }
 
 func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {

@@ -161,7 +161,7 @@ Each rule sends its traffic to one of:
 - `proxy`: the active server
 - `direct`: straight out, skipping the proxy
 - `block`: dropped
-- a specific server, from any subscription (`--via <server id>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
+- a specific server, from any subscription (`--via <server id or name>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
 - a custom Xray outbound (`outbound:<tag>`)
 
 ```sh
@@ -245,7 +245,7 @@ masir settings reset mixedPort
 | `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
-| `masir update [--check]` | Install the latest masir release |
+| `masir update [--check [--json]]` | Install the latest masir release |
 | `masir update geo [--disable-broken-rules]` | Refresh geosite.dat and geoip.dat, unless that would break a rule |
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
 | `masir traffic [--json]` | Download and upload through masir, live |

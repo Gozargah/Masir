@@ -19,6 +19,7 @@ type editRulesDaemon struct {
 	alterErr error
 	alters   []*pb.AlterRoutingRequest
 	moves    []*pb.MoveRoutingRequest
+	removed  []string
 	onMove   func(*editRulesDaemon)
 	onAlter  func(*editRulesDaemon)
 	moveErr  error
@@ -398,6 +399,42 @@ func TestQuittingTheBrokenRulesQuestionLeavesTheRuleAsItWas(t *testing.T) {
 		}
 		if i := tc.f.find("a"); i != 0 || tc.f.rules[i].Target != "proxy" {
 			t.Errorf("%s: the rule changed: %+v", name, tc.f.rules)
+		}
+	}
+}
+
+func TestUnsetRefusesANameThatIsNoMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		unset string
+		fails bool
+		want  string // the match that is left
+	}{
+		{"domain", false, `{"inboundTag":["tun"],"port":"443"}`},
+		{"inboundTag", false, `{"domain":["example.com"],"port":"443"}`}, // from JSON; no flag sets it
+		{"inboundTag,inboundTag", false, `{"domain":["example.com"],"port":"443"}`},
+		{"source-port", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`}, // known, and not in this rule
+		{"sourcePort", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`},
+		{"app", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`},
+		{"domains", true, ""},
+		{"port,domains", true, ""},
+	} {
+		rule := editRule("netflix", false)
+		rule.RuleJson = `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`
+		f := &editRulesDaemon{rules: []*pb.RoutingRule{rule}}
+		useEditRulesDaemon(t, f)
+		_, err := captureCommandOutput(t, func() error {
+			return cmdRulesEdit(args{pos: []string{"netflix"}, flags: map[string][]string{"unset": {tc.unset}, "rename": {"films"}}})
+		})
+		if tc.fails {
+			if err == nil || !strings.Contains(err.Error(), `"domains"`) || !strings.Contains(err.Error(), "source-port") || len(f.alters) != 0 {
+				t.Errorf("--unset %s: %v, %d changes, want it refused with the names that work", tc.unset, err, len(f.alters))
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("--unset %s: %v", tc.unset, err)
+		} else if f.rules[0].RuleJson != tc.want {
+			t.Errorf("--unset %s left %s, want %s", tc.unset, f.rules[0].RuleJson, tc.want)
 		}
 	}
 }
