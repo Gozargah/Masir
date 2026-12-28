@@ -62,8 +62,9 @@ type Subscription struct {
 	Skipped      []Skipped `json:"skipped,omitempty"`
 	SkippedCount int       `json:"skippedCount,omitempty"`
 
-	// revision advances on every committed subscription mutation in this
-	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
+	// revision advances in this process whenever a fetch replaces the configs or the URL
+	// changes, so an out-of-lock fetch cannot overwrite a newer one. A failed refresh or a
+	// new name leaves it alone: neither makes a fetch that is still running out of date.
 	revision uint64
 }
 
@@ -370,8 +371,6 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.URL = newURL
 		s.CheckedAt = m.now()
 		s.applyFetch(f, configs, s.CheckedAt)
-	}
-	if newURL != "" || name != nil || customIntervalMinutes != nil {
 		s.revision++
 	}
 	err = m.save(s)
@@ -473,8 +472,8 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		s.LastError = ferr.Error()
 	} else {
 		s.applyFetch(f, configs, s.CheckedAt)
+		s.revision++
 	}
-	s.revision++
 	err = m.save(s)
 	m.mu.Unlock()
 	if ferr != nil {

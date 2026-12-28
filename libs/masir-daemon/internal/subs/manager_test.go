@@ -1225,6 +1225,72 @@ func TestStaleRefreshFailureDoesNotMarkNewURL(t *testing.T) {
 	}
 }
 
+// A refresh that takes longer than another change must still be saved, unless that change
+// brought newer servers.
+func TestRefreshIsSavedDespiteAnotherChange(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		during func(t *testing.T, m *Manager, id string)
+	}{
+		{"failed refresh", func(t *testing.T, m *Manager, id string) {
+			if _, err := m.Update(ctx, id); !errors.Is(err, ErrFetch) {
+				t.Errorf("the other refresh = %v, want ErrFetch", err)
+			}
+		}},
+		{"rename", func(t *testing.T, m *Manager, id string) {
+			name := "renamed"
+			if _, err := m.Alter(ctx, id, &name, nil, nil); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				switch count.Add(1) {
+				case 1:
+					_, _ = w.Write([]byte(trojanWS))
+				case 2:
+					close(started)
+					<-release
+					_, _ = w.Write([]byte(links()))
+				default:
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			}))
+			defer srv.Close()
+			m := newTestManager(t, nil)
+			s, err := m.Add(ctx, srv.URL, "mine", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Update(ctx, s.ID)
+				done <- err
+			}()
+			<-started
+			tc.during(t, m, s.ID)
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Get(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Configs) != 4 || got.LastError != "" {
+				t.Fatalf("stored %d configs with error %q, want the 4 the provider served", len(got.Configs), got.LastError)
+			}
+			if tc.name == "rename" && got.Name != "renamed" {
+				t.Fatalf("name = %q, the refresh undid the rename", got.Name)
+			}
+		})
+	}
+}
+
 func TestActiveUsesSubscriptionConfigWhenActiveCopyCannotBeWritten(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory permissions do not block writes the same way")
