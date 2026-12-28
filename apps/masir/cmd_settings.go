@@ -301,6 +301,9 @@ func settingNote(s setting, st *pb.Status) string {
 	if s.kind == "minutes" { // the daemon's own schedule, not Xray's: in effect at once
 		note = "the daemon uses it from now on"
 	}
+	if s.key == "analytics" || s.key == "alwaysOnProxy" { // followed as they are saved, even while masir is off
+		note = "applied"
+	}
 	if s.kind == "channel" {
 		note = "the daemon uses it for update checks"
 	}
