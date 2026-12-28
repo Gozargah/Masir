@@ -304,10 +304,10 @@ func (s *Server) withXrayLock(fn func() error) error {
 	return fn()
 }
 
-// geoPreflight returns the enabled rules the staged geo files can't build.
+// geoPreflight returns the rules in effect that the staged geo files can't build.
 func (s *Server) geoPreflight(geoip, geosite string) []*pb.RuleProblem {
 	s.mu.Lock()
-	rules := s.state.Rules
+	rules := rulesInEffect(s.state)
 	s.mu.Unlock()
 	return toPBProblems(rulecheck.Check(rules, rulecheck.Data{GeoIP: geoip, GeoSite: geosite}), nil)
 }
@@ -339,7 +339,7 @@ func (s *Server) disableForGeo(ctx context.Context, problems []*pb.RuleProblem) 
 // recheckRules refreshes the problems status reports, after the geo data changed.
 func (s *Server) recheckRules() {
 	s.mu.Lock()
-	s.ruleProblems = rulecheck.Check(s.state.Rules, s.geoData())
+	s.ruleProblems = rulecheck.Check(rulesInEffect(s.state), s.geoData())
 	s.mu.Unlock()
 	s.changes.notify()
 }
