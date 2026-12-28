@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -133,6 +134,37 @@ func TestAPanicEndsTheProcessWhenTheCleanupIsStuck(t *testing.T) {
 			t.Fatalf("err = %v, want Internal", err)
 		}
 	}
+	select {
+	case <-exited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the process would have hung")
+	}
+}
+
+// stuckWriter is an output that never takes a line, like a full pipe nobody reads.
+type stuckWriter struct{ release chan struct{} }
+
+func (w stuckWriter) Write(p []byte) (int, error) {
+	<-w.release
+	return len(p), nil
+}
+
+// Recording the panic writes to the log first. When that write never returns it holds the
+// logger's lock, and the deadline must not wait for the same lock to say that it is ending.
+func TestAPanicEndsTheProcessWhenTheLogIsStuck(t *testing.T) {
+	w := stuckWriter{release: make(chan struct{})}
+	old := log.Writer()
+	log.SetOutput(w)
+	t.Cleanup(func() {
+		close(w.release)
+		log.SetOutput(old)
+	})
+	d := server.New(xray.New(""), identity.Identity{UID: os.Getuid(), GID: os.Getgid()})
+	exited := make(chan struct{})
+	guard := newPanicGuard(d)
+	guard.grace, guard.lastWord, guard.exit = 50*time.Millisecond, 50*time.Millisecond, func() { close(exited) }
+	go guard.unary(context.Background(), nil, &grpc.UnaryServerInfo{FullMethod: "/x"},
+		func(context.Context, any) (any, error) { panic("boom") })
 	select {
 	case <-exited:
 	case <-time.After(5 * time.Second):

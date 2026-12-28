@@ -30,11 +30,14 @@ type panicGuard struct {
 	failed chan error // the first panic, for serve
 	once   sync.Once
 	grace  time.Duration
-	exit   func() // ends the process when the cleanup doesn't
+	// lastWord is how long the deadline waits to say in the log that it is ending the
+	// process. The log may be what is stuck.
+	lastWord time.Duration
+	exit     func() // ends the process when the cleanup doesn't
 }
 
 func newPanicGuard(daemon *server.Server) *panicGuard {
-	return &panicGuard{daemon: daemon, failed: make(chan error, 1), grace: panicGrace, exit: func() { os.Exit(2) }}
+	return &panicGuard{daemon: daemon, failed: make(chan error, 1), grace: panicGrace, lastWord: time.Second, exit: func() { os.Exit(2) }}
 }
 
 func (g *panicGuard) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (resp any, err error) {
@@ -62,7 +65,17 @@ func (g *panicGuard) fail(ctx context.Context, method string, value any) error {
 		// First of all, because recording can block too: the panic may have come from the
 		// code that records.
 		time.AfterFunc(g.grace, func() {
-			log.Printf("still stopping %s after a panic; exiting anyway", g.grace)
+			// Recording holds the logger's lock for as long as its own line takes to
+			// write, so the exit can't be made to wait for this one.
+			said := make(chan struct{})
+			go func() {
+				log.Printf("still stopping %s after a panic; exiting anyway", g.grace)
+				close(said)
+			}()
+			select {
+			case <-said:
+			case <-time.After(g.lastWord):
+			}
 			g.exit()
 		})
 		g.daemon.RecordPanic(ctx, method, value, debug.Stack())
