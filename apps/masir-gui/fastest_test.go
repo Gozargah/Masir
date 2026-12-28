@@ -839,6 +839,37 @@ func TestFastestSkipsAServerARefreshTookAway(t *testing.T) {
 	r.wantSelections("s1/c2")
 }
 
+// A server that was gone for a moment can come back with other settings under the same id. What
+// was measured before says nothing about it.
+func TestFastestForgetsAServerThatLeft(t *testing.T) {
+	f := ukServers()
+	r := newFastestRig(t, f)
+	england, germany := f.configs["s1"][0], f.configs["s1"][1]
+	germany.ContentId = "v1"
+	refresh := func(configs ...*pb.SubscriptionConfig) {
+		f.configs["s1"] = configs
+		r.a.refreshLists()
+		r.until("the refresh", func() bool { return !r.a.listsLoading })
+	}
+	refresh(england, germany)
+	r.a.useFastest()
+	s := r.stream("s1")
+	r.answer(s, "c2", 20)
+	refresh(england)
+	changed := proto.Clone(germany).(*pb.SubscriptionConfig)
+	changed.ContentId = "v2"
+	refresh(england, changed)
+	if ms, ok := r.a.latency[serverKey{"s1", "c2"}]; ok {
+		t.Fatalf("the row shows %d ms, measured with other settings", ms)
+	}
+	r.answer(s, "c1", 90)
+	r.idle()
+	r.wantSelections()
+	if want := "The fastest server is already selected"; r.a.fastestNote.title != want && !hasNotice(r.a, want) {
+		t.Fatalf("note = %q, notices = %q", r.a.fastestNote.text(), r.a.notices)
+	}
+}
+
 // The button is the last thing in the list, once, and beside no latency test.
 func TestFastestAreaEndsTheServerList(t *testing.T) {
 	f := multiSubDaemon()

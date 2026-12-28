@@ -130,7 +130,7 @@ type app struct {
 	latency   map[serverKey]int64
 	latencyAt map[serverKey]int64
 	testing   map[serverKey]bool
-	// latencyGen advances when config content rotates, so delayed probe results
+	// latencyGen advances when config content rotates or leaves the list, so delayed probe results
 	// from the previous content cannot be recorded under the same key.
 	latencyGen map[serverKey]uint64
 	// fastest is the search for the fastest server that is running, or nil.
@@ -626,6 +626,20 @@ func (a *app) refreshLists() {
 				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
 				previousConnection := a.connectionIdentity()
 				rotatedContent := false
+				forgetLatency := func(k serverKey) {
+					delete(a.latency, k)
+					delete(a.latencyAt, k)
+					if a.latencyGen == nil {
+						a.latencyGen = map[serverKey]uint64{}
+					}
+					a.latencyGen[k]++
+					rotatedContent = true
+				}
+				for k := range a.subscriptions.byKey {
+					if _, ok := byKey[k]; !ok {
+						forgetLatency(k) // it can come back with other content
+					}
+				}
 				for _, s := range servers {
 					old, ok := a.subscriptions.byKey[s.key]
 					if !ok {
@@ -635,13 +649,7 @@ func (a *app) refreshLists() {
 					if oldContent == "" || newContent == "" || oldContent == newContent {
 						continue
 					}
-					delete(a.latency, s.key)
-					delete(a.latencyAt, s.key)
-					if a.latencyGen == nil {
-						a.latencyGen = map[serverKey]uint64{}
-					}
-					a.latencyGen[s.key]++
-					rotatedContent = true
+					forgetLatency(s.key)
 				}
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
