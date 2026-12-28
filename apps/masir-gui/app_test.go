@@ -377,6 +377,16 @@ func ukServers() *fakeDaemon {
 	}
 }
 
+// hasNotice reports whether a notice with exactly this text is waiting or showing.
+func hasNotice(a *app, message string) bool {
+	for _, notice := range a.notices {
+		if notice == message {
+			return true
+		}
+	}
+	return false
+}
+
 // newTestApp is an app on a fake daemon, with everything inline.
 func newTestApp(f *fakeDaemon) *app {
 	openAtLogin = func() bool { return false } // there is no running app to ask
