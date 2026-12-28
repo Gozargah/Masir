@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -99,6 +100,9 @@ func latencyText(l *pb.LatencyResult) string {
 		return ""
 	}
 	if l.Error != "" {
+		if strings.HasPrefix(l.Error, failure.NotTested) {
+			return ui.Dim("not tested: no proxy server, and the exit hop is on")
+		}
 		if strings.Contains(l.Error, "deadline") || strings.Contains(l.Error, "timeout") {
 			return ui.Red("timeout")
 		}

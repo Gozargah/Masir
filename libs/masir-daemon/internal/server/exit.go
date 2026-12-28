@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -167,6 +168,15 @@ func (s *Server) exitHopOn() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state.Settings.ExitHop == store.ExitHopWARP
+}
+
+// mayProbe refuses to test the latency of a config without a proxy server while the hop is on.
+// The request would leave from the person's own address, for one that the config may choose.
+func (s *Server) mayProbe(c subs.Config) error {
+	if _, err := compose.ExitServer(c.Outbound, c.Profile); err != nil && s.exitHopOn() {
+		return errors.New(failure.NotTested + ": this config has no proxy server in it, and the exit hop is on")
+	}
+	return nil
 }
 
 // untilExitHop is a context that ends when the hop comes on. With the hop on it never ends.

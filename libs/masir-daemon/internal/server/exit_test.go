@@ -1025,3 +1025,112 @@ func TestDeviceOfAFailedRenewalIsGivenUp(t *testing.T) {
 		}
 	}
 }
+
+// latencyResults keeps what a latency test reports.
+type latencyResults struct {
+	testSubscriptionLatencyStream
+	mu   sync.Mutex
+	seen map[string]string // the error by config; "" when it answered
+}
+
+func (r *latencyResults) Send(m *pb.TestSubscriptionLatencyResponse) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.seen[m.ConfigId] = m.Result.Error
+	return nil
+}
+
+// A provider can list entries that are no servers, and a person can add one. Testing it means
+// leaving directly, for an address that the provider chooses.
+func TestExitHopLatencyTestsOnlyServers(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	direct := e.ownAddress()
+	site := strings.TrimSuffix(strings.TrimPrefix(e.exitService.api, "http://"), "/api")
+	through := func(tag, more string) string {
+		return strings.Replace(string(e.server.Outbound), "{", `{"tag":"`+tag+`",`+more, 1)
+	}
+	entries := `{"tag":"plain","protocol":"freedom"},
+		{"tag":"redirect","protocol":"Freedom","settings":{"redirect":"` + site + `"}},
+		{"tag":"drop","protocol":"blackhole"},{"tag":"names","protocol":"dns"},{"tag":"again","protocol":"loopback","settings":{"inboundTag":"x"}},
+		{"remarks":"chained","routing":{},"outbounds":[{"tag":"a","protocol":"freedom","streamSettings":{"sockopt":{"dialerProxy":"b"}}},{"tag":"b","protocol":"freedom"}]},
+		{"outbounds":[` + through("behind", `"streamSettings":{"sockopt":{"dialerProxy":"b"}},`) + `,{"tag":"b","protocol":"freedom"}]},` + through("server", "")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `[{"remarks":"no server","outbounds":[{"tag":"free","protocol":"freedom"}],"routing":{"rules":[]}},%s]`, entries)
+	}))
+	t.Cleanup(provider.Close)
+	added, err := e.AddSubscription(t.Context(), &pb.AddSubscriptionRequest{Url: provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := e.ImportLocalConfigs(t.Context(), &pb.ImportLocalConfigsRequest{Text: `{"tag":"mine","protocol":"freedom"}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]string{} // by config
+	subOf := map[string]string{}
+	for _, id := range []string{added.Subscription.Id, mine.SubscriptionId} {
+		sub, err := e.GetSubscription(t.Context(), &pb.GetSubscriptionRequest{Id: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range sub.Configs {
+			names[c.Id], subOf[c.Id] = c.Name, id
+		}
+	}
+	if len(names) != 10 {
+		t.Fatalf("only %v were kept", names)
+	}
+	e.selectServer(e.server.Outbound)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	isServer := func(name string) bool { return name == "server" || name == "behind" }
+	// By name: Masir itself sends private addresses direct.
+	probe := strings.Replace(e.exitService.api, "127.0.0.1", "localhost", 1) + "/test"
+	for _, id := range []string{added.Subscription.Id, mine.SubscriptionId} {
+		got := &latencyResults{testSubscriptionLatencyStream: testSubscriptionLatencyStream{ctx: t.Context()}, seen: map[string]string{}}
+		if err := e.TestSubscriptionLatency(&pb.TestSubscriptionLatencyRequest{SubscriptionId: id, ProbeUrl: probe}, got); err != nil {
+			t.Fatal(err)
+		}
+		for config, failure := range got.seen {
+			name := names[config]
+			if isServer(name) && failure != "" && !strings.Contains(failure, "not tested") && os.Getenv("MASIR_XRAY_SOURCE") == "" {
+				continue // stock Xray can't route a profile
+			}
+			if isServer(name) != (failure == "") || !isServer(name) && !strings.Contains(failure, "not tested") {
+				t.Errorf("%s: %q", name, failure)
+			}
+			if c, err := e.subs.Config(id, config); err != nil || !isServer(name) && c.Latency != nil {
+				t.Errorf("%s: saved %v, %v; it was not tested", name, c.Latency, err)
+			}
+		}
+		for config, sub := range subOf {
+			if _, ok := got.seen[config]; sub == id && !ok {
+				t.Errorf("nothing about %s", names[config])
+			}
+		}
+	}
+	if seen := direct(); len(seen) != 0 {
+		t.Errorf("with the hop on, latency tests left directly: %v", seen)
+	}
+
+	// Nor can one be selected, whether masir is on or off.
+	for _, power := range []bool{false, true} {
+		if _, err := e.SetPower(t.Context(), &pb.SetPowerRequest{On: power}); err != nil {
+			t.Fatal(err)
+		}
+		for config, name := range names {
+			_, err := e.SelectConfig(t.Context(), &pb.SelectConfigRequest{SubscriptionId: subOf[config], ConfigId: config})
+			if isServer(name) {
+				if err != nil {
+					t.Errorf("select %s: %v", name, err)
+				}
+				continue
+			}
+			wantRefusal(t, err, codes.FailedPrecondition, "no proxy server")
+		}
+	}
+	if seen := direct(); len(seen) != 0 {
+		t.Errorf("selecting left directly: %v", seen)
+	}
+}

@@ -80,8 +80,15 @@ func (a *app) serversMatching(q string) []server {
 	return out
 }
 
+// latencyNotTested stands for a server that the daemon didn't test. That says nothing about
+// the server, unlike a probe that failed.
+const latencyNotTested = -2
+
 // latencyOf is a result as one number: milliseconds, or -1 when the probe failed.
 func latencyOf(r *pb.LatencyResult) int64 {
+	if strings.HasPrefix(r.GetError(), failure.NotTested) {
+		return latencyNotTested
+	}
 	if r.GetError() != "" {
 		return -1
 	}

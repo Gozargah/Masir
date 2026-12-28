@@ -28,6 +28,10 @@ var exitHints = []struct{ daemon, hint string }{
 	{"saved warp device can't be read", "the saved WARP device is damaged. Get a new one"},
 }
 
+// NotTested starts the reason in a latency result of a server that wasn't tested. It is no
+// failure of the server.
+const NotTested = "not tested"
+
 func exitHint(msg string) string {
 	for _, h := range exitHints {
 		if strings.Contains(msg, h.daemon) {

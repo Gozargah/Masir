@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -283,5 +284,12 @@ func TestRollbackToAVersionWithoutTheExitHop(t *testing.T) {
 		if got := strings.Contains(out, "no exit hop"); got != tc.warns || !strings.Contains(out, "previous masir version is running") {
 			t.Errorf("%s: warns %v, want %v:\n%s", name, got, tc.warns, out)
 		}
+	}
+}
+
+func TestLatencyOfAServerThatWasNotTested(t *testing.T) {
+	got := ui.StripANSI(latencyText(&pb.LatencyResult{Error: failure.NotTested + ": this config has no proxy server in it, and the exit hop is on"}))
+	if !strings.Contains(got, "not tested") || !strings.Contains(got, "exit hop is on") {
+		t.Errorf("shows %q", got)
 	}
 }

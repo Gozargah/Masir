@@ -183,6 +183,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		}
 		return out.Config, nil
 	}
+	m.MayProbe = s.mayProbe
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
 	s.subs = m
 	s.refreshSubscriptionCounts()
