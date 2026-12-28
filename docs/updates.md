@@ -170,14 +170,14 @@ restarts the service.
 
 - A connection that a program opens meanwhile goes on afterwards on Linux. On Windows and
   macOS its address goes away with the hold, so it fails at once and the program can try
-  again; on macOS the hold refuses it for that.
+  again; on macOS the hold refuses it for that (the first 4,096).
 - It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
   off.
 - After 30 seconds (`hold.Limit`) it ends anyway. **A failed update then has network, but
   without the tunnel**, and the system's DNS is restored. The same happens at once when
-  the hold's process dies: the system removes its TUN and routes. If it is killed and no
-  new daemon starts either, the DNS stays with masir until one does, as after a crash
-  (`masir daemon start`). On Linux systemd ends it
+  the hold's process dies: the system removes its TUN and routes. If it is killed on
+  macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
+  as after a crash (`masir daemon start`). On Linux systemd ends it
   when the new version crashes, so the network is back sooner there.
 - An update never depends on it. If it can't start within five seconds, the daemon logs why
   and restarts as it did before.

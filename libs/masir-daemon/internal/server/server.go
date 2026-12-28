@@ -315,12 +315,20 @@ func (s *Server) beginShutdown() {
 	}
 	s.xrayMu.Lock()
 	s.heldPorts.Store(false)
-	if trafficHeld() {
+	held := trafficHeld()
+	if held {
 		_ = s.xray.CloseHeld()
 	} else {
 		_ = s.xray.Close()
 	}
 	s.down.Store(true)
+	if held && !trafficHeld() {
+		// The hold ended meanwhile, and may still have taken the tunnel for running. This
+		// comes after down, so at least one of the two restores the DNS.
+		if err := s.xray.RecoverSystemDNS(); err != nil {
+			log.Printf("recover system DNS: %v", err)
+		}
+	}
 	s.xrayMu.Unlock()
 	s.xray.Settle()
 	// Service/geo replacement must finish (or roll back in-process) before the

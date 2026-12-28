@@ -40,8 +40,10 @@ const (
 	// startTimeout bounds what a hold that doesn't come up adds to a restart. The tunnel
 	// still runs meanwhile.
 	startTimeout = 5 * time.Second
-	// cleanupLimit ends the process if its cleanup hangs. The system does the rest.
-	cleanupLimit = 15 * time.Second
+	// closeLimit and dnsLimit end the process if its cleanup hangs. The system does the
+	// rest of the first. The commands of the second have limits of their own.
+	closeLimit = 15 * time.Second
+	dnsLimit   = 45 * time.Second
 )
 
 // What the hold tells the process that started it.
@@ -87,16 +89,20 @@ func Run(ctx context.Context, o Options) error {
 		say(sayIdle)
 		return nil
 	}
-	unlock, err := takeLock(ctx)
-	if err != nil {
-		say(err.Error())
-		return err
-	}
 	b, err := openBlock(o.KeepDNS)
 	if err != nil {
-		unlock()
 		say(err.Error()) // a Windows service has no stderr that could tell
 		return fmt.Errorf("hold traffic: %w", err)
+	}
+	// Only now: the daemon that stops leaves the DNS to whoever has the lock. Opening the
+	// TUN can take so long that the restart goes on without it.
+	var unlock func()
+	if err = ctx.Err(); err == nil {
+		unlock, err = takeLock(ctx)
+	}
+	if err != nil {
+		say(err.Error())
+		return errors.Join(err, b.Close())
 	}
 	began := time.Now()
 	say(sayHolding)
@@ -105,9 +111,11 @@ func Run(ctx context.Context, o Options) error {
 	defer cancel()
 	why := wait(ctx, o.Socket, before.GetStartedAtMs())
 	// Traffic first: nothing below may keep somebody offline.
-	defer time.AfterFunc(cleanupLimit, func() { exit(1) }).Stop()
+	hangs := time.AfterFunc(closeLimit, func() { exit(1) })
 	err = b.Close()
 	unlock()
+	hangs.Reset(dnsLimit)
+	defer hangs.Stop()
 	log.Printf("traffic was held for %s while masir restarted: %s", time.Since(began).Round(time.Millisecond), why)
 	return errors.Join(err, restoreDNS(o.Socket))
 }

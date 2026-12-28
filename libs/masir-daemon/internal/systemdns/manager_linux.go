@@ -42,9 +42,18 @@ type Manager struct {
 	unlock func()
 }
 
+const commandTimeout = 5 * time.Second
+
 func New() (*Manager, error) {
 	return &Manager{
 		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if _, ok := ctx.Deadline(); !ok {
+				// A command that hangs must not outlive this process: it could undo what
+				// the next daemon sets up.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, commandTimeout)
+				defer cancel()
+			}
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
 		lock: func() (func(), error) { return lockFile(paths.PrivilegedRunDir, "dns.lock", 0, 0o755) },

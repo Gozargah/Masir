@@ -196,8 +196,12 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 		}()
 		go func() {
 			hold.Wait(ctx)
-			if ctx.Err() == nil {
-				recoverDNS() // in case the tunnel didn't come up
+			if ctx.Err() != nil {
+				return
+			}
+			recoverDNS() // in case the tunnel didn't come up
+			if err := xc.CheckHeldRoute(ctx); err != nil {
+				log.Printf("system DNS: names may not resolve: %v; another VPN may use that address", err)
 			}
 		}()
 	}

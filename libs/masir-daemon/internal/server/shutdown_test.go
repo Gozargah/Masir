@@ -143,3 +143,18 @@ func TestStatusHasNoTunnelOnceShutdownClosedIt(t *testing.T) {
 		t.Error("the tunnel is down, but the status says it runs")
 	}
 }
+
+func TestShutdownChecksAgainWhetherTrafficIsHeld(t *testing.T) {
+	old := trafficHeld
+	defer func() { trafficHeld = old }()
+	s := newTestServer(t)
+	var down []bool
+	trafficHeld = func() bool {
+		down = append(down, s.down.Load())
+		return len(down) == 1
+	}
+	s.BeginShutdown()
+	if len(down) != 2 || down[0] || !down[1] {
+		t.Fatalf("asked with the tunnel reported down: %v, want before and after", down)
+	}
+}

@@ -41,13 +41,31 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 		},
 		checkLocal: localdns.Check,
 		checkRoute: func(ctx context.Context, name, server string) error {
-			if held() {
-				return nil // the route leads there on purpose, and here afterwards
+			err := systemdns.CheckTunRoute(ctx, name, server)
+			if err != nil && held() {
+				return errRouteHeld // the route leads there on purpose, and here afterwards
 			}
-			return systemdns.CheckTunRoute(ctx, name, server)
+			return err
 		},
 	}
 	return nil
+}
+
+// errRouteHeld says that a route can only be checked once traffic isn't held anymore.
+var errRouteHeld = errors.New("traffic is held")
+
+// CheckHeldRoute makes the check of the TUN's DNS route that Start had to leave out. The
+// tunnel runs by now, so what to do about a route that leads elsewhere is up to the caller.
+func (c *Core) CheckHeldRoute(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok := c.systemDNS.(*macDNS)
+	if !ok || m.unchecked == nil || m.active == "" {
+		return nil
+	}
+	check := m.unchecked
+	m.unchecked = nil
+	return check(ctx)
 }
 
 // RecoverSystemDNS restores the system's DNS unless a tunnel is using it.
@@ -71,6 +89,8 @@ type macDNS struct {
 	}
 	startLocal func(listen, upstream string) (localServer, error)
 	checkLocal func(listen string) error
+	// unchecked is checkRoute for the running tunnel, when it couldn't be done yet.
+	unchecked  func(context.Context) error
 	checkRoute func(context.Context, string, string) error
 	server     localServer
 	active     string
@@ -135,8 +155,14 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 	if err != nil {
 		return fmt.Errorf("configure system DNS: %w", err)
 	}
+	m.unchecked = nil
 	if m.checkRoute != nil {
-		if err := m.checkRoute(ctx, name, strings.TrimSuffix(upstream, ":53")); err != nil {
+		check := func(ctx context.Context) error {
+			return m.checkRoute(ctx, name, strings.TrimSuffix(upstream, ":53"))
+		}
+		if err := check(ctx); errors.Is(err, errRouteHeld) {
+			m.unchecked = check
+		} else if err != nil {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
 		steps.Mark(ctx, "DNS route")

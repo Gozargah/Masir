@@ -256,3 +256,27 @@ func TestMacDNSLeavesTheSystemResolverToTheNextDaemon(t *testing.T) {
 		t.Fatal(backend)
 	}
 }
+
+func TestARouteThatIsHeldIsCheckedAfterwards(t *testing.T) {
+	tun := profile(t, `{"tag":"tun-in","protocol":"tun","settings":{"name":"utun42","gateway":["10.10.20.1/24"],"dns":["1.1.1.1"]}}`, baseOutbounds, "")
+	elsewhere := errors.New("not routed through utun42")
+	answer, asked := errRouteHeld, ""
+	m := &macDNS{manager: new(fakeMacManager), startLocal: fakeStartLocal(t), checkRoute: func(_ context.Context, name, server string) error {
+		asked = name + " " + server
+		return answer
+	}}
+	c := &Core{systemDNS: m}
+	if err := m.after(t.Context(), tun); err != nil {
+		t.Fatal("the tunnel has to start for the hold to end:", err)
+	}
+	answer, asked = elsewhere, ""
+	if err := c.CheckHeldRoute(t.Context()); !errors.Is(err, elsewhere) || asked != "utun42 10.10.20.2" {
+		t.Fatal(err, asked)
+	}
+	if err := c.CheckHeldRoute(t.Context()); err != nil {
+		t.Fatal("checked twice", err)
+	}
+	if err := (&macDNS{manager: new(fakeMacManager), checkRoute: m.checkRoute}).after(t.Context(), tun); !errors.Is(err, elsewhere) {
+		t.Fatal("a wrong route is fine without a hold", err)
+	}
+}

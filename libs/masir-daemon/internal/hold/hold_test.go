@@ -41,12 +41,28 @@ func TestRunSaysWhyItCannotHold(t *testing.T) {
 	askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
 		return status(1, true, true, true), nil
 	}
-	unlocked := false
-	takeLock = func(context.Context) (func(), error) { return func() { unlocked = true }, nil }
+	locks := 0
+	takeLock = func(context.Context) (func(), error) { locks++; return nil, errors.New("already held") }
 	openBlock = func(bool) (io.Closer, error) { return nil, errors.New("no adapter") }
 	var out output
-	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "no adapter\n" || !unlocked {
-		t.Fatal(err, out.String(), unlocked)
+	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "no adapter\n" || locks != 0 {
+		t.Fatal(err, out.String(), locks)
+	}
+
+	closed := 0
+	openBlock = func(bool) (io.Closer, error) { return closer{&closed}, nil }
+	out.Reset()
+	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "already held\n" || closed != 1 {
+		t.Fatal(err, out.String(), closed)
+	}
+
+	// Whoever asked for it gave up while the TUN was opening. A lock would make the daemon
+	// leave its DNS to nobody.
+	locks = 0
+	ctx, cancel := context.WithCancel(t.Context())
+	openBlock = func(bool) (io.Closer, error) { cancel(); return closer{&closed}, nil }
+	if err := Run(ctx, Options{Ready: &out}); err == nil || locks != 0 || closed != 2 {
+		t.Fatal(err, locks, closed)
 	}
 }
 
@@ -74,7 +90,7 @@ func TestACleanupThatHangsEndsWithTheProcess(t *testing.T) {
 		if err := Run(t.Context(), Options{Ready: new(output)}); err != nil {
 			t.Fatal(err)
 		}
-		if took := time.Since(began); closed != 1 || took > Limit+cleanupLimit+time.Second {
+		if took := time.Since(began); closed != 1 || took > Limit+dnsLimit+time.Second {
 			t.Fatal(closed, took)
 		}
 	})
