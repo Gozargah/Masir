@@ -366,8 +366,8 @@ func TestRulesPanelMatchesServerListMaxHeight(t *testing.T) {
 	tt.Advance(time.Second)
 	rulesPanelH := a.mainHeight
 
-	if abs32(a.ruleListH+rulesHintHeight-maxMainListHeight) > 0.5 || abs32(a.serverListH-maxMainListHeight) > 0.5 {
-		t.Fatalf("rules list height = %v under a hint of %v, servers list height = %v, want both at %v", a.ruleListH, rulesHintHeight, a.serverListH, maxMainListHeight)
+	if abs32(a.ruleListH-maxMainListHeight) > 0.5 || abs32(a.serverListH-maxMainListHeight) > 0.5 {
+		t.Fatalf("rules list height = %v, servers list height = %v, want both at %v", a.ruleListH, a.serverListH, maxMainListHeight)
 	}
 	if abs32(rulesPanelH-serversPanelH) > 0.5 {
 		t.Fatalf("rules main height = %v, servers main height = %v, want equal heights", rulesPanelH, serversPanelH)

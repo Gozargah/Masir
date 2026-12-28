@@ -15,6 +15,10 @@ type listState struct {
 	// Reorder makes the rows draggable: rows were dropped before the row to, or last when
 	// it is the number of rows. See dragOrder.
 	Reorder func(rows []int, to int)
+	// Group limits Reorder: a row may go only among the rows from first up to end, which
+	// it is one of. One alone in its group, or in none (0, 0), as a header, can't be
+	// dragged. Without it the rows are one group.
+	Group func(row int) (first, end int)
 	// Lifted goes with Reorder: how a row looks while it is dragged. It passes over
 	// the others, so it needs an opaque background.
 	Lifted s.Attr
@@ -40,7 +44,10 @@ func indexedList(st *listState, count int, row func(int)) ui.Element {
 	for i := range items {
 		items[i] = i
 	}
-	reorder, lifted, menu := st.Reorder, st.Lifted, st.Menu
+	reorder, lifted, menu, group := st.Reorder, st.Lifted, st.Menu, st.Group
+	if group == nil {
+		group = func(int) (int, int) { return 0, count }
+	}
 	// The list may be built anew under a drag, with other rows at its indexes. A drop is
 	// taken only by the list its drag began in.
 	dragged := false
@@ -52,11 +59,15 @@ func indexedList(st *listState, count int, row func(int)) ui.Element {
 	}, func(i int, r ui.ListRow) {
 		row(i)
 		if reorder != nil {
-			up := ui.NewSignal(false)
-			r.Element().OnDragging(func(on bool) {
-				dragged = dragged || on
-				up.Set(on)
-			}).Style(s.When(up, lifted))
+			if first, end := group(i); end-first < 2 {
+				r.Element().DragFrom(func() any { return nil }) // in place of the list's
+			} else {
+				up := ui.NewSignal(false)
+				r.Element().OnDragging(func(on bool) {
+					dragged = dragged || on
+					up.Set(on)
+				}).Style(s.When(up, lifted))
+			}
 		}
 		if menu != nil {
 			// MyGo finds the row pressed, and shows no menu of its own as the one it builds
@@ -68,7 +79,8 @@ func indexedList(st *listState, count int, row func(int)) ui.Element {
 		list.Reorder(func(rows []int, to int) {
 			if dragged {
 				dragged = false
-				reorder(rows, to)
+				first, end := group(rows[0])
+				reorder(rows, min(max(to, first), end))
 			}
 		})
 	}
