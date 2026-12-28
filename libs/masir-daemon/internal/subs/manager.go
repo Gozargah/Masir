@@ -62,6 +62,10 @@ type Subscription struct {
 	Skipped      []Skipped `json:"skipped,omitempty"`
 	SkippedCount int       `json:"skippedCount,omitempty"`
 
+	// Reordered says Configs is in the order the user gave them, not the provider's
+	// (order.go). It is set on what the manager returns; what it saves has the provider's.
+	Reordered bool `json:"-"`
+
 	// revision advances on every committed subscription mutation in this
 	// process, so an out-of-lock fetch cannot overwrite a newer Alter/Update.
 	revision uint64
@@ -210,7 +214,7 @@ func (m *Manager) List() ([]Subscription, error) {
 // ListWithErrors returns the loadable subscriptions and the IDs of subscription
 // files that could not be loaded. A failed file is omitted from the list but
 // named in failedIDs, so callers do not mistake a load error for a removal.
-// They come in the order the user gave them, new ones last.
+// They come in the order the user gave them, new ones last, and so do their servers.
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -222,7 +226,7 @@ func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 }
 
 // listLocked expects m.mu held.
-func (m *Manager) listLocked(saved []string) ([]Subscription, []string, error) {
+func (m *Manager) listLocked(saved savedOrder) ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -242,14 +246,16 @@ func (m *Manager) listLocked(saved []string) ([]Subscription, []string, error) {
 			failed = append(failed, id)
 			continue
 		}
-		out = append(out, *cloneSub(cs.sub))
+		s := cloneSub(cs.sub)
+		saved.arrange(s)
+		out = append(out, *s)
 	}
 	for id := range m.subCache {
 		if _, ok := seen[id]; !ok {
 			delete(m.subCache, id)
 		}
 	}
-	sortSaved(out, saved)
+	sortSaved(out, saved.Subscriptions)
 	slices.Sort(failed)
 	return out, failed, nil
 }
@@ -259,7 +265,9 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 		return nil, fmt.Errorf("subscription %q: %w", id, ErrNotFound)
 	}
 	if cs, ok := m.getCachedRead(id); ok {
-		return cloneSub(cs.sub), nil
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return m.arranged(cs.sub), nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -267,7 +275,7 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cloneSub(cs.sub), nil
+	return m.arranged(cs.sub), nil
 }
 
 func (m *Manager) Config(subID, configID string) (Config, error) {
@@ -380,6 +388,10 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.revision++
 	}
 	err = m.save(s)
+	if err == nil && newURL != "" {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -387,7 +399,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 	if newURL != "" {
 		m.configsChanged(ctx, s, true)
 	}
-	return s, nil
+	return view, nil
 }
 
 // Remove deletes the subscription. A selected config from it keeps running from its copy.
@@ -473,6 +485,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	if s.URL != cur.URL || s.revision != cur.revision {
 		// A concurrent Alter/Update replaced the subscription while this fetch
 		// ran. Never commit stale provider data over the newer definition.
+		s = m.arranged(s)
 		m.mu.Unlock()
 		return s, nil
 	}
@@ -484,6 +497,10 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	}
 	s.revision++
 	err = m.save(s)
+	if err == nil && ferr == nil {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if ferr != nil {
 		if err != nil && m.Diagnostic != nil {
@@ -495,7 +512,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
 	m.configsChanged(ctx, s, notify)
-	return s, nil
+	return view, nil
 }
 
 // TestLatency probes the subscription's configs (all, or just configIDs) and

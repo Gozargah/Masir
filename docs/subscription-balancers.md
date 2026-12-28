@@ -62,3 +62,13 @@ draining, and the isolated latency worker.
 Masir's own private requests (DNS over HTTPS, analytics, website icons) follow the
 provider's rules only while those lead to a server. Where a rule would send one direct, the
 profile's first server outbound takes it, and it is blocked if there is none.
+
+## The order of servers
+
+The order a person gives the servers of a subscription is only for showing them. A
+provider subscription's file keeps the provider's order, and the person's lies beside it
+in `subscriptions/order.json`, because a server that is gone is replaced by the first one
+with its name at the provider, and servers that share a name are matched at a refresh by
+which comes first there. The outbounds of a balanced profile are inside that profile, so
+no move reaches them. My Servers has no provider and is never matched by name: its list is
+reordered itself. A move therefore composes and applies nothing.
