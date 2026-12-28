@@ -13,6 +13,9 @@ func TestActiveFollowsTheLock(t *testing.T) {
 	oldDir, oldOwner := lockDir, lockOwner
 	defer func() { lockDir, lockOwner = oldDir, oldOwner }()
 	lockDir, lockOwner = t.TempDir(), os.Getuid()
+	if err := os.Chmod(lockDir, 0o755); err != nil { // the umask may leave it to the group
+		t.Fatal(err)
+	}
 
 	if Active() {
 		t.Fatal("held without a lock file")
@@ -45,30 +48,4 @@ func TestActiveFollowsTheLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-}
-
-func TestOnlyOneTakesCareOfTheDNS(t *testing.T) {
-	oldDir, oldOwner := lockDir, lockOwner
-	defer func() { lockDir, lockOwner = oldDir, oldOwner }()
-	lockDir, lockOwner = t.TempDir(), os.Getuid()
-
-	release := Claim(t.Context())
-	if _, ok := tryClaim(); ok {
-		t.Fatal("the end of a hold could undo what a daemon set up")
-	}
-	if Active() {
-		t.Fatal("a claim is not a hold")
-	}
-	release()
-	end, ok := tryClaim()
-	if !ok {
-		t.Fatal("the claim outlives its daemon")
-	}
-	time.AfterFunc(200*time.Millisecond, end)
-	began := time.Now()
-	release = Claim(t.Context())
-	defer release()
-	if time.Since(began) < 150*time.Millisecond {
-		t.Fatal("a daemon started while the DNS was being restored")
-	}
 }

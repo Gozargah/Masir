@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime"
 	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
@@ -30,8 +31,8 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	}
 	if adopt {
 		m.Adopt()
-	} else if err := m.Recover(); err != nil {
-		return err
+	} else if err := m.Recover(); err != nil && !(runtime.GOOS == "linux" && errors.Is(err, systemdns.ErrInUse)) {
+		return err // on Linux another user's daemon never kept this one from starting
 	}
 	c.systemDNS = &macDNS{
 		manager: m,

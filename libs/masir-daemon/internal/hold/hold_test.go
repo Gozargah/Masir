@@ -3,6 +3,7 @@ package hold
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -49,8 +51,8 @@ func TestRunSaysWhyItCannotHold(t *testing.T) {
 }
 
 func restoreSeams() func() {
-	a, b, c, d, e, f := askStatus, openBlock, takeLock, takeClaim, recoverDNS, exit
-	return func() { askStatus, openBlock, takeLock, takeClaim, recoverDNS, exit = a, b, c, d, e, f }
+	a, b, c, d, e := askStatus, openBlock, takeLock, recoverDNS, exit
+	return func() { askStatus, openBlock, takeLock, recoverDNS, exit = a, b, c, d, e }
 }
 
 func TestACleanupThatHangsEndsWithTheProcess(t *testing.T) {
@@ -67,7 +69,6 @@ func TestACleanupThatHangsEndsWithTheProcess(t *testing.T) {
 		askStatus = d.ask
 		openBlock = func(bool) (io.Closer, error) { return closer{&closed}, nil }
 		takeLock = func(context.Context) (func(), error) { return func() {}, nil }
-		takeClaim = func() (func(), bool) { return func() {}, true }
 		recoverDNS = func() error { <-exited; return nil }
 		exit = func(int) { close(exited) }
 		if err := Run(t.Context(), Options{Ready: new(output)}); err != nil {
@@ -111,7 +112,7 @@ func TestRun(t *testing.T) {
 		said      string
 		held      time.Duration // at least, and not a second more
 		recovered int
-		claimed   bool // by a daemon that takes care of the DNS
+		inUse     bool // the DNS, by a daemon that is taking it over
 	}{
 		"no tunnel": {at: func(time.Duration) *pb.Status { return status(1, false, true, false) }, said: sayIdle},
 		"no daemon": {at: func(time.Duration) *pb.Status { return nil }, said: sayIdle},
@@ -125,20 +126,20 @@ func TestRun(t *testing.T) {
 				return status(2, false, true, true)
 			}
 			return status(2, true, true, true)
-		}, sayHolding, 5 * time.Second, 0, true},
+		}, sayHolding, 5 * time.Second, 0, false},
 		"turned off meanwhile": {func(d time.Duration) *pb.Status {
 			if d < 2*time.Second {
 				return old
 			}
 			return status(2, false, false, true)
-		}, sayHolding, 2 * time.Second, 0, true},
+		}, sayHolding, 2 * time.Second, 1, false},
 		"never comes back": {func(d time.Duration) *pb.Status {
 			if d < time.Second {
 				return old
 			}
 			return nil
 		}, sayHolding, Limit, 1, false},
-		"hangs before it serves": {func(d time.Duration) *pb.Status {
+		"takes the DNS over before it serves": {func(d time.Duration) *pb.Status {
 			if d < time.Second {
 				return old
 			}
@@ -149,14 +150,14 @@ func TestRun(t *testing.T) {
 				return old
 			}
 			return status(1, false, true, true)
-		}, sayHolding, Limit, 1, true},
+		}, sayHolding, Limit, 1, false},
 		"comes back without its tunnel": {func(d time.Duration) *pb.Status {
 			if d < time.Second {
 				return old
 			}
 			return status(2, false, true, true)
-		}, sayHolding, Limit, 0, true},
-		"restart never happens": {func(time.Duration) *pb.Status { return old }, sayHolding, Limit, 0, true},
+		}, sayHolding, Limit, 1, false},
+		"restart never happens": {func(time.Duration) *pb.Status { return old }, sayHolding, Limit, 0, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -169,12 +170,14 @@ func TestRun(t *testing.T) {
 				takeLock = func(context.Context) (func(), error) {
 					return func() { unlocked++; held = time.Since(d.began) }, nil
 				}
-				takeClaim = func() (func(), bool) { return func() {}, !tc.claimed }
 				recoverDNS = func() error {
 					if closed != 1 || unlocked != 1 {
 						t.Error("traffic waits for the DNS")
 					}
 					recovered++
+					if tc.inUse {
+						return fmt.Errorf("recover: %w", systemdns.ErrInUse)
+					}
 					return nil
 				}
 				var out output

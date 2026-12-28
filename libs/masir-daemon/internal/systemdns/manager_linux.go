@@ -16,6 +16,7 @@ import (
 	"time"
 
 	corelocaldns "github.com/Gozargah/Masir/libs/masir-core/localdns"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
 // Manager owns Masir's systemd-resolved link settings while the TUN runs.
@@ -35,19 +36,51 @@ type Manager struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
+	// lock is the machine-wide right to change these settings. A Manager has it from the
+	// beginning of Start until they are gone, or left to the next daemon.
+	lock   func() (func(), error)
+	unlock func()
 }
 
 func New() (*Manager, error) {
-	return &Manager{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, name, args...).CombinedOutput()
-	}}, nil
+	return &Manager{
+		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			return exec.CommandContext(ctx, name, args...).CombinedOutput()
+		},
+		lock: func() (func(), error) { return lockFile(paths.PrivilegedRunDir, "dns.lock", 0, 0o755) },
+	}, nil
+}
+
+func (m *Manager) acquire() error {
+	if m.unlock != nil || m.lock == nil { // tests have no lock
+		return nil
+	}
+	unlock, err := m.lock()
+	if err == nil {
+		m.unlock = unlock
+	}
+	return err
+}
+
+// release gives the right up unless the settings are still there.
+func (m *Manager) release() {
+	if m.unlock != nil && !m.active {
+		m.unlock()
+		m.unlock = nil
+	}
 }
 
 // Recover reverts any link still pointing at Masir's loopback resolver after
 // an interrupted takeover (for example a failed rollback followed by a daemon
 // restart), and removes the firewall rule a crash left behind. If resolvectl is
-// unavailable there is no link to recover.
+// unavailable there is no link to recover. It leaves alone what another process set up.
 func (m *Manager) Recover() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.acquire(); err != nil {
+		return err
+	}
+	defer m.release()
 	errs := []error{m.unblockOutside()}
 	out, err := m.run(context.Background(), "resolvectl", "dns")
 	if err != nil {
@@ -82,6 +115,10 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.acquire(); err != nil {
+		return err
+	}
+	defer m.release()
 	if m.active {
 		if m.stopping {
 			return errors.New("system DNS is being stopped")
@@ -284,6 +321,7 @@ func (m *Manager) Leave() {
 	m.cancel, m.done = nil, nil
 	m.active, m.unlinked, m.synced = false, false, false
 	m.iface, m.servers = "", nil
+	m.release()
 }
 
 // Adopt has nothing to prepare: Start replaces the rule in one step, and without a Start,
@@ -312,6 +350,7 @@ func (m *Manager) Stop() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	defer m.release()
 	m.stopping = false
 	m.cancel, m.done = nil, nil
 	m.synced = false

@@ -516,3 +516,49 @@ func TestLookupsStayBlockedForTheNextDaemon(t *testing.T) {
 		t.Fatal("without a tunnel the rule stays and names don't resolve", err)
 	}
 }
+
+func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
+	oldTailscale, oldWait := tailscaleInterface, lockWait
+	defer func() { tailscaleInterface, lockWait = oldTailscale, oldWait }()
+	tailscaleInterface = func() string { return "" }
+	lockWait = 50 * time.Millisecond
+
+	dir, f := t.TempDir(), &fakeResolvectl{}
+	if err := os.Chmod(dir, 0o755); err != nil { // the umask may leave it to the group
+		t.Fatal(err)
+	}
+	manager := func() *Manager {
+		return &Manager{run: f.run, lock: func() (func(), error) { return lockFile(dir, "dns.lock", os.Getuid(), 0o755) }}
+	}
+	daemon, hold := manager(), manager()
+	start := func() error { return daemon.Start(context.Background(), "masir-none", []string{"127.0.2.2"}) }
+
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	// It may not serve yet, so nobody can ask it whether its tunnel runs.
+	if err := hold.Recover(); !errors.Is(err, ErrInUse) || !f.table() {
+		t.Fatalf("Recover = %v, rule there: %v", err, f.table())
+	}
+	daemon.Leave() // for the next daemon, and for whoever restores if none comes
+	if err := hold.Recover(); err != nil || f.table() {
+		t.Fatalf("Recover = %v, rule there: %v", err, f.table())
+	}
+
+	// A daemon that starts meanwhile waits, and then sets everything up itself.
+	lockWait = 5 * time.Second
+	unlock, err := hold.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, unlock)
+	if err := start(); err != nil || !f.table() {
+		t.Fatalf("Start = %v, rule there: %v", err, f.table())
+	}
+	if err := daemon.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Recover(); err != nil {
+		t.Fatal("Stop keeps the lock", err)
+	}
+}

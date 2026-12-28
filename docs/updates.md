@@ -184,9 +184,10 @@ restarts the service.
 - On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
   one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a
   more specific route than the hold. The hold's lock, `/var/run/masir/hold.lock`, tells
-  them. A second one, `dns.lock`, belongs to the running daemon: the end of a hold restores
-  the DNS only without such a daemon, so it can't undo what a new one has just set up. On Windows a WFP filter does this, only when the service's own binary runs the
-  hold: during an offline desktop import lookups can still reach the local resolver.
+  them. Whoever changes the system's DNS has a second lock, a daemon for as long as its
+  tunnel runs, so the end of a hold can't undo what a daemon that is just starting has set
+  up. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
+  hold: during an offline desktop import they can still reach the local resolver.
 - A version from before the hold restores the system's DNS when it starts. After a
   rollback to one, lookups can reach the local resolver until its tunnel runs; other
   traffic is still held.

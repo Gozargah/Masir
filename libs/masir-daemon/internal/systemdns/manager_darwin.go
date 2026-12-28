@@ -95,6 +95,10 @@ func New() (*Manager, error) {
 	}, nil
 }
 
+func rootLock(dir string) (func(), error) { return lockDirectory(dir, 0) }
+
+func lockDirectory(dir string, uid int) (func(), error) { return lockFile(dir, "lock", uid, 0700) }
+
 func flushDNSCache() {
 	// configd applies a committed change on its own; the flush only drops answers
 	// cached from before it. Each command gets its own deadline so a slow

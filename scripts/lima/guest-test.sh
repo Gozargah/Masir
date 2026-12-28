@@ -256,11 +256,13 @@ if [ -n "${SUB_URL:-}" ]; then
 			local tcp_prober=$!
 			sleep 0.5
 			"$@" >/tmp/restart.log 2>&1
+			local status=$?
 			sleep "${settle:-5}"
 			kill "$prober" "$tcp_prober" 2>/dev/null
 			wait "$prober" "$tcp_prober" 2>/dev/null
 			leaks=$(nft list table inet masir_test | awk '/counter packets/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
 			nft delete table inet masir_test
+			return "$status"
 		}
 		# What the app and the CLI ask for once an update is in place: an empty gRPC message.
 		new_version() {
@@ -273,11 +275,11 @@ if [ -n "${SUB_URL:-}" ]; then
 		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
 			note "nft or curl with HTTP/2 is missing; restarts into a new version cannot be checked"
 		else
-			leaked systemctl restart masird
+			leaked systemctl restart masird || bad "a plain restart failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
 				bad "no packet left during a plain restart, so the next checks prove nothing"
 			before=$(starts)
-			leaked new_version
+			leaked new_version || bad "asking for the new version failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while a new version starts" ||
 				bad "$leaks packets left while a new version started: $(tail -1 /tmp/restart.log)"
 			journalctl -u masird --since -15s -o cat | grep 'traffic was held for' || bad "nothing held traffic"
@@ -286,7 +288,7 @@ if [ -n "${SUB_URL:-}" ]; then
 			echo '# older' >>"$unit"
 			systemctl daemon-reload
 			before=$(starts)
-			leaked /usr/local/bin/masir daemon sync-unit --user "$uid"
+			leaked /usr/local/bin/masir daemon sync-unit --user "$uid" || bad "sync-unit failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while an update applies a new unit" ||
 				bad "$leaks packets left while a new unit was applied: $(tail -1 /tmp/restart.log)"
 
@@ -317,7 +319,7 @@ if [ -n "${SUB_URL:-}" ]; then
 				return 1
 			}
 			broken 'exec sleep 300'
-			settle=20 leaked new_version
+			settle=20 leaked new_version || bad "asking for the version that hangs failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" = 0 ] && held && ok "traffic waits for a new version that hangs" ||
 				bad "with a version that hangs, $leaks packets left before the limit"
 			sleep 14
