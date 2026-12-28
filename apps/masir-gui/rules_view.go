@@ -255,7 +255,7 @@ func (a *app) cachedRuleListItems() []ruleListItem {
 const (
 	rulesHintHeight float32 = 24
 	rulesHintKey            = "rules-hint"
-	rulesHint               = "Checked top to bottom. The first match wins."
+	rulesHint               = "Rules apply top to bottom. The first match wins."
 )
 
 // rulesHintRow says what the order means. It is the last row of the list, after the rules, and
