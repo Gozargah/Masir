@@ -200,7 +200,7 @@ Matchers combine within a rule (all must match), and each accepts a comma-separa
 | `--source` | the sending device, when sharing over LAN | `192.168.1.20` |
 | `--source-port` | the sending port | `5000-6000` |
 
-Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now. `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
+Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now and which rule decides (`--json` for scripts). `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
 
 The order of the rules decides which one wins. `masir rules move <name>` takes `first`, `last`, `up`, `down`, `before <other>` or a number; in the app, drag a rule up or down in its list. A rule that is off keeps its place.
 
