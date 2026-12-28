@@ -59,6 +59,12 @@ func TestErrorSnapshots(t *testing.T) {
 		a.updates.state.phase, a.updates.state.err = updateFailed, "Release signature verification failed"
 		a.refreshUI()
 	}
+	unloaded := func(a *app) {
+		a.listsLoaded, a.subscriptions = false, subscriptionStore{}
+		a.status.ActiveSubscriptionId, a.status.ActiveConfigId, a.status.ActiveConfigName = "", "", ""
+		a.serverRowsRev++
+		bump(a.uiSubs)
+	}
 	shots := []scenario{
 		{ID: "01", View: "Main", Title: "Connection failed banner", Source: "main_view.go:153", setup: func(a *app) {
 			a.status.Settings.Power = true
@@ -255,6 +261,20 @@ func TestErrorSnapshots(t *testing.T) {
 			a.rulePage.expanded, a.rulePage.domainMode, a.rulePage.entry = "domain", 1, "intranet.exam"
 			(&shell{a: a}).stop()
 			a.newRule()
+		}},
+		{ID: "52", View: "Servers", Title: "Server list opened before it arrived", Source: "servers_view.go", setup: func(a *app) {
+			unloaded(a)
+			a.toggle(sectionServers)
+		}},
+		{ID: "53", View: "Rule editor", Title: "Destination opened before the servers arrived", Source: "rule_destination.go", setup: func(a *app) {
+			unloaded(a)
+			a.newRule()
+			a.toggleRuleAccordion("destination")
+		}},
+		{ID: "54", View: "Onboarding", Title: "Last step before the servers arrived", Source: "onboarding_view.go", setup: func(a *app) {
+			unloaded(a)
+			a.onboardingDone, a.onboardingStep = false, onboardingStepCount-1
+			a.openPage(onboardingPath)
 		}},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}

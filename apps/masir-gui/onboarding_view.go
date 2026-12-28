@@ -87,7 +87,7 @@ func (a *app) onboardingFooter(step func() int, p palette) {
 			}
 		})
 		ui.DynamicOn(func() string {
-			if step() != 0 && !a.hasOnboardingServers() {
+			if step() != 0 && a.needsFirstServer() {
 				return "Set up later"
 			}
 			return "Skip"
@@ -101,19 +101,21 @@ func (a *app) onboardingFooter(step func() int, p palette) {
 			if step() == 0 {
 				return "Continue"
 			}
-			if a.hasOnboardingServers() {
-				return "Open Masir"
+			if a.needsFirstServer() {
+				return "Add Config"
 			}
-			return "Add Config"
+			return "Open Masir"
 		}, func(title string) {
 			thinButton("onboarding-next", title, true, false, false, p).OnClick(a.onboardingNext)
 		})
 	})
 }
 
-func (a *app) hasOnboardingServers() bool {
+// needsFirstServer reports that there is no server to connect to yet. Until the list has
+// arrived nobody knows, and the main page is the one that waits for it.
+func (a *app) needsFirstServer() bool {
 	a.uiSubs.Get()
-	return len(a.subscriptions.servers) > 0
+	return a.listsLoaded && len(a.subscriptions.servers) == 0
 }
 
 func (a *app) welcomeSlide(p palette) {
@@ -180,9 +182,12 @@ func (a *app) setupSlide(p palette) {
 	cardBox(p, func() { a.onboardingTerminal(p) })
 	cardBox(p, func() { a.onboardingAnalytics(p) })
 	ui.Dynamic(func() {
-		next := "Next, add your first subscription to start."
-		if a.hasOnboardingServers() {
-			next = "Next, open Masir and choose a server to connect."
+		next := "Next, open Masir and choose a server to connect."
+		switch {
+		case a.needsFirstServer():
+			next = "Next, add your first subscription to start."
+		case len(a.subscriptions.servers) == 0:
+			next = "" // the list hasn't arrived, so there is no next step to name
 		}
 		label(next, sizeCaption, 15, 400, p.muted).Style(style.Padding(4, 2, 0))
 	})

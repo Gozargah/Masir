@@ -300,6 +300,15 @@ func (a *app) serversState() serversState {
 	return serversShown
 }
 
+// serversUnknown reports that no servers show because none have arrived yet, which says
+// nothing about whether there are any.
+func (a *app) serversUnknown() bool {
+	return (!a.reachable || !a.listsLoaded) && len(a.subscriptions.servers) == 0
+}
+
+// serversAwaited stands in for the servers while serversUnknown.
+const serversAwaited = "Waiting for available servers"
+
 func (a *app) emptyState(p palette) {
 	mainNotice(p, iconLayers, p.accent, p.accentSurface, "No Servers Yet", "Add your subscription link, or import a single config.", func() {
 		btn := ui.ButtonBase().Key("empty-add").Style(style.Height(36), style.Padding(0, tw(3.5)), style.Radius(tw(2)), style.Background(p.accent), style.Gap(tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Style(style.Margin(tw(1), 0, 0))
