@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -36,8 +35,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestRunSaysWhyItCannotHold(t *testing.T) {
-	oldAsk, oldOpen, oldLock := askStatus, openBlock, takeLock
-	defer func() { askStatus, openBlock, takeLock = oldAsk, oldOpen, oldLock }()
+	defer restoreSeams()()
 	askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
 		return status(1, true, true, true), nil
 	}
@@ -48,6 +46,37 @@ func TestRunSaysWhyItCannotHold(t *testing.T) {
 	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "no adapter\n" || !unlocked {
 		t.Fatal(err, out.String(), unlocked)
 	}
+}
+
+func restoreSeams() func() {
+	a, b, c, d, e, f := askStatus, openBlock, takeLock, takeClaim, recoverDNS, exit
+	return func() { askStatus, openBlock, takeLock, takeClaim, recoverDNS, exit = a, b, c, d, e, f }
+}
+
+func TestACleanupThatHangsEndsWithTheProcess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer restoreSeams()()
+		began, closed := time.Now(), 0
+		d := &daemon{began: began, at: func(d time.Duration) *pb.Status {
+			if d < time.Second {
+				return status(1, true, true, true)
+			}
+			return nil
+		}}
+		exited := make(chan struct{})
+		askStatus = d.ask
+		openBlock = func(bool) (io.Closer, error) { return closer{&closed}, nil }
+		takeLock = func(context.Context) (func(), error) { return func() {}, nil }
+		takeClaim = func() (func(), bool) { return func() {}, true }
+		recoverDNS = func() error { <-exited; return nil }
+		exit = func(int) { close(exited) }
+		if err := Run(t.Context(), Options{Ready: new(output)}); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(began); closed != 1 || took > Limit+cleanupLimit+time.Second {
+			t.Fatal(closed, took)
+		}
+	})
 }
 
 type output struct{ strings.Builder }
@@ -82,9 +111,10 @@ func TestRun(t *testing.T) {
 		said      string
 		held      time.Duration // at least, and not a second more
 		recovered int
+		claimed   bool // by a daemon that takes care of the DNS
 	}{
-		"no tunnel": {func(time.Duration) *pb.Status { return status(1, false, true, false) }, sayIdle, 0, 0},
-		"no daemon": {func(time.Duration) *pb.Status { return nil }, sayIdle, 0, 0},
+		"no tunnel": {at: func(time.Duration) *pb.Status { return status(1, false, true, false) }, said: sayIdle},
+		"no daemon": {at: func(time.Duration) *pb.Status { return nil }, said: sayIdle},
 		"tunnel back": {func(d time.Duration) *pb.Status {
 			switch {
 			case d < time.Second:
@@ -95,43 +125,54 @@ func TestRun(t *testing.T) {
 				return status(2, false, true, true)
 			}
 			return status(2, true, true, true)
-		}, sayHolding, 5 * time.Second, 0},
+		}, sayHolding, 5 * time.Second, 0, true},
 		"turned off meanwhile": {func(d time.Duration) *pb.Status {
 			if d < 2*time.Second {
 				return old
 			}
 			return status(2, false, false, true)
-		}, sayHolding, 2 * time.Second, 1},
+		}, sayHolding, 2 * time.Second, 0, true},
 		"never comes back": {func(d time.Duration) *pb.Status {
 			if d < time.Second {
 				return old
 			}
 			return nil
-		}, sayHolding, Limit, 1},
+		}, sayHolding, Limit, 1, false},
+		"hangs before it serves": {func(d time.Duration) *pb.Status {
+			if d < time.Second {
+				return old
+			}
+			return nil
+		}, sayHolding, Limit, 1, true},
+		"the old one doesn't get to its end": {func(d time.Duration) *pb.Status {
+			if d < time.Second {
+				return old
+			}
+			return status(1, false, true, true)
+		}, sayHolding, Limit, 1, true},
 		"comes back without its tunnel": {func(d time.Duration) *pb.Status {
 			if d < time.Second {
 				return old
 			}
 			return status(2, false, true, true)
-		}, sayHolding, Limit, 1},
-		"restart never happens": {func(time.Duration) *pb.Status { return old }, sayHolding, Limit, 0},
+		}, sayHolding, Limit, 0, true},
+		"restart never happens": {func(time.Duration) *pb.Status { return old }, sayHolding, Limit, 0, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				opened, closed, unlocked, recovered := 0, 0, 0, 0
-				defer func(a, b, c, d any) {
-					askStatus = a.(func(context.Context, string, time.Duration) (*pb.Status, error))
-					openBlock = b.(func(bool) (io.Closer, error))
-					takeLock = c.(func(context.Context) (func(), error))
-					recoverDNS = d.(func() error)
-				}(askStatus, openBlock, takeLock, recoverDNS)
+				defer restoreSeams()()
 				d := &daemon{began: time.Now(), at: tc.at}
+				var held time.Duration
 				askStatus = d.ask
 				openBlock = func(bool) (io.Closer, error) { opened++; return closer{&closed}, nil }
-				takeLock = func(context.Context) (func(), error) { return func() { unlocked++ }, nil }
+				takeLock = func(context.Context) (func(), error) {
+					return func() { unlocked++; held = time.Since(d.began) }, nil
+				}
+				takeClaim = func() (func(), bool) { return func() {}, !tc.claimed }
 				recoverDNS = func() error {
-					if closed != 0 {
-						t.Error("DNS was restored after traffic was let go")
+					if closed != 1 || unlocked != 1 {
+						t.Error("traffic waits for the DNS")
 					}
 					recovered++
 					return nil
@@ -150,8 +191,8 @@ func TestRun(t *testing.T) {
 				if opened != want || closed != want || unlocked != want {
 					t.Errorf("opened %d, closed %d, unlocked %d, want %d", opened, closed, unlocked, want)
 				}
-				if took := time.Since(d.began); took < tc.held || took > tc.held+time.Second {
-					t.Errorf("held for %s, want %s", took, tc.held)
+				if held < tc.held || held > tc.held+time.Second {
+					t.Errorf("held for %s, want %s", held, tc.held)
 				}
 				if recovered != tc.recovered {
 					t.Errorf("DNS restored %d times, want %d", recovered, tc.recovered)
@@ -207,41 +248,5 @@ func waitGone(t *testing.T, h *Held) {
 	case <-h.exited:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the hold is still running")
-	}
-}
-
-func TestRoutesWinOverTheDaemons(t *testing.T) {
-	want := []string{"0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"}
-	for _, goos := range []string{"linux", "windows"} {
-		if got := routes(goos); !slices.Equal(got, want) {
-			t.Errorf("%s: %v", goos, got)
-		}
-	}
-	mac := routes("darwin")
-	if len(mac) != 32 {
-		t.Fatalf("%d routes: %v", len(mac), mac)
-	}
-	for _, r := range []string{"1.0.0.0/9", "1.128.0.0/9", "128.0.0.0/2", "192.0.0.0/2", "100::/9", "180::/9", "8000::/2", "c000::/2"} {
-		if !slices.Contains(mac, r) {
-			t.Errorf("no route for %s in %v", r, mac)
-		}
-	}
-}
-
-func TestOnlyWindowsBlocksDNSItself(t *testing.T) {
-	for goos, want := range map[string]int{"darwin": 0, "linux": 0, "windows": 1} {
-		if got := len(config(goos, "x", true).AutoSystemWfpBlockLeak); got != want {
-			t.Errorf("%s: %d", goos, got)
-		}
-		if got := len(config(goos, "x", false).AutoSystemWfpBlockLeak); got != 0 {
-			t.Errorf("%s without KeepDNS: %d", goos, got)
-		}
-	}
-	// Xray refuses the filter without a resolver inside the TUN.
-	if c := config("windows", "x", true); len(c.DNS) != 1 {
-		t.Errorf("DNS = %v", c.DNS)
-	}
-	if c := config("linux", "x", true); len(c.Gateway) != 0 {
-		t.Errorf("Linux connections would keep the hold's address: %v", c.Gateway)
 	}
 }

@@ -79,6 +79,9 @@ type Server struct {
 	// shuttingDown is set when BeginShutdown begins. An apply that is waiting for a port
 	// (or building a config) must not bring Xray back up after shutdown closed it.
 	shuttingDown atomic.Bool
+	// down is set once shutdown closed Xray. Calls are still answered for a while, and
+	// whoever keeps traffic in meanwhile must not take the tunnel for running.
+	down atomic.Bool
 	// idle keeps Xray down, power and always-on proxy alike, until a client turns
 	// masir on: a daemon the CLI started for other work (subscriptions, rules,
 	// updates) shouldn't start proxying.
@@ -317,6 +320,7 @@ func (s *Server) beginShutdown() {
 	} else {
 		_ = s.xray.Close()
 	}
+	s.down.Store(true)
 	s.xrayMu.Unlock()
 	s.xray.Settle()
 	// Service/geo replacement must finish (or roll back in-process) before the

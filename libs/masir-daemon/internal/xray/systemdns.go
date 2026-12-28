@@ -19,8 +19,9 @@ import (
 // socket. Tests and temporary latency-test instances never alter system DNS.
 //
 // It restores what a crashed daemon left, unless adopt says that the previous one left it
-// for this one (see CloseHeld). Then RecoverSystemDNS has to follow.
-func (c *Core) EnableSystemDNS(adopt bool) error {
+// for this one (see CloseHeld). Then RecoverSystemDNS has to follow. held reports whether
+// something else has the routes for now, to keep traffic in.
+func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, err := systemdns.New()
@@ -38,7 +39,12 @@ func (c *Core) EnableSystemDNS(adopt bool) error {
 			return localdns.Start(listen, upstream)
 		},
 		checkLocal: localdns.Check,
-		checkRoute: systemdns.CheckTunRoute,
+		checkRoute: func(ctx context.Context, name, server string) error {
+			if held() {
+				return nil // the route leads there on purpose, and here afterwards
+			}
+			return systemdns.CheckTunRoute(ctx, name, server)
+		},
 	}
 	return nil
 }

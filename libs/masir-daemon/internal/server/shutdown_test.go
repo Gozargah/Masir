@@ -120,3 +120,27 @@ func TestOnlyARestartHoldsTraffic(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusHasNoTunnelOnceShutdownClosedIt(t *testing.T) {
+	s := newTestServer(t)
+	s.mu.Lock()
+	s.running.tun = true
+	s.mu.Unlock()
+	tun := func() bool {
+		r, err := s.GetStatus(t.Context(), &pb.GetStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.GetStatus().GetTunRunning()
+	}
+	s.restart.Store(true)
+	s.HoldTrafficWith(func() {
+		if !tun() {
+			t.Error("the hold would find no tunnel to hold traffic for")
+		}
+	})
+	s.BeginShutdown()
+	if tun() {
+		t.Error("the tunnel is down, but the status says it runs")
+	}
+}

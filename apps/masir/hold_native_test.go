@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -167,7 +169,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	}
 
 	if runtime.GOOS == "windows" && asksLocalResolver(network) {
-		t.Error("lookups can reach the local resolver although the tunnel runs")
+		t.Error("lookups can reach the local resolver although the tunnel runs, so the counts below say nothing")
 	}
 
 	// watch reports how often a connection would have gone around the tunnel meanwhile.
@@ -182,12 +184,19 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 				if leavesFrom() == network {
 					around++
 				}
-				if runtime.GOOS == "windows" && asksLocalResolver(network) {
-					lookups++
-				}
 				time.Sleep(time.Millisecond)
 			}
 		})
+		if runtime.GOOS == "windows" {
+			wg.Go(func() {
+				for !stop.Load() {
+					if asksLocalResolver(network) {
+						lookups++
+					}
+					time.Sleep(time.Millisecond)
+				}
+			})
+		}
 		during()
 		time.Sleep(time.Second)
 		stop.Store(true)
@@ -284,16 +293,16 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 }
 
 // asksLocalResolver reports whether a lookup could be sent to the first address of the
-// local network, where routers are.
+// local network, where routers are. Windows only tells a program that a filter is in the
+// way for TCP, and at once; no answer means that nothing was.
 func asksLocalResolver(network string) bool {
+	const wsaeacces = syscall.Errno(10013)
 	ip := net.ParseIP(network).To4()
-	c, err := net.Dial("udp4", net.IPv4(ip[0], ip[1], ip[2], 1).String()+":53")
-	if err != nil {
-		return false
+	c, err := net.DialTimeout("tcp4", net.IPv4(ip[0], ip[1], ip[2], 1).String()+":53", 100*time.Millisecond)
+	if err == nil {
+		c.Close()
 	}
-	defer c.Close()
-	_, err = c.Write([]byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"))
-	return err == nil
+	return !errors.Is(err, wsaeacces)
 }
 
 // leavesFrom is the address that a connection to the internet gets now, or "". It sends

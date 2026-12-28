@@ -168,7 +168,11 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	}
 	// Something may be keeping traffic in while this daemon replaces another one. That one
 	// then left the system's DNS as it was, for this one to take over.
-	held := id.Privileged && hold.Active()
+	held := false
+	if id.Privileged {
+		defer hold.Claim(ctx)()
+		held = hold.Active()
+	}
 	xc := xray.New(assets)
 	defer xc.Close() // tears down the TUN and the proxy on every exit path
 	// Masir's DNS is IPv4-only. Make the patched TUN refuse IPv6 TCP with RST
@@ -178,7 +182,7 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	_ = os.Setenv("MASIR_TUN_BLOCK_IPV6", "1")
 	if id.Privileged {
 		stage = "system_dns"
-		if err := xc.EnableSystemDNS(held); err != nil {
+		if err := xc.EnableSystemDNS(held, hold.Active); err != nil {
 			lis.Close()
 			return false, false, fmt.Errorf("recover system DNS: %w", err)
 		}

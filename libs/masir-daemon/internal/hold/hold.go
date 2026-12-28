@@ -40,6 +40,11 @@ const (
 	// startTimeout bounds what a hold that doesn't come up adds to a restart. The tunnel
 	// still runs meanwhile.
 	startTimeout = 5 * time.Second
+	// claimWait is how long the end of a hold waits for the daemon that has the claim on
+	// the system's DNS to restore it, or to end.
+	claimWait = 5 * time.Second
+	// cleanupLimit ends the process if its cleanup hangs. The system does the rest.
+	cleanupLimit = 15 * time.Second
 )
 
 // What the hold tells the process that started it.
@@ -63,6 +68,8 @@ var (
 	askStatus  = daemonStatus
 	openBlock  = block
 	takeLock   = lock
+	takeClaim  = tryClaim
+	exit       = os.Exit
 	recoverDNS = func() error {
 		m, err := systemdns.New()
 		if err != nil {
@@ -89,9 +96,9 @@ func Run(ctx context.Context, o Options) error {
 		say(err.Error())
 		return err
 	}
-	defer unlock()
 	b, err := openBlock(o.KeepDNS)
 	if err != nil {
+		unlock()
 		say(err.Error()) // a Windows service has no stderr that could tell
 		return fmt.Errorf("hold traffic: %w", err)
 	}
@@ -101,15 +108,30 @@ func Run(ctx context.Context, o Options) error {
 	ctx, cancel := context.WithTimeout(ctx, Limit)
 	defer cancel()
 	why := wait(ctx, o.Socket, before.GetStartedAtMs())
-	// The daemon that stopped left the system's DNS pointing at itself, because this
-	// process was there (see Active). Without a tunnel nothing answers it anymore.
-	var dnsErr error
-	if st, err := askStatus(context.Background(), o.Socket, time.Second); err != nil || !st.GetTunRunning() {
-		dnsErr = recoverDNS()
-	}
+	// Traffic first: nothing below may keep somebody offline.
+	defer time.AfterFunc(cleanupLimit, func() { exit(1) }).Stop()
 	err = b.Close()
+	unlock()
 	log.Printf("traffic was held for %s while masir restarted: %s", time.Since(began).Round(time.Millisecond), why)
-	return errors.Join(dnsErr, err)
+	return errors.Join(err, restoreDNS(o.Socket, before.GetStartedAtMs()))
+}
+
+// restoreDNS gives the system its own DNS back when no daemon does. The one that stopped
+// left it pointing at itself, because traffic was held (see Active), and without a tunnel
+// nothing answers there. A new daemon that serves restores it itself, or needs it.
+func restoreDNS(socket string, before int64) error {
+	for began := time.Now(); time.Since(began) < claimWait; time.Sleep(pollEvery) {
+		st, err := askStatus(context.Background(), socket, time.Second)
+		if err == nil && (st.GetTunRunning() || st.GetStartedAtMs() != before) {
+			return nil
+		}
+		// With the claim no daemon can start meanwhile and take the DNS over.
+		if release, ok := takeClaim(); ok {
+			defer release()
+			return recoverDNS()
+		}
+	}
+	return recoverDNS() // the daemon that has the claim hangs
 }
 
 // wait returns when there is nothing to wait for anymore, and says why.

@@ -267,6 +267,7 @@ if [ -n "${SUB_URL:-}" ]; then
 			printf '\0\0\0\0\0' >/tmp/empty.grpc
 			su - "$u" -c "curl -sS -m 15 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart"
 		}
+		starts() { journalctl -u masird --since "$began" -o cat --no-pager | grep -c 'starting: user='; }
 		tunnel_up() { ip -br link | grep -qE '^(tun|utun)'; }
 		held() { pgrep -f 'daemon hold' >/dev/null; }
 		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
@@ -275,16 +276,18 @@ if [ -n "${SUB_URL:-}" ]; then
 			leaked systemctl restart masird
 			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
 				bad "no packet left during a plain restart, so the next checks prove nothing"
+			before=$(starts)
 			leaked new_version
-			[ "$leaks" = 0 ] && tunnel_up && ok "no traffic leaves while a new version starts" ||
+			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while a new version starts" ||
 				bad "$leaks packets left while a new version started: $(tail -1 /tmp/restart.log)"
 			journalctl -u masird --since -15s -o cat | grep 'traffic was held for' || bad "nothing held traffic"
 			held && bad "the hold outlived the restart" || ok "the hold ends once the tunnel is back"
 			cp "$unit" /tmp/unit.before
 			echo '# older' >>"$unit"
 			systemctl daemon-reload
+			before=$(starts)
 			leaked /usr/local/bin/masir daemon sync-unit --user "$uid"
-			[ "$leaks" = 0 ] && tunnel_up && ok "no traffic leaves while an update applies a new unit" ||
+			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while an update applies a new unit" ||
 				bad "$leaks packets left while a new unit was applied: $(tail -1 /tmp/restart.log)"
 
 			# New versions that don't work. The network has to come back without the tunnel.
@@ -301,9 +304,17 @@ if [ -n "${SUB_URL:-}" ]; then
 				sleep 4
 				tunnel_up || bad "the tunnel is not back after the broken version"
 			}
-			direct() { # without the tunnel, the hold or the DNS rule in the way
-				! held && ! tunnel_up && ! nft list table inet masir_dns >/dev/null 2>&1 &&
-					su - "$u" -c "curl -s -m 8 -o /dev/null http://1.1.1.1/"
+			direct() { # says in $why what is in the way
+				why=""
+				held && why="the hold still runs"
+				tunnel_up && why="$why; a TUN is there"
+				nft list table inet masir_dns >/dev/null 2>&1 && why="$why; the DNS rule is there"
+				[ -n "$why" ] && return 1
+				for _ in 1 2 3; do # the internet itself may fail once
+					su - "$u" -c "curl -s -m 4 -o /dev/null http://1.1.1.1/" && return 0
+				done
+				why="1.1.1.1 doesn't answer, routed by: $(ip route get 1.1.1.1 | head -1)"
+				return 1
 			}
 			broken 'exec sleep 300'
 			settle=20 leaked new_version
@@ -311,13 +322,13 @@ if [ -n "${SUB_URL:-}" ]; then
 				bad "with a version that hangs, $leaks packets left before the limit"
 			sleep 14
 			direct && ok "the network works again when that version never starts" ||
-				bad "no network after a version that hangs: $(ip -br link | tr '\n' ' ')"
+				bad "no network after a version that hangs: $why"
 			repair
 			broken 'exit 1'
 			new_version
 			sleep 8
 			direct && ok "the network works again after a version that crashes" ||
-				bad "no network after a version that crashes: $(ip -br link | tr '\n' ' ')"
+				bad "no network after a version that crashes: $why"
 			repair
 		fi
 		# Many systems have no systemd-resolved. Then the firewall rule does its work, and

@@ -25,3 +25,8 @@ func Active() bool { return false }
 
 // Wait returns at once, as Active is never true.
 func Wait(context.Context) {}
+
+// Claim does nothing: on Windows Xray sets the DNS on its adapter, and it ends with it.
+func Claim(context.Context) (release func()) { return func() {} }
+
+func tryClaim() (release func(), ok bool) { return func() {}, true }

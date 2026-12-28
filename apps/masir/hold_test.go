@@ -24,31 +24,51 @@ func recordHold(t *testing.T) *[]string {
 func TestAServiceRestartForAnImportHoldsTraffic(t *testing.T) {
 	broken := errors.New("broken")
 	for name, tc := range map[string]struct {
-		stop, resume error
-		want         []string
+		stop, install, resume error
+		want                  []string
 	}{
-		"works":         {nil, nil, []string{"hold 501", "stop", "resume"}},
-		"doesn't stop":  {broken, nil, []string{"hold 501", "stop", "release"}},
-		"doesn't start": {nil, broken, []string{"hold 501", "stop", "resume", "release"}},
+		"works":              {nil, nil, nil, []string{"hold 501", "stop", "resume"}},
+		"doesn't stop":       {broken, nil, nil, []string{"hold 501", "stop", "release"}},
+		"doesn't resume":     {nil, broken, nil, []string{"hold 501", "stop", "release"}},
+		"doesn't start":      {nil, nil, broken, []string{"hold 501", "stop", "resume", "release"}},
+		"never gets to stop": {nil, nil, nil, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			did := recordHold(t)
 			step := func(name string, err error) func() error {
 				return func() error { *did = append(*did, name); return err }
 			}
-			stop, resume := heldRestart("501", step("stop", tc.stop), step("resume", tc.resume))
-			if err := stop(); !errors.Is(err, tc.stop) {
-				t.Fatal(err)
-			} else if err == nil {
-				if err := resume(); !errors.Is(err, tc.resume) {
-					t.Fatal(err)
+			stop, resume, finish := heldRestart("501", step("stop", tc.stop), step("resume", tc.resume))
+			install := func() error { // as InstallDesktopOffline, which may give up without resuming
+				if tc.want == nil {
+					return broken
 				}
+				if err := stop(); err != nil {
+					return err
+				}
+				if tc.install != nil {
+					return tc.install
+				}
+				return resume()
+			}
+			err := finish(install())
+			if fails := name != "works"; fails != (err != nil) {
+				t.Fatal(err)
 			}
 			if !slices.Equal(*did, tc.want) {
 				t.Fatalf("%q, want %q", *did, tc.want)
 			}
 		})
 	}
+	t.Run("fails after the service is back", func(t *testing.T) {
+		did := recordHold(t)
+		ok := func() error { return nil }
+		stop, resume, finish := heldRestart("501", ok, ok)
+		_, _ = stop(), resume()
+		if finish(broken) == nil || slices.Contains(*did, "release") {
+			t.Fatalf("let go before the previous version's tunnel runs: %q", *did)
+		}
+	})
 }
 
 func TestOnlyADefinitionThatRestartsTheServiceHoldsTraffic(t *testing.T) {

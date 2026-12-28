@@ -172,14 +172,17 @@ restarts the service.
   off.
 - After 30 seconds (`hold.Limit`) it ends anyway. **A failed update then has network, but
   without the tunnel**, and the system's DNS is restored. The same happens at once when
-  the hold's process dies: the system removes its TUN and routes. On Linux systemd ends it
+  the hold's process dies: the system removes its TUN and routes. If it is killed and no
+  new daemon starts either, the DNS stays with masir until one does, as after a crash
+  (`masir daemon start`). On Linux systemd ends it
   when the new version crashes, so the network is back sooner there.
 - An update never depends on it. If it can't start within five seconds, the daemon logs why
   and restarts as it did before.
 - On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
   one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a
   more specific route than the hold. The hold's lock, `/var/run/masir/hold.lock`, tells
-  them. On Windows a WFP filter does this, only when the service's own binary runs the
+  them. A second one, `dns.lock`, belongs to the running daemon: the end of a hold restores
+  the DNS only without such a daemon, so it can't undo what a new one has just set up. On Windows a WFP filter does this, only when the service's own binary runs the
   hold: during an offline desktop import lookups can still reach the local resolver.
 - What the tunnel doesn't carry anyway isn't held either: the local network and other VPNs.
 - `masir daemon restart`, `enable` and a crash are not updates and hold nothing.
