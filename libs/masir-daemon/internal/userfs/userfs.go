@@ -140,6 +140,23 @@ func ReadDir(path string) ([]fs.DirEntry, error) {
 	return entries, nil
 }
 
+// Rename moves a file within the directory, replacing what newPath names.
+func Rename(oldPath, newPath string) error {
+	p := current()
+	if p == nil {
+		return os.Rename(oldPath, newPath)
+	}
+	o, err := p.rel(oldPath)
+	if err != nil {
+		return err
+	}
+	n, err := p.rel(newPath)
+	if err != nil {
+		return err
+	}
+	return p.root.Rename(o, n)
+}
+
 // Remove deletes a file or an empty directory.
 func Remove(path string) error {
 	p := current()

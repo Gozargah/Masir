@@ -703,6 +703,22 @@ func (m *Manager) SetActive(a Active) error {
 	return m.writeActive(a)
 }
 
+// ReplaceDamagedActive saves a over a selection file that can't be read, and keeps that
+// file as active.json.bad. If it can't save, the damaged file goes back: without a
+// selection, traffic for the proxy would go out directly.
+func (m *Manager) ReplaceDamagedActive(a Active) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	bad := m.activePath + ".bad"
+	if err := userfs.Rename(m.activePath, bad); err != nil {
+		return fmt.Errorf("move the damaged selection aside: %w", err)
+	}
+	if err := m.writeActive(a); err != nil {
+		return errors.Join(err, userfs.Rename(bad, m.activePath))
+	}
+	return nil
+}
+
 // Run refreshes due subscriptions until ctx is done.
 // SetInterval sets how often subscriptions without their own interval refresh.
 func (m *Manager) SetInterval(d time.Duration) {

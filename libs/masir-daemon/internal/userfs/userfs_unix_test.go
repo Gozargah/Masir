@@ -88,6 +88,23 @@ func TestPinRefusesASymlinkLeadingOut(t *testing.T) {
 	}
 }
 
+func TestRenameStaysInsideThePin(t *testing.T) {
+	dir := pinTemp(t)
+	from, to := filepath.Join(dir, "a.json"), filepath.Join(dir, "a.json.bad")
+	if err := Write(from, []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Rename(from, filepath.Join(t.TempDir(), "a.json")); err == nil {
+		t.Error("renamed a file out of the directory")
+	}
+	if err := Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadFile(to); err != nil || string(got) != "one" {
+		t.Fatalf("after the rename = %q, %v", got, err)
+	}
+}
+
 func TestPinRefusesAHardLinkedFile(t *testing.T) {
 	dir := pinTemp(t)
 	other := filepath.Join(t.TempDir(), "other.json")
