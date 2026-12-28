@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 		return cachedClient, nil
 	}
 	daemonEnsure = func(bool) error { return errors.New("this test starts no daemon") }
-	if os.Getenv("MASIR_OFFLINE_NATIVE") != "1" { // installs a service of its own in CI
+	if !nativeFixture() {
 		own, _ := paths.Sockets() // now, before a test moves the home directory
 		transport.Refuse = func(endpoint string) error {
 			if slices.Contains(own, endpoint) || endpoint == paths.PrivilegedSocketPath(os.Getuid()) ||
@@ -39,6 +39,36 @@ func TestMain(m *testing.M) {
 		}
 	}
 	os.Exit(m.Run())
+}
+
+// nativeFixture reports the one run that may reach a real daemon: the native service test of
+// a disposable CI machine, which installs a service of its own, and the children it starts.
+// On macOS those run under sudo with only the variables the test names, so the child is
+// known by its own variable. Both refuse to run anywhere else.
+func nativeFixture() bool {
+	return os.Getenv("GITHUB_ACTIONS") == "true" &&
+		(os.Getenv("MASIR_OFFLINE_NATIVE") == "1" || os.Getenv("MASIR_NATIVE_CHILD") != "")
+}
+
+func TestOnlyTheNativeFixtureMayReachADaemon(t *testing.T) {
+	for _, tc := range []struct {
+		actions, native, child string
+		want                   bool
+	}{
+		{"", "", "", false},
+		{"true", "", "", false},          // any other test in CI
+		{"", "1", "", false},             // a person's machine, whatever is set
+		{"", "", "stop-error", false},    // the same
+		{"true", "1", "", true},          // the native service test
+		{"true", "", "stop-error", true}, // its child under sudo, which gets no other variable
+	} {
+		t.Setenv("GITHUB_ACTIONS", tc.actions)
+		t.Setenv("MASIR_OFFLINE_NATIVE", tc.native)
+		t.Setenv("MASIR_NATIVE_CHILD", tc.child)
+		if got := nativeFixture(); got != tc.want {
+			t.Errorf("GITHUB_ACTIONS=%q MASIR_OFFLINE_NATIVE=%q MASIR_NATIVE_CHILD=%q: %v, want %v", tc.actions, tc.native, tc.child, got, tc.want)
+		}
+	}
 }
 
 func TestNoTestReachesTheDaemonOfThisMachine(t *testing.T) {
