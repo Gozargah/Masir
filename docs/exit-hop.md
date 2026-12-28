@@ -172,6 +172,6 @@ internet and are skipped unless asked for:
 
 ```sh
 cd libs/masir-daemon
-MASIR_WARP_LIVE=1 go test ./internal/xray -run TestLiveWarp -v
-MASIR_WARP_LIVE=1 go test ./internal/server -run TestLiveExitHop -v
+MASIR_WARP_LIVE=1 go test -count=1 ./internal/xray -run TestLiveWarp -v
+MASIR_WARP_LIVE=1 go test -count=1 ./internal/server -run TestLiveExitHop -v
 ```
