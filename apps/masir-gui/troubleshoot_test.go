@@ -227,6 +227,28 @@ func TestTroubleshootingOpensSettings(t *testing.T) {
 	}
 }
 
+// Each visit remembers where it was opened from: a later one, opened from Settings, doesn't
+// change where the first one's button leads.
+func TestTroubleshootingRemembersEachVisit(t *testing.T) {
+	a := newTestApp(ukServers())
+	useChecks(t, fakeChecks(map[string]doctor.Result{"proxy-port": brokenResults["proxy-port"]})...)
+	tt := openChecks(t, a) // from the main page
+	a.openPage(settingsPath)
+	a.openTroubleshooting()
+	a.goBack()
+	a.goBack()
+	tt.Advance(time.Second)
+	if a.path != troubleshootingPath {
+		t.Fatalf("path = %q, want the first visit to Troubleshooting", a.path)
+	}
+	if err := tt.Click("Open Settings"); err != nil {
+		t.Fatal(err)
+	}
+	if a.path != settingsPath {
+		t.Errorf("Open Settings goes to %q", a.path)
+	}
+}
+
 func TestConnectionErrorLeadsToTroubleshooting(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.status.LastError = "failed to start Xray: listen tcp 127.0.0.1:7890: bind: address already in use"

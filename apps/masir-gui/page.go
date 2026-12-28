@@ -153,9 +153,13 @@ func (a *app) resetRouter() {
 // openPage goes to a page through the router. A page opening from the main one asks for
 // its height in the click's frame; a window that follows the springs takes it a frame at a
 // time instead, from the page syncPage reads.
-func (a *app) openPage(s pagePath) {
+func (a *app) openPage(s pagePath) { a.openLocation(string(pageOf(s).path)) }
+
+// openLocation is openPage for a page's path with a query, which the router keeps with
+// that entry of its history.
+func (a *app) openLocation(loc string) {
 	defer a.refreshUI()
-	a.router.Push(string(pageOf(s).path))
+	a.router.Push(loc)
 	a.syncPage()
 	a.requestHeight()
 }

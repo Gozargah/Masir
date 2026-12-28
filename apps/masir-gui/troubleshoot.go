@@ -29,7 +29,6 @@ type checkState struct {
 	done    int
 	env     doctor.Env
 	at      time.Time // when the run ended
-	from    pagePath  // the page Troubleshooting was opened from
 }
 
 // checkCallTimeout bounds what the run asks the daemon. A daemon that doesn't
@@ -42,16 +41,16 @@ var (
 	troubleshootConfigDir = paths.ConfigDirNoCreate
 )
 
-// openTroubleshooting shows the page, which runs the checks as it opens.
+// openTroubleshooting shows the page, which runs the checks as it opens. The page it was
+// opened from is part of its place in the history, so each visit keeps its own.
 func (a *app) openTroubleshooting() {
-	a.checks.from = a.path
-	a.openPage(troubleshootingPath)
+	a.openLocation(string(troubleshootingPath) + "?from=" + string(a.path))
 }
 
 // openCheckSettings goes to Settings from a check's advice: back to it when the page
 // was opened there, so the history doesn't hold it twice.
 func (a *app) openCheckSettings() {
-	if a.checks.from == settingsPath && a.router.CanGoBack() {
+	if a.router.Query("from") == string(settingsPath) && a.router.CanGoBack() {
 		a.goBack()
 		return
 	}
