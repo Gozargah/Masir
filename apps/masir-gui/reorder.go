@@ -112,21 +112,19 @@ func (o *orderedList) order() []string {
 }
 
 // edited keeps the order with a change to the list that shows before it is fetched again:
-// was is now called now. An item that wasn't there is first, and one that is gone has no
-// name now. Without this, a move shown meanwhile would put what it doesn't know last.
+// was is now called now. An item that wasn't there is first. Without this, a move shown
+// meanwhile would put what it doesn't know last.
 func (o *orderedList) edited(was, now string) {
 	order := slices.Clone(o.daemon)
 	at := slices.Index(order, was)
 	switch {
 	case was == "" && !slices.Contains(order, now):
 		order = slices.Insert(order, 0, now)
-	case at >= 0 && now == "":
-		order = slices.Delete(order, at, at+1)
 	case at >= 0:
 		order[at] = now
 	}
 	o.daemon = order
-	if was == "" || now == "" {
+	if was == "" {
 		return
 	}
 	for i, m := range o.pending {
@@ -153,8 +151,8 @@ func (o *orderedList) removing(id string) {
 	o.leaving[id] = true
 }
 
-// forget takes an item that is gone out of the moves the daemon hasn't confirmed, which it
-// would refuse: what was to go before the item goes before the one after it.
+// forget takes an item that is gone out of the order, and out of the moves the daemon hasn't
+// confirmed, which it would refuse: what was to go before the item goes before the one after.
 func (o *orderedList) forget(id string) {
 	order := o.daemon
 	for i, m := range o.pending {
@@ -168,6 +166,7 @@ func (o *orderedList) forget(id string) {
 		m.ids = slices.DeleteFunc(slices.Clone(m.ids), func(moved string) bool { return moved == id })
 		o.pending[i] = m
 	}
+	o.daemon = slices.DeleteFunc(slices.Clone(o.daemon), func(listed string) bool { return listed == id })
 }
 
 // waitsFor reports whether m names an item that is being removed.
