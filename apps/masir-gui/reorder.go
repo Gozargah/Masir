@@ -180,12 +180,11 @@ func (a *app) sendMove(o *orderedList) {
 			}
 			o.daemon = m.apply(o.daemon)
 			o.pending = o.pending[1:]
-			if len(o.pending) > 0 {
-				a.sendMove(o)
-				return
-			}
 			// A list read before the move may still be on its way; this one replaces it.
 			o.reload()
+			if len(o.pending) > 0 {
+				a.sendMove(o)
+			}
 		})
 	})
 }
