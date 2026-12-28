@@ -31,6 +31,7 @@ type Core struct {
 	cur           *Profile
 	generation    uint64
 	retired       map[string]retiredOutbound
+	spent         map[string]time.Time // removed profile outbounds whose counters remain; see ForgetCounters
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
@@ -286,7 +287,7 @@ func (c *Core) stopLocked() error {
 		c.retireTimer.Stop()
 		c.retireTimer = nil
 	}
-	c.retired = nil
+	c.retired, c.spent = nil, nil
 	c.liveDNSConfig = nil
 	if c.inst != nil {
 		_ = c.inst.Close()
@@ -502,6 +503,7 @@ func (c *Core) addOutbound(ctx context.Context, o item) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	delete(c.spent, o.Tag) // it goes on counting where it left off
 	return core.AddOutboundHandler(c.inst.Instance, built)
 }
 
