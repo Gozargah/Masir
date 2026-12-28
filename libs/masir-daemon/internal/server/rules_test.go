@@ -301,6 +301,34 @@ func TestGeoUpdatePreflightAndDisable(t *testing.T) {
 	}
 }
 
+// With the rules switched off none of them runs, so a broken one has no say in an update
+// and is no problem to report.
+func TestRulesThatAreOffDontBlockAGeoUpdate(t *testing.T) {
+	s, geoDir := geoServer(t, []string{"ir", "in-ir"}, []string{"google"})
+	addRule(t, s, "iran-direct", `{"ip":["geoip:in-ir"]}`, "direct")
+	off := false
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{RulesEnabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	writeGeo(t, geoDir, []string{"ir"}, []string{"google"})
+
+	if problems := s.geoPreflight(filepath.Join(geoDir, "geoip.dat"), filepath.Join(geoDir, "geosite.dat")); len(problems) != 0 {
+		t.Errorf("pre-flight = %+v", problems)
+	}
+	if s.recheckRules(); len(s.ruleProblems) != 0 {
+		t.Errorf("problems after the geo job = %+v", s.ruleProblems)
+	}
+
+	// Switching them back on is where the broken one is reported.
+	on := true
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{RulesEnabled: &on}); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.ruleProblems) != 1 {
+		t.Errorf("problems with the rules on = %+v", s.ruleProblems)
+	}
+}
+
 // Editing routing.json while the daemon runs changes nothing it runs, but it is what the next
 // start loads. rules check must say so, instead of reporting only the daemon's own copy.
 func TestCheckRulesSaysWhenTheSavedFileWasEditedUnderTheDaemon(t *testing.T) {
