@@ -600,7 +600,10 @@ func daemonDisable(a args) error {
 var (
 	waitPortsFree    = masird.WaitPortsFree
 	removeServiceFn  = uninstallService
-	removeInstallDir = func() error { return os.RemoveAll(service.InstallDir()) }
+	removeInstallDir = func() error {
+		_ = os.RemoveAll(masird.HoldDir()) // one file that a hold may still have loaded
+		return os.RemoveAll(service.InstallDir())
+	}
 )
 
 // removePortTimeout bounds the wait for the removed service's ports. Xray closes its

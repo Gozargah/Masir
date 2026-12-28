@@ -15,13 +15,16 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/wintun"
 )
 
+// HoldDir is where a hold on Windows keeps its wintun.dll if it can't be beside it.
+func HoldDir() string { return service.InstallDir() + "-hold" }
+
 // RunHold keeps traffic from leaving around the tunnel until the daemon on socket has been
 // replaced by one whose tunnel runs, or for hold.Limit. It is what `masir daemon hold` does.
 func RunHold(ctx context.Context, socket string, ready io.WriteCloser) error {
 	if err := wintun.Ensure(assetDir()); err != nil {
 		// The masir that installs an update can run from a directory of the user's. Not the
 		// service's DLL: an update may have to move that directory.
-		if err := wintun.Load(service.InstallDir() + "-hold"); err != nil {
+		if err := wintun.Load(HoldDir()); err != nil {
 			log.Printf("load wintun.dll: %v", err)
 		}
 	}

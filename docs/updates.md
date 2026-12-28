@@ -189,7 +189,7 @@ restarts the service.
   up. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
   hold: during an offline desktop import or a rollback they can still reach the local
   resolver. Those run from a directory that the driver can't be loaded from, so a copy of
-  `wintun.dll` stays in `%ProgramFiles%\masir-hold`.
+  `wintun.dll` stays in `%ProgramFiles%\masir-hold` until the service is removed.
 - A version from before the hold restores the system's DNS when it starts. After a
   rollback to one, lookups can reach the local resolver until its tunnel runs; other
   traffic is still held.
