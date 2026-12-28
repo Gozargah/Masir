@@ -568,20 +568,110 @@ func TestFollowActive(t *testing.T) {
 func TestDue(t *testing.T) {
 	now := time.Now()
 	s := Subscription{CreatedAt: now.Add(-time.Hour), CheckedAt: now.Add(-time.Hour)}
-	if s.due(now, DefaultInterval) {
+	if s.due(now, DefaultInterval, time.Time{}) {
 		t.Error("due an hour into a 12h interval")
 	}
-	if !s.due(now, 30*time.Minute) {
+	if !s.due(now, 30*time.Minute, time.Time{}) {
 		t.Error("not due an hour into a 30m setting")
 	}
 	s.CustomIntervalMinutes = 30
-	if !s.due(now, DefaultInterval) {
+	if !s.due(now, DefaultInterval, time.Time{}) {
 		t.Error("its own 30m interval wins over the setting")
 	}
 	s = Subscription{CheckedAt: now.Add(-45 * time.Minute), LastError: "boom"}
-	if !s.due(now, DefaultInterval) {
-		t.Error("a failed subscription should retry after 30m")
+	if !s.due(now, DefaultInterval, time.Time{}) {
+		t.Error("a failed subscription should retry before its next interval")
 	}
+	if s.due(now, DefaultInterval, now.Add(time.Second)) {
+		t.Error("due before the retry its failures earned")
+	}
+}
+
+func TestFailedRefreshRetriesSoonThenBacksOff(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.CreatedAt.Add(DefaultInterval)
+	m.now = func() time.Time { return now }
+	// refresh runs what Run would, and reports whether the subscription was tried.
+	refresh := func() bool {
+		t.Helper()
+		m.refreshDue(ctx)
+		got, err := m.Get(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.CheckedAt.Equal(now)
+	}
+	failInARow := func() {
+		t.Helper()
+		p.set("", http.StatusBadGateway)
+		if !refresh() {
+			t.Fatal("not refreshed when its interval was over")
+		}
+		for i, minutes := range []int{1, 5, 15, 30, 30} {
+			delay := time.Duration(minutes) * time.Minute
+			failedAt := now
+			if wait := m.nextCheck(); wait < min(delay, checkEvery) || wait > checkEvery || (minutes == 1 && wait > 2*delay) {
+				t.Fatalf("after failure %d Run sleeps %v", i+1, wait)
+			}
+			if now = failedAt.Add(delay - time.Second); refresh() {
+				t.Fatalf("failure %d was retried before %v", i+1, delay)
+			}
+			if now = failedAt.Add(delay + delay/10); !refresh() {
+				t.Fatalf("failure %d was not retried after %v", i+1, delay)
+			}
+		}
+	}
+	failInARow()
+	p.set(trojanWS, http.StatusOK)
+	now = now.Add(time.Hour)
+	if !refresh() || m.nextCheck() != checkEvery {
+		t.Fatalf("after a success Run sleeps %v, want the regular %v", m.nextCheck(), checkEvery)
+	}
+	now = now.Add(DefaultInterval)
+	failInARow()
+}
+
+func TestRunRetriesWithoutWaitingForTheRegularCheck(t *testing.T) {
+	previousDelays := retryDelays
+	retryDelays = []time.Duration{300 * time.Millisecond} // longer than a slow disk takes to save
+	t.Cleanup(func() { retryDelays = previousDelays })
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(context.Background(), s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	refreshed := make(chan struct{}, 1)
+	m.OnChange = func(context.Context) { refreshed <- struct{}{} }
+	tries := 0
+	m.Diagnostic = func(context.Context, string, string, error) {
+		if tries++; tries == 3 {
+			p.set(trojanWS, http.StatusOK)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-refreshed:
+	case <-time.After(10 * time.Second):
+		t.Error("Run did not retry")
+	}
+	cancel()
+	<-done
 }
 
 func TestTestLatency(t *testing.T) {

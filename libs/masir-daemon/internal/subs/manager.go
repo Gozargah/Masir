@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -27,13 +28,17 @@ import (
 )
 
 const (
-	DefaultInterval   = 12 * time.Hour
-	retryAfterFailure = 30 * time.Minute
-	checkEvery        = 5 * time.Minute
-	fetchTimeout      = 30 * time.Second
-	latencyWorkers    = 8
-	latencyTimeout    = 8 * time.Second
+	DefaultInterval = 12 * time.Hour
+	checkEvery      = 5 * time.Minute
+	fetchTimeout    = 30 * time.Second
+	latencyWorkers  = 8
+	latencyTimeout  = 8 * time.Second
 )
+
+// retryDelays is how long to wait after each failed refresh in a row; the last one repeats.
+// The first are short because the network may just not be up yet, as when a laptop wakes.
+// A variable for tests.
+var retryDelays = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
 
 var (
 	ErrNotFound = errors.New("not found")
@@ -110,16 +115,17 @@ func (s *Subscription) interval(def time.Duration) time.Duration {
 	return def
 }
 
-func (s *Subscription) due(now time.Time, def time.Duration) bool {
+// due reports whether s should refresh now. retryAt is when a failed one gets its next try;
+// it is zero when this process hasn't seen it fail.
+func (s *Subscription) due(now time.Time, def time.Duration, retryAt time.Time) bool {
 	if s.Local() {
 		return false // nothing to fetch
 	}
 	last := cmp.Or(s.CheckedAt, s.CreatedAt)
-	wait := s.interval(def)
-	if s.LastError != "" {
-		wait = min(wait, retryAfterFailure)
+	if s.LastError != "" && !now.Before(cmp.Or(retryAt, last.Add(retryDelays[0]))) {
+		return true
 	}
-	return now.Sub(last) >= wait
+	return now.Sub(last) >= s.interval(def)
 }
 
 func (s *Subscription) config(id string) (Config, bool) {
@@ -165,6 +171,12 @@ func cloneSub(s *Subscription) *Subscription {
 	return &cp
 }
 
+// refreshFailure counts a subscription's failed refreshes in a row.
+type refreshFailure struct {
+	count   int
+	retryAt time.Time
+}
+
 type Manager struct {
 	interval   atomic.Int64 // default refresh interval (a time.Duration); 0 means DefaultInterval
 	dir        string
@@ -177,6 +189,7 @@ type Manager struct {
 	activeFI    os.FileInfo
 	activeCache Active
 	activeKnown bool
+	failures    map[string]refreshFailure // by subscription ID; only since this process started
 
 	// Log reports background activity. OnChange runs after a subscription's configs
 	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
@@ -200,6 +213,7 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 		activePath: activePath,
 		direct:     &http.Client{Timeout: fetchTimeout},
 		subCache:   make(map[string]*cachedSub),
+		failures:   make(map[string]refreshFailure),
 		now:        time.Now,
 	}
 	if proxyDial != nil {
@@ -372,6 +386,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.CheckedAt = m.now()
 		s.applyFetch(f, configs, s.CheckedAt)
 		s.revision++
+		delete(m.failures, id)
 	}
 	err = m.save(s)
 	m.mu.Unlock()
@@ -392,6 +407,7 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	err := userfs.Remove(m.path(id))
 	delete(m.subCache, id)
+	delete(m.failures, id)
 	m.mu.Unlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("subscription %q: %w", id, ErrNotFound)
@@ -473,9 +489,11 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	s.CheckedAt = m.now()
 	if ferr != nil {
 		s.LastError = ferr.Error()
+		m.failed(id, s.CheckedAt)
 	} else {
 		s.applyFetch(f, configs, s.CheckedAt)
 		s.revision++
+		delete(m.failures, id)
 	}
 	err = m.save(s)
 	m.mu.Unlock()
@@ -690,16 +708,40 @@ func (m *Manager) defaultInterval() time.Duration {
 }
 
 func (m *Manager) Run(ctx context.Context) {
-	t := time.NewTicker(checkEvery)
-	defer t.Stop()
 	for {
 		m.refreshDue(ctx)
+		t := time.NewTimer(m.nextCheck())
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// failed plans the next try of a subscription whose refresh failed at now. Expects m.mu held.
+func (m *Manager) failed(id string, now time.Time) {
+	f := m.failures[id]
+	delay := retryDelays[min(f.count, len(retryDelays)-1)]
+	f.count++
+	// Spread them out: everything that failed with the network would come back at once.
+	f.retryAt = now.Add(delay + mrand.N(delay/10))
+	m.failures[id] = f
+}
+
+// nextCheck is how long Run sleeps: until the next retry, if that comes before the regular
+// check. A retry that is already past has had its turn, and waits for the regular check.
+func (m *Manager) nextCheck() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	wait, now := checkEvery, m.now()
+	for _, f := range m.failures {
+		if d := f.retryAt.Sub(now); d > 0 {
+			wait = min(wait, d)
+		}
+	}
+	return wait
 }
 
 func (m *Manager) refreshDue(ctx context.Context) {
@@ -712,7 +754,10 @@ func (m *Manager) refreshDue(ctx context.Context) {
 	var wg sync.WaitGroup
 	var refreshed atomic.Int32
 	for _, s := range all {
-		if !s.due(m.now(), def) {
+		m.mu.RLock()
+		retryAt := m.failures[s.ID].retryAt
+		m.mu.RUnlock()
+		if !s.due(m.now(), def, retryAt) {
 			continue
 		}
 		wg.Add(1)
