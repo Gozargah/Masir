@@ -207,6 +207,14 @@ subscriptions while smoke-testing unless that is the change under test.
   `scripts/build-gui.sh` and `scripts/dev-gui.sh`) compile
   `apps/masir-gui/router_transition_patched.go`, so the normal test loop uses the stock
   router and `router_transition_stock.go`. Edit the transition in `app.pageTransition`.
+- **Rows are reordered by dragging, up and down alone.** Give `listState` a `Reorder` and a
+  `Lifted` look (`reorder.go`, `list_state.go`); no menu or button moves a row, the command
+  line has those. `patches/mygo-list-reorder-vertical.patch` keeps the row dragged in its
+  column and inside its list. It changes nothing in MyGo's API, so there is no
+  `mygo_patched` code for it, and the stock MyGo of the headless tests lets the row follow
+  the pointer sideways: its own test is in the patch (`ui/masir_reorder_lock_test.go`), and
+  by hand a drag in a `make gui-dev` window shows it. A row's child must not take
+  `OnPointer`, which stops a drag that starts there.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

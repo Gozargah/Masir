@@ -1,0 +1,155 @@
+diff --git a/ui/dragdrop.go b/ui/dragdrop.go
+index ea62443..6257dc9 100644
+--- a/ui/dragdrop.go
++++ b/ui/dragdrop.go
+@@ -146,6 +146,11 @@ type shownValue struct {
+ // while noCopy says so, as the label of rows a list drags out.
+ type copyless interface{ noCopy() bool }
+ 
++// copyHolder is a dragShower that says where the copy of the source shows,
++// in place of under the pointer at at, or false for nowhere: a row a list
++// reorders moves up and down alone.
++type copyHolder interface{ holdCopy(at Point) (Point, bool) }
++
+ // dragSource returns the element's record, made the first time.
+ func (el Element) dragSource() *dragSource {
+ 	id := el.node()
+@@ -483,8 +488,17 @@ func (d *dragger) paint(p *Painter) {
+ 	}
+ 	n := e.n(a.src)
+ 	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
++	opacity := float32(0.75)
++	if h, ok := a.shower.(copyHolder); ok {
++		if at, ok = h.holdCopy(at); !ok {
++			return
++		}
++		// Over the rows it passes in its own column, their text would
++		// show through it.
++		opacity = 1
++	}
+ 	saved, savedClip := p.opacity, p.clip
+-	p.opacity, p.clip, p.copying = 0.75, Rect{0, 0, e.width, e.height}, true
++	p.opacity, p.clip, p.copying = opacity, Rect{0, 0, e.width, e.height}, true
+ 	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+ 		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+ 	}
+diff --git a/ui/list_reorder.go b/ui/list_reorder.go
+index d3f276b..71f79a6 100644
+--- a/ui/list_reorder.go
++++ b/ui/list_reorder.go
+@@ -79,7 +79,9 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
+ // reorderRow makes row r drag the rows to reorder.
+ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
+ 	r.element().DragFrom(func() any {
+-		return &rowDrag{e: l.c.e, list: l.id, rows: l.dragged(r.i), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
++		row, list := l.c.e.absRect(r.node), l.c.e.absRect(l.id)
++		return &rowDrag{e: l.c.e, list: l.id, gen: l.gen, left: row.X - list.X, high: row.H,
++			rows: l.dragged(r.i), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
+ 	})
+ }
+ 
+@@ -147,9 +149,13 @@ func (l *ListElement[T, K]) lineAt(p Point) (line, box Rect) {
+ type rowDrag struct {
+ 	e    *engine
+ 	list nodeID
+-	rows []int
+-	at   func(Point) int
+-	line func(Point) (Rect, Rect)
++	gen  uint32
++	// left is how far the row is from the list's left, and high its height,
++	// which keep its copy in its column and inside the list (holdCopy).
++	left, high float32
++	rows       []int
++	at         func(Point) int
++	line       func(Point) (Rect, Rect)
+ 	// scroll scrolls the list; p is where the pointer is, speed how fast
+ 	// the list scrolls near an edge, and stop stops it.
+ 	scroll func(float64) bool
+@@ -202,13 +208,24 @@ func (d *rowDrag) step() {
+ 	d.stop = d.e.schedule(16*time.Millisecond, d.step)
+ }
+ 
+-// keeps keeps the list the rows' target off it, above or below it or over
+-// a bar covering its end, while the pointer is between its sides.
+-func (d *rowDrag) keeps(p Point) nodeID {
+-	if r := d.e.absRect(d.list); p.X >= r.X && p.X < r.X+r.W {
+-		return d.list
++// keeps keeps the list the rows' target wherever the pointer goes, as the
++// copy of the row stays in it.
++func (d *rowDrag) keeps(Point) nodeID {
++	if !d.e.alive(d.list, d.gen) {
++		return 0
++	}
++	return d.list
++}
++
++// holdCopy moves the copy of the row up and down alone, inside the list:
++// at is where it would follow the pointer. It is false once the list is
++// gone, as its items were shown anew.
++func (d *rowDrag) holdCopy(at Point) (Point, bool) {
++	if !d.e.alive(d.list, d.gen) {
++		return at, false
+ 	}
+-	return 0
++	r := d.e.absRect(d.list)
++	return Point{r.X + d.left, max(min(at.Y, r.Y+r.H-d.high), r.Y)}, true
+ }
+ 
+ // scrollsItself says the list scrolls itself as the rows near its edges.
+diff --git a/ui/masir_reorder_lock_test.go b/ui/masir_reorder_lock_test.go
+new file mode 100644
+index 0000000..45815a5
+--- /dev/null
++++ b/ui/masir_reorder_lock_test.go
+@@ -0,0 +1,51 @@
++package ui
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/style"
++)
++
++// The row dragged keeps to its column and stays inside its list, however
++// far the pointer goes, and drops where the line shows.
++func TestReorderedRowMovesUpAndDownAlone(t *testing.T) {
++	var got []int
++	mark := style.Hex("#123456")
++	tt := NewTester(func() {
++		Column().Style(style.Padding(40)).Children(func() {
++			List([]string{"a", "b", "c", "d"}, func(s string) string { return s }, func(s string, r ListRow) {
++				if s == "b" {
++					r.Element().Style(style.Background(mark))
++				}
++				Text(s)
++			}).RowHeight(30).Style(style.Width(200)).Reorder(func(rows []int, to int) { got = append(rows, to) })
++		})
++	}, 400, 400)
++	row, list := tt.e.absRect(rowNodeOf(tt, "b")), tt.e.absRect(tt.e.n(rowNodeOf(tt, "b")).parent)
++	// Where the copy paints: the last of the row's own color.
++	copyAt := func() (at Rect) {
++		for _, op := range tt.scene().Ops {
++			if r, k := op.Rect, tt.e.scale; r.W == row.W*k && r.H == row.H*k {
++				at = Rect{r.X / k, r.Y / k, row.W, row.H}
++			}
++		}
++		return at
++	}
++	from := row.Center()
++	tt.Press(from, 0)
++	for _, tc := range []struct{ to, copy Point }{
++		{Point{from.X + 90, from.Y + 20}, Point{row.X, row.Y + 20}},
++		{Point{-50, from.Y + 40}, Point{row.X, row.Y + 40}},
++		{Point{390, -30}, Point{row.X, list.Y}},
++		{Point{390, 395}, Point{row.X, list.Y + list.H - row.H}},
++	} {
++		tt.MoveTo(tc.to)
++		if at := copyAt(); at.X != tc.copy.X || at.Y != tc.copy.Y {
++			t.Errorf("pointer at %v: the row shows at %v, want %v", tc.to, at, tc.copy)
++		}
++	}
++	tt.Release(Point{390, 395})
++	if len(got) != 2 || got[0] != 1 || got[1] != 4 {
++		t.Fatalf("dropped beside the list: %v, want row 1 before 4", got)
++	}
++}
