@@ -103,18 +103,7 @@ func printFailure(headline, details string, adv advice, note string) {
 // printFailureBody prints what follows the headline, for callers that showed the headline
 // themselves (a spinner or progress bar that failed).
 func printFailureBody(details string, adv advice, note string) {
-	if details != "" {
-		ui.Gap()
-		ui.Message(ui.Visual(details))
-	}
-	if !adv.empty() {
-		ui.Gap()
-		ui.Advise(adv.text, adv.cmds)
-	}
-	if note != "" {
-		ui.Gap()
-		ui.Message(ui.Dim(note))
-	}
+	ui.FailureBody(details, adv.text, adv.cmds, note)
 }
 
 // asUserError returns err's userError, if it is or wraps one.

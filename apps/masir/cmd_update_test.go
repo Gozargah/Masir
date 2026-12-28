@@ -929,3 +929,23 @@ func TestUpdateChannelSettingHelpers(t *testing.T) {
 		t.Fatalf("beta get = %q, want beta", got)
 	}
 }
+
+func TestAServiceDefinitionThatWasNotUpdatedSaysWhyOnlyIfItKnows(t *testing.T) {
+	installed, path, reconcile := serviceIsInstalled, serviceBinaryPath, reconcileServiceUnitFn
+	t.Cleanup(func() { serviceIsInstalled, serviceBinaryPath, reconcileServiceUnitFn = installed, path, reconcile })
+	serviceIsInstalled = func() bool { return true }
+	serviceBinaryPath = func() string { return filepath.Join(t.TempDir(), "none") }
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errReported, "warning: The service definition wasn't updated.\n"}, // sudo said why
+		{errors.New("the disk is full"), "warning: The service definition wasn't updated: the disk is full\n"},
+	} {
+		reconcileServiceUnitFn = func() error { return tc.err }
+		out, err := captureCommandOutput(t, func() error { return syncServiceBinary(&pb.UpdateJob{StagedDir: t.TempDir()}) })
+		if err != nil || !strings.HasPrefix(out, tc.want) || !strings.Contains(out, "masir daemon enable") {
+			t.Errorf("%v: %v\n%s", tc.err, err, out)
+		}
+	}
+}

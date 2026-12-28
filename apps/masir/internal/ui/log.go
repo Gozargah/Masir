@@ -93,34 +93,56 @@ func Command(cmd string) {
 	fmt.Println(cmd)
 }
 
-// Gap separates blocks of text when there is no rail to do it: a blank line, but only
+// gap separates blocks of text when there is no rail to do it: a blank line, but only
 // outside a terminal.
-func Gap() {
+func gap(plain *os.File) {
 	if !styled {
-		fmt.Println()
+		fmt.Fprintln(plain)
+	}
+}
+
+// FailureBody prints what follows a failure's headline: details, what to do, and a last
+// line. Any of them may be empty. Like Error, it leaves stdout alone outside a terminal:
+// that is where the answer would have been, and a script may be reading it.
+func FailureBody(details, text string, commands []string, note string) {
+	if details != "" {
+		gap(os.Stderr)
+		message(Visual(details), os.Stderr)
+	}
+	if text != "" || len(commands) > 0 {
+		gap(os.Stderr)
+		advise(text, commands, os.Stderr)
+	}
+	if note != "" {
+		gap(os.Stderr)
+		message(Dim(note), os.Stderr)
 	}
 }
 
 // Advise prints what to do about a problem: a sentence on the rail, then each command
 // alone on its own line, without the rail or colors, so selecting the line copies exactly
 // the command. The sentence should end with a colon when commands follow.
-func Advise(text string, commands []string) {
+func Advise(text string, commands []string) { advise(text, commands, os.Stdout) }
+
+func advise(text string, commands []string, plain *os.File) {
 	if text != "" {
-		Message(text)
+		message(text, plain)
 	}
-	indent := "  "
+	out, indent := plain, "  "
 	if styled {
-		indent = "   " // under the text on the rail
+		out, indent = os.Stdout, "   " // under the text on the rail
 	}
 	for _, c := range commands {
-		fmt.Println(indent + c)
+		fmt.Fprintln(out, indent+c)
 	}
 }
 
 // Message prints lines on the rail without a symbol.
-func Message(msg string) {
+func Message(msg string) { message(msg, os.Stdout) }
+
+func message(msg string, plain *os.File) {
 	if !styled {
-		fmt.Println(msg)
+		fmt.Fprintln(plain, msg)
 		return
 	}
 	bar := Gray(symbols.BAR)

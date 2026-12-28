@@ -628,10 +628,8 @@ func cmdVersion(a args) error {
 		Xray   string `json:"xrayCore,omitempty"`
 	}{Masir: version}
 	if c, ok := runningDaemon(); ok {
-		ctx, cancel := rpc()
-		defer cancel()
-		if res, err := c.GetStatus(ctx, nil); err == nil {
-			v.Daemon, v.Xray = res.Status.Version, res.Status.XrayVersion
+		if st, err := promptStatus(c); err == nil {
+			v.Daemon, v.Xray = st.GetVersion(), st.GetXrayVersion()
 		}
 	}
 	if a.boolean("json", false) {

@@ -492,6 +492,9 @@ func cmdRulesAdd(a args) error {
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddRoutingResponse, error) {
 		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target, WhenMissing: missing})
 	}); err != nil {
+		if cancelled(err) {
+			return err
+		}
 		failWith(sp, "", err)
 		return errReported
 	}
