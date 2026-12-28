@@ -128,6 +128,10 @@ func (c *Core) ResetExit(ctx context.Context) error {
 	if c.cur == nil || c.inst == nil {
 		return ErrNotRunning
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx = context.WithoutCancel(ctx) // a hop that is taken away has to come back
 	for _, o := range c.cur.outbounds {
 		if o.Tag == ExitTag {
 			c.inst.cutOutbound(ctx, ExitTag)

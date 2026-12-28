@@ -142,3 +142,33 @@ func TestCloseWhileTheExitConnects(t *testing.T) {
 		}
 	}
 }
+
+// endsAfter is a context that is cancelled once it was looked at n times.
+type endsAfter struct {
+	context.Context
+	n int
+}
+
+func (c *endsAfter) Err() error {
+	if c.n--; c.n < 0 {
+		return context.Canceled
+	}
+	return nil
+}
+
+// A health check that is dropped while it renews the hop's connection must not leave the
+// hop missing: nothing would get out until the next check that finds it down.
+func TestResetExitIsNeverHalfDone(t *testing.T) {
+	c := startCore(t, profile(t, "", baseOutbounds+fmt.Sprintf(`,{"tag":%q,"protocol":"blackhole"}`, ExitTag), ""))
+	for looks := range 4 {
+		before := c.inst.Outbound.GetHandler(ExitTag)
+		err := c.ResetExit(&endsAfter{context.Background(), looks})
+		after := c.inst.Outbound.GetHandler(ExitTag)
+		if after == nil {
+			t.Fatalf("cancelled after %d looks: the hop is gone", looks)
+		}
+		if (err == nil) == (after == before) {
+			t.Fatalf("cancelled after %d looks: %v, and the hop is another one: %v", looks, err, after != before)
+		}
+	}
+}
