@@ -33,9 +33,15 @@ func Cancelled() {
 }
 
 // CancelSpinner ends the running spinner, if there is one, as cancelled. It is for a menu
-// that goes on after a command the person quit; Cancelled can still speak later.
+// that goes on after a command the person quit; Cancelled can still speak later, unless
+// masir itself was asked to stop: then the menu ends too, and this was its Cancelled.
 func CancelSpinner() {
-	if s := spinning.Load(); s != nil {
+	s := spinning.Load()
+	switch {
+	case s == nil:
+	case Interrupted():
+		s.cancel()
+	default:
 		s.end("Cancelled", 1)
 	}
 }
