@@ -43,7 +43,7 @@
 
 - **Pin rules to any server.** Send one service through one server, from any subscription, whatever the active server is. If that server disappears from its subscription, the rule blocks its traffic or uses your active server, as you choose.
 
-- **Leave through WARP.** Turn on the exit hop and proxied traffic goes from your server on to Cloudflare WARP, so sites see Cloudflare's address and not your server's. Masir registers the device and runs it inside Xray; there is nothing else to install. If WARP stops working, the traffic is blocked, never sent out from the server. See [docs/exit-hop.md](docs/exit-hop.md).
+- **Leave through WARP.** Turn on the exit hop and proxied traffic goes from your server on to Cloudflare WARP, so sites see Cloudflare's address and not your server's. Masir registers the device and runs it inside Xray; there is nothing else to install. It works behind servers that drop UDP too. If WARP stops working, the traffic is blocked, never sent out from the server. See [docs/exit-hop.md](docs/exit-hop.md).
 
 - **Subscriptions on autopilot.** JSON configs and share links (`vless://`, `vmess://`, `trojan://`, `ss://`, `hysteria2://`, ...), refreshed on schedule, with traffic and expiry shown, fetched through the proxy when the provider is blocked. Servers masir can't use are listed with the reason instead of silently dropped.
 
@@ -219,7 +219,7 @@ masir settings reset mixedPort
 | Key | Default | What it does |
 |---|---|---|
 | `routingMode` | `proxy` | Where traffic no rule matches goes: `proxy` or `direct` |
-| `exitHop` | `none` | Where proxied traffic goes after your server: `warp` sends it on through Cloudflare WARP. The server must allow UDP; see [docs/exit-hop.md](docs/exit-hop.md) |
+| `exitHop` | `none` | Where proxied traffic goes after your server: `warp` sends it on through Cloudflare WARP. Works behind any server; see [docs/exit-hop.md](docs/exit-hop.md) |
 | `mixedPort` | `7890` | The local proxy port, SOCKS5 and HTTP on one port |
 | `allowLan` | `off` | Let other devices on your network use the proxy |
 | `alwaysOnProxy` | `off` | Keep the proxy port up even while masir is off |

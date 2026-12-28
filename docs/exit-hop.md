@@ -21,14 +21,40 @@ masir settings new-warp-device         # replace the device
 
 ## What it needs
 
-- **A server that allows UDP.** WARP is WireGuard, which is UDP. Many servers drop UDP by their
-  own settings. Such a server still passes Masir's latency test, so Masir checks the whole path
-  and says when WARP doesn't answer behind a server that does. An HTTP proxy can never carry
-  UDP and is refused when you select it.
+- **A selected server.** Any kind works, also one that drops UDP and also an HTTP proxy. Only a
+  config with no proxy server in it is refused.
 - **A connection, the first time.** The WARP device is registered through your server, so Masir
   has to be on when you turn the exit hop on without a saved device.
-- **Nothing else.** The WireGuard client is the one inside Xray, in user space. There is no other
-  app, no driver, no password prompt and no new privilege for the service.
+- **Nothing else.** The WARP client is the one inside Xray, in user space. There is no other app,
+  no driver, no password prompt and no new privilege for the service.
+
+## HTTP/3 and HTTP/2
+
+Masir speaks MASQUE to WARP, the protocol that Cloudflare's own app uses. It puts IP packets in an
+HTTP connection, and there are two kinds:
+
+| | Goes over | Used |
+|---|---|---|
+| HTTP/3 | UDP port 8443 | First, wherever the server may carry UDP |
+| HTTP/2 | TCP port 443 | Where HTTP/3 gets no answer, and always behind an HTTP proxy |
+
+HTTP/2 can be slower, mostly on a connection that loses packets: one lost packet holds up
+everything behind it. `masir status` says which one is in use. The app says so only when it is
+the slower one.
+
+There is nothing to set. Whether a server carries UDP shows only in use, so Masir finds out:
+
+1. It starts with HTTP/3. Without an answer after 4 seconds, it tries HTTP/2 at the same time,
+   through a second connection to WARP that carries nothing but the test.
+2. It moves to HTTP/2 only if that test left through WARP and HTTP/3 still has no answer. If
+   neither answers, nothing changes: the server is down, or WARP is.
+3. It remembers the result for that server until the daemon restarts.
+4. After 10 minutes on HTTP/2 it tests HTTP/3 again, next to the connection in use. If it works,
+   Masir moves back. If not, it waits twice as long before the next test, up to 6 hours. The
+   wait also grows when HTTP/3 works and soon stops again, so the hop doesn't go back and forth.
+
+A move ends the connections that go through WARP, as changing servers does. Between the old
+connection and the new one, proxied traffic is refused and not sent out from the server.
 
 ## Which traffic uses it
 
@@ -54,26 +80,28 @@ part of this.
 ## When it doesn't work, nothing leaves
 
 Someone who turned this on doesn't want to be seen at the server's address. So there is no
-fallback, in any state: if WARP doesn't answer, the server drops UDP, or the device is missing
-or damaged, proxied traffic is blocked until WARP works or you turn the exit hop off. Changing
-servers refuses connections for a moment and never sends them out from the server.
+fallback, in any state: if WARP doesn't answer, or the device is missing or damaged, proxied
+traffic is blocked until WARP works or you turn the exit hop off. Changing servers, or how WARP is
+reached, refuses connections for a moment and never sends them out from the server.
 
 Turning the exit hop on ends connections that already leave from the server. Changing server or
-device ends those that go through WARP.
+device, or moving between HTTP/3 and HTTP/2, ends those that go through WARP.
 
 While the exit hop is on, Masir requests `https://www.cloudflare.com/cdn-cgi/trace` through the
 whole path: every 2 minutes while it works and every 15 seconds while it doesn't. The answer
 says whether the request came from WARP and which address sites see. If there is no answer, Masir
-makes a new connection to WARP, tries again, and then asks the server alone. That is how it
+makes a new connection to WARP, tries both ways, and then asks the server alone. That is how it
 knows whether WARP or the server is at fault. These addresses are not written to the log.
 
 ## The device and its keys
 
-The first time, Masir makes a WireGuard key pair on your machine and registers its public key
-with Cloudflare's WARP service, as the 1.1.1.1 app does. By doing this you accept [Cloudflare's
-terms](https://www.cloudflare.com/application/terms/). The request goes through your
-selected server and by no other way, so Cloudflare doesn't see your own address next to the
-device. If the request fails, the exit hop stays as it was and Masir says why.
+The first time, Masir makes a key pair (ECDSA P-256) on your machine and registers its public key
+with Cloudflare's WARP service, as the 1.1.1.1 app does. That is one request. Cloudflare answers
+with the addresses of the tunnel, and with the address and public key of its own end, which Masir
+checks on every connection. By doing this you accept [Cloudflare's
+terms](https://www.cloudflare.com/application/terms/). The request goes through your selected
+server and by no other way, so Cloudflare doesn't see your own address next to the device. If the
+request fails, the exit hop stays as it was and Masir says why.
 
 The device is saved as `warp.json` in Masir's configuration directory (`~/.config/masir`),
 readable by your user only. It is not part of the settings, and `masir get-config` and the app
@@ -85,31 +113,45 @@ blocked and Masir asks you to get a new one. A new device is registered first, a
 then removed from Cloudflare if it answers.
 
 Cloudflare doesn't document this registration service, and may change, limit or block it. A
-device that is already registered keeps working independently of it.
+device that is already registered doesn't need it again. But Cloudflare's answer dates a free
+account 90 days ahead. Whether a device in use stops working then is not known. If one does, Masir
+says that WARP doesn't answer and suggests a new device.
+
+A `warp.json` from a test build that used WireGuard can't be used for MASQUE. Masir treats it as a
+damaged one.
 
 ## How it is built
 
 This part is for people who work on Masir.
 
-- The daemon adds one Xray outbound, `masir-exit`: `wireguard` to Cloudflare, with
+- The daemon adds one Xray outbound, `masir-exit`: `masque` to Cloudflare, with
   `streamSettings.sockopt.dialerProxy` naming the server. `dialerProxy` names what an outbound
   dials *through*, so it belongs on WARP and not on the server. The other way round builds
   device → WARP → server, which hides nothing from sites.
+- `tlsSettings.alpn` chooses the kind: `h3` or `h2`, never both. Xray doesn't fall back by itself.
+  The daemon chooses, in `internal/server/exit.go`. The test runs through a second outbound,
+  `masir-exit-trial`, that no rule leads to. One device may have two tunnels at once.
+- HTTP/3 uses UDP port 8443 and not 443, because VLESS with `xtls-rprx-vision` refuses UDP to port
+  443. HTTP/2 uses `162.159.198.2`: its neighbour `162.159.198.1` answers over HTTP/3 only.
 - `dialerProxy` has to name a real outbound. A plain server is one. A balanced profile picks a
   server per connection, so the hop dials a loopback that enters the profile's router. The
   provider's balancers and health checks still choose the server. The provider's own `direct`
   rules don't apply to the hop. See [subscription-balancers.md](subscription-balancers.md).
-- The endpoint is an IP address, so it needs no DNS lookup outside the tunnel. `noKernelTun` is
-  set, or Xray on Linux would try to make an interface and need more privileges.
+- The endpoint is an IP address, so finding it needs no DNS lookup. Names that reach the hop are
+  looked up inside the tunnel.
 - Without a usable device, `masir-exit` is a `blackhole`. The rules are the same in both cases, so
   a missing device can't open another way out.
 - The hop's handler is closed before the rest of Xray. Xray's outbound manager holds its lock
-  while it closes handlers, and WireGuard needs that lock to find its server while it dials.
-- `Status.exit_hop` carries the state. A daemon from before the exit hop leaves the setting
-  unspecified, and the app and the command line then don't offer it.
+  while it closes handlers, and a hop that is still sending may need that lock to find its server.
+- `patches/xray-dialer-restart-race.patch` lets a hop that is closing dial while the next Xray
+  starts. Without it the two race for the same global variables.
+- `Status.exit_hop` carries the state, and `transport` in it HTTP/3 or HTTP/2. A daemon from
+  before the exit hop leaves the setting unspecified, and the app and the command line then don't
+  offer it.
 
-`TestLiveWarp` registers a real device through a loopback server, checks the path and deletes
-the device. It needs the internet and is skipped unless asked for:
+`TestLiveWarp` registers a real device through a loopback server and deletes it at the end. It
+checks the path over HTTP/3 and HTTP/2, through a server without UDP and through an HTTP proxy.
+It needs the internet and is skipped unless asked for:
 
 ```sh
 cd libs/masir-daemon
