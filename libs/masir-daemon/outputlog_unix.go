@@ -57,18 +57,19 @@ func tidyOutputLog(f *os.File, path string, id identity.Identity) (cut bool, err
 	// The log in /var/log is one file for every account's daemon on the machine, so a
 	// small private one may be the last account's, and the chown below would hand it over.
 	foreign := false
-	if id.Privileged {
-		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
-			foreign = int(st.Uid) != id.UID
-		}
-		// The person still has to be able to read why a start failed, without sudo.
-		err = errors.Join(err, f.Chown(id.UID, id.GID))
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && id.Privileged {
+		foreign = int(st.Uid) != id.UID
 	}
 	if fi.Size() > 0 && (loose || foreign || fi.Size() > maxOutputLog) {
 		if e := f.Truncate(0); e != nil {
+			// It keeps its owner, as what it holds is still theirs.
 			return false, errors.Join(err, e)
 		}
 		cut = true
+	}
+	if id.Privileged {
+		// The person still has to be able to read why a start failed, without sudo.
+		err = errors.Join(err, f.Chown(id.UID, id.GID))
 	}
 	// Without O_APPEND the next line would land at the old offset, after a hole.
 	_, e := f.Seek(0, io.SeekEnd)
