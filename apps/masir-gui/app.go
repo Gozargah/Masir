@@ -437,6 +437,10 @@ func (a *app) applyStatus(st *pb.Status) {
 	if msg := st.GetLastError(); msg != "" && msg != previousStatus.GetLastError() {
 		recordFailure("Connection", msg)
 	}
+	if st.GetLastError() == "" && (st.GetXrayRunning() || !st.GetSettings().GetPower()) {
+		// Really gone, not just between two tries: the same error later is news again.
+		a.dismissed = ""
+	}
 	defer func() {
 		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
 			a.refreshStatus()
