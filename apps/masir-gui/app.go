@@ -775,7 +775,13 @@ func (a *app) switchOn() bool {
 	if on, ok := a.pend.power.get(); ok {
 		return on
 	}
-	return a.connected()
+	return a.connected() || a.connectFailed()
+}
+
+// connectFailed reports that masir is on but couldn't start, and the daemon is trying again
+// on its own. The switch stands at on then: the next click has to end the tries.
+func (a *app) connectFailed() bool {
+	return a.reachable && a.wantsOn() && !a.connected() && a.status.LastError != ""
 }
 
 // powerSettling reports that the person just moved the switch and the daemon is still

@@ -91,6 +91,12 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 		return a.busy, "Stopping core...", p.degraded, true
 	case a.busy != "":
 		return a.busy, "Starting core...", p.degraded, true
+	case a.connectFailed():
+		// The banner says why. A pulse would promise an end that may never come.
+		if a.switchOn() {
+			return "Couldn't connect", "Retrying…", p.degraded, false
+		}
+		return "Disconnected", "Ready to connect", p.neutral, false
 	case a.switchOn() != a.connected():
 		// The daemon took the choice, and its status is a moment behind.
 		if a.switchOn() {

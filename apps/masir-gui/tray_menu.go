@@ -108,13 +108,9 @@ func serverMenuLabel(srv server) (title, subtitle string) {
 // connectMenuItem is the single Connected/Disconnected toggle under Open Masir.
 func (s *shell) connectMenuItem() *mygo.MenuItem {
 	on := s.a.trayConnected()
-	label := "Disconnected"
-	if on {
-		label = "Connected"
-	}
 	item := &mygo.MenuItem{
 		ID:    "tray-connect",
-		Label: label,
+		Label: s.a.trayConnectLabel(),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			on := !s.a.trayConnected()
 			s.a.setPowerThen(on, func() {
@@ -423,10 +419,7 @@ func (s *shell) refreshOpenTrayMenu() {
 	favs := s.trayFavourites(trayFavouriteLimit)
 	if it := m.ItemByID("tray-connect"); it != nil {
 		on := s.a.trayConnected()
-		label := "Disconnected"
-		if on {
-			label = "Connected"
-		}
+		label := s.a.trayConnectLabel()
 		if it.Label != label {
 			it.SetLabel(label)
 		}
