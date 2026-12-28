@@ -45,6 +45,7 @@ var (
 	waitServiceReadyFn       = waitServiceReady
 	reconcileServiceUnitFn   = reconcileServiceUnit
 	canElevateSilentlyFn     = canElevateSilently
+	serviceAliveFn           = func() bool { return client.AliveAt(serviceSocket("")) }
 	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
 	serviceBinaryPath        = service.BinaryPath
@@ -53,9 +54,8 @@ var (
 
 func daemonStart(args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
-		if daemonAliveFn() { // starting is restarting, which would drop every connection
-			ui.Info("The masir service is already running.")
-			return nil
+		if serviceAliveFn() { // starting is restarting, which would drop every connection
+			return awaitRunningService()
 		}
 		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
 	}
@@ -64,6 +64,21 @@ func daemonStart(args) error {
 		return nil
 	}
 	return startSessionDaemon("Daemon started in the background.")
+}
+
+// awaitRunningService says that the service runs once its daemon answers: one that is still
+// booting has its socket open already, and may yet crash.
+func awaitRunningService() error {
+	s := ui.Spin("Waiting for the masir service")
+	if err := serviceAnswers("", "The masir service hasn't answered yet."); err != nil {
+		if cancelled(err) {
+			return err
+		}
+		failWith(s, "", err)
+		return errReported
+	}
+	s.Stop("The masir service is already running.")
+	return nil
 }
 
 // startSessionDaemon starts a daemon that no service supervises, and says done.
