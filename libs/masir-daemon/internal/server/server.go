@@ -163,7 +163,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
-		out, err := compose.Build(compose.Input{State: state, ActiveProfile: c.Profile})
+		out, err := compose.Build(compose.Input{State: state, ActiveProfile: c.Profile, ServersOnly: s.exitHopOn()})
 		if err != nil {
 			return nil, err
 		}

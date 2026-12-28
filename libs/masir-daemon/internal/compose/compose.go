@@ -51,6 +51,9 @@ type Input struct {
 	ActiveSubscriptionID string
 	// Exit is the hop proxied traffic leaves through after the selected server; nil for none.
 	Exit *Exit
+	// ServersOnly keeps a profile away from the person's own network: its health checks, as
+	// Exit does, and its "direct" rules. It is for a latency test while the exit hop is on.
+	ServersOnly bool
 	// Skip names rules left out of this config without being disabled: the daemon
 	// suspends one it can't verify (see server.gate), and brings it back once it can.
 	Skip map[string]bool
@@ -103,7 +106,7 @@ func Build(in Input) (Output, error) {
 	st := in.State
 	hasProxy := len(in.Active) > 0 || in.ActiveProfile != nil
 	proxy := profileTarget{tag: "direct"}
-	var graph profileGraph
+	graph := profileGraph{serversOnly: in.Exit != nil || in.ServersOnly}
 	var profiles []*subs.OutboundProfile
 	if hasProxy {
 		proxy.tag = proxyTag
@@ -400,6 +403,11 @@ func Build(in Input) (Output, error) {
 	}
 	graph.applyObservers(config)
 	if len(graph.scopes) > 0 {
+		if in.ServersOnly {
+			for _, scope := range graph.scopes {
+				scope["serversOnly"] = true
+			}
+		}
 		config["masirProfileRoutes"] = graph.scopes
 	}
 	for i, outbound := range outbounds {

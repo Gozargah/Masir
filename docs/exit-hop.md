@@ -74,6 +74,18 @@ many rules do that, because their traffic doesn't look like the rest.
 Subscription and update downloads work as before: directly first, then through the proxy, which
 now ends at WARP. The latency shown next to a server is the server's alone.
 
+A balanced subscription entry comes with settings of its provider, and those can't send anything
+from your own address while the exit hop is on. Its health checks go only to its servers: one that
+would go out directly counts as failed, and so does every check that fails while your network is
+down, because asking an address directly whether it is would show yours. The checks leave from the
+servers and not from WARP. A latency test keeps to the servers too.
+
+What your network still sees is what it takes to reach servers: connections to the selected one, to
+those that rules name and to all that a health check covers, and the lookup of their names. A
+provider may also have Xray fetch a server's ECH key from a DNS server directly. And where a rule
+names another balanced entry, that entry's own `direct` rules apply, as they do without the exit
+hop: Masir only replaces what the selected server does.
+
 There is one exit hop for everything. An exit per rule, Psiphon, Tor and other exits are not
 part of this.
 

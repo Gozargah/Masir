@@ -42,6 +42,9 @@ func (c *cloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.deleted = append(c.deleted, strings.TrimPrefix(r.URL.Path, "/reg/"))
 		return
 	}
+	if r.Method == http.MethodGet {
+		return // somebody else's request
+	}
 	if c.answer != nil {
 		c.answer(w, r)
 		return
@@ -742,5 +745,63 @@ func TestExitRouteBacksOff(t *testing.T) {
 	}
 	if r.postpone(now, svc); r.wait != 2*svc.retryHTTP3 {
 		t.Fatalf("after a try in vain: waits %v", r.wait)
+	}
+}
+
+// Testing the latency of a profile runs its health checks too, in an Xray of their own.
+func TestExitHopLatencyTestsStayOffTheOwnNetwork(t *testing.T) {
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
+	e := newExitTest(t, savedDevice)
+	direct := e.ownAddress()
+	dead := warptest.NewServer(t, e.peer)
+	dead.Stop()
+	node := func(tag string, s *warptest.Server) json.RawMessage {
+		return json.RawMessage(strings.Replace(string(s.Outbound), "{", `{"tag":"`+tag+`",`, 1))
+	}
+	// The test succeeds only once a health check has found the second server.
+	profile := &subs.OutboundProfile{
+		Outbounds: []json.RawMessage{node("node-1", dead), node("node-2", e.server), json.RawMessage(`{"tag":"free","protocol":"freedom"}`)},
+		Routing: json.RawMessage(`{"rules":[{"network":"tcp,udp","balancerTag":"pool"}],
+			"balancers":[{"tag":"pool","selector":["node"],"strategy":{"type":"leastPing"},"fallbackTag":"node-1"}]}`),
+		Observatory: json.RawMessage(fmt.Sprintf(`{"subjectSelector":["node","free"],"probeURL":%q,"probeInterval":"50ms","enableConcurrency":true}`, e.exitService.api+"/probe")),
+	}
+	routed := &subs.OutboundProfile{
+		Outbounds: []json.RawMessage{node("node", e.server), json.RawMessage(`{"tag":"free","protocol":"freedom"}`)},
+		Routing:   json.RawMessage(`{"rules":[{"network":"tcp,udp","outboundTag":"free"}]}`),
+	}
+	e.selectServer(e.server.Outbound)
+	for name, tc := range map[string]struct {
+		profile *subs.OutboundProfile
+		url     string
+	}{
+		"health checks": {profile, warptest.Site},
+		// By name: Masir itself sends private addresses direct.
+		"direct rule": {routed, strings.Replace(e.exitService.api, "127.0.0.1", "localhost", 1) + "/test"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			measure := func(hop pb.ExitHop) (left []string) {
+				t.Helper()
+				if err := e.setHop(hop); err != nil {
+					t.Fatal(err)
+				}
+				before := len(direct())
+				config, err := e.subs.BuildProbeProfile(subs.Config{Profile: tc.profile})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := xray.MeasureDelay(context.Background(), config, xray.LatencyOptions{URL: tc.url, BalancedProfile: true, Full: true}); err != nil {
+					t.Fatal(err)
+				}
+				return direct()[before:]
+			}
+			if left := measure(pb.ExitHop_EXIT_HOP_NONE); len(left) == 0 {
+				t.Fatal("without the hop the test goes where the provider says, and nothing left directly")
+			}
+			if left := measure(pb.ExitHop_EXIT_HOP_WARP); len(left) != 0 {
+				t.Fatalf("with the hop on, a latency test left directly: %v", left)
+			}
+		})
 	}
 }

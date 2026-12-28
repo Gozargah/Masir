@@ -34,6 +34,10 @@ a two-minute deadline and a cap of 256 retired handlers. Profile counters
 track traffic at the dispatch boundary and exclude forced probes and chained
 dials.
 
+While the [exit hop](exit-hop.md) is on, health checks go only to outbounds that lead to a server.
+A check of a `freedom` outbound is refused and counts as failed, and `connectivity` of a burst
+observatory is not used.
+
 ## Latency tests
 
 Subscription tests use a sliding pool of up to eight isolated helper processes

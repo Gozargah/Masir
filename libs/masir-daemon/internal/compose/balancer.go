@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/infra/conf"
 )
@@ -22,12 +25,15 @@ type profileGraph struct {
 	observers []profileObserver
 	scopes    map[string]obj
 	sniff     bool
+	// serversOnly keeps health checks to outbounds that lead to a server.
+	serversOnly bool
 }
 
 type profileObserver struct {
 	kind      string
 	settings  map[string]json.RawMessage
 	selectors []string
+	direct    []string // outbounds that leave without a server
 }
 
 func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTarget, []json.RawMessage, error) {
@@ -165,7 +171,7 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 		if hasObserver {
 			return profileTarget{}, nil, fmt.Errorf("balanced profile configures both Xray observer types")
 		}
-		if err := g.addObserver(key, prefix, raw); err != nil {
+		if err := g.addObserver(key, prefix, raw, slices.Sorted(maps.Keys(direct))); err != nil {
 			return profileTarget{}, nil, err
 		}
 		hasObserver = true
@@ -248,7 +254,7 @@ func scopedSelectors(prefix string, refs []string) []string {
 	return out
 }
 
-func (g *profileGraph) addObserver(key, prefix string, raw json.RawMessage) error {
+func (g *profileGraph) addObserver(key, prefix string, raw json.RawMessage, direct []string) error {
 	var observer map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &observer); err != nil {
 		return err
@@ -273,7 +279,12 @@ func (g *profileGraph) addObserver(key, prefix string, raw json.RawMessage) erro
 		return fmt.Errorf("balanced profile %s requires a subjectSelector", key)
 	}
 	delete(observer, "subjectSelector")
-	g.observers = append(g.observers, profileObserver{kind: key, settings: observer, selectors: scopedSelectors(prefix, refs)})
+	for field := range observer {
+		if strings.EqualFold(field, xray.NoDirectKey) {
+			delete(observer, field) // ours to say
+		}
+	}
+	g.observers = append(g.observers, profileObserver{kind: key, settings: observer, selectors: scopedSelectors(prefix, refs), direct: direct})
 	return nil
 }
 
@@ -283,6 +294,9 @@ func (g *profileGraph) applyObservers(config obj) {
 		settings := obj{"subjectSelector": observer.selectors}
 		for key, value := range observer.settings {
 			settings[key] = value
+		}
+		if g.serversOnly {
+			settings[xray.NoDirectKey] = append([]string{}, observer.direct...)
 		}
 		observers = append(observers, obj{observer.kind: settings})
 	}

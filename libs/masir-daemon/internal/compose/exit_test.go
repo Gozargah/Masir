@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -507,6 +508,85 @@ func TestDialExitServerNeverLeavesDirectly(t *testing.T) {
 			}
 			if n := direct.Load(); n != 0 {
 				t.Fatalf("%d of %d connections left from the person's own address", n, opened.Load())
+			}
+		})
+	}
+}
+
+// A provider's health checks go to the profile's servers. With the hop on they may not also
+// go out from the person's own address, wherever the provider points them.
+func TestExitHopKeepsHealthChecksOffTheOwnNetwork(t *testing.T) {
+	patched := os.Getenv("MASIR_XRAY_SOURCE") != "" // stock Xray can't route a profile
+	for kind, tc := range map[string]struct {
+		settings, strategy string
+		without            []string // what leaves directly without the hop
+	}{
+		"observatory": {`{"subjectSelector":["node","free"],"probeURL":"%[1]s/probe","probeInterval":"100ms","enableConcurrency":true}`,
+			"leastPing", []string{"/probe"}},
+		// A provider's spelling of our own setting must not undo it.
+		"burstObservatory": {`{"subjectSelector":["node","free"],"MaſirNoDirect":null,"PingConfig":{"destination":"%[1]s/probe","Connectivity":"%[1]s/connectivity","interval":"10s","sampling":1,"timeout":"2s","httpMethod":"GET"}}`,
+			"leastLoad", []string{"/connectivity", "/probe"}},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			var mu sync.Mutex
+			direct := map[string]int{}
+			own := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				direct[r.URL.Path]++
+			}))
+			t.Cleanup(own.Close)
+			seen := func() []string {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Sorted(maps.Keys(direct))
+			}
+
+			peer := warptest.NewPeer(t)
+			dead, alive := warptest.NewServer(t, peer), warptest.NewServer(t, peer)
+			node := func(tag string, s *warptest.Server) string {
+				return strings.Replace(string(s.Outbound), "{", fmt.Sprintf(`{"tag":%q,`, tag), 1)
+			}
+			// The direct outbound's tag starts like a server's, so no selector tells them apart.
+			profile := poolProfile(node("node-1", dead), node("node-2", alive), `{"tag":"node-2-free","protocol":"freedom"}`, `{"tag":"free","protocol":"freedom"}`)
+			profile.Routing = fmt.Appendf(nil, `{"rules":[{"network":"tcp,udp","balancerTag":"pool"}],
+				"balancers":[{"tag":"pool","selector":["node"],"strategy":{"type":%q},"fallbackTag":"node-1"}]}`, tc.strategy)
+			settings := json.RawMessage(fmt.Sprintf(tc.settings, own.URL))
+			if kind == "observatory" {
+				profile.Observatory = settings
+			} else {
+				profile.BurstObservatory = settings
+			}
+			dead.Stop()
+
+			e := newExitEngine(t)
+			in := Input{State: testState(t), ActiveProfile: profile, ActiveSubscriptionID: "s", ActiveID: "p"}
+			e.use(in)
+			for deadline := time.Now().Add(10 * time.Second); !slices.Equal(seen(), tc.without); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("without the hop %v left directly, want %v", seen(), tc.without)
+				}
+			}
+
+			in.Exit = &Exit{Device: &peer.Device}
+			e.use(in)
+			time.Sleep(50 * time.Millisecond) // what was on its way when the hop came on
+			mu.Lock()
+			clear(direct)
+			mu.Unlock()
+			// The balancer still finds the server that works, which takes a finished check.
+			for deadline := time.Now().Add(15 * time.Second); patched && e.from(e.Dial, 2*time.Second) != warptest.ExitIP; {
+				if time.Now().After(deadline) {
+					t.Fatal("the balancer doesn't find the server that works")
+				}
+				// As the daemon does: the hop's connection may still be on the first server.
+				if err := e.ResetExit(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(time.Second)
+			if left := seen(); len(left) != 0 {
+				t.Fatalf("with the hop on %v left directly", left)
 			}
 		})
 	}

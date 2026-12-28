@@ -324,6 +324,9 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 		}
 		c.retired = nil
 		c.inst.cutDrained()
+		// The old health checks may go out directly. Balancers do without results until the
+		// new ones have some.
+		c.inst.observers.retain(next)
 	}
 	var late []item
 
@@ -371,8 +374,14 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	c.inst.routes.staging = true
 	c.inst.routes.publication.Unlock()
 
-	if (len(old.observers) > 0 || len(next.observers) > 0) && !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
-		if err := c.inst.observers.configure(c.inst, next); err != nil {
+	observe := func() error {
+		if bytes.Equal(marshal(old.observers), marshal(next.observers)) {
+			return nil
+		}
+		return c.inst.observers.configure(c.inst, next)
+	}
+	if !exit.starting {
+		if err := observe(); err != nil {
 			return err
 		}
 	}
@@ -382,6 +391,12 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	}
 	for _, o := range late {
 		if err := c.addOutbound(ctx, o); err != nil {
+			return err
+		}
+	}
+	if exit.starting {
+		// A health check that finds no server yet waits for its next turn, which can be minutes.
+		if err := observe(); err != nil {
 			return err
 		}
 	}

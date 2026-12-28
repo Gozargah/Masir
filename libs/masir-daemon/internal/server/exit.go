@@ -159,6 +159,12 @@ func (s *Server) exitLocked(st store.State, active subs.Active) *compose.Exit {
 	return &compose.Exit{Device: s.loadExitDeviceLocked(), Over: s.exitRouteLocked(active).over}
 }
 
+func (s *Server) exitHopOn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Settings.ExitHop == store.ExitHopWARP
+}
+
 // exitServerLocked refuses the hop without a selected server that can carry it.
 func (s *Server) exitServerLocked() error {
 	active, err := s.subs.Active()
