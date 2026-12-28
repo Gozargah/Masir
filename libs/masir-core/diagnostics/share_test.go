@@ -1,6 +1,10 @@
 package diagnostics
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 func TestRedactToShareTakesOutUnquotedNames(t *testing.T) {
 	const build = "xray config: infra/conf: failed to build outbound config with tag "
@@ -60,3 +64,29 @@ func TestRedactToShareKeepsWhatNamesNothing(t *testing.T) {
 		}
 	}
 }
+
+// A person's name for a server may begin with one of Masir's own tags. The whole of it is a
+// name then, in every message that prints one.
+func TestRedactToShareHidesANameThatStartsLikeAnOwnTag(t *testing.T) {
+	for _, name := range []string{"proxy-home", "proxy Home", "direct2", "block.example", "dns-out-of-office", "tun-in-law"} {
+		for _, msg := range []string{
+			"app/proxyman/outbound: handler not found: %s",
+			"app/proxyman/outbound: failed to get handler: %s > app/proxyman/outbound: not found",
+			"app/dispatcher: taking detour [%s] for [7]",
+			"app/dispatcher: non existing outTag: %s",
+			"app/router: fallback to [%s], due to empty tag returned",
+			"app/stats: create new counter outbound>>>%s>>>traffic>>>uplink",
+			"infra/conf: failed to build outbound config with tag %s > infra/conf: unknown protocol",
+		} {
+			line := strings.Replace(msg, "%s", name, 1)
+			got := RedactToShare(line)
+			// What Masir's own tag is spelled like may stay; what the person added may not.
+			own := ownTagPrefix.FindString(name)
+			if rest := strings.TrimPrefix(name, own); strings.Contains(got, rest) || strings.Contains(got, name) {
+				t.Errorf("RedactToShare(%q) = %q, which shows %q", line, got, rest)
+			}
+		}
+	}
+}
+
+var ownTagPrefix = regexp.MustCompile(`^(?:` + ownTags + `)`)
