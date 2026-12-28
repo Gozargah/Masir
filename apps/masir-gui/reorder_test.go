@@ -20,8 +20,9 @@ import (
 // orderDaemon keeps the order of subscriptions, as the daemon does since MoveSubscriptions.
 type orderDaemon struct {
 	*fakeDaemon
-	refuse error
-	moves  []string // "ids>before"
+	refuse       error
+	refuseRemove error
+	moves        []string // "ids>before"
 }
 
 func (d *orderDaemon) ListSubscriptions(ctx context.Context, r *pb.ListSubscriptionsRequest, o ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
@@ -35,9 +36,22 @@ func (d *orderDaemon) MoveSubscriptions(_ context.Context, r *pb.MoveSubscriptio
 	if d.refuse != nil {
 		return nil, d.refuse
 	}
+	for _, id := range append(slices.Clone(r.Ids), r.BeforeId) {
+		if id != "" && !slices.Contains(subscriptionIDs(d.subs), id) {
+			return nil, status.Errorf(codes.NotFound, "move subscriptions: %q: not found", id)
+		}
+	}
 	order := orderMove{r.Ids, r.BeforeId}.apply(subscriptionIDs(d.subs))
 	d.subs = arrange(d.subs, order, (*pb.Subscription).GetId)
 	return &pb.MoveSubscriptionsResponse{}, nil
+}
+
+func (d *orderDaemon) RemoveSubscription(_ context.Context, r *pb.RemoveSubscriptionRequest, _ ...grpc.CallOption) (*pb.RemoveSubscriptionResponse, error) {
+	if d.refuseRemove != nil {
+		return nil, d.refuseRemove
+	}
+	d.subs = slices.DeleteFunc(slices.Clone(d.subs), func(s *pb.Subscription) bool { return s.Id == r.Id })
+	return &pb.RemoveSubscriptionResponse{}, nil
 }
 
 // orderedApp has the subscriptions Alpha, Beta, My Servers and Gamma, in that order.
@@ -383,5 +397,48 @@ func TestDropIsTakenOnlyByTheListTheDragBeganIn(t *testing.T) {
 	tt.Drag(rectOf(t, tt, "Row 3").Center(), rectOf(t, tt, "Row 0").Center())
 	if len(drops) != 1 {
 		t.Fatalf("drops = %v", drops)
+	}
+}
+
+// A subscription can be removed while moves that name it wait for the daemon, as a rule can.
+func TestRemovingASubscriptionThatMovesName(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refused error
+		order   string
+		moves   []string
+	}{
+		{"removed", nil, "gamma my alpha", []string{"gamma>beta", "gamma>my", "alpha>"}},
+		{"refused", errFake, "gamma my alpha beta", []string{"gamma>beta", "beta>", "alpha>beta"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d := orderedApp(t)
+			d.refuseRemove = tc.refused
+			a.openSubscription("beta")
+			var remove, answer func()
+			a.async = func(fn func()) { remove = fn }
+			a.subscriptionAction("remove", nil)
+			release := held(a)
+			a.moveOrder(&a.subscriptionOrder, orderMove{[]string{"gamma"}, "beta"})
+			a.moveOrder(&a.subscriptionOrder, orderMove{[]string{"beta"}, ""})
+			a.moveOrder(&a.subscriptionOrder, orderMove{[]string{"alpha"}, "beta"})
+			// The daemon removes it before it gets the first move, and says so after.
+			post := a.post
+			a.post = func(fn func()) { answer = fn }
+			remove()
+			a.post = post
+			release()
+			if len(a.notices) != 0 {
+				t.Fatalf("before the answer: %q", a.notices)
+			}
+			answer()
+			release()
+			if !reflect.DeepEqual(d.moves, tc.moves) || shownOrder(a) != tc.order || strings.Join(subscriptionIDs(d.subs), " ") != tc.order {
+				t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownOrder(a), subscriptionIDs(d.subs))
+			}
+			if len(a.notices) != 0 || (a.subscriptionPage.err != "") != (tc.refused != nil) || a.subscriptionOrder.sending {
+				t.Fatalf("notices %q, on the page %q", a.notices, a.subscriptionPage.err)
+			}
+		})
 	}
 }
