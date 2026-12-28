@@ -79,6 +79,39 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		}
 	})
 
+	// Back can return to the page before its answer does. The answer then finds its page
+	// on screen, and does what it does there.
+	t.Run("saved after coming back", func(t *testing.T) {
+		a, _ := newApp()
+		a.newRule()
+		write(a)
+		release := held(a)
+		a.saveRule()
+		a.openPage(settingsPath)
+		a.goBack()
+		if a.path != ruleEditPath {
+			t.Fatalf("on %s, want the editor", a.path)
+		}
+		release()
+		if a.path != mainPath || a.ruleByTag("Work") == nil || a.rulePage.busy {
+			t.Fatalf("the save left %s, busy %v", a.path, a.rulePage.busy)
+		}
+	})
+
+	t.Run("removed after coming back", func(t *testing.T) {
+		a, _ := newApp()
+		a.openRule(a.ruleByTag("r2"))
+		a.editRule(a.ruleByTag("r2"))
+		release := held(a)
+		a.deleteSelectedRule()
+		a.openPage(settingsPath)
+		a.goBack()
+		release()
+		if a.path != mainPath || a.ruleByTag("r2") != nil {
+			t.Fatalf("the removal left %s", a.path)
+		}
+	})
+
 	t.Run("save failed", func(t *testing.T) {
 		a, f := newApp()
 		f.err = errFake

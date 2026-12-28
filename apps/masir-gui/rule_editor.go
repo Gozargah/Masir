@@ -312,7 +312,7 @@ func (a *app) saveRule() {
 		missing = st.missing
 	}
 	reviewOriginal := a.ruleReview.original
-	nav, session := a.navRev, a.ruleSession
+	page, session := a.path, a.ruleSession
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -324,10 +324,11 @@ func (a *app) saveRule() {
 			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target, WhenMissing: missing})
 		}
 		a.postUI(func() {
-			current := a.navRev == nav
-			// Under another page the editor is still what Back returns to, so the
-			// answer is its own. Once the panel has closed it is nobody's.
-			covered := !current && a.ruleSession == session
+			// The answer is the editor's own while the editor is in the history: on
+			// screen, where the person may have come back to it from another page, or
+			// under one. Once the panel has closed it is nobody's.
+			mine := a.ruleSession == session
+			current, covered := mine && a.path == page, mine && a.path != page
 			if current || covered {
 				st.busy = false
 			}
@@ -392,15 +393,15 @@ func (a *app) deleteSelectedRule() {
 		return
 	}
 	tag := st.original
-	nav, session := a.navRev, a.ruleSession
+	page, session := a.path, a.ruleSession
 	st.busy = true
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
-			current := a.navRev == nav
-			covered := !current && a.ruleSession == session // as in saveRule
+			mine := a.ruleSession == session // as in saveRule
+			current, covered := mine && a.path == page, mine && a.path != page
 			if current || covered {
 				st.busy = false
 			}
