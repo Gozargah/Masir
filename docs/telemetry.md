@@ -65,8 +65,11 @@ attempt can be matched with its result. They also carry `operation` (its name, s
 | `operation_started`, `operation_finished` | you asked for a change (a setting, a rule, a subscription, a server, an update), and what came of it |
 | `rpc_failed` | the daemon refused or failed a request; `method` and the error |
 | `rule_added`, `rule_altered` | `matchers` (kinds only, such as `domain` or `port`), `target_kind`, `prepend`, `renamed` |
-| `rule_moved`, `rule_removed` | `index`, its new place in the list |
-| `subscription_added`, `subscription_altered`, `subscription_removed` | `config_count`, and which of `name_changed`, `url_changed`, `interval_changed` apply |
+| `rule_moved` | `index`, its new place in the list |
+| `rule_removed` | you removed a rule |
+| `subscription_added` | `config_count` |
+| `subscription_altered` | `config_count`, and which of `name_changed`, `url_changed`, `interval_changed` apply |
+| `subscription_removed` | you removed a subscription |
 | `analytics_enabled` | you turned analytics on |
 | `analytics_disabled` | a reserved name: masir never sends it, as turning analytics off sends nothing |
 
