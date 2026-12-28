@@ -115,6 +115,8 @@ type app struct {
 	// Connect on Launch is a one-shot decision for this process. The lists must have
 	// loaded before it can check for an active server, and a busy action defers it.
 	listsLoaded          bool
+	listsFailed          bool // the last fetch of the servers failed
+	listsLoading         bool // a fetch is out
 	launchConnectDone    bool
 	launchConnectWaiting bool
 
@@ -506,6 +508,7 @@ func (a *app) setUnreachable() {
 func (a *app) refreshLists() {
 	a.listRefresh++
 	refresh := a.listRefresh
+	a.listsLoading = true
 	prevMetas := maps.Clone(a.rulesMetas)
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -514,9 +517,12 @@ func (a *app) refreshLists() {
 			return a.d.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
 		})
 		if err != nil {
+			recordFailure("Load the server list", err.Error())
 			a.post(func() {
 				if refresh == a.listRefresh {
 					a.refreshRev = 0 // let the next status retry even at the same revision
+					a.listsLoading, a.listsFailed = false, true
+					bump(a.uiSubs)
 				}
 			})
 			return
@@ -560,7 +566,9 @@ func (a *app) refreshLists() {
 		})
 		var rules []*pb.RoutingRule
 		var metas map[string]ruleMeta
-		if rerr == nil {
+		if rerr != nil {
+			recordFailure("Load the rules", rerr.Error())
+		} else {
 			rules = rulesRes.GetRules()
 			metas = make(map[string]ruleMeta, len(rules))
 			for _, r := range rules {
@@ -576,7 +584,14 @@ func (a *app) refreshLists() {
 			if refresh != a.listRefresh {
 				return
 			}
-			a.listsLoaded = true
+			first := !a.listsLoaded || a.listsFailed
+			a.listsLoaded, a.listsLoading, a.listsFailed = true, false, false
+			if first {
+				bump(a.uiSubs) // an empty list now means there are no servers
+			}
+			if rerr != nil {
+				a.refreshRev = 0 // the rules are still to come: the next status retries
+			}
 			a.localServers = subsRes.GetSupportsLocalConfigs()
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them

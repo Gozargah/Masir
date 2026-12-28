@@ -23,11 +23,21 @@ func (a *app) mainView(p palette) {
 		col.Children(func() {
 			a.header(p)
 			a.banner(p)
-			ui.Show(func() bool {
+			ui.DynamicOn(func() serversState {
 				a.uiStatus.Get()
 				a.uiSubs.Get()
-				return a.reachable && len(a.subscriptions.servers) == 0
-			}, func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
+				return a.serversState()
+			}, func(st serversState) {
+				switch st {
+				case serversNone:
+					a.emptyState(p)
+				case serversFailed:
+					a.loadFailedState(p)
+				default:
+					a.modeSection(p)
+					a.routingCard(p)
+				}
+			})
 			a.starPromptBanner(p)
 			a.footer(p)
 		})
@@ -139,9 +149,9 @@ func (a *app) powerSwitch(p palette) {
 		a.uiSubs.Get()
 		// With the daemon down the server list is unknown, but connect can bring it
 		// up (starting a stopped service, or a root daemon when none is installed);
-		// only an empty list while the daemon answers keeps the switch off. A running
-		// connection can always be ended, even once its last server was removed.
-		return a.serviceBusy || (a.reachable && !a.switchOn() && len(a.subscriptions.servers) == 0)
+		// only a list known to be empty while the daemon answers keeps the switch off. A
+		// running connection can always be ended, even once its last server was removed.
+		return a.serviceBusy || (!a.switchOn() && a.serversState() == serversNone)
 	}))
 }
 
@@ -237,13 +247,31 @@ func (a *app) banner(p palette) {
 	})
 }
 
+// serversState is what the main page knows about the servers.
+type serversState int
+
+const (
+	// serversShown: there are servers, or it isn't known yet whether there are. Until the
+	// first list arrives the page keeps the shape it will most likely have.
+	serversShown serversState = iota
+	serversNone
+	serversFailed // the first list couldn't be loaded; a later one keeps the servers shown
+)
+
+func (a *app) serversState() serversState {
+	switch {
+	case !a.reachable || len(a.subscriptions.servers) > 0:
+		return serversShown
+	case a.listsLoaded:
+		return serversNone
+	case a.listsFailed:
+		return serversFailed
+	}
+	return serversShown
+}
+
 func (a *app) emptyState(p palette) {
-	ui.Column().Style(style.Align(style.Center), style.Gap(tw(3.5)), style.Padding(tw(6)), style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
-		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(p.accentSurface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(iconLayers).Style(style.FontSize(24), style.TextColor(p.accent))
-		})
-		label("No Servers Yet", sizeTitle, 17, 600, p.text)
-		label("Add your subscription link, or import a single config.", sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+	mainNotice(p, iconLayers, p.accent, p.accentSurface, "No Servers Yet", "Add your subscription link, or import a single config.", func() {
 		btn := ui.ButtonBase().Key("empty-add").Style(style.Height(36), style.Padding(0, tw(3.5)), style.Radius(tw(2)), style.Background(p.accent), style.Gap(tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Style(style.Margin(tw(1), 0, 0))
 		btn.Children(func() {
 			ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(style.Hex("#ffffff")))
@@ -253,6 +281,31 @@ func (a *app) emptyState(p palette) {
 			defer a.refreshUI()
 			a.openPage(addSubscriptionPath)
 		})
+	})
+}
+
+// loadFailedState stands where the servers would: the daemon may well have some, so this
+// must not read as there being none.
+func (a *app) loadFailedState(p palette) {
+	mainNotice(p, iconWarning, p.degraded, p.degradedSurface, "Couldn't load your servers", "The background service didn't send the list.", func() {
+		ui.DynamicOn(binding(a, func() bool { a.uiSubs.Get(); return a.listsLoading }), func(loading bool) {
+			button("retry-lists", "Try Again", true, false, loading, p).Style(style.Margin(tw(1), 0, 0)).OnClick(func() {
+				defer a.refreshUI()
+				a.refreshLists()
+			})
+		})
+	})
+}
+
+// mainNotice is the card in place of the servers and rules when there are none to show.
+func mainNotice(p palette, icon *ui.SVG, color, surface style.Color, title, detail string, action func()) {
+	ui.Column().Style(style.Align(style.Center), style.Gap(tw(3.5)), style.Padding(tw(6)), style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(surface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(24), style.TextColor(color))
+		})
+		label(title, sizeTitle, 17, 600, p.text)
+		label(detail, sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+		action()
 	})
 }
 

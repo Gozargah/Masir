@@ -522,7 +522,7 @@ func (a *app) serverRow(p palette) {
 		srv, ok := a.active()
 		if !ok {
 			// Only the no-selection guidance depends on reachability.
-			return fmt.Sprint(!a.reachable && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
+			return fmt.Sprint((!a.reachable || !a.listsLoaded) && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
 		}
 		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback(), a.status.GetActiveStale())
 	}, func(string) {
@@ -545,7 +545,7 @@ func (a *app) serverRow(p palette) {
 				subtitle := "Choose a server to connect"
 				if !ok && len(a.subscriptions.servers) == 0 {
 					subtitle = "Add a config to get started"
-					if !a.reachable {
+					if !a.reachable || !a.listsLoaded {
 						subtitle = "Waiting for available servers"
 					}
 				}
@@ -559,6 +559,9 @@ func (a *app) serverRow(p palette) {
 						}
 					}
 					subtitle = sub + " • " + extra
+					if sub == "" { // the lists are still loading
+						subtitle = extra
+					}
 					if a.status.GetActiveStale() && sub == "" {
 						subtitle = "Removed • Still in use"
 					}
