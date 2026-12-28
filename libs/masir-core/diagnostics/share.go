@@ -33,7 +33,7 @@ var unquoted = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)(no outbound matches subjectSelector )(.+)()`),
 	regexp.MustCompile(`(?s)(app/observatory/burst: checking )(.+)()`),
 	regexp.MustCompile(`(?s)(error ping \S+ with )(.+)(: )`),
-	regexp.MustCompile(`(?s)(handler not found: )(` + ownTags + `$|.+)()`),
+	regexp.MustCompile(`(?s)(handler not found: )((?:` + ownTags + `)$|.+)()`),
 	regexp.MustCompile(`(?s)(failed to (?:get handler: |close handler |stop listening on ))(?:(` + ownTags + `|.+)(` + cause + `)|.+)`),
 	// The names of Xray's counters.
 	regexp.MustCompile(`(?s)(bound>>>(?:masir-flow/)?)(` + ownTags + `|.+)(>>>traffic)`),
