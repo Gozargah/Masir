@@ -335,7 +335,8 @@ func pickTarget(all []subNodes, current string) (string, error) {
 }
 
 // targetFromFlags reads -o/--outbound and --via: proxy, direct, block, outbound:<tag>,
-// or a proxy id, which pins the rule to that config.
+// or a proxy, which pins the rule to that config. --via takes its id or name; -o only the id,
+// so that a mistyped "proxy" can't pin the rule to a server with a name like it.
 func targetFromFlags(a args, all []subNodes) (string, bool, error) {
 	return targetFromFlagsLazy(a, func() ([]subNodes, error) { return all, nil })
 }
@@ -355,9 +356,16 @@ func targetFromFlagsLazy(a args, getNodes func() ([]subNodes, error)) (string, b
 	if err != nil {
 		return "", false, err
 	}
+	if a.has("via") {
+		s, cfg, err := resolveNode(all, v)
+		if err != nil {
+			return "", false, err
+		}
+		return "config:" + nodeKey(s.sub.Id, cfg.Id), true, nil
+	}
 	s, cfg, ok := findNode(all, v)
 	if !ok {
-		return "", false, advised(fmt.Sprintf("There is no proxy with id %q.", v), "See the list:", "masir use")
+		return "", false, advised(fmt.Sprintf("There is no proxy with id %q.", v), "See the list:", "masir server list")
 	}
 	return "config:" + nodeKey(s.sub.Id, cfg.Id), true, nil
 }
@@ -494,6 +502,9 @@ func cmdRulesAdd(a args) error {
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddRoutingResponse, error) {
 		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target, WhenMissing: missing})
 	}); err != nil {
+		if cancelled(err) {
+			return err
+		}
 		failWith(sp, "", err)
 		return errReported
 	}
@@ -580,18 +591,24 @@ func cmdRulesList(a args) error {
 	return nil
 }
 
+// How `rules remove` asks which rules, and whether it's sure; tests answer both themselves.
+var (
+	pickRulesToRemove  = ui.MultiSelect[string]
+	confirmRemoveRules = ui.Confirm
+)
+
 func cmdRulesRemove(a args) error {
 	rules, err := listRules()
 	if err != nil {
 		return err
 	}
-	names := a.pos
+	names := dedupe(a.pos)
 	if len(names) == 0 {
 		if len(rules) == 0 {
 			ui.Info("No rules to remove.")
 			return nil
 		}
-		if !ui.Interactive() {
+		if !interactiveFn() {
 			return fail("name the rules to remove: masir rules rm <name...>")
 		}
 		all := nodesIfPinned(rules)
@@ -599,7 +616,11 @@ func cmdRulesRemove(a args) error {
 		for i, r := range rules {
 			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(ruleTargetText(r, all)), Value: r.RuleTag}
 		}
-		if names, err = ui.MultiSelect("Select rules to remove", opts, nil, true); err != nil {
+		if names, err = pickRulesToRemove("Select rules to remove", opts, nil, true); err != nil {
+			return err
+		}
+		ok, err := confirmRemoveRules(fmt.Sprintf("Remove %s? This can't be undone.", counted(len(names), "rule")), false)
+		if err != nil || !ok {
 			return err
 		}
 	}

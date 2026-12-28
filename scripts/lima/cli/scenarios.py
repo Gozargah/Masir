@@ -561,7 +561,8 @@ def r04(r):
     r.run("masir rules check", want="can run")
     r.run("masir rules test netflix.com", exit=1, want="masir connect")
     r.run("masir rules remove nosuch", exit=1, want="nosuch")
-    r.run("masir rules remove", ("wait", "Select rules"), ("key", "Space", "Enter"), exit=(0, 1), want="Removed")
+    r.run("masir rules remove", ("wait", "Select rules"), ("key", "Space", "Enter"), ("wait", "can't be undone"), ("key", "Left", "Enter"),
+          exit=(0, 1), want="Removed")
     r.run("masir rules rm iran", exit=(0, 1), want="(?i)removed|no rule")
 
 

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,14 @@ func cmdUpdate(a args) error {
 	if err != nil {
 		return err
 	}
-	sp := ui.Spin("Checking for updates")
+	asJSON := a.boolean("json", false)
+	if asJSON && !a.boolean("check", false) {
+		return fail("--json prints what --check finds; it can't be used to install an update")
+	}
+	var sp *ui.Spinner // it draws on stdout, which is the document's in JSON mode
+	if !asJSON {
+		sp = ui.Spin("Checking for updates")
+	}
 	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.CheckUpdateResponse, error) {
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
@@ -52,10 +60,16 @@ func cmdUpdate(a args) error {
 		if why := githubRefusal(err); why != "" {
 			err = &userError{headline: why, cause: err}
 		}
+		if asJSON {
+			return err
+		}
 		failWith(sp, "Couldn't check for updates: ", err)
 		return errReported
 	}
 	rel := res.Release
+	if asJSON {
+		return printUpdateCheck(rel)
+	}
 	force := a.boolean("force", false)
 	warnOldDaemonChannel := func() {
 		if ch != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED && rel.GetChannel() != ch {
@@ -120,6 +134,28 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+// printUpdateCheck renders `update --check --json`. Release tags start with a v and versions
+// don't, so it is dropped: a script can compare the two. The channel is the one the daemon
+// answered for, and empty when the daemon is too old to say. current is the daemon's
+// version, which is what a release is compared with; cli is this command's own, which is
+// older when a standalone copy was left behind by an update of the service.
+func printUpdateCheck(rel *pb.ReleaseInfo) error {
+	channel := ""
+	switch rel.GetChannel() {
+	case pb.UpdateChannel_UPDATE_CHANNEL_STABLE:
+		channel = "stable"
+	case pb.UpdateChannel_UPDATE_CHANNEL_BETA:
+		channel = "beta"
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Current   string `json:"current"`
+		Latest    string `json:"latest"`
+		Available bool   `json:"available"`
+		Channel   string `json:"channel"`
+		CLI       string `json:"cli"`
+	}{strings.TrimPrefix(rel.GetCurrentVersion(), "v"), strings.TrimPrefix(rel.GetLatestVersion(), "v"), rel.GetAvailable(), channel, strings.TrimPrefix(version, "v")})
 }
 
 // githubRefusal says why GitHub didn't give an answer to a check it received, or "" when
@@ -883,12 +919,16 @@ func friendlyUpdateError(raw string) (string, advice) {
 // the rights to write there), then its definition — a release that changes the unit
 // must apply it, not leave it for the next reinstall.
 func syncServiceBinary(job *pb.UpdateJob) error {
-	if job.StagedDir == "" || !service.Installed() {
+	if job.StagedDir == "" || !serviceIsInstalled() {
 		return nil
 	}
 	err := syncServiceCopy(job)
-	if rerr := reconcileServiceUnit(); rerr != nil {
-		ui.Warn("The service definition wasn't updated: " + message(rerr))
+	if rerr := reconcileServiceUnitFn(); rerr != nil {
+		why := "."
+		if !errors.Is(rerr, errReported) { // sudo, or what it ran, said why
+			why = ": " + message(rerr)
+		}
+		ui.Warn("The service definition wasn't updated" + why)
 		ui.Info("Run `masir daemon enable` once to apply it.")
 	}
 	return err
@@ -896,7 +936,7 @@ func syncServiceBinary(job *pb.UpdateJob) error {
 
 // syncServiceCopy is the binary half: the service's own copy of masir.
 func syncServiceCopy(job *pb.UpdateJob) error {
-	dst := service.BinaryPath()
+	dst := serviceBinaryPath()
 	if _, err := os.Stat(dst); err != nil {
 		return nil
 	}

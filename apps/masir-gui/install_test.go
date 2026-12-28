@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,5 +121,53 @@ func TestSettingsShowsAStoppedServiceAndOffersToStartIt(t *testing.T) {
 	}
 	if !tt.HasText("Start Service") {
 		t.Fatalf("no start action: %q", tt.Texts())
+	}
+}
+
+// `masir daemon enable` and `daemon restart` also report a service that didn't answer in
+// time. It is installed all the same, so the card shows that, next to the error.
+func TestTheServiceCardIsReadAgainAfterAnError(t *testing.T) {
+	oldInstall, oldStart, oldRead := installServiceFn, startServiceFn, readService
+	t.Cleanup(func() { installServiceFn, startServiceFn, readService = oldInstall, oldStart, oldRead })
+	info := service.Info{}
+	a := newTestApp(ukServers())
+	readService = func() service.Info { return info }
+	a.binary = "test-masir"
+	a.openPage(settingsPath)
+	tt := newTestUI(a.view, panelWidth, 4000)
+	tt.Advance(time.Second)
+
+	installServiceFn = func(string) error {
+		info = service.Info{Installed: true, Enabled: true}
+		return errors.New("the service was installed but didn't answer")
+	}
+	if err := tt.Click("Install Service"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Install Service") || !tt.HasText("Start Service") {
+		t.Fatalf("the card still offers to install: %q", tt.Texts())
+	}
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't install the background service" {
+		t.Fatalf("notices %q", a.notices)
+	}
+
+	a.notices = nil
+	// After an install the app starts from the service's copy, which it looks for on this
+	// machine. A test has none.
+	a.binary = "test-masir"
+	startServiceFn = func(string) error {
+		info.Running = true
+		return errors.New("the service was started but didn't answer")
+	}
+	if err := tt.Click("Start Service"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if tt.HasText("Start Service") || !a.status.GetServiceRunning() {
+		t.Fatalf("the card still offers to start: %q", tt.Texts())
+	}
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't start the background service" {
+		t.Fatalf("notices %q", a.notices)
 	}
 }

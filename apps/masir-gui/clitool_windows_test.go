@@ -3,10 +3,63 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"golang.org/x/sys/windows/registry"
 )
+
+// A Path value that isn't text can't be extended, and must not be replaced either.
+func TestAnUnreadableUserPathIsLeftAlone(t *testing.T) {
+	old := userEnvKey
+	userEnvKey = fmt.Sprintf(`Software\MasirTest-%d`, os.Getpid())
+	key := userEnvKey
+	t.Cleanup(func() {
+		userEnvKey = old
+		_ = registry.DeleteKey(registry.CURRENT_USER, key)
+	})
+	const dir = `C:\Masir\bin`
+	if v, err := userPath(); v != "" || err != nil {
+		t.Fatalf("no key: %q, %v", v, err)
+	}
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, key, registry.ALL_ACCESS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	if v, err := userPath(); v != "" || err != nil {
+		t.Fatalf("no value: %q, %v", v, err)
+	}
+
+	mine := []byte("the person's own")
+	if err := k.SetBinaryValue("Path", mine); err != nil {
+		t.Fatal(err)
+	}
+	if addUserPath(dir) == nil || removeUserPath(dir) == nil {
+		t.Fatal("changed a PATH that couldn't be read")
+	}
+	if got, _, err := k.GetBinaryValue("Path"); err != nil || string(got) != string(mine) {
+		t.Fatalf("the value is now %q, %v", got, err)
+	}
+
+	if err := k.SetStringValue("Path", `C:\Other`); err != nil {
+		t.Fatal(err)
+	}
+	if err := addUserPath(dir); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := userPath(); v != `C:\Other;`+dir || err != nil {
+		t.Fatalf("added: %q, %v", v, err)
+	}
+	if err := removeUserPath(dir); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := userPath(); v != `C:\Other` || err != nil {
+		t.Fatalf("removed: %q, %v", v, err)
+	}
+}
 
 func TestPathDirsExpandsBothForms(t *testing.T) {
 	t.Setenv("MASIR_TEST_DIR", `C:\Users\test\Masir`)

@@ -24,7 +24,7 @@ build:
 
 # All release archives, as CI builds them, into build/release (needs network for geo data).
 snapshot:
-	sh scripts/with-xray.sh go run github.com/goreleaser/goreleaser/v2@latest release --snapshot --clean
+	sh scripts/with-xray.sh go run github.com/goreleaser/goreleaser/v2@v2.20.7 release --snapshot --clean
 
 # The module checks CI runs, one module at a time. `test-race` adds the race detector.
 test:

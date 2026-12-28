@@ -2,11 +2,16 @@ package main
 
 import (
 	"context"
+	"io"
+	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 // multiSubDaemon creates a fakeDaemon with 3 subscriptions for testing groups.
@@ -329,6 +334,121 @@ func TestProbeRecoversSavedLatencyWhenStreamEndsEarly(t *testing.T) {
 	if got := a.latency[key]; got != 42 || a.testing[key] {
 		t.Fatalf("recovered latency = %d ms, testing = %t", got, a.testing[key])
 	}
+}
+
+// slowLatencyDaemon answers one server every so often, then falls silent if told to.
+type slowLatencyDaemon struct {
+	*fakeDaemon
+	every    time.Duration
+	answers  map[string]int // servers of a subscription that answer; the rest never do
+	deadline bool           // whether a test came with a limit on all of it
+}
+
+func (d *slowLatencyDaemon) TestSubscriptionLatency(ctx context.Context, r *pb.TestSubscriptionLatencyRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.TestSubscriptionLatencyResponse], error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, d.deadline = ctx.Deadline()
+	return &slowLatencyStream{ctx: ctx, every: d.every, ids: r.ConfigIds, answers: d.answers[r.SubscriptionId]}, nil
+}
+
+type slowLatencyStream struct {
+	grpc.ClientStream
+	ctx     context.Context
+	every   time.Duration
+	ids     []string
+	answers int
+}
+
+func (s *slowLatencyStream) Recv() (*pb.TestSubscriptionLatencyResponse, error) {
+	if len(s.ids) == 0 {
+		return nil, io.EOF
+	}
+	var answer <-chan time.Time
+	if s.answers > 0 {
+		answer = time.After(s.every)
+	}
+	select {
+	case <-s.ctx.Done():
+		return nil, status.FromContextError(s.ctx.Err()).Err()
+	case <-answer:
+	}
+	id := s.ids[0]
+	s.ids, s.answers = s.ids[1:], s.answers-1
+	return &pb.TestSubscriptionLatencyResponse{ConfigId: id, Result: &pb.LatencyResult{Error: "timeout", TestedAtMs: 2}}, nil
+}
+
+// A long list of dead servers takes many times the limit, and still gets measured to the
+// end: only silence ends a test, not its length.
+func TestALongLatencyTestReachesEveryServer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := ukServers()
+		f.configs["s1"] = manyConfigs(200)
+		a := newTestApp(f)
+		d := &slowLatencyDaemon{fakeDaemon: f, every: 2 * time.Second, answers: map[string]int{"s1": 200}}
+		a.d = d
+		a.testServers()
+		if d.deadline {
+			t.Fatal("the test has a limit on all of it")
+		}
+		for _, s := range a.subscriptions.servers {
+			if a.latency[s.key] != -1 {
+				t.Fatalf("%v has no result", s.key)
+			}
+		}
+		if len(a.testing) != 0 || len(a.notices) != 0 {
+			t.Fatalf("testing=%v notices=%v", a.testing, a.notices)
+		}
+	})
+}
+
+// A subscription waits for the daemon's probe slots while another holds them, so results
+// from one keep the other's test alive.
+func TestOneSubscriptionsResultsKeepAnothersTestAlive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := multiSubDaemon()
+		f.configs["s1"] = manyConfigs(20)
+		a := newTestApp(f)
+		a.d = &slowLatencyDaemon{fakeDaemon: f, every: 16 * time.Second, answers: map[string]int{"s1": 20}}
+		var mu sync.Mutex
+		a.post = func(fn func()) { mu.Lock(); defer mu.Unlock(); fn() }
+		var wg sync.WaitGroup
+		a.async = func(fn func()) { wg.Go(fn) }
+		start := time.Now()
+		mu.Lock() // what the streams hand over waits for the main thread, which is here
+		a.testServers()
+		mu.Unlock()
+		wg.Wait()
+		// The others never answer: they end one limit after the last result of the first.
+		if took, want := time.Since(start), 19*16*time.Second+latencyIdleLimit; took < want {
+			t.Fatalf("the waiting subscriptions were given up after %v, want %v", took, want)
+		}
+		if len(a.testing) != 0 {
+			t.Fatalf("still testing %v", a.testing)
+		}
+	})
+}
+
+// A daemon that stops answering ends the test, and the person is told.
+func TestASilentLatencyTestEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := ukServers()
+		a := newTestApp(f)
+		a.d = &slowLatencyDaemon{fakeDaemon: f, every: time.Second, answers: map[string]int{"s1": 1}}
+		start := time.Now()
+		a.testServers()
+		if took := time.Since(start); took != time.Second+latencyIdleLimit {
+			t.Fatalf("ended after %v", took)
+		}
+		if len(a.testing) != 0 {
+			t.Fatalf("still testing %v", a.testing)
+		}
+		if a.latency[serverKey{"s1", "c1"}] != -1 {
+			t.Fatal("the result that did arrive is lost")
+		}
+		if len(a.notices) != 1 || !strings.Contains(a.noticeByID[a.notices[0]].hint, "timed out") {
+			t.Fatalf("notices = %v", a.notices)
+		}
+	})
 }
 
 // A failed refresh keeps the server list quiet: the warning sits beside the
