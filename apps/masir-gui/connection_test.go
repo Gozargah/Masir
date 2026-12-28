@@ -22,6 +22,7 @@ type featureDaemon struct {
 	probeErr              error
 	internetErr, proxyErr error
 	refreshErr            error
+	alterErr, removeErr   error
 	edited                *pb.AlterSubscriptionRequest
 	removed               string
 }

@@ -457,17 +457,20 @@ func (a *app) renameServer() {
 		})
 		a.postUI(func() {
 			a.refreshLists()
-			if a.serverRename.key != key {
+			if a.serverRename.key == key {
+				a.serverRename.busy = false
+			}
+			if a.navRev != nav || a.path != renameServerPath {
+				if err != nil {
+					a.actionError("Couldn't rename the server", reportError("Rename server", err, "try again in a moment"))
+				}
 				return
 			}
-			a.serverRename.busy = false
 			if err != nil {
 				a.serverRename.err = reportError("Rename server", err, "couldn't rename the server. Try again")
 				return
 			}
-			if a.navRev == nav && a.path == renameServerPath {
-				a.goBack()
-			}
+			a.goBack()
 		})
 	})
 }

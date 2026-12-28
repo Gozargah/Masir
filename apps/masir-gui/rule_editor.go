@@ -321,6 +321,7 @@ func (a *app) saveRule() {
 					return
 				}
 			} else if err != nil {
+				a.actionError("Couldn't save the rule", reportError("Save rule", err, "check the rule conditions and try again"))
 				return
 			}
 			disabled := false
@@ -382,6 +383,7 @@ func (a *app) deleteSelectedRule() {
 					return
 				}
 			} else if err != nil {
+				a.actionError("Couldn't remove the rule", reportError("Delete rule", err, "try again in a moment"))
 				return
 			}
 			for i, r := range a.rules.rules {
