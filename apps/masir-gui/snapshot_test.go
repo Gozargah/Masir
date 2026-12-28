@@ -697,6 +697,10 @@ func TestSnapshots(t *testing.T) {
 				a.testing[k] = true
 				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{k: true}, total: 2}
 			},
+			"unmatched": func(a *app, _ *ui.Tester) {
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{{"s1", "c1"}: true}, total: 2}
+				a.query = "nowhere"
+			},
 			"none": func(a *app, _ *ui.Tester) {
 				a.fastestNote = fastestNote{title: "No server responded", problem: true}
 			},

@@ -83,9 +83,14 @@ func (a *app) serverPickerRows(p palette) {
 		height = maxMainListHeight
 	}
 	if !hasServers {
-		ui.Column().Key("server-empty").Style(style.Height(height), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
-			label("No matching servers", sizeSubhead, 18, 500, p.muted)
-			label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
+		ui.Column().Key("server-empty").Style(style.Height(height)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
+				label("No matching servers", sizeSubhead, 18, 500, p.muted)
+				label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
+			})
+			if a.showsFastest() { // a search under way, which can still be stopped
+				ui.Column().Style(style.Padding(0, tw(1.5), 0, tw(1)), style.NoShrink(true)).Children(func() { a.fastestArea(p) })
+			}
 		})
 		return
 	}

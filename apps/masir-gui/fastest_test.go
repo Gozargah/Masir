@@ -700,6 +700,62 @@ func TestFastestAreaUnderAFilter(t *testing.T) {
 	r.wantSelections()
 }
 
+// A search can be stopped, and tells how it ended, even when the list has no place left for
+// its area: nothing matches the filter, or a refresh left a single server.
+func TestFastestKeepsItsStopWhenTheListEmpties(t *testing.T) {
+	for name, change := range map[string]func(r *fastestRig){
+		"no server matches the filter": func(r *fastestRig) { r.a.query = "nowhere" },
+		"one server is left": func(r *fastestRig) {
+			r.d.configs["s1"] = r.d.configs["s1"][:1]
+			r.a.refreshLists()
+			r.until("the shorter list", func() bool { return len(r.a.subscriptions.servers) == 1 })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := func() (*fastestRig, *ui.Tester) {
+				r := newFastestRig(t, ukServers())
+				tt := tester(r.a)
+				tt.Advance(time.Second)
+				picker := r.a.natural["servers"]
+				if err := tt.Click(fastestLabel); err != nil {
+					t.Fatal(err)
+				}
+				r.stream("s1")
+				change(r)
+				r.a.refreshUI()
+				tt.Advance(time.Second)
+				if r.a.query != "" && r.a.natural["servers"] != picker {
+					t.Fatalf("typing resized the list from %v to %v", picker, r.a.natural["servers"])
+				}
+				return r, tt
+			}
+
+			r, tt := start()
+			if !tt.HasText("Tested 0 of 2") {
+				t.Fatalf("the progress went: %v", tt.Texts())
+			}
+			if err := tt.Click("Stop testing"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if _, ok := tt.Find(fastestLabel); ok || r.a.fastest != nil || tt.HasText("Tested 0 of 2") {
+				t.Fatalf("the area stayed after Stop: %v", tt.Texts())
+			}
+			r.idle()
+			r.wantNotices()
+
+			r, tt = start()
+			r.stream("s1").end <- io.EOF
+			r.idle()
+			tt.Advance(time.Second)
+			if len(r.a.notices) != 1 || r.a.noticeByID[r.a.notices[0]].title != "No server responded" {
+				t.Fatalf("notices = %q", r.a.notices)
+			}
+			r.wantSelections()
+		})
+	}
+}
+
 func TestFastestByKeyboard(t *testing.T) {
 	f := ukServers()
 	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...) // the list has to scroll to it

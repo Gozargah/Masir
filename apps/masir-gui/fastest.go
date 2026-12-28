@@ -253,9 +253,10 @@ const (
 
 // showsFastest says whether the list ends with the area. One server has no rival. A search
 // field with text in it asks for certain servers, and a button for all of them under those
-// would read as choosing among them; a search that is running keeps its way to stop.
+// would read as choosing among them. A search that is running keeps its way to stop, whatever
+// becomes of the list.
 func (a *app) showsFastest() bool {
-	return len(a.subscriptions.servers) > 1 && (strings.TrimSpace(a.query) == "" || a.fastest != nil)
+	return a.fastest != nil || len(a.subscriptions.servers) > 1 && strings.TrimSpace(a.query) == ""
 }
 
 // isFastestArea tells the area from the headers and servers by its row in the list: it is
