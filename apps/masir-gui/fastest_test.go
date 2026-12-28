@@ -958,7 +958,7 @@ func TestFastestResultsExpireAfterThePanelClosed(t *testing.T) {
 	if r.a.fastest != nil || r.a.latency[serverKey{"s1", "c2"}] != 20 {
 		t.Fatalf("fastest = %v, latency = %v", r.a.fastest, r.a.latency)
 	}
-	c.now = c.now.Add(latencyKeep)
+	c.now = time.Now().Add(latencyKeep) // the results carry the real time
 	c.fire()
 	r.idle()
 	if len(r.a.latency) != 0 {
@@ -986,7 +986,7 @@ func TestFastestOutcomeExpiresWithTheResults(t *testing.T) {
 	if !tt.HasText(outcome) {
 		t.Fatalf("no outcome: %q", tt.Texts())
 	}
-	c.now = c.now.Add(latencyKeep)
+	c.now = time.Now().Add(latencyKeep) // the results carry the real time
 	c.fire()
 	r.idle()
 	tt.Frame()
