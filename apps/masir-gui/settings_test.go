@@ -351,8 +351,54 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
 	f.status.Settings.ProxyPort = 9999
 	a := newTestApp(f)
+	a.openPage(settingsPath)
+	tt := newTestUI(a.view, panelWidth, settingsHeight)
+	toEnd := func() {
+		tt.Advance(time.Second)
+		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 3000)
+		tt.Advance(time.Second)
+	}
+	toEnd()
+	first, _ := tt.Find("Restore Defaults")
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	keep, ok := tt.Find("Keep Settings")
+	if !ok || abs32(keep.Y-first.Y) > 1 || abs32(keep.H-first.H) > 1 {
+		t.Fatalf("the safe choice isn't where the click was: %+v, was %+v", keep, first)
+	}
+	if err := tt.Click("Restore"); err != nil { // too soon to be meant
+		t.Fatal(err)
+	}
+	if f.called("port 7890") {
+		t.Fatalf("restored without a confirmation: %v", f.calls)
+	}
 
-	a.restoreDefaults()
+	// Keeping them, or leaving the page, takes the question back.
+	if err := tt.Click("Keep Settings"); err != nil || a.restoreAsked {
+		t.Fatalf("still asking: %v", err)
+	}
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	a.goBack()
+	a.openPage(settingsPath)
+	tt.Advance(time.Second)
+	if a.restoreAsked || f.called("port 7890") {
+		t.Fatalf("asking=%v calls=%v", a.restoreAsked, f.calls)
+	}
+
+	toEnd()
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(confirmGuard)
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("port 7890"); n != 1 || a.restoreAsked {
+		t.Fatalf("restored %d times, asking=%v", n, a.restoreAsked)
+	}
 	for _, want := range []string{
 		"always on off", "lan off", "port 7890",
 		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8", "tun dns ",
@@ -484,16 +530,23 @@ func TestSettingsFooterOnlyLinksToGitHub(t *testing.T) {
 
 func clickSwitch(t *testing.T, tt *ui.Tester, title string) {
 	t.Helper()
+	r := scrollToSetting(t, tt, title)
+	tt.ClickAt(ui.Point{X: panelWidth - 32, Y: r.Y + r.H/2})
+	tt.Advance(300 * time.Millisecond)
+}
+
+// scrollToSetting brings a setting's title well inside the window and says where it is.
+func scrollToSetting(t *testing.T, tt *ui.Tester, title string) ui.Rect {
+	t.Helper()
 	for i := 0; i < 24; i++ {
 		if r, ok := tt.Find(title); ok && r.Y >= settingsHeight/6 && r.Y <= settingsHeight*2/3 {
-			tt.ClickAt(ui.Point{X: panelWidth - 32, Y: r.Y + r.H/2})
-			tt.Advance(300 * time.Millisecond)
-			return
+			return r
 		}
 		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 100)
 		tt.Advance(200 * time.Millisecond)
 	}
 	t.Fatalf("could not scroll %q into the window", title)
+	return ui.Rect{}
 }
 
 // Toggling Disconnect on Quit in Settings changes the setting and saves it.
@@ -620,6 +673,18 @@ func TestTheLastOfQuickSettingChangesWins(t *testing.T) {
 				t.Fatalf("notices=%v after the last call failed", a.notices)
 			}
 		})
+	}
+}
+
+// Restoring the defaults shows nothing ahead of the daemon, so a refusal has nothing to put
+// back; it only says so.
+func TestRestoreDefaultsRefused(t *testing.T) {
+	f := ukServers()
+	f.failSettings = errFake
+	a := newTestApp(f)
+	a.restoreDefaults()
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't restore the defaults" {
+		t.Fatalf("notices %q", a.notices)
 	}
 }
 
@@ -830,5 +895,81 @@ func TestRememberedUpdateChannelPersistsWhenOffline(t *testing.T) {
 	a2.applyStatus(&pb.Status{Settings: &pb.Settings{}})
 	if !a2.betaUpdatesOn() || !prereleases[len(prereleases)-1] {
 		t.Fatal("legacy daemon reset the remembered desktop feed")
+	}
+}
+
+// A switch shows what was chosen until the daemon answers, and goes back at once when the
+// choice was refused: the setting never changed, so nothing else would move the knob.
+func TestARefusedSwitchGoesBack(t *testing.T) {
+	knob := func(t *testing.T, tt *ui.Tester, name string) float32 {
+		t.Helper()
+		title, ok := tt.Find(name)
+		if !ok || title.Y < 50 || title.Y > settingsHeight*2/3 {
+			title = scrollToSetting(t, tt, name)
+		}
+		// The switch is at the end of its title's row.
+		left, _ := knobSpan(t, tt, ui.Rect{X: panelWidth - 60, Y: title.Y, W: 40, H: title.H})
+		return left
+	}
+	open := func(a *app) *ui.Tester {
+		a.openPage(settingsPath)
+		tt := newTestUI(a.view, panelWidth, settingsHeight)
+		tt.SetDark(true) // the knob is the only white in its row
+		tt.Advance(time.Second)
+		return tt
+	}
+	t.Run("refused", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		setOpenAtLogin = func(on bool) error { return errFake }
+		tt := open(a)
+		off := knob(t, tt, "Open at Login")
+		clickSwitch(t, tt, "Open at Login")
+		tt.Advance(time.Second)
+		if a.loginOn || knob(t, tt, "Open at Login") > off+1 {
+			t.Fatalf("on=%v, knob at %v, off is %v", a.loginOn, knob(t, tt, "Open at Login"), off)
+		}
+		setOpenAtLogin = func(on bool) error { return nil }
+		clickSwitch(t, tt, "Open at Login")
+		tt.Advance(time.Second)
+		if !a.loginOn || knob(t, tt, "Open at Login") < off+5 {
+			t.Fatalf("an accepted choice did not move the knob: on=%v", a.loginOn)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		on   func(*app) bool
+	}{
+		{"Always-on Proxy Port", (*app).alwaysOnProxy},
+		{"Share on the Network", (*app).allowLAN},
+		{"Open at Login", func(a *app) bool { return a.loginOn }},
+		{"Connect on Launch", (*app).connectOnLaunchEnabled},
+		{"Disconnect on Quit", (*app).disconnectOnQuitEnabled},
+		{"Anonymous Analytics", (*app).analyticsOn},
+		{"Beta Updates", (*app).betaUpdatesOn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			f.status.ServiceInstalled, f.status.ServiceEnabled, f.status.ServiceRunning = true, true, true
+			a := newTestApp(f)
+			a.serviceChecked = time.Now()
+			if tc.name == "Connect on Launch" {
+				a.loginOn, a.loginChecked = true, true
+			}
+			release := held(a) // the daemon hasn't answered
+			tt := open(a)
+			before, was := knob(t, tt, tc.name), tc.on(a)
+			title, _ := tt.Find(tc.name)
+			tt.ClickAt(ui.Point{X: panelWidth - 32, Y: title.Y + title.H/2})
+			if tc.name == "Beta Updates" {
+				release() // it is locked, and its knob dimmed, until the daemon answers
+			}
+			for range 40 {
+				tt.Frame()
+			}
+			if after := knob(t, tt, tc.name); tc.on(a) == was || abs32(after-before) < 5 {
+				t.Fatalf("the choice isn't held: %v to %v, knob %v to %v", was, tc.on(a), before, after)
+			}
+			release()
+		})
 	}
 }

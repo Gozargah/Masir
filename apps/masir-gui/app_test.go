@@ -377,6 +377,16 @@ func ukServers() *fakeDaemon {
 	}
 }
 
+// hasNotice reports whether a notice with exactly this text is waiting or showing.
+func hasNotice(a *app, message string) bool {
+	for _, notice := range a.notices {
+		if notice == message {
+			return true
+		}
+	}
+	return false
+}
+
 // newTestApp is an app on a fake daemon, with everything inline.
 func newTestApp(f *fakeDaemon) *app {
 	openAtLogin = func() bool { return false } // there is no running app to ask
@@ -513,6 +523,81 @@ func TestServersAreNotCalledMissingWhileTheyLoad(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The places that list servers wait for them too, instead of saying there are none.
+func TestAnUnloadedServerListIsNotAnEmptyOne(t *testing.T) {
+	const waiting = "Waiting for available servers"
+	loading := func(servers bool) (*app, func()) {
+		f := ukServers()
+		if !servers {
+			f.subs, f.configs = nil, nil
+		}
+		f.status.ActiveSubscriptionId, f.status.ActiveConfigId = "", ""
+		a := newTestApp(f)
+		a.listsLoaded = false
+		a.subscriptions = subscriptionStore{}
+		a.serverRowsRev++
+		release := held(a)
+		a.refreshLists()
+		return a, release
+	}
+	t.Run("server list", func(t *testing.T) {
+		a, release := loading(true)
+		tt := tester(a)
+		a.toggle(sectionServers)
+		a.refreshUI()
+		tt.Advance(time.Second)
+		if tt.HasText("No matching servers") || !tt.HasText(waiting) {
+			t.Fatalf("while loading: %q", tt.Texts())
+		}
+		release()
+		tt.Advance(time.Second)
+		if tt.HasText(waiting) || !tt.HasText(ltr("Deutschland")) {
+			t.Fatalf("once loaded: %q", tt.Texts())
+		}
+		a.query = "nothing like this"
+		a.refreshUI()
+		tt.Advance(time.Second)
+		if !tt.HasText("No matching servers") {
+			t.Fatalf("a search without a match: %q", tt.Texts())
+		}
+	})
+	t.Run("rule destination", func(t *testing.T) {
+		const hint = "Add a config to pin a specific server."
+		for _, servers := range []bool{true, false} {
+			a, release := loading(servers)
+			a.newRule()
+			a.toggleRuleAccordion("destination")
+			tt := tester(a)
+			tt.Advance(time.Second)
+			if tt.HasText(hint) || !tt.HasText(waiting) {
+				t.Fatalf("while loading: %q", tt.Texts())
+			}
+			release()
+			tt.Advance(time.Second)
+			if tt.HasText(waiting) || tt.HasText(hint) == servers {
+				t.Fatalf("once loaded with servers=%v: %q", servers, tt.Texts())
+			}
+		}
+	})
+	t.Run("onboarding", func(t *testing.T) {
+		for _, servers := range []bool{true, false} {
+			a, release := loading(servers)
+			a.onboardingDone, a.onboardingStep = false, onboardingStepCount-1
+			a.resetForOpen()
+			tt := newTestUI(a.view, panelWidth, onboardingHeight)
+			tt.Advance(time.Second)
+			if tt.HasText("Add Config") || !tt.HasText("Open Masir") || tt.HasText("Next, add your first subscription to start.") {
+				t.Fatalf("while loading: %q", tt.Texts())
+			}
+			release()
+			tt.Advance(time.Second)
+			if tt.HasText("Add Config") == servers {
+				t.Fatalf("once loaded with servers=%v: %q", servers, tt.Texts())
+			}
+		}
+	})
 }
 
 // Rules that couldn't be fetched come with the next status, though its revision is the same.
@@ -951,6 +1036,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 	if f.called("remove r1") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -976,6 +1062,7 @@ func TestRightClickOpensTheRuleMenu(t *testing.T) {
 	if f.called("remove r2") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -1114,6 +1201,7 @@ func TestRemovedRuleLeavesAtOnceAndReturnsIfRefused(t *testing.T) {
 	_ = tt.RightClick(ltr("bank.test"))
 	tt.Advance(time.Second)
 	_ = tt.Click("Remove Rule")
+	tt.Advance(confirmGuard)
 	_ = tt.Click("Remove")
 	tt.Advance(time.Second)
 	if tt.HasText(ltr("bank.test")) || !tt.HasText("rules") {

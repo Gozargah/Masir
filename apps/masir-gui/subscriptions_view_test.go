@@ -25,6 +25,9 @@ func (f *featureDaemon) UpdateSubscription(_ context.Context, r *pb.UpdateSubscr
 }
 func (f *featureDaemon) AlterSubscription(_ context.Context, r *pb.AlterSubscriptionRequest, _ ...grpc.CallOption) (*pb.AlterSubscriptionResponse, error) {
 	f.edited = r
+	if f.alterErr != nil {
+		return nil, f.alterErr
+	}
 	f.subs[0].Name = r.GetName()
 	f.subs[0].Url = r.GetUrl()
 	f.subs[0].CustomUpdateIntervalMinutes = r.GetCustomUpdateIntervalMinutes()
@@ -32,6 +35,9 @@ func (f *featureDaemon) AlterSubscription(_ context.Context, r *pb.AlterSubscrip
 }
 func (f *featureDaemon) RemoveSubscription(_ context.Context, r *pb.RemoveSubscriptionRequest, _ ...grpc.CallOption) (*pb.RemoveSubscriptionResponse, error) {
 	f.removed = r.Id
+	if f.removeErr != nil {
+		return nil, f.removeErr
+	}
 	f.subs = nil
 	f.configs = nil
 	return &pb.RemoveSubscriptionResponse{}, nil

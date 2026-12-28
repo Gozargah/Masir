@@ -41,6 +41,9 @@ func (a *app) subscriptionEditView(p palette) {
 						urlIn.Disabled(busy)
 						intervalIn := field(p, "edit-sub-interval", "Interval (minutes; 0 = automatic)", &st.interval, "0", iconClock, p.muted, nil, a)
 						intervalIn.Disabled(busy)
+						for _, in := range []*textControl{nameIn, urlIn, intervalIn} {
+							in.OnSubmit(a.saveSubscription)
+						}
 					})
 				})
 				ui.Dynamic(func() {
@@ -49,13 +52,15 @@ func (a *app) subscriptionEditView(p palette) {
 						label(st.err, sizeCaption, 15, 400, p.errorC)
 					}
 				})
-				button("save-subscription", "Save changes", true, false, st.busy, p).OnClick(func() {
-					defer a.refreshUI()
-					a.saveSubscription()
-				})
-				button("cancel-edit", "Cancel", false, st.busy, false, p).OnClick(func() {
-					defer a.refreshUI()
-					a.goBack()
+				ui.DynamicOn(binding(a, func() bool { return st.busy }), func(busy bool) {
+					button("save-subscription", "Save changes", true, false, busy, p).OnClick(func() {
+						defer a.refreshUI()
+						a.saveSubscription()
+					})
+					button("cancel-edit", "Cancel", false, busy, false, p).OnClick(func() {
+						defer a.refreshUI()
+						a.goBack()
+					})
 				})
 			})
 		})
