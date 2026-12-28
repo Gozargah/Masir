@@ -47,7 +47,7 @@ func exitOutbounds(in Input, server profileTarget) (outbounds []any, rule obj, e
 	if in.Exit.Device == nil {
 		return append(outbounds, blocked), rule, nil
 	}
-	hop, err := in.Exit.Device.Outbound(xray.ExitTag, dialer)
+	hop, err := in.Exit.Device.Outbound(xray.ExitTag, dialer, warp.HTTP3)
 	if err != nil {
 		return nil, nil, err
 	}

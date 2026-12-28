@@ -21,10 +21,10 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
+// testDevice is a device nobody knows, with keys made for the test.
 func testDevice() *warp.Device {
-	key := strings.Repeat("A", 43) + "="
-	return &warp.Device{ID: "device", Token: "token", PrivateKey: key, PeerKey: key,
-		Endpoint: warptest.Endpoint, Addresses: []string{"172.16.0.2/32"}, Reserved: []byte{1, 2, 3}}
+	d := warptest.NewDevice()
+	return &d
 }
 
 func poolProfile(outbounds ...string) *subs.OutboundProfile {
@@ -102,8 +102,8 @@ func TestExitHopTakesEverythingProxied(t *testing.T) {
 				if !strings.HasPrefix(dialer, tc.dialer) || outboundByTag(c, dialer) == nil {
 					t.Errorf("the hop dials through %q, which is not the server's outbound", dialer)
 				}
-				if s := hop["settings"].(map[string]any); hop["protocol"] != "wireguard" || s["noKernelTun"] != true {
-					t.Errorf("hop = %v; it must run in Xray's own stack", hop)
+				if s := hop["settings"].(map[string]any); hop["protocol"] != "masque" || s["address"] != warptest.Endpoint {
+					t.Errorf("hop = %v; it must go to WARP's address", hop)
 				}
 			}
 			// The other direction, server behind WARP, would leave the server as the exit.

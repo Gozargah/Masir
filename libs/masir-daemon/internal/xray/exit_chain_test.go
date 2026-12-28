@@ -15,9 +15,9 @@ import (
 )
 
 // chainProfile sends everything through WARP behind server. Nothing else routes anywhere.
-func chainProfile(t *testing.T, server string, device warp.Device) *Profile {
+func chainProfile(t *testing.T, server string, device warp.Device, over warp.Transport) *Profile {
 	t.Helper()
-	exit, err := device.Outbound(ExitTag, ProxyTag)
+	exit, err := device.Outbound(ExitTag, ProxyTag, over)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,28 +44,71 @@ func fetch(c *Core, url string, timeout time.Duration) (string, error) {
 	return string(b), err
 }
 
-// The wireguard outbound dials its peer through dialerProxy: the peer's address answers
-// nobody here, and only the server knows the way to it.
-func TestWireGuardOutboundDialsThroughTheServer(t *testing.T) {
+// The masque outbound dials its endpoint through dialerProxy, over HTTP/3 and over HTTP/2:
+// the endpoint's address answers nobody here, and only the server knows the way to it.
+func TestMASQUEOutboundDialsThroughTheServer(t *testing.T) {
 	peer := warptest.NewPeer(t)
+	for name, tc := range map[string]struct {
+		server *warptest.Server
+		udp    bool // whether the server carries it
+		over   warp.Transport
+		works  bool
+	}{
+		"HTTP/3":                      {warptest.NewServer(t, peer), true, warp.HTTP3, true},
+		"HTTP/2":                      {warptest.NewServer(t, peer), true, warp.HTTP2, true},
+		"HTTP/3 behind Vision":        {warptest.NewVisionServer(t, peer), true, warp.HTTP3, true},
+		"HTTP/2 behind Vision":        {warptest.NewVisionServer(t, peer), true, warp.HTTP2, true},
+		"HTTP/3 without UDP":          {warptest.NewServer(t, peer), false, warp.HTTP3, false},
+		"HTTP/2 without UDP":          {warptest.NewServer(t, peer), false, warp.HTTP2, true},
+		"HTTP/2 behind an HTTP proxy": {warptest.NewHTTPServer(t, peer), false, warp.HTTP2, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.server.DropUDP(!tc.udp)
+			c := startCore(t, chainProfile(t, string(tc.server.Outbound), peer.Device, tc.over))
+			timeout := 15 * time.Second
+			if !tc.works {
+				timeout = time.Second
+			}
+			body, err := fetch(c, warptest.Site, timeout)
+			if !tc.works {
+				// Nothing else may answer in WARP's place.
+				if err == nil {
+					t.Fatalf("answered without the exit:\n%s", body)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("request through the chain: %v (the server carried %d packets and %d streams)", err, tc.server.Packets(), tc.server.Streams())
+			}
+			if !strings.Contains(body, "warp=on") || !strings.Contains(body, "ip="+warptest.ExitIP) {
+				t.Fatalf("left from the wrong place:\n%s", body)
+			}
+			if packets, streams := tc.server.Packets(), tc.server.Streams(); (packets > 0) != (tc.over == warp.HTTP3) || (streams > 0) != (tc.over == warp.HTTP2) {
+				t.Fatalf("over %v the server carried %d packets and %d streams", tc.over, packets, streams)
+			}
+		})
+	}
+}
+
+// The endpoint is known by its key, so nobody on the way can take its place, and it takes
+// only devices it knows.
+func TestMASQUEOutboundChecksBothKeys(t *testing.T) {
+	peer, other := warptest.NewPeer(t), warptest.NewPeer(t)
 	server := warptest.NewServer(t, peer)
-	c := startCore(t, chainProfile(t, string(server.Outbound), peer.Device))
-
-	body, err := fetch(c, warptest.Site, 15*time.Second)
-	if err != nil {
-		t.Fatalf("request through the chain: %v (the server carried %d packets)", err, server.Packets())
+	impostor := peer.Device
+	impostor.EndpointKey = other.Device.EndpointKey
+	for _, over := range []warp.Transport{warp.HTTP3, warp.HTTP2} {
+		c := startCore(t, chainProfile(t, string(server.Outbound), impostor, over))
+		if body, err := fetch(c, warptest.Site, 2*time.Second); err == nil {
+			t.Fatalf("over %v an endpoint with another key was trusted:\n%s", over, body)
+		}
 	}
-	if !strings.Contains(body, "warp=on") || !strings.Contains(body, "ip="+warptest.ExitIP) {
-		t.Fatalf("left from the wrong place:\n%s", body)
-	}
-	if server.Packets() == 0 {
-		t.Fatal("the server carried no WireGuard packets")
-	}
-
-	// A server that carries no UDP takes the exit down. Nothing else may answer instead.
-	server.DropUDP(true)
-	if body, err := fetch(c, warptest.Site, time.Second); err == nil {
-		t.Fatalf("answered without the exit:\n%s", body)
+	peer.Forget()
+	for _, over := range []warp.Transport{warp.HTTP3, warp.HTTP2} {
+		c := startCore(t, chainProfile(t, string(server.Outbound), peer.Device, over))
+		if body, err := fetch(c, warptest.Site, 2*time.Second); err == nil {
+			t.Fatalf("over %v an unknown device got through:\n%s", over, body)
+		}
 	}
 }
 
@@ -73,27 +116,29 @@ func TestWireGuardOutboundDialsThroughTheServer(t *testing.T) {
 func TestCloseWhileTheExitConnects(t *testing.T) {
 	peer := warptest.NewPeer(t)
 	server := warptest.NewServer(t, peer)
-	p := chainProfile(t, string(server.Outbound), peer.Device)
-	for i := range 40 {
-		c := New("")
-		if err := c.Apply(context.Background(), p); err != nil {
-			t.Fatal(err)
-		}
-		for range 8 {
-			go func() {
-				if conn, err := c.DialExit(context.Background(), "tcp", "203.0.113.9:80"); err == nil {
-					_, _ = conn.Write([]byte("x"))
-					_ = conn.Close()
-				}
-			}()
-		}
-		time.Sleep(time.Duration(i) * 25 * time.Microsecond)
-		closed := make(chan struct{})
-		go func() { _ = c.Close(); close(closed) }()
-		select {
-		case <-closed:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("round %d: Close never returned", i)
+	for _, over := range []warp.Transport{warp.HTTP3, warp.HTTP2} {
+		p := chainProfile(t, string(server.Outbound), peer.Device, over)
+		for i := range 40 {
+			c := New("")
+			if err := c.Apply(context.Background(), p); err != nil {
+				t.Fatal(err)
+			}
+			for range 8 {
+				go func() {
+					if conn, err := c.DialExit(context.Background(), "tcp", "203.0.113.9:80"); err == nil {
+						_, _ = conn.Write([]byte("x"))
+						_ = conn.Close()
+					}
+				}()
+			}
+			time.Sleep(time.Duration(i) * 100 * time.Microsecond)
+			closed := make(chan struct{})
+			go func() { _ = c.Close(); close(closed) }()
+			select {
+			case <-closed:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("over %v, round %d: Close never returned", over, i)
+			}
 		}
 	}
 }

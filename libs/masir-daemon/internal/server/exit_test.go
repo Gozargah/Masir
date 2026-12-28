@@ -22,10 +22,10 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// cloudflare is a registration service behind a warptest server.
+// cloudflare is a registration service behind a warptest server. The devices it makes work.
 type cloudflare struct {
 	mu      sync.Mutex
-	peerKey string
+	peer    *warptest.Peer
 	n       int // devices made
 	deleted []string
 	answer  http.HandlerFunc // instead of a device
@@ -42,10 +42,16 @@ func (c *cloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c.answer(w, r)
 		return
 	}
+	var asked struct{ Key string }
+	if json.NewDecoder(r.Body).Decode(&asked) != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	c.peer.Know(asked.Key)
 	c.n++
-	fmt.Fprintf(w, `{"id":"device-%d","token":"secret-token-%d","config":{"client_id":"AQID",
-		"peers":[{"public_key":%q,"endpoint":{"v4":"192.0.2.1:0","host":"engage.example.com:2408"}}],
-		"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, c.n, c.n, c.peerKey)
+	fmt.Fprintf(w, `{"id":"device-%d","token":"secret-token-%d","tunnel_type":"masque","config":{
+		"peers":[{"public_key":%s,"endpoint":{"v4":"192.0.2.1:0","ports":[443,8443]}}],
+		"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, c.n, c.n, c.peer.PublicKeyJSON())
 }
 
 func (c *cloudflare) made() int {
@@ -73,7 +79,7 @@ type exitTest struct {
 func newExitTest(t *testing.T, prepare func(dir string, peer *warptest.Peer)) *exitTest {
 	t.Helper()
 	peer := warptest.NewPeer(t)
-	e := &exitTest{t: t, peer: peer, server: warptest.NewServer(t, peer), api: &cloudflare{peerKey: peer.Device.PeerKey}}
+	e := &exitTest{t: t, peer: peer, server: warptest.NewServer(t, peer), api: &cloudflare{peer: peer}}
 	e.server.Serve(e.api)
 	s := newTestServer(t)
 	s.exitService = exitService{
@@ -218,7 +224,7 @@ func TestExitHopRegistersOnceThroughTheServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(config.Json, "wireguard") {
+	if !strings.Contains(config.Json, "masque") {
 		t.Fatal("the config doesn't show the hop")
 	}
 	settings, err := os.ReadFile(filepath.Join(e.dir, "settings.json"))

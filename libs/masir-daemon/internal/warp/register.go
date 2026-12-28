@@ -3,32 +3,33 @@ package warp
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"time"
 )
 
 const (
+	tunnelType = "masque"
 	// Host is Cloudflare's registration service.
 	Host = "api.cloudflareclient.com"
 	// apiURL and clientVersion name one release of Cloudflare's Android client. The
 	// service answers by version, so both stay as they are until a newer pair is tested.
-	apiURL        = "https://" + Host + "/v0a1922"
-	clientVersion = "a-6.3-1922"
+	apiURL        = "https://" + Host + "/v0a4471"
+	clientVersion = "a-6.35-4471"
 	userAgent     = "okhttp/3.12.1"
 
-	defaultPort = 2408
-	maxAnswer   = 64 << 10
+	maxAnswer = 64 << 10
 )
 
 // Service registers and removes devices. Client decides the way there: masird gives it one
@@ -40,17 +41,16 @@ type Service struct {
 
 // answer is the part of the registration's answer a device needs.
 type answer struct {
-	ID     string `json:"id"`
-	Token  string `json:"token"`
-	Config struct {
-		ClientID string `json:"client_id"`
-		Peers    []struct {
-			PublicKey string `json:"public_key"`
+	ID         string `json:"id"`
+	Token      string `json:"token"`
+	TunnelType string `json:"tunnel_type"`
+	Config     struct {
+		Peers []struct {
+			PublicKey string `json:"public_key"` // PEM
 			Endpoint  struct {
-				V4    string `json:"v4"`
-				V6    string `json:"v6"`
-				Host  string `json:"host"`
-				Ports []int  `json:"ports"`
+				V4    string   `json:"v4"`
+				V6    string   `json:"v6"`
+				Ports []uint16 `json:"ports"`
 			} `json:"endpoint"`
 		} `json:"peers"`
 		Interface struct {
@@ -64,20 +64,25 @@ type answer struct {
 
 // Register creates a device. Only the public key and the fixed client description are
 // sent: nothing about this machine or person.
+//
+// Cloudflare's own app registers a WireGuard key and changes it to a MASQUE one with a second
+// request. One request that names the key's type does the same.
 func (s Service) Register(ctx context.Context) (Device, error) {
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	private, public, err := newKey()
 	if err != nil {
 		return Device{}, err
 	}
 	now := time.Now().UTC()
 	body, err := json.Marshal(map[string]string{
-		"key":        base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()),
-		"tos":        now.Format("2006-01-02T15:04:05.000Z"),
-		"type":       "Android",
-		"model":      "PC",
-		"locale":     "en_US",
-		"install_id": "",
-		"fcm_token":  "",
+		"key":         public,
+		"key_type":    "secp256r1",
+		"tunnel_type": tunnelType,
+		"tos":         now.Format("2006-01-02T15:04:05.000Z"),
+		"type":        "Android",
+		"model":       "PC",
+		"locale":      "en_US",
+		"install_id":  "",
+		"fcm_token":   "",
 	})
 	if err != nil {
 		return Device{}, err
@@ -90,7 +95,7 @@ func (s Service) Register(ctx context.Context) (Device, error) {
 	if err != nil {
 		return Device{}, fmt.Errorf("register with WARP: Cloudflare's answer isn't one Masir understands: %w", err)
 	}
-	d.PrivateKey = base64.StdEncoding.EncodeToString(key.Bytes())
+	d.PrivateKey = private
 	d.Registered = now.Truncate(time.Second)
 	if err := d.validate(); err != nil {
 		return Device{}, fmt.Errorf("register with WARP: Cloudflare's answer isn't one Masir understands: %w", err)
@@ -151,33 +156,43 @@ func (s Service) do(ctx context.Context, method, path, token string, body []byte
 	return raw, nil
 }
 
+func newKey() (private, public string, err error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	secret, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return "", "", err
+	}
+	shown, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return "", "", err
+	}
+	return base64.StdEncoding.EncodeToString(secret), base64.StdEncoding.EncodeToString(shown), nil
+}
+
 func parseAnswer(raw []byte) (Device, error) {
 	var a answer
 	if json.Unmarshal(raw, &a) != nil {
 		return Device{}, errors.New("not the expected JSON")
 	}
+	if a.TunnelType != tunnelType {
+		return Device{}, errors.New("a device that doesn't speak MASQUE")
+	}
 	if len(a.Config.Peers) == 0 {
 		return Device{}, errors.New("no peer")
 	}
 	peer := a.Config.Peers[0]
-	d := Device{ID: a.ID, Token: a.Token, PeerKey: peer.PublicKey}
-
-	port := defaultPort
-	if _, p, err := net.SplitHostPort(peer.Endpoint.Host); err == nil {
-		if n, err := strconv.Atoi(p); err == nil && n > 0 {
-			port = n
-		}
-	} else if len(peer.Endpoint.Ports) > 0 {
-		port = peer.Endpoint.Ports[0]
+	key, _ := pem.Decode([]byte(peer.PublicKey))
+	if key == nil {
+		return Device{}, errors.New("no usable endpoint key")
 	}
-	if port < 1 || port > 65535 {
-		return Device{}, errors.New("no usable endpoint")
-	}
-	// The addresses come with port 0; the name carries the real one. IPv4 first, as few
-	// servers have IPv6.
+	d := Device{ID: a.ID, Token: a.Token, Ports: peer.Endpoint.Ports, EndpointKey: base64.StdEncoding.EncodeToString(key.Bytes)}
+	// IPv4 first, as few servers have IPv6. The port with the address is always 0.
 	for _, candidate := range []string{peer.Endpoint.V4, peer.Endpoint.V6} {
 		if ip, ok := endpointIP(candidate); ok {
-			d.Endpoint = netip.AddrPortFrom(ip, uint16(port)).String()
+			d.Endpoint = ip.String()
 			break
 		}
 	}
@@ -189,13 +204,6 @@ func parseAnswer(raw []byte) (Device, error) {
 			d.Addresses = append(d.Addresses, netip.PrefixFrom(ip, ip.BitLen()).String())
 		}
 	}
-	if a.Config.ClientID != "" {
-		id, err := base64.StdEncoding.DecodeString(a.Config.ClientID)
-		if err != nil {
-			return Device{}, errors.New("a client ID that isn't base64")
-		}
-		d.Reserved = id
-	}
 	return d, nil
 }
 
@@ -205,9 +213,4 @@ func endpointIP(s string) (netip.Addr, bool) {
 	}
 	ip, err := netip.ParseAddr(s)
 	return ip, err == nil && !ip.IsUnspecified()
-}
-
-func validKey(key string) bool {
-	b, err := base64.StdEncoding.DecodeString(key)
-	return err == nil && len(b) == 32
 }
