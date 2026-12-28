@@ -39,7 +39,10 @@ func wordingEnvs(client Client) []Env {
 	return []Env{{Client: client}, on, noXray, unknown, idle, same}
 }
 
-var quotedCode = regexp.MustCompile("`[^`]*`")
+var (
+	quotedCode = regexp.MustCompile("`[^`]*`")
+	domainLike = regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+[a-z]{2,}\b`)
+)
 
 // checkAppWords fails when a result talks to someone at a prompt, or quotes an error.
 func checkAppWords(t *testing.T, id string, r Result) {
@@ -61,6 +64,11 @@ func checkAppWords(t *testing.T, id string, r Result) {
 	if strings.Contains(r.Detail, "`") {
 		t.Errorf("%s: code quotes in what the app shows as prose: %q", id, r.Detail)
 	}
+	for _, name := range domainLike.FindAllString(r.Detail+" "+r.Fix, -1) {
+		if !slices.Contains(OwnNames, name) {
+			t.Errorf("%s: a copied report hides %q, which isn't in OwnNames", id, name)
+		}
+	}
 	if (r.State == Fail || r.State == Warn) && r.Fix == "" {
 		t.Errorf("%s: %v without advice", id, r.State)
 	}
@@ -77,6 +85,9 @@ func TestAppWording(t *testing.T) {
 			checkAppWords(t, c.ID, r)
 		}
 	}
+	probeProxy = func(context.Context, string) (int, time.Duration, error) { return 403, 0, nil }
+	checkAppWords(t, "proxy-reach", checkProxyReach(context.Background(), wordingEnvs(App)[1]))
+	probeProxy = func(context.Context, string) (int, time.Duration, error) { return 0, 0, errors.New(rawError) }
 	// A failure the app describes keeps its raw error for the report.
 	on := wordingEnvs(App)[1]
 	for name, r := range map[string]Result{

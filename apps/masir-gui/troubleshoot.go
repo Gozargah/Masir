@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +31,6 @@ type checkState struct {
 	done    int
 	env     doctor.Env
 	at      time.Time // when the run ended
-	from    pagePath  // the page Troubleshooting was opened from
 	keep    bool      // coming back shows the last run instead of a new one
 }
 
@@ -43,10 +44,11 @@ var (
 	troubleshootConfigDir = paths.ConfigDirNoCreate
 )
 
-// openTroubleshooting shows the page, which runs the checks as it opens.
+// openTroubleshooting shows the page, which runs the checks as it opens. The page it was
+// opened from is part of its place in the history, so each visit keeps its own.
 func (a *app) openTroubleshooting() {
-	a.checks.from, a.checks.keep = a.path, false
-	a.openPage(troubleshootingPath)
+	a.checks.keep = false
+	a.openLocation(string(troubleshootingPath) + "?from=" + string(a.path))
 }
 
 // enterTroubleshooting checks again whenever the page shows, except on the way back from
@@ -62,7 +64,7 @@ func (a *app) enterTroubleshooting() {
 // openCheckSettings goes to Settings from a check's advice: back to it when the page
 // was opened there, so the history doesn't hold it twice.
 func (a *app) openCheckSettings() {
-	if a.checks.from == settingsPath && a.router.CanGoBack() {
+	if a.router.Query("from") == string(settingsPath) && a.router.CanGoBack() {
 		a.goBack()
 		return
 	}
@@ -158,14 +160,20 @@ func (st *checkState) verdict() (title, hint string) {
 	default:
 		title, hint = "No problems found", "Masir and this device's network look fine."
 	}
-	if st.env.StatusError == "" && st.env.DaemonRunning && !st.env.Power && !st.env.AlwaysOnProxy {
-		off := "Masir is off, so its connection wasn't checked."
+	if st.off() {
 		if problems+warnings == 0 {
-			return title, off + " Turn it on and check again."
+			return title, checkedOff + " Turn it on and check again."
 		}
-		return title, hint + " " + off
+		return title, hint + " " + checkedOff
 	}
 	return title, hint
+}
+
+// checkedOff is what a run can't tell while Masir is off.
+const checkedOff = "Masir is off, so its connection wasn't checked."
+
+func (st *checkState) off() bool {
+	return st.env.StatusError == "" && st.env.DaemonRunning && !st.env.Power && !st.env.AlwaysOnProxy
 }
 
 func plural(n int, what string) string {
@@ -177,7 +185,7 @@ func plural(n int, what string) string {
 
 // report is the run as text, to paste when asking for help. Every line that can hold
 // something the daemon, a server or the system said is redacted: no addresses, links,
-// credentials or paths leave with it.
+// credentials or paths leave with it. Only the names the checks wrote themselves stay.
 func (st *checkState) report(version string) string {
 	var b strings.Builder
 	known := func(v string) string {
@@ -188,6 +196,9 @@ func (st *checkState) report(version string) string {
 	}
 	title, _ := st.verdict()
 	fmt.Fprintf(&b, "Masir troubleshooting report: %s\n", title)
+	if st.off() {
+		b.WriteString(checkedOff + "\n")
+	}
 	fmt.Fprintf(&b, "%s · %s/%s\n", st.at.UTC().Format("2006-01-02 15:04 UTC"), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "App %s · background service %s · Xray %s\n\n", versionLabel(version), known(st.env.DaemonVersion), known(st.env.XrayVersion))
 	for i, c := range st.checks {
@@ -195,7 +206,7 @@ func (st *checkState) report(version string) string {
 		if r == nil {
 			continue
 		}
-		fmt.Fprintf(&b, "[%s] %s: %s\n", r.State, c.Title, redactLine(r.Detail))
+		fmt.Fprintf(&b, "[%s] %s: %s\n", r.State, c.Title, redactOwn(r.Detail))
 		if r.Cause != "" {
 			fmt.Fprintf(&b, "    Cause: %s\n", redactLine(r.Cause))
 		}
@@ -207,7 +218,31 @@ func (st *checkState) report(version string) string {
 }
 
 func redactLine(s string) string {
-	return strings.Join(strings.Fields(diagnostics.Redact(s)), " ")
+	return strings.Join(strings.Fields(diagnostics.RedactToShare(s)), " ")
+}
+
+var ownName = func() *regexp.Regexp {
+	names := make([]string, len(doctor.OwnNames))
+	for i, name := range doctor.OwnNames {
+		names[i] = regexp.QuoteMeta(name)
+	}
+	return regexp.MustCompile(`(^|\s)(` + strings.Join(names, "|") + `)([.,:;)]?(?:\s|$))`)
+}()
+
+// redactOwn is redactLine for what the checks wrote, which keeps the names in
+// doctor.OwnNames. Each stands behind a private character meanwhile, so that redaction
+// still sees the whole text: inside a path, a link or a quote it goes with the rest.
+func redactOwn(s string) string {
+	const first = '\uE000'
+	s = ownName.ReplaceAllStringFunc(s, func(m string) string {
+		p := ownName.FindStringSubmatch(m)
+		return p[1] + string(first+rune(slices.Index(doctor.OwnNames, p[2]))) + p[3]
+	})
+	s = redactLine(s)
+	for i, name := range doctor.OwnNames {
+		s = strings.ReplaceAll(s, string(first+rune(i)), name)
+	}
+	return s
 }
 
 // redactAdvice keeps the commands advice quotes, which the checks wrote themselves;
@@ -215,7 +250,7 @@ func redactLine(s string) string {
 func redactAdvice(fix string) string {
 	parts := strings.Split(fix, "`")
 	if len(parts)%2 == 0 {
-		return redactLine(fix) // an unclosed quote: nothing in it is known to be a command
+		return redactOwn(fix) // an unclosed quote: nothing in it is known to be a command
 	}
 	for i := 0; i < len(parts); i += 2 {
 		// Redaction trims, and the spaces around a command are the sentence's own.
@@ -225,7 +260,7 @@ func redactAdvice(fix string) string {
 			continue
 		}
 		at := strings.Index(text, body)
-		parts[i] = text[:at] + redactLine(body) + text[at+len(body):]
+		parts[i] = text[:at] + redactOwn(body) + text[at+len(body):]
 	}
 	return strings.Join(parts, "`")
 }

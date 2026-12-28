@@ -55,6 +55,10 @@ func ChecksFor(client Client) []Check {
 	return checks
 }
 
+// OwnNames are the file and the hosts that the checks name in what they write. They say
+// nothing about the person, but redaction takes them for private domains.
+var OwnNames = []string{"routing.json", "www.gstatic.com", dnsProbeHost}
+
 // Commands returns the terminal commands a fix names, in order and without
 // repeats. A fix quotes them in backticks; a quoted single word is a name, not
 // a command to run.
