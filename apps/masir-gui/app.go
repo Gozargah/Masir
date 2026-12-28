@@ -492,6 +492,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.refreshRev = 0 // what changes until the next status isn't announced; fetch the lists then
 	a.trackStarConnection()
 	a.down, a.up = 0, 0
 	if changed {

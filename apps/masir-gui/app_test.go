@@ -530,6 +530,69 @@ func TestFailedRulesAreFetchedAgain(t *testing.T) {
 	}
 }
 
+// The daemon answers a change and announces it with a status, in either order. The lists
+// are fetched once for both, after the change.
+func TestAChangeFetchesTheListsOnce(t *testing.T) {
+	for _, statusFirst := range []bool{false, true} {
+		f := ukServers()
+		a := newTestApp(f)
+		before := f.listCalls
+		release := held(a)
+		a.setRuleEnabled("r2", true)
+		changed := proto.Clone(f.status).(*pb.Status)
+		changed.Revision++
+		announce := func() {
+			f.rules[1] = proto.Clone(f.rules[1]).(*pb.RoutingRule)
+			f.rules[1].Disabled = false
+			a.applyStatus(changed)
+		}
+		if statusFirst {
+			announce()
+		}
+		release()
+		if !statusFirst {
+			announce()
+			release()
+		}
+		if got := f.listCalls - before; got != 1 {
+			t.Fatalf("status first %v: fetched the lists %d times", statusFirst, got)
+		}
+		if a.rules.rules[1].Disabled || a.ruleList()[1].Disabled {
+			t.Fatalf("status first %v: the change is not in the list", statusFirst)
+		}
+	}
+}
+
+// A setting has nothing to do with the lists, so saving one fetches none by itself.
+func TestSavingASettingFetchesNoLists(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	before := f.listCalls
+	a.saveBootstrapDNS("9.9.9.9")
+	a.portText = "8000"
+	a.applyPort()
+	a.setRulesEnabled(false)
+	if !f.called("dns 9.9.9.9") || !f.called("port 8000") || !f.called("rules enabled off") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if f.listCalls != before {
+		t.Fatalf("fetched the lists %d times", f.listCalls-before)
+	}
+}
+
+// Another daemon can count to the same revision, and a change made while no status arrived
+// was never announced: a connection that comes back fetches the lists whatever it says.
+func TestTheListsAreFetchedAgainAfterTheDaemonWasGone(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.setUnreachable()
+	f.rules = f.rules[:1]
+	a.applyStatus(f.status)
+	if len(a.rules.rules) != 1 {
+		t.Fatalf("%d rules, want the daemon's one", len(a.rules.rules))
+	}
+}
+
 func TestMainPanelShowsTheServerAndRules(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)

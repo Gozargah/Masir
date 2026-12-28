@@ -356,11 +356,10 @@ func (a *app) ruleList() []*pb.RoutingRule {
 
 // mutate asks the daemon for a change that already shows. If the daemon accepts it, the
 // change is held until the status carries it; if not, revert puts the screen back.
+//
+// It fetches no lists: the daemon announces every change with a status of a new revision,
+// and applyStatus fetches them for that.
 func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx context.Context) error) {
-	a.mutateWithRefresh(failPrefix, true, settle, revert, call)
-}
-
-func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert func(), call func(ctx context.Context) error) {
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
@@ -375,9 +374,6 @@ func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert 
 			}
 			if settle != nil {
 				settle()
-			}
-			if refresh {
-				a.refreshLists()
 			}
 		})
 	})
@@ -401,7 +397,7 @@ func (a *app) setFallbackThen(f pb.Fallback, success func()) {
 			success()
 		}
 	}
-	a.mutateWithRefresh("Couldn't change the mode: ", false, settle, revert, func(ctx context.Context) error {
+	a.mutate("Couldn't change the mode: ", settle, revert, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
@@ -430,7 +426,7 @@ func (a *app) selectServerThen(s server, success func()) {
 			success()
 		}
 	}
-	a.mutateWithRefresh("Couldn't select that server: ", false, settle, revert, func(ctx context.Context) error {
+	a.mutate("Couldn't select that server: ", settle, revert, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})
@@ -484,7 +480,7 @@ func (a *app) removeRule(tag string) {
 
 func (a *app) setAlwaysOnProxy(on bool) {
 	a.pend.alwaysOn.set(on)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AlwaysOnProxy: &on})
 		return err
 	})
@@ -492,7 +488,7 @@ func (a *app) setAlwaysOnProxy(on bool) {
 
 func (a *app) setAllowLAN(on bool) {
 	a.pend.allowLAN.set(on)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AllowLan: &on})
 		return err
 	})
@@ -500,7 +496,7 @@ func (a *app) setAllowLAN(on bool) {
 
 func (a *app) setDoH(url string) {
 	a.pend.doh.set(url)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{DohDns: &url})
 		return err
 	})
@@ -508,7 +504,7 @@ func (a *app) setDoH(url string) {
 
 func (a *app) setLogLevel(level string) {
 	a.pend.logLevel.set(level)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{XrayLogLevel: &level})
 		return err
 	})
@@ -516,7 +512,7 @@ func (a *app) setLogLevel(level string) {
 
 func (a *app) setGateway(gateway string) {
 	a.pend.gateway.set(gateway)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{TunGateway: &gateway})
 		return err
 	})
@@ -524,7 +520,7 @@ func (a *app) setGateway(gateway string) {
 
 func (a *app) setSubInterval(minutes uint32) {
 	a.pend.subInterval.set(minutes)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
+	a.mutate("Couldn't save the setting: ", a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{SubIntervalMinutes: &minutes})
 		return err
 	})
@@ -562,7 +558,7 @@ func (a *app) sendPendingAnalytics() {
 	}
 	choice := a.pendingAnalytics
 	a.pend.analytics.set(*choice)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+	a.mutate("Couldn't save the setting: ", func() {
 		a.pend.analytics.done()
 		if *choice {
 			a.noticeMarked = true
@@ -613,7 +609,7 @@ func (a *app) setUpdateChannel(v string) {
 		return
 	}
 	a.pend.updateChannel.set(ch)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+	a.mutate("Couldn't save the setting: ", func() {
 		a.pend.updateChannel.done()
 		a.rememberUpdateChannel(ch)
 		a.onUpdateChannelChanged(ch, true)
