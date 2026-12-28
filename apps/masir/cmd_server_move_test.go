@@ -99,7 +99,7 @@ func TestServerMoveRefusesWhatItCantDo(t *testing.T) {
 		{[]string{"Tokyo", "before", "nope"}, `No server has the id or name "nope"`},
 		{[]string{"Tokyo", "before", "Oslo"}, `"Oslo" isn't in "Work"`},
 		{[]string{"Tokyo", "before", "a1"}, `"a1" isn't in "Work"`},
-		{[]string{"Tokyo", "before"}, "masir server move 'Tokyo' before <other>"},
+		{[]string{"Tokyo", "before"}, "masir server move " + quoteArg("Tokyo") + " before <other>"},
 		{[]string{"Tokyo", "before", "tokyo"}, "can't go before itself"},
 		{[]string{"Tokyo", "2"}, "first, last, up, down, or before <other>"},
 		{[]string{"Tokyo", "first", "Paris"}, "takes no other server"},
