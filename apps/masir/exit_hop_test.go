@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -257,5 +258,30 @@ func TestExitHopCompletion(t *testing.T) {
 	keys, _ := completeSettingKeys(nil, nil, "")
 	if !strings.Contains(strings.Join(keys, "\n"), "exitHop\t") {
 		t.Fatalf("keys: %q", keys)
+	}
+}
+
+// The version that a rollback puts back can be from before the exit hop. It reads the same
+// settings, says nothing about that one and sends traffic out from the server.
+func TestRollbackToAVersionWithoutTheExitHop(t *testing.T) {
+	old := serviceStatusFn
+	t.Cleanup(func() { serviceStatusFn = old })
+	for name, tc := range map[string]struct {
+		hop   pb.ExitHop
+		err   error
+		warns bool
+	}{
+		"without": {warns: true},
+		"with":    {hop: pb.ExitHop_EXIT_HOP_WARP},
+		"off":     {hop: pb.ExitHop_EXIT_HOP_NONE},
+		"silent":  {err: errors.New("no answer")},
+	} {
+		serviceStatusFn = func() (*pb.Status, error) {
+			return &pb.Status{Settings: &pb.Settings{ExitHop: tc.hop}}, tc.err
+		}
+		out, _ := captureCommandOutput(t, func() error { rolledBack(); return nil })
+		if got := strings.Contains(out, "no exit hop"); got != tc.warns || !strings.Contains(out, "previous masir version is running") {
+			t.Errorf("%s: warns %v, want %v:\n%s", name, got, tc.warns, out)
+		}
 	}
 }

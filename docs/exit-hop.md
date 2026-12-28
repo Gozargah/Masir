@@ -106,6 +106,10 @@ says whether the request came from WARP and which address sites see. If there is
 makes a new connection to WARP, tries both ways, and then asks the server alone. That is how it
 knows whether WARP or the server is at fault. These addresses are not written to the log.
 
+A version of Masir from before the exit hop doesn't know the setting and sends proxied traffic out
+from your server. It can also drop the setting when it saves another one. `masir daemon rollback`
+says so when it puts such a version back. After the next update, check that the exit hop is on.
+
 ## The device and its keys
 
 The first time, Masir makes a key pair (ECDSA P-256) on your machine and registers its public key
