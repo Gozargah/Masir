@@ -242,6 +242,36 @@ func TestMoveShowsBeforeTheDaemonAnswers(t *testing.T) {
 	}
 }
 
+// A list read before the daemon had a move can come after it confirmed that move, while the
+// next one is on its way.
+func TestAnOldListDoesntUndoAConfirmedMove(t *testing.T) {
+	a, d := orderedApp(t)
+	var calls, late []func()
+	a.async = func(fn func()) { calls = append(calls, fn) }
+	a.moveOrder(&a.subscriptionOrder, orderMove{[]string{"gamma"}, "alpha"})
+	a.moveOrder(&a.subscriptionOrder, orderMove{[]string{"my"}, ""})
+
+	queue, post := a.async, a.post
+	a.async, a.post = func(fn func()) { fn() }, func(fn func()) { late = append(late, fn) }
+	a.refreshLists()
+	a.async, a.post = queue, post
+
+	calls[0]() // the first move
+	for _, fn := range late {
+		fn()
+	}
+	const want = "gamma alpha beta my"
+	if len(d.moves) != 1 || shownOrder(a) != want || groupOrder(a) != want {
+		t.Fatalf("after %q the order is %s, groups %s", d.moves, shownOrder(a), groupOrder(a))
+	}
+	for i := 1; i < len(calls); i++ {
+		calls[i]()
+	}
+	if len(d.moves) != 2 || shownOrder(a) != want || strings.Join(subscriptionIDs(d.subs), " ") != want {
+		t.Fatalf("settled on %s after %q", shownOrder(a), d.moves)
+	}
+}
+
 func TestRefusedMoveGoesBackAndReloads(t *testing.T) {
 	a, d := orderedApp(t)
 	release := held(a)
