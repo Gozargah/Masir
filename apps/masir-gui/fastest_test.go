@@ -741,6 +741,34 @@ func TestFastestWaitsForTheServerList(t *testing.T) {
 	}
 }
 
+// A refresh that fails keeps the servers and a search among them. One that brings an empty
+// list replaces the whole card, so the search ends with its servers.
+func TestFastestWhenARefreshBringsNoServers(t *testing.T) {
+	r := newFastestRig(t, ukServers())
+	tt := tester(r.a)
+	r.a.useFastest()
+	s := r.stream("s1")
+	r.d.failLists = errFake
+	r.a.refreshLists()
+	r.until("the failed refresh", func() bool { return r.a.listsFailed })
+	tt.Frame()
+	if _, ok := tt.Find("Stop testing"); !ok || r.a.fastest == nil {
+		t.Fatalf("a failed refresh took the search away: %q", tt.Texts())
+	}
+
+	r.d.failLists = nil
+	r.d.subs, r.d.configs = nil, nil
+	r.a.refreshLists()
+	r.until("the empty list", func() bool { return len(r.a.subscriptions.servers) == 0 })
+	tt.Frame()
+	if r.a.fastest != nil || len(r.a.testing) != 0 || s.ctx.Err() == nil || !tt.HasText("No Servers Yet") {
+		t.Fatalf("the search goes on without a Stop: testing = %v, texts = %q", r.a.testing, tt.Texts())
+	}
+	r.idle()
+	r.wantSelections()
+	r.wantNotices()
+}
+
 func TestFastestSkipsAServerARefreshTookAway(t *testing.T) {
 	f := multiSubDaemon()
 	r := newFastestRig(t, f)

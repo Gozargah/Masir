@@ -646,6 +646,9 @@ func (a *app) refreshLists() {
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
+				if len(servers) == 0 {
+					a.stopFastest() // the page that says so has no place for a search, or its Stop
+				}
 				if st := &a.subscriptionPage; st.refreshFailed {
 					for _, sub := range subs {
 						if sub.Id == st.id && sub.CheckedAtMs > st.refreshCheckedAt {
