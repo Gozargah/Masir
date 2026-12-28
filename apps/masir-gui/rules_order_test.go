@@ -303,6 +303,23 @@ func TestRemovingARuleThatMovesName(t *testing.T) {
 	}
 }
 
+// Two rules next to each other may both go before the list is read again. A move to before
+// the first goes to before the rule after both, whichever is gone first.
+func TestRemovingTwoRulesAMoveIsNextTo(t *testing.T) {
+	for _, order := range [][]string{{"bank", "music"}, {"music", "bank"}} {
+		a, d, _ := orderedRules(t)
+		release := held(a)
+		for _, tag := range order {
+			a.removeRule(tag)
+		}
+		a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"})
+		release()
+		if want := "ports shop iran"; shownRules(a) != want || strings.Join(ruleTags(d.rules), " ") != want || len(a.notices) != 0 {
+			t.Fatalf("removing %q: shown %s, the daemon has %q, moves %q, notices %q", order, shownRules(a), ruleTags(d.rules), d.moves, a.notices)
+		}
+	}
+}
+
 func TestRefusedRuleMoveGoesBackAndReloads(t *testing.T) {
 	a, d, tt := orderedRules(t)
 	release := held(a)
@@ -355,8 +372,8 @@ func TestRuleEditsKeepTheOrderOfAMove(t *testing.T) {
 	if got := strings.Join(o.order(), " "); got != "new sea ay b" {
 		t.Fatalf("after renaming the rule moved and its neighbour: %s", got)
 	}
-	o.edited("b", "")
-	o.edited("gone", "")
+	o.forget("b")
+	o.forget("gone")
 	if got := strings.Join(o.order(), " "); got != "new sea ay" {
 		t.Fatalf("after removing a rule: %s", got)
 	}

@@ -422,7 +422,6 @@ func (a *app) deleteSelectedRule() {
 			for i, r := range a.rules.rules {
 				if r.RuleTag == tag {
 					a.rules.rules = append(a.rules.rules[:i], a.rules.rules[i+1:]...)
-					a.ruleOrder.edited(tag, "")
 					break
 				}
 			}
