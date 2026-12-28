@@ -399,11 +399,13 @@ func (a *app) deleteSelectedRule() {
 	tag := st.original
 	page, session := a.path, a.ruleSession
 	st.busy = true
+	a.ruleOrder.removing(tag)
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
+			a.removalAnswered(&a.ruleOrder, tag, err == nil)
 			mine := a.ruleSession == session // as in saveRule
 			current, covered := mine && a.path == page, mine && a.path != page
 			if current || covered {
