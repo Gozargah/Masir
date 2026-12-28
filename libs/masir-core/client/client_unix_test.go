@@ -30,6 +30,19 @@ func (fakeDaemon) GetXrayVersion(context.Context, *pb.GetXrayVersionRequest) (*p
 	return &pb.GetXrayVersionResponse{Version: "v1.2.3"}, nil
 }
 
+// ListSubscriptions answers with one long list, as an aggregator's subscription gives.
+func (fakeDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest) (*pb.ListSubscriptionsResponse, error) {
+	sub := &pb.Subscription{Id: "s"}
+	for i := range 10000 {
+		id := strconv.Itoa(i)
+		sub.Configs = append(sub.Configs, &pb.SubscriptionConfig{
+			Id: id, Name: "Server " + id, Protocol: "vless", Address: id + ".example.com", Port: 443, Network: "tcp", Security: "reality",
+			OutboundJson: `{"protocol":"vless","settings":{"vnext":[{"address":"` + id + `.example.com","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"tcp","security":"reality","realitySettings":{"serverName":"www.example.com","fingerprint":"chrome","publicKey":"jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0","shortId":"0123456789abcdef","spiderX":"/"}}}`,
+		})
+	}
+	return &pb.ListSubscriptionsResponse{Subscriptions: []*pb.Subscription{sub}}, nil
+}
+
 // serve answers on a socket of its own, which is the only one the client looks at.
 func serve(t *testing.T) (func(), string) {
 	t.Helper()
@@ -80,6 +93,30 @@ func TestDialReachesTheLiveDaemon(t *testing.T) {
 	}
 	if res.Version != "v1.2.3" {
 		t.Fatalf("version = %q", res.Version)
+	}
+}
+
+// Every list carries each server's whole JSON, so a long one is over gRPC's 4 MiB default.
+func TestALongServerListLoads(t *testing.T) {
+	_, sock := serve(t)
+	for name, dial := range map[string]func() (*grpc.ClientConn, pb.DaemonServiceClient, error){
+		"Dial":       func() (*grpc.ClientConn, pb.DaemonServiceClient, error) { return DialWithSource("gui") },
+		"DialSocket": func() (*grpc.ClientConn, pb.DaemonServiceClient, error) { return DialSocket(sock) },
+	} {
+		conn, c, err := dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		res, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if n := len(res.Subscriptions[0].Configs); n != 10000 {
+			t.Fatalf("%s: %d servers", name, n)
+		}
 	}
 }
 
