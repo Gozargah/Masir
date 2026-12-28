@@ -859,6 +859,16 @@ func TestExitHopWhileTheSavedConfigFails(t *testing.T) {
 				"streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp"}}}}`))
 			return func() { set(e.server.Outbound) }
 		},
+		// As when a provider's list changes under the selection.
+		"an entry that is no server any more": func(e *exitTest) func() {
+			set := func(outbound json.RawMessage) {
+				if err := e.subs.SetActive(subs.Active{SubscriptionID: "sub", ConfigID: "one", Name: "One", Outbound: outbound}); err != nil {
+					e.t.Fatal(err)
+				}
+			}
+			set(json.RawMessage(noServer))
+			return func() { set(e.server.Outbound) }
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newExitTest(t, savedDevice)
