@@ -522,9 +522,11 @@ func (a *app) removeRule(tag string) {
 	a.ruleOrder.removing(tag)
 	delete(a.swipes, tag)
 	a.mutate("Couldn't remove that rule: ", func() {
+		a.removalAnswered(&a.ruleOrder, tag, true)
 		o.done()
 		a.rulePendingRev++
 	}, func() {
+		a.removalAnswered(&a.ruleOrder, tag, false)
 		o.revert()
 		delete(a.pend.ruleRemoved, tag)
 		a.rulePendingRev++

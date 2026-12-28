@@ -22,8 +22,9 @@ import (
 // ruleOrderDaemon moves rules next to a neighbour, as the daemon does since MoveRules.
 type ruleOrderDaemon struct {
 	*fakeDaemon
-	refuse error
-	moves  []string // "tags>before"
+	refuse     error
+	loseAnswer bool     // a removal is made, and its answer doesn't arrive
+	moves      []string // "tags>before"
 }
 
 func (d *ruleOrderDaemon) ListRoutingRules(context.Context, *pb.ListRoutingRulesRequest, ...grpc.CallOption) (*pb.ListRoutingRulesResponse, error) {
@@ -50,6 +51,9 @@ func (d *ruleOrderDaemon) RemoveRouting(_ context.Context, r *pb.RemoveRoutingRe
 		return nil, d.failRemove
 	}
 	d.rules = slices.DeleteFunc(slices.Clone(d.rules), func(rule *pb.RoutingRule) bool { return rule.RuleTag == r.RuleTag })
+	if d.loseAnswer {
+		return nil, errFake
+	}
 	return &pb.RemoveRoutingResponse{}, nil
 }
 
@@ -193,46 +197,109 @@ func TestDraggingBesideARuleBeingRemoved(t *testing.T) {
 }
 
 // Moves of a rule that is then removed, or to a place before it, wait for the daemon while it
-// goes. The others are still made, whichever of the two the daemon gets first.
+// goes. The others are still made, whichever of the two the daemon gets first and whichever
+// answer comes first. If the rule stays, every move is made as the person made it.
 func TestRemovingARuleThatMovesName(t *testing.T) {
+	const (
+		removed = "shop music iran ports"
+		stays   = "shop music iran ports bank"
+	)
+	asMade := []string{"shop>bank", "bank>", "ports>bank"}
 	for _, tc := range []struct {
-		name         string
-		removedFirst bool
-		refused      error
-		order        string
-		moves        []string
+		name    string
+		steps   string // what the daemon does and what the app hears, in order; the rest follows
+		refused error
+		lost    bool
+		order   string
+		moves   []string
 	}{
-		{"after the move", false, nil, "shop music iran ports", []string{"shop>bank", "ports>"}},
-		{"before the move", true, nil, "shop music iran ports", []string{"shop>bank", "shop>music", "ports>"}},
-		{"refused", true, errFake, "shop bank music iran ports", []string{"shop>bank", "ports>"}},
+		{"after the move", "move remove answer", nil, false, removed, []string{"shop>bank", "bank>", "ports>"}},
+		{"after every move", "move move move remove answer", nil, false, removed, asMade},
+		{"before the move", "remove answer move", nil, false, removed, []string{"shop>bank", "shop>music", "ports>"}},
+		{"before the move, answered after it", "remove move answer", nil, false, removed, []string{"shop>bank", "shop>music", "ports>"}},
+		{"listed before the answer", "remove list move answer", nil, false, removed, []string{"shop>bank", "shop>music", "ports>"}},
+		{"refused before the move", "remove answer move", errFake, false, stays, asMade},
+		{"refused after the move", "move remove answer", errFake, false, stays, asMade},
+		{"refused after every move", "remove move move move answer", errFake, false, stays, asMade},
+		{"removed, but the answer is lost", "remove move answer", nil, true, "ports music iran shop", []string{"shop>bank", "shop>bank"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, d, _ := orderedRules(t)
-			d.failRemove = tc.refused
-			var calls []func()
-			a.async = func(fn func()) { calls = append(calls, fn) }
-			a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"}) // on its way
-			a.moveOrder(&a.ruleOrder, orderMove{[]string{"bank"}, ""})
-			a.moveOrder(&a.ruleOrder, orderMove{[]string{"ports"}, "bank"})
-			a.removeRule("bank")
-			if len(calls) != 2 {
-				t.Fatalf("%d calls", len(calls))
-			}
-			if tc.removedFirst {
-				calls[0], calls[1] = calls[1], calls[0]
-			}
-			for len(calls) > 0 {
-				fn := calls[0]
-				calls = calls[1:]
-				fn()
-			}
-			if !reflect.DeepEqual(d.moves, tc.moves) || shownRules(a) != tc.order || strings.Join(ruleTags(d.rules), " ") != tc.order {
-				t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownRules(a), ruleTags(d.rules))
-			}
-			if want := tc.refused != nil; (len(a.notices) != 0) != want || a.ruleOrder.sending || len(a.ruleOrder.pending) != 0 {
-				t.Fatalf("notices %q, order %+v", a.notices, a.ruleOrder.pending)
-			}
-		})
+		for _, from := range []string{"list", "editor"} {
+			t.Run(tc.name+", from the "+from, func(t *testing.T) {
+				a, d, _ := orderedRules(t)
+				d.failRemove, d.loseAnswer = tc.refused, tc.lost
+				var calls []func()
+				queue := func(fn func()) { calls = append(calls, fn) }
+				next := func() {
+					if len(calls) == 0 {
+						t.Fatalf("nothing was sent after %q", d.moves)
+					}
+					fn := calls[0]
+					calls = calls[1:]
+					fn()
+				}
+				a.async = queue
+				a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"}) // on its way
+				a.moveOrder(&a.ruleOrder, orderMove{[]string{"bank"}, ""})
+				a.moveOrder(&a.ruleOrder, orderMove{[]string{"ports"}, "bank"})
+				var remove, answer func()
+				a.async = func(fn func()) { remove = fn }
+				if from == "list" {
+					a.removeRule("bank")
+				} else {
+					a.rulePage.original = "bank"
+					a.deleteSelectedRule()
+				}
+				// Lists are read when a step says so, and at the end.
+				reload := a.ruleOrder.reload
+				a.ruleOrder.reload = func() {}
+				a.async = queue
+				for _, step := range strings.Fields(tc.steps) {
+					switch step {
+					case "move":
+						next()
+					case "remove":
+						post := a.post
+						a.post = func(fn func()) { answer = fn }
+						remove()
+						a.post = post
+					case "list":
+						a.async = func(fn func()) { fn() }
+						a.refreshLists()
+						a.async = queue
+					case "answer":
+						if len(a.notices) != 0 {
+							t.Fatalf("before the answer: %q", a.notices)
+						}
+						answer()
+					}
+				}
+				for len(calls) > 0 {
+					next()
+				}
+				a.async = func(fn func()) { fn() }
+				reload()
+				if !reflect.DeepEqual(d.moves, tc.moves) || shownRules(a) != tc.order || strings.Join(ruleTags(d.rules), " ") != tc.order {
+					t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownRules(a), ruleTags(d.rules))
+				}
+				if a.ruleOrder.sending || len(a.ruleOrder.pending) != 0 {
+					t.Fatalf("still to send: %+v", a.ruleOrder.pending)
+				}
+				var notices int
+				if tc.lost {
+					notices++ // the move couldn't be made either
+				}
+				if tc.refused != nil || tc.lost {
+					if from == "list" {
+						notices++
+					} else if a.rulePage.err == "" {
+						t.Fatal("the page doesn't say that the rule wasn't removed")
+					}
+				}
+				if len(a.notices) != notices {
+					t.Fatalf("notices %q", a.notices)
+				}
+			})
+		}
 	}
 }
 

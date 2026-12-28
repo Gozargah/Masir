@@ -208,6 +208,9 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 	}
 	id, session, nav := st.id, st.session, a.navRev
 	st.busy, st.err = true, ""
+	if action == "remove" {
+		a.subscriptionOrder.removing(id)
+	}
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
@@ -219,6 +222,9 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			_, err = a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
 		}
 		a.postUI(func() {
+			if action == "remove" {
+				a.removalAnswered(&a.subscriptionOrder, id, err == nil)
+			}
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
 			same := a.subscriptionPage.id == id && a.subscriptionPage.session == session

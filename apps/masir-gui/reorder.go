@@ -86,11 +86,18 @@ type orderedList struct {
 	daemon  []string
 	pending []orderMove
 	sending bool
+	leaving map[string]bool // items being removed, until the daemon answers
+	held    bool            // the next move waits for one of those answers; sending stays true
 }
 
 // fetched takes the order the daemon listed and returns the one to show: with the moves it
 // hasn't confirmed, which the list may have been read before.
 func (o *orderedList) fetched(order []string) []string {
+	for id := range o.leaving {
+		if !slices.Contains(order, id) {
+			o.forget(id) // while the order still has its place
+		}
+	}
 	o.daemon = order
 	return o.order()
 }
@@ -108,9 +115,6 @@ func (o *orderedList) order() []string {
 // was is now called now. An item that wasn't there is first, and one that is gone has no
 // name now. Without this, a move shown meanwhile would put what it doesn't know last.
 func (o *orderedList) edited(was, now string) {
-	if now == "" {
-		o.removing(was)
-	}
 	order := slices.Clone(o.daemon)
 	at := slices.Index(order, was)
 	switch {
@@ -139,10 +143,19 @@ func (o *orderedList) edited(was, now string) {
 	}
 }
 
-// removing takes an item that is being removed out of the moves the daemon hasn't confirmed,
-// which it would refuse once the item is gone: the item stays where it is, and what was to
-// go before it goes before the one after it.
+// removing says that the daemon is asked to remove an item, and a.removalAnswered that it
+// answered. The moves that name the item stay as they were made until it is known to be
+// gone: the daemon may refuse, and by then it may have made some of them.
 func (o *orderedList) removing(id string) {
+	if o.leaving == nil {
+		o.leaving = map[string]bool{}
+	}
+	o.leaving[id] = true
+}
+
+// forget takes an item that is gone out of the moves the daemon hasn't confirmed, which it
+// would refuse: what was to go before the item goes before the one after it.
+func (o *orderedList) forget(id string) {
 	order := o.daemon
 	for i, m := range o.pending {
 		order = m.apply(order)
@@ -154,6 +167,24 @@ func (o *orderedList) removing(id string) {
 		}
 		m.ids = slices.DeleteFunc(slices.Clone(m.ids), func(moved string) bool { return moved == id })
 		o.pending[i] = m
+	}
+}
+
+// waitsFor reports whether m names an item that is being removed.
+func (o *orderedList) waitsFor(m orderMove) bool {
+	return o.leaving[m.before] || slices.ContainsFunc(m.ids, func(id string) bool { return o.leaving[id] })
+}
+
+// removalAnswered ends removing: the item is gone, or it stays. A move held for the answer
+// is sent again.
+func (a *app) removalAnswered(o *orderedList, id string, gone bool) {
+	delete(o.leaving, id)
+	if gone {
+		o.forget(id)
+	}
+	if o.held {
+		o.held = false
+		a.sendMove(o)
 	}
 }
 
@@ -177,25 +208,31 @@ func (a *app) moveOrder(o *orderedList, m orderMove) {
 
 func (a *app) sendMove(o *orderedList) {
 	for len(o.pending) > 0 && len(o.pending[0].ids) == 0 {
-		o.pending = o.pending[1:] // what it moved is being removed
+		o.pending = o.pending[1:] // what it moved is gone
 	}
-	if len(o.pending) == 0 {
+	o.sending = len(o.pending) > 0
+	if !o.sending {
 		return
 	}
-	o.sending = true
 	m := o.pending[0]
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		err := o.send(ctx, m)
 		a.post(func() {
-			o.sending = false
-			if status.Code(err) == codes.NotFound && !reflect.DeepEqual(o.pending[0], m) {
-				// An item it names was removed or renamed here meanwhile, and the daemon had that
-				// first. The move now says what it should.
-				a.sendMove(o)
-				return
+			if status.Code(err) == codes.NotFound {
+				if !reflect.DeepEqual(o.pending[0], m) {
+					// An item it names was removed or renamed here meanwhile, and the daemon had
+					// that first. The move now says what it should.
+					a.sendMove(o)
+					return
+				}
+				if o.waitsFor(m) {
+					o.held = true // the item is probably gone; the answer to its removal tells
+					return
+				}
 			}
+			o.sending = false
 			if err != nil {
 				// The later moves were made on an order that never was.
 				o.pending = nil
