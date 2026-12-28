@@ -61,6 +61,10 @@ jobs:
         with:
           version: v2.20.7
           install-only: true
+      - name: Install minisign
+        # Before the draft release exists, so a failed install leaves nothing to clean up,
+        # and in its own step, so the package manager never runs with the signing key set.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
       - name: Build and release with patched Xray
         run: sh scripts/with-xray.sh goreleaser release --clean
         env:
@@ -79,7 +83,6 @@ jobs:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MASIR_UPDATE_PUBKEY: ${{ vars.MASIR_UPDATE_PUBKEY }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           cd build/release
@@ -262,11 +265,13 @@ jobs:
           mkdir -p desktop
           gh release download "$GITHUB_REF_NAME" --dir desktop \
             --pattern 'masir-desktop-*' --pattern 'update-*'
+      - name: Install minisign
+        # Its own step, so the package manager never runs with the signing key set.
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq minisign
       - name: Sign their checksums
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
           umask 077
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$RUNNER_TEMP/minisign.key"
           cd desktop
