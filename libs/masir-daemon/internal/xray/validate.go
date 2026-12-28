@@ -131,6 +131,19 @@ func checkOutbound(built *core.OutboundHandlerConfig) error {
 		return err
 	}
 	if wg, ok := settings.(*wireguard.DeviceConfig); ok {
+		// Nothing beyond what Xray asks for at start: a stricter check would refuse a
+		// server that works.
+		if len(wg.Peers) == 0 {
+			return errors.New("WireGuard has no peers")
+		}
+		for _, peer := range wg.Peers {
+			if peer.PublicKey == "" {
+				return errors.New("a WireGuard peer has no publicKey")
+			}
+			if peer.Endpoint == "" {
+				return errors.New("a WireGuard peer has no endpoint")
+			}
+		}
 		for _, address := range wg.Endpoint {
 			if _, err := netip.ParseAddr(address); err == nil {
 				continue

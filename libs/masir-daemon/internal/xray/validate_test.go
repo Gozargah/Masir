@@ -58,6 +58,43 @@ func TestValidateOutboundRefusesWhatXrayCannotRun(t *testing.T) {
 	}
 }
 
+// A WireGuard server is refused exactly when Xray can't start with it: one it runs must
+// never be refused, since that would take the rest of its profile with it.
+func TestWireGuardPeersAreCheckedAsXrayDoes(t *testing.T) {
+	const key, endpoint = `"publicKey":"` + testWireGuardKey + `"`, `"endpoint":"127.0.0.1:9"`
+	for name, tc := range map[string]struct {
+		peers string
+		ok    bool
+	}{
+		"none":              {``, false},
+		"null":              {`,"peers":null`, false},
+		"empty":             {`,"peers":[]`, false},
+		"no key":            {`,"peers":[{` + endpoint + `}]`, false},
+		"empty key":         {`,"peers":[{"publicKey":"",` + endpoint + `}]`, false},
+		"no endpoint":       {`,"peers":[{` + key + `}]`, false},
+		"second incomplete": {`,"peers":[{` + key + `,` + endpoint + `},{` + key + `}]`, false},
+		"complete":          {`,"peers":[{` + key + `,` + endpoint + `}]`, true},
+		"two":               {`,"peers":[{` + key + `,` + endpoint + `},{` + key + `,"endpoint":"127.0.0.1:10"}]`, true},
+		"key as hex":        {`,"peers":[{"publicKey":"` + strings.Repeat("0a", 32) + `",` + endpoint + `}]`, true},
+		"endpoint name":     {`,"peers":[{` + key + `,"endpoint":"wg.example.com:51820"}]`, true},
+		"endpoint IPv6":     {`,"peers":[{` + key + `,"endpoint":"[::1]:51820"}]`, true},
+		"every option":      {`,"peers":[{` + key + `,` + endpoint + `,"preSharedKey":"` + testWireGuardKey + `","keepAlive":25,"allowedIPs":["0.0.0.0/0"]}],"reserved":[1,2,3],"mtu":1280`, true},
+		"no allowed IPs":    {`,"peers":[{` + key + `,` + endpoint + `,"allowedIPs":[]}]`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := wireguardOut("w", tc.peers)
+			c := New("")
+			defer c.Close()
+			if err := c.Apply(context.Background(), profile(t, "", baseOutbounds+","+out, "")); (err == nil) != tc.ok {
+				t.Fatalf("setup: Xray started with %v, want ok %v", err, tc.ok)
+			}
+			if err := ValidateOutbound(json.RawMessage(out)); (err == nil) != tc.ok {
+				t.Fatalf("ValidateOutbound = %v, want ok %v", err, tc.ok)
+			}
+		})
+	}
+}
+
 // panicOutbound makes the loopback outbound's constructor panic, as WireGuard's did for a
 // DNS server that isn't an address.
 func panicOutbound(t *testing.T) string {
