@@ -53,6 +53,31 @@ while connected, Masir logs a warning and leaves that service alone until the TU
 reconnects; that service may then resolve outside Masir. This avoids fighting
 external configuration and overwriting a person's new settings at disconnect.
 
+## Changing networks and sleep
+
+This part is the same on macOS, Windows and Linux. Lookups share one connection to the DoH
+server, and XHTTP, gRPC and QUIC share theirs to the proxy server. When the computer
+moves to another network, those connections often die without being closed. Xray notices
+after a minute of silence, and every lookup fails until then.
+
+`internal/xray/reconnect.go` therefore replaces the DNS client and the outbounds, so that
+new connections start afresh, when:
+
+- an address of this computer is gone (checked every two seconds; the tunnel's own
+  addresses don't count, and neither does a new address);
+- the computer slept, which shows as a check that comes more than 15 seconds late;
+- lookups for two different names time out while the DNS server sends nothing at all. This
+  covers what the first two miss, such as a router that restarted, or a system that keeps
+  an address while its network is down. It happens at most every ten seconds, or once a
+  minute when the last reconnect brought no answer, since there is then probably no
+  network.
+
+Connections already open keep the outbound they use until they end, so one that still works
+isn't cut. WireGuard is the exception: two tunnels with one key would take the server's
+session from each other, so the old one closes at once. It is replaced only after a network
+change or sleep. Lookups still never fall back to plain or direct DNS. The daemon's log
+says `opening new connections` and why.
+
 ## Scope and limitations
 
 This manages ordinary unicast system DNS. It is not a DNS kill switch. Because

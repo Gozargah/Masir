@@ -8,9 +8,14 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	appdns "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf"
 )
@@ -31,16 +36,84 @@ var (
 type liveDNS struct {
 	mu      sync.Mutex
 	current *dnsClient
+
+	heard   *atomic.Int64 // when the DNS servers last sent anything, in Unix nanoseconds
+	stalled func()        // set before use; called when lookups go unanswered
+	silent  silentLookup  // guarded by mu
 }
+
+// silentLookup is one that timed out while the DNS servers sent nothing at all.
+type silentLookup struct {
+	name  string
+	began time.Time
+}
+
+// stallAfter is less than the four seconds Xray gives a DNS server to answer.
+const stallAfter = 3 * time.Second
 
 type dnsClient struct {
 	*appdns.DNS
 	holds int // lookups using it, plus one while it is current; guarded by liveDNS.mu
 }
 
-func newLiveDNS(client *appdns.DNS) *liveDNS {
-	return &liveDNS{current: &dnsClient{DNS: client, holds: 1}}
+func newLiveDNS(client *appdns.DNS, heard *atomic.Int64) *liveDNS {
+	return &liveDNS{current: &dnsClient{DNS: client, holds: 1}, heard: heard}
 }
+
+func (d *liveDNS) heardSince(t time.Time) bool {
+	return d != nil && d.heard != nil && d.heard.Load() > t.UnixNano()
+}
+
+// checkStall notices a dead connection from what lookups run into. One name that gets no
+// answer may be that name's own trouble; two of them in one silence are not.
+func (d *liveDNS) checkStall(name string, began time.Time, err error) {
+	if err == nil || d.stalled == nil || time.Since(began) < stallAfter || d.heardSince(began) {
+		return
+	}
+	d.mu.Lock()
+	first := d.silent
+	if first.name == "" || d.heardSince(first.began) {
+		d.silent = silentLookup{name: name, began: began}
+		d.mu.Unlock()
+		return
+	}
+	if first.name == name {
+		d.mu.Unlock()
+		return
+	}
+	d.silent = silentLookup{}
+	d.mu.Unlock()
+	go d.stalled()
+}
+
+// dnsDispatcher notes when a DNS server sends something, whatever connection it uses.
+type dnsDispatcher struct {
+	routing.Dispatcher
+	heard *atomic.Int64
+}
+
+func (d dnsDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
+	link, err := d.Dispatcher.Dispatch(ctx, dest)
+	if err != nil || link == nil {
+		return link, err
+	}
+	return &buf.Link{Reader: &heardReader{Reader: link.Reader, heard: d.heard}, Writer: link.Writer}, nil
+}
+
+type heardReader struct {
+	buf.Reader
+	heard *atomic.Int64
+}
+
+func (r *heardReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	mb, err := r.Reader.ReadMultiBuffer()
+	if !mb.IsEmpty() {
+		r.heard.Store(time.Now().UnixNano())
+	}
+	return mb, err
+}
+
+func (r *heardReader) Interrupt() { common.Interrupt(r.Reader) }
 
 // acquire returns the current client, or nil once closed. Release it after use.
 func (d *liveDNS) acquire() *dnsClient {
@@ -119,7 +192,10 @@ func (d *liveDNS) LookupIP(ctx context.Context, host string, option dns.IPOption
 		return nil, 0, errLiveDNSClosed
 	}
 	defer d.release(client)
-	return client.LookupIP(ctx, host, option)
+	began := time.Now()
+	ips, ttl, err := client.LookupIP(ctx, host, option)
+	d.checkStall(host, began, err)
+	return ips, ttl, err
 }
 
 // QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only the Xray that
@@ -136,7 +212,12 @@ func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this Xray build can't pass DNS messages on")
 	}
-	return resolver.QueryRaw(ctx, query)
+	began := time.Now()
+	answer, err := resolver.QueryRaw(ctx, query)
+	if len(query) > 12 { // after the header, which differs each time, comes the question
+		d.checkStall(string(query[12:]), began, err)
+	}
+	return answer, err
 }
 
 func prepareDNS(inst *instance, raw json.RawMessage) (*appdns.DNS, error) {

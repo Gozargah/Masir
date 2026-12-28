@@ -132,6 +132,11 @@ subscriptions while smoke-testing unless that is the change under test.
   removal must name the uid the service serves (`--user`, or sudo's `SUDO_UID` as the
   daemon's own fallback): sudo sets the real uid to 0, so `os.Getuid()` names root, which
   no daemon serves, and the port wait would refuse after the service was already gone.
+- **A network change makes shared connections untrustworthy.** After sleep or a move to
+  another network, the DoH connection and an outbound's shared ones die silently, and Xray
+  takes a minute to notice. `internal/xray/reconnect.go` renews them on a lost address,
+  after sleep, and when DNS goes silent. It must drain old outbounds, not close them, and
+  never answer a lookup outside the DoH path. See `docs/macos-tun-dns.md`.
 - **On Unix the CLI is a client, not a supervisor, and never runs as root.** A root
   `masir` reads root's config directory and looks for root's socket, while the daemon it
   starts serves `SUDO_UID`: they never meet, and the command waits out a timeout it
