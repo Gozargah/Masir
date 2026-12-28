@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 )
@@ -20,7 +21,7 @@ const serviceLog = "/var/log/masird.log"
 const maxOutputLog = 1 << 20
 
 // tidyOutput makes the log this process writes private, and empties it when it is an
-// older version's or has grown too big. The daemon does it, rather than whoever starts
+// older version's, another account's or has grown too big. The daemon does it, rather than whoever starts
 // it, because installing, updating and the app's root start all end in a daemon starting.
 // It reports whether what was written so far is gone.
 func tidyOutput(dir string, id identity.Identity) (cut bool) {
@@ -53,11 +54,17 @@ func tidyOutputLog(f *os.File, path string, id identity.Identity) (cut bool, err
 	if loose {
 		err = f.Chmod(0o600)
 	}
+	// The log in /var/log is one file for every account's daemon on the machine, so a
+	// small private one may be the last account's, and the chown below would hand it over.
+	foreign := false
 	if id.Privileged {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			foreign = int(st.Uid) != id.UID
+		}
 		// The person still has to be able to read why a start failed, without sudo.
 		err = errors.Join(err, f.Chown(id.UID, id.GID))
 	}
-	if fi.Size() > 0 && (loose || fi.Size() > maxOutputLog) {
+	if fi.Size() > 0 && (loose || foreign || fi.Size() > maxOutputLog) {
 		if e := f.Truncate(0); e != nil {
 			return false, errors.Join(err, e)
 		}

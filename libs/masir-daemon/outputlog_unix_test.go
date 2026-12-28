@@ -67,6 +67,24 @@ func TestTidyOutputLog(t *testing.T) {
 	}
 }
 
+// /var/log/masird.log is one file for every account's daemon on the machine. A small private
+// log passes the other checks, and the chown would hand one person's output to the next.
+func TestTidyOutputLogCutsAnotherAccountsLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "masird.log")
+	if err := os.WriteFile(path, []byte("serving the account before\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := openLog(t, path)
+	// Only root can give the file away, so the chown fails here; the cut must not depend on it.
+	next := identity.Identity{Privileged: true, UID: os.Getuid() + 1, GID: os.Getgid()}
+	if cut, _ := tidyOutputLog(f, path, next); !cut {
+		t.Fatal("the log of another account was kept")
+	}
+	if got, err := os.ReadFile(path); err != nil || len(got) != 0 {
+		t.Fatalf("log = %q, %v; want it empty", got, err)
+	}
+}
+
 // Output the person sent to a file of their own, or through a link, is not masir's to cut.
 func TestTidyOutputLogLeavesOtherFilesAlone(t *testing.T) {
 	dir := t.TempDir()
