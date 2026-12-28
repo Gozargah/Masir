@@ -172,7 +172,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
 	generation := make(map[serverKey]uint64, len(targets))
-	started := false
+	started, startedAt := false, time.Now().UnixMilli()
 	for _, s := range targets {
 		if a.testing[s.key] {
 			continue
@@ -280,7 +280,9 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 						if a.latencyGen[key] == generation[key] {
 							if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
 								a.recordLatency(key, result)
-								late = result
+								if result.GetTestedAtMs() >= startedAt {
+									late = result // else it is from an earlier test
+								}
 							}
 						}
 						delete(a.testing, key)

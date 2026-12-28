@@ -870,6 +870,31 @@ func TestFastestForgetsAServerThatLeft(t *testing.T) {
 	}
 }
 
+// An answer the daemon saved but couldn't deliver counts, unless it is older than the test:
+// then it is from a search that was stopped, not from this one.
+func TestFastestCountsOnlyItsOwnSavedAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		want []string
+	}{{"from this test", -time.Second, []string{"s1/c2"}}, {"from an earlier one", time.Minute, nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			r := newFastestRig(t, f)
+			r.a.useFastest()
+			s := r.stream("s1")
+			r.answer(s, "c1", 90)
+			f.configs["s1"][1].Latency = &pb.LatencyResult{LatencyMs: 20, TestedAtMs: time.Now().Add(-tc.age).UnixMilli()}
+			s.end <- io.EOF
+			r.idle()
+			r.wantSelections(tc.want...)
+			if r.a.latency[serverKey{"s1", "c2"}] != 20 {
+				t.Fatal("the row doesn't show the saved result")
+			}
+		})
+	}
+}
+
 // The button is the last thing in the list, once, and beside no latency test.
 func TestFastestAreaEndsTheServerList(t *testing.T) {
 	f := multiSubDaemon()
