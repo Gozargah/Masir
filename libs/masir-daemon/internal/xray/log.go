@@ -58,8 +58,8 @@ func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.OpenFile(cfg.ErrorLogPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	f := &errorLogFile{path: cfg.ErrorLogPath}
+	if err := f.open(); err != nil {
 		return nil, err
 	}
 	return &teeHandler{
@@ -74,6 +74,64 @@ func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
 	}, nil
 }
 
+// maxErrorLog is how large the error log grows before it becomes the older of two files.
+const maxErrorLog = 5 << 20
+
+// errorLogFile is the error log on disk, kept to two files of maxErrorLog each: the root
+// daemon's is in memory on Linux. teeHandler's lock guards it.
+type errorLogFile struct {
+	path string
+	file *os.File // nil when it couldn't be opened again
+	size int64
+}
+
+func (f *errorLogFile) open() error {
+	file, err := os.OpenFile(f.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	fi, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return err
+	}
+	f.file, f.size = file, fi.Size()
+	return nil
+}
+
+func (f *errorLogFile) Write(p []byte) (int, error) {
+	if f.size > 0 && f.size+int64(len(p)) > maxErrorLog {
+		f.rotate()
+	}
+	if f.file == nil {
+		if err := f.open(); err != nil {
+			return 0, err
+		}
+	}
+	n, err := f.file.Write(p)
+	f.size += int64(n)
+	return n, err
+}
+
+// rotate moves the log aside. Windows renames only a closed file. A log from before there
+// was a limit, or one that can't be moved, is emptied instead.
+func (f *errorLogFile) rotate() {
+	_ = f.Close()
+	if f.size > maxErrorLog || os.Rename(f.path, f.path+".1") != nil {
+		_ = os.Truncate(f.path, 0)
+	}
+	f.size = 0
+}
+
+func (f *errorLogFile) Close() error {
+	if f.file == nil {
+		return nil
+	}
+	err := f.file.Close()
+	f.file = nil
+	return err
+}
+
 // teeHandler keeps Xray's error log file and also feeds the daemon's log stream. The rest
 // goes to Xray's own logger.
 // It writes the file directly rather than through Xray's background logger, so Close
@@ -81,7 +139,7 @@ func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
 // temp-directory cleanup and reinstalls).
 type teeHandler struct {
 	mu     sync.Mutex
-	file   *os.File
+	file   *errorLogFile
 	logger *log.Logger
 	sink   func(level, msg string)
 	level  clog.Severity

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -141,5 +142,83 @@ func TestLatencyDoesNotInitializeXrayInParent(t *testing.T) {
 	}
 	if got := reloads.Load() - before; got != 0 {
 		t.Fatalf("probe initialized Xray in the parent process %d times", got)
+	}
+}
+
+// A server that fails all day writes a lot, and the root daemon's log is in memory on Linux.
+func TestErrorLogStaysBounded(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "error.log")
+	open := func() *teeHandler {
+		t.Helper()
+		h, err := newErrorLog(&applog.Config{ErrorLogPath: path, ErrorLogLevel: clog.Severity_Warning}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	line := strings.Repeat("x", 64<<10)
+	write := func(h *teeHandler, bytes int) {
+		for range bytes / len(line) {
+			h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: line})
+		}
+	}
+
+	// The size counts what an earlier start wrote.
+	h := open()
+	write(h, maxErrorLog*3/4)
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h = open()
+	write(h, maxErrorLog*2)
+	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "the newest"})
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("log files = %v, want the log and one older", entries)
+	}
+	for _, name := range []string{path, path + ".1"} {
+		fi, err := os.Stat(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Size() == 0 || fi.Size() > maxErrorLog {
+			t.Errorf("%s has %d bytes, want at most %d", name, fi.Size(), maxErrorLog)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s has mode %v", name, fi.Mode())
+		}
+	}
+	if raw, err := os.ReadFile(path); err != nil || !strings.Contains(string(raw), "the newest") {
+		t.Fatalf("the newest message isn't in the log: %v", err)
+	}
+
+	// A log that grew for months before there was a limit isn't worth keeping.
+	if err := os.Truncate(path, 20*maxErrorLog); err != nil {
+		t.Fatal(err)
+	}
+	h = open()
+	write(h, len(line))
+	if err := h.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{path, path + ".1"} {
+		if fi, err := os.Stat(name); err == nil && fi.Size() > maxErrorLog {
+			t.Errorf("%s still has %d bytes", name, fi.Size())
+		}
+	}
+	// Closed means released: Windows refuses to remove an open file.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "late"})
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("a message after Close opened the log again: %v", err)
 	}
 }
