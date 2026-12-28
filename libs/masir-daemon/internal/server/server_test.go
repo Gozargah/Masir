@@ -81,6 +81,7 @@ func newTestServer(t *testing.T) *Server {
 		t.Fatal(err)
 	}
 	m.OnChange = s.subscriptionsChanged
+	m.OnRefresh = s.subscriptionsRefreshed
 	s.subs = m
 	return s
 }

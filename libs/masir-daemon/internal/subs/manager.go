@@ -173,11 +173,14 @@ type Manager struct {
 	activeKnown bool
 
 	// Log reports background activity. OnChange runs after a subscription's configs
-	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
-	// set before Run; OnChange is called without the manager's lock held.
+	// change or it's removed, so whoever pins configs can rebuild. OnRefresh runs in its
+	// place, if set, after scheduled refreshes that all brought the servers there were.
+	// All are optional and set before Run; OnChange and OnRefresh are called without the
+	// manager's lock held.
 	Log               func(level, msg string)
 	Diagnostic        func(context.Context, string, string, error)
 	OnChange          func(ctx context.Context)
+	OnRefresh         func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
 
 	now func() time.Time
@@ -431,16 +434,18 @@ func (m *Manager) Find(subID, configID, name string) (Config, bool) {
 
 // Update re-fetches now. On failure the old configs stay and LastError records why.
 func (m *Manager) Update(ctx context.Context, id string) (*Subscription, error) {
-	return m.update(ctx, id, true)
+	s, _, err := m.update(ctx, id, true)
+	return s, err
 }
 
-func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscription, error) {
+// update also reports whether the fetch brought other servers than there were.
+func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscription, changed bool, _ error) {
 	cur, err := m.Get(id)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if cur.Local() {
-		return nil, errLocalSubscription
+		return nil, false, errLocalSubscription
 	}
 	// Keep the fetch budget separate from applying the saved configs: a fetch
 	// finishing near its deadline must not cancel the subsequent rebuild.
@@ -455,19 +460,21 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		if ferr != nil && m.Diagnostic != nil {
 			m.Diagnostic(ctx, "error", "Fetch before subscription reload failed", ferr)
 		}
-		return nil, err
+		return nil, false, err
 	}
 	if s.URL != cur.URL || s.revision != cur.revision {
 		// A concurrent Alter/Update replaced the subscription while this fetch
 		// ran. Never commit stale provider data over the newer definition.
 		m.mu.Unlock()
-		return s, nil
+		return s, false, nil
 	}
 	s.CheckedAt = m.now()
 	if ferr != nil {
 		s.LastError = ferr.Error()
 	} else {
+		had := s.Configs
 		s.applyFetch(f, configs, s.CheckedAt)
+		changed = !sameServers(had, s.Configs)
 	}
 	s.revision++
 	err = m.save(s)
@@ -476,13 +483,32 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 		if err != nil && m.Diagnostic != nil {
 			m.Diagnostic(ctx, "error", "Save failed refresh", err)
 		}
-		return nil, ferr
+		return nil, false, ferr
 	}
 	if err != nil {
-		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
+		return nil, false, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
 	m.configsChanged(ctx, s, notify)
-	return s, nil
+	return s, changed, nil
+}
+
+// sameServers reports whether a and b hold the same servers in any order, as far as what
+// runs can depend on them: a rule or the selection finds one by its ID or name.
+func sameServers(a, b []Config) bool {
+	type server struct{ id, name, content string }
+	count := make(map[server]int, len(a))
+	for _, c := range a {
+		count[server{c.ID, c.Name, configContentID(c)}]++
+	}
+	for _, c := range b {
+		count[server{c.ID, c.Name, configContentID(c)}]--
+	}
+	for _, n := range count {
+		if n != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // TestLatency probes the subscription's configs (all, or just configIDs) and
@@ -673,6 +699,7 @@ func (m *Manager) refreshDue(ctx context.Context) {
 	def := m.defaultInterval()
 	var wg sync.WaitGroup
 	var refreshed atomic.Int32
+	var changed atomic.Bool
 	for _, s := range all {
 		if !s.due(m.now(), def) {
 			continue
@@ -680,7 +707,7 @@ func (m *Manager) refreshDue(ctx context.Context) {
 		wg.Add(1)
 		go func(s Subscription) {
 			defer wg.Done()
-			u, err := m.update(ctx, s.ID, false)
+			u, other, err := m.update(ctx, s.ID, false)
 			if err != nil {
 				if m.Diagnostic != nil {
 					m.Diagnostic(ctx, "warn", "Scheduled subscription refresh "+s.ID, err)
@@ -689,13 +716,20 @@ func (m *Manager) refreshDue(ctx context.Context) {
 				}
 			} else {
 				refreshed.Add(1)
+				if other {
+					changed.Store(true)
+				}
 				m.log("info", fmt.Sprintf("subscription %s refreshed (%d configs)", u.Name, len(u.Configs)))
 			}
 		}(s)
 	}
 	wg.Wait()
 	if refreshed.Load() > 0 {
-		m.changed(ctx)
+		if changed.Load() || m.OnRefresh == nil {
+			m.changed(ctx)
+		} else {
+			m.OnRefresh(ctx)
+		}
 		debug.FreeOSMemory()
 	}
 }

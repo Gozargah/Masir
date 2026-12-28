@@ -357,6 +357,20 @@ func (s *Server) subscriptionsChanged(ctx context.Context) {
 	s.refreshSubscriptionCounts()
 }
 
+// subscriptionsRefreshed is subscriptionsChanged for a scheduled refresh that brought the
+// same servers. A config that failed before would fail again, and each try can drop every
+// connection, so when to try it stays with retryLocked.
+func (s *Server) subscriptionsRefreshed(ctx context.Context) {
+	s.mu.Lock()
+	if s.lastErr == "" {
+		_ = s.reconcileLocked(ctx)
+	} else {
+		s.changes.notify() // the time of the refresh is new
+	}
+	s.mu.Unlock()
+	s.refreshSubscriptionCounts()
+}
+
 func (s *Server) resolveTarget(t store.Target) (subs.Config, bool) {
 	return s.subs.Find(t.SubscriptionID, t.ConfigID, t.Name)
 }

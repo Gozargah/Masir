@@ -2,12 +2,21 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // retries runs the retry loop's ticks for d and returns the ticks that applied the state.
@@ -68,6 +77,149 @@ func TestRetriesBackOffWhileThePreviousConfigRuns(t *testing.T) {
 	s.recordApplyFailureLocked(context.Background(), "test", fmt.Errorf("failed"))
 	if got := retries(s, retryEvery); len(got) != 1 {
 		t.Fatal("a new failure waited out the old one's backoff")
+	}
+}
+
+// A subscription can refresh more often than the longest pause between retries. When it
+// brings the same servers, the config that failed would fail again, and drop every
+// connection for nothing. Other servers, or none, are still tried at once.
+func TestARefreshRetriesOnlyForOtherServers(t *testing.T) {
+	s := newTestServer(t)
+	ctx := context.Background()
+	var body atomic.Value
+	body.Store("[" + trojan("a.example.com") + "," + trojan("b.example.com") + "]")
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body.Load().(string))) }))
+	defer provider.Close()
+	added, err := s.AddSubscription(ctx, &pb.AddSubscriptionRequest{Url: provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subID := added.Subscription.Id
+	on(t, s)
+
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	s.mu.Lock()
+	next := s.state.Clone()
+	if err := next.AddInbound("extra", []byte(fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"protocol":"socks"}`, busy.Addr().(*net.TCPAddr).Port))); err != nil {
+		s.mu.Unlock()
+		t.Fatal(err)
+	}
+	s.state = next
+	err = s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	if err == nil || !s.xray.Running() {
+		t.Fatalf("setup: apply = %v, running = %v; want a failure and the previous config", err, s.xray.Running())
+	}
+
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			conn, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	// open returns a check of whether a connection made now still works.
+	open := func() (works func() bool) {
+		t.Helper()
+		conn, err := s.xray.Dial(ctx, "tcp", echo.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		works = func() bool {
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := conn.Write([]byte("ping")); err != nil {
+				return false
+			}
+			_, err := io.ReadFull(conn, make([]byte, 4))
+			return err == nil
+		}
+		if !works() {
+			t.Fatal("setup: the connection doesn't work")
+		}
+		return works
+	}
+	pause := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.retryPause
+	}
+
+	// refresh runs the subscription's scheduled refresh, as if its interval had passed.
+	applied := make(chan struct{}, 1)
+	for _, hook := range []*func(context.Context){&s.subs.OnChange, &s.subs.OnRefresh} {
+		run := *hook
+		*hook = func(ctx context.Context) { run(ctx); applied <- struct{}{} }
+	}
+	refresh := func() {
+		t.Helper()
+		file := filepath.Join(s.dir, "subscriptions", subID+".json")
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved subs.Subscription
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			t.Fatal(err)
+		}
+		saved.CheckedAt = time.Now().Add(-1000 * time.Hour)
+		if raw, err = json.Marshal(saved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(ctx)
+		ended := make(chan struct{})
+		go func() { defer close(ended); s.subs.Run(ctx) }()
+		select {
+		case <-applied:
+		case <-time.After(20 * time.Second):
+			t.Error("the subscription wasn't refreshed")
+		}
+		cancel()
+		<-ended
+	}
+
+	retries(s, 10*time.Minute)
+	before, works := pause(), open()
+	// The order says nothing about the servers, and some providers shuffle it.
+	body.Store("[" + trojan("b.example.com") + "," + trojan("a.example.com") + "]")
+	refresh()
+	if !works() {
+		t.Fatal("a refresh that changed nothing dropped a connection")
+	}
+	if got := pause(); before == 0 || got != before {
+		t.Fatalf("a refresh that changed nothing moved the pause from %d ticks to %d", before, got)
+	}
+
+	body.Store("[" + trojan("c.example.com") + "]")
+	refresh()
+	if works() {
+		t.Fatal("other servers weren't tried at once")
+	}
+	if got := pause(); got != 0 {
+		t.Fatalf("other servers left a pause of %d ticks", got)
+	}
+
+	retries(s, 10*time.Minute)
+	works = open()
+	if _, err := s.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: subID}); err != nil {
+		t.Fatal(err)
+	}
+	if works() || pause() != 0 {
+		t.Fatalf("a removal wasn't tried at once: pause of %d ticks", pause())
 	}
 }
 
