@@ -217,8 +217,12 @@ func followProvider(saved, provider []string) []string {
 // arrange puts the servers of s, which are in the provider's order, in the user's, if there
 // is one. Only what leaves the manager is arranged; what it saves is not.
 func (o savedOrder) arrange(s *Subscription) {
-	order := followProvider(o.Servers[s.ID], configIDs(s.Configs))
-	if order == nil || s.Local() {
+	saved := o.Servers[s.ID]
+	if len(saved) == 0 || s.Local() {
+		return // most have none, and there may be thousands of servers
+	}
+	order := followProvider(saved, configIDs(s.Configs))
+	if order == nil {
 		return
 	}
 	s.Reordered = true

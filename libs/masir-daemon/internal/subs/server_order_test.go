@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -125,6 +126,21 @@ func TestFollowProvider(t *testing.T) {
 		got := followProvider(strings.Fields(tc.saved), strings.Fields(tc.provider))
 		if strings.Join(got, " ") != tc.want {
 			t.Errorf("%s: %v, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Every read arranges the servers, and few subscriptions have an order of their own.
+func TestArrangingWithoutAnOrderCostsNothing(t *testing.T) {
+	configs := make([]Config, 1000)
+	for i := range configs {
+		configs[i].ID = strconv.Itoa(i)
+	}
+	saved := savedOrder{Servers: map[string][]string{"other": {"2", "1"}, LocalID: {"2", "1"}}}
+	for _, id := range []string{"provider", LocalID} {
+		s := &Subscription{ID: id, Configs: configs}
+		if n := testing.AllocsPerRun(10, func() { saved.arrange(s) }); n != 0 || s.Reordered || s.Configs[1].ID != "1" {
+			t.Errorf("%s: %v allocations, reordered %v", id, n, s.Reordered)
 		}
 	}
 }
