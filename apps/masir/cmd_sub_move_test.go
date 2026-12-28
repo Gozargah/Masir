@@ -78,7 +78,7 @@ func TestSubMoveRefusesWhatItCantDo(t *testing.T) {
 	}{
 		{[]string{"nope", "first"}, `no subscription named "nope"`},
 		{[]string{"Work", "before", "nope"}, `no subscription named "nope"`},
-		{[]string{"Work", "before"}, "masir sub move 'Work' before <other>"},
+		{[]string{"Work", "before"}, "masir sub move " + quoteArg("Work") + " before <other>"},
 		{[]string{"Work", "before", "work"}, "can't go before itself"},
 		{[]string{"Work", "2"}, "first, last, up, down, or before <other>"},
 		{[]string{"Work", "first", "Alpha"}, "takes no other subscription"},
