@@ -351,7 +351,9 @@ func Build(in Input) (Output, error) {
 	if level == "" {
 		level = "warning"
 	}
-	log := obj{"loglevel": level, "error": ""}
+	// Access lines name every site the person visits. Without this Xray prints them, at
+	// any level, and the daemon's output is kept in a file.
+	log := obj{"loglevel": level, "access": "none", "error": ""}
 	if in.LogDir != "" {
 		// A file log lets the daemon tee Xray's own warnings into `masir logs` (see
 		// xray.SetLogSink) without also capturing temporary latency-test instances.

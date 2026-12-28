@@ -358,13 +358,53 @@ func validEventID(id string) bool {
 	return coreanalytics.ValidEventID(id)
 }
 
-func knownEvent(event string) bool {
-	switch event {
-	case "release_check_started", "release_check_finished", "analytics_disabled", "analytics_enabled", "cli_panic", "connectivity_summary", "daemon_error", "daemon_panic", "daemon_start_failed", "daemon_started", "daemon_stopped", "gui_panic", "rpc_failed", "operation_finished", "operation_started", "power_changed", "power_changed_failed", "proxy_selected", "routing_mode_changed_failed", "rule_added", "rule_altered", "rule_moved", "rule_removed", "self_update_finished", "subscription_added", "subscription_altered", "subscription_removed", "tun_changed", "tun_failed", "update_applied", "update_attempt_finished", "update_checked", "update_finished", "update_ignored", "update_paused", "update_resumed", "update_started", "update_stopped", "update_verified", "xray_apply_failed", "xray_started", "xray_stopped":
-		return true
-	}
-	return false
+// knownEvents are all the events masir can send. docs/telemetry.md describes each one.
+var knownEvents = map[string]bool{
+	"analytics_disabled":          true,
+	"analytics_enabled":           true,
+	"cli_panic":                   true,
+	"connectivity_summary":        true,
+	"daemon_error":                true,
+	"daemon_panic":                true,
+	"daemon_start_failed":         true,
+	"daemon_started":              true,
+	"daemon_stopped":              true,
+	"gui_panic":                   true,
+	"operation_finished":          true,
+	"operation_started":           true,
+	"power_changed":               true,
+	"power_changed_failed":        true,
+	"proxy_selected":              true,
+	"release_check_finished":      true,
+	"release_check_started":       true,
+	"routing_mode_changed_failed": true,
+	"rpc_failed":                  true,
+	"rule_added":                  true,
+	"rule_altered":                true,
+	"rule_moved":                  true,
+	"rule_removed":                true,
+	"self_update_finished":        true,
+	"subscription_added":          true,
+	"subscription_altered":        true,
+	"subscription_removed":        true,
+	"tun_changed":                 true,
+	"tun_failed":                  true,
+	"update_applied":              true,
+	"update_attempt_finished":     true,
+	"update_checked":              true,
+	"update_finished":             true,
+	"update_ignored":              true,
+	"update_paused":               true,
+	"update_resumed":              true,
+	"update_started":              true,
+	"update_stopped":              true,
+	"update_verified":             true,
+	"xray_apply_failed":           true,
+	"xray_started":                true,
+	"xray_stopped":                true,
 }
+
+func knownEvent(event string) bool { return knownEvents[event] }
 
 // DeliveryStats exposes bounded local diagnostics, not another telemetry event.
 func (c *Client) DeliveryStats() (failures, drops uint64) {
