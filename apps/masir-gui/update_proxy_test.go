@@ -420,7 +420,7 @@ func TestAppUpdateAsksDirectlyWhenTheServerIsRefused(t *testing.T) {
 }
 
 // The part that arrived is not joined to another path's: the download fails, and the
-// next one starts over on whichever path works.
+// next one starts over, directly here because the daemon is gone.
 func TestDownloadCutByARestartFailsAndCanBeRetried(t *testing.T) {
 	n := newUpdateNet(t)
 	a, f, _ := proxyUpdater(t, n)

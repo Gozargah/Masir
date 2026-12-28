@@ -42,9 +42,12 @@ Masir never changes the system's proxy settings.
   for 30 seconds, or until the proxy restarts, so the redirects of one check don't each
   wait. A `403` or `429` through the proxy is asked for once more on the other path, because
   GitHub limits its API by address and many people share a server's.
-- **A download that breaks halfway fails** and offers **Retry**, which starts it over on the
-  path that works then. A delta that breaks falls back to the full archive. The shared
-  update restarts the service only after its download is complete and verified.
+- **A download that breaks halfway fails** and offers **Retry**, which starts it over by the
+  same rules, so through the proxy while it runs. A break after the headers doesn't move
+  requests to the other path: it is often a moment's loss, and the direct path may be
+  blocked or throttled. If downloads keep breaking, connect to another server. A delta that
+  breaks falls back to the full archive. The shared update restarts the service only after
+  its download is complete and verified.
 
 The path changes nothing about trust. Requests for a release are HTTPS end to end on both,
 MyGo refuses a redirect to anything else, and an archive or delta that isn't signed with
