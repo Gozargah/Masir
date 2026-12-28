@@ -336,3 +336,24 @@ func TestStartImportSubscription_ScrollsToNewSubscription(t *testing.T) {
 		t.Fatalf("expected new subscription group header 'TOKYO SUB' to be visible, got texts: %v", tt.Texts())
 	}
 }
+
+// A link that can't be used says so: the person came from a web page and expects something.
+func TestAnInvalidDeeplinkSaysSo(t *testing.T) {
+	a := newTestApp(ukServers())
+	s := &shell{a: a, open: true}
+	for _, raw := range []string{"masir://import", "masir://import?url=https%3A%2F%2Fexample.com&refresh=soon", "masir://nothing"} {
+		a.notices = nil
+		s.openDeeplink(raw)
+		if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "This import link isn't valid" {
+			t.Fatalf("%s: notices %q", raw, a.notices)
+		}
+		if a.path != mainPath || a.subURL != "" {
+			t.Fatalf("%s went to %s with %q", raw, a.path, a.subURL)
+		}
+	}
+	a.notices = nil
+	s.openDeeplink("masir://import?url=https%3A%2F%2Fexample.com%2Fsub")
+	if len(a.notices) != 0 || a.path != addSubscriptionPath || a.subURL != "https://example.com/sub" {
+		t.Fatalf("a valid link: notices %q, page %s, url %q", a.notices, a.path, a.subURL)
+	}
+}

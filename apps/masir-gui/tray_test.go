@@ -572,24 +572,40 @@ func TestTrayWindowsFeedbackOnlyOnAcceptedActions(t *testing.T) {
 		it.Click(it, nil)
 	}
 
-	f.failFallback = errors.New("denied")
-	click("routing-direct")
-	if len(got) != 0 {
-		t.Fatalf("rejected fallback showed success feedback: %q", got)
+	// A refused action says so, once, and never that it worked.
+	a.panelHidden = func() bool { return true }
+	refused := func(id, want string) {
+		t.Helper()
+		got = nil
+		click(id)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("rejected %s showed %q, want [%s]", id, got, want)
+		}
+		if !hasNotice(a, want+". Try again in a moment.") {
+			t.Fatalf("rejected %s left no notice for the panel: %v", id, a.notices)
+		}
+		got = nil
 	}
+	f.failFallback = errors.New("denied")
+	refused("routing-direct", "Couldn't change the mode")
 	f.failFallback = nil
 
 	f.failPow = errors.New("denied")
-	click("tray-connect")
-	if len(got) != 0 {
-		t.Fatalf("rejected power toggle showed success feedback: %q", got)
-	}
+	refused("tray-connect", "Couldn't connect")
 	f.failPow = nil
 
 	f.failSelect = errors.New("denied")
-	click("favourite:" + favouriteID(serverKey{"s1", "c2"}))
+	refused("favourite:"+favouriteID(serverKey{"s1", "c2"}), "Couldn't select that server")
+	refused("tray-active-server", "Couldn't select that server")
+
+	// An open panel shows its own notice, and a password prompt they closed is no news.
+	a.panelHidden = func() bool { return false }
+	click("tray-active-server")
+	a.panelHidden = func() bool { return true }
+	f.failSelect = &elevationError{kind: elevationCancelled, msg: "permission wasn't granted"}
+	click("tray-active-server")
 	if len(got) != 0 {
-		t.Fatalf("rejected server selection showed success feedback: %q", got)
+		t.Fatalf("notified %q, want nothing", got)
 	}
 	f.failSelect = nil
 
@@ -625,8 +641,8 @@ func TestTrayFallbackStaleFailureKeepsNewerChoice(t *testing.T) {
 	t.Cleanup(func() { a.async = oldAsync })
 
 	s := &shell{a: a}
-	s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil)
-	s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil)
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil, nil)
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil, nil)
 	if len(queued) != 2 {
 		t.Fatalf("queued RPCs = %d, want 2", len(queued))
 	}
@@ -639,6 +655,56 @@ func TestTrayFallbackStaleFailureKeepsNewerChoice(t *testing.T) {
 	queued[1]()
 	if v, ok := a.pend.fallback.get(); !ok || v != pb.Fallback_FALLBACK_PROXY {
 		t.Fatalf("newer fallback completion = %v, %v, want Tunnel", v, ok)
+	}
+}
+
+// The tray's menu stays open for the next choice. A refusal of the one before it is about
+// something nobody asks for any more, so nothing says that the mode didn't change when it did.
+func TestTraySupersededFailureIsSilent(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.panelHidden = func() bool { return true }
+	oldShow := showTrayNotification
+	t.Cleanup(func() { showTrayNotification = oldShow })
+	var told []string
+	showTrayNotification = func(body string) { told = append(told, body) }
+	s := &shell{a: a}
+
+	for _, tc := range []struct {
+		name          string
+		first, second func()
+		fail          *error
+		want          string
+	}{
+		{"mode",
+			func() { a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil, s.trayFailed) },
+			func() { a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil, s.trayFailed) },
+			&f.failFallback, "Couldn't change the mode"},
+		{"server",
+			func() { a.selectServerThen(server{key: serverKey{"s1", "c2"}}, nil, s.trayFailed) },
+			func() { a.selectServerThen(server{key: serverKey{"s1", "c1"}}, nil, s.trayFailed) },
+			&f.failSelect, "Couldn't select that server"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var queued []func()
+			a.async = func(fn func()) { queued = append(queued, fn) }
+			told, a.notices, a.noticeByID = nil, nil, nil
+			tc.first()
+			tc.second()
+			if len(queued) != 2 {
+				t.Fatalf("queued RPCs = %d, want 2", len(queued))
+			}
+			*tc.fail = errors.New("denied")
+			queued[0]()
+			if len(told) != 0 || len(a.notices) != 0 {
+				t.Fatalf("the replaced choice said %q, notices %q", told, a.notices)
+			}
+			// The choice that stands still says that it was refused.
+			queued[1]()
+			if len(told) != 1 || told[0] != tc.want || len(a.notices) != 1 {
+				t.Fatalf("the refused choice said %q, notices %q", told, a.notices)
+			}
+		})
 	}
 }
 

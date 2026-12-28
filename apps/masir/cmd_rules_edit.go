@@ -15,11 +15,6 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// ruleInputError is app-authored guidance for something the JSON editor can fix.
-type ruleInputError struct{ msg string }
-
-func (e ruleInputError) Error() string { return e.msg }
-
 type ruleDraft struct {
 	name   string
 	match  ruleMatch
@@ -122,6 +117,8 @@ func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, err
 	for _, k := range a.list("unset") {
 		if mapped, ok := flagKeys[k]; ok {
 			k = mapped
+		} else if !isMatcher(k, orig.match, d.match) {
+			return d, fail("unknown matcher %q; one of: %s", k, strings.Join(orderedFlags, ", "))
 		}
 		delete(d.match, k)
 	}
@@ -144,6 +141,13 @@ func draftFromFlagsLazy(a args, orig ruleDraft, getNodes func() ([]subNodes, err
 		d.name = a.str("rename")
 	}
 	return d, nil
+}
+
+// isMatcher reports whether key names something a rule can match: one the wizard knows, or
+// one that a rule here has from its JSON.
+func isMatcher(key string, rules ...ruleMatch) bool {
+	return slices.ContainsFunc(matcherKinds, func(k matcherKind) bool { return k.key == key }) ||
+		slices.ContainsFunc(rules, func(m ruleMatch) bool { _, ok := m[key]; return ok })
 }
 
 func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
@@ -231,13 +235,10 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 		case "json":
 			m, err := editJSON(d.match)
 			if err != nil {
-				var input ruleInputError
-				if errors.As(err, &input) {
-					ui.Error(input.Error())
-					continue
+				if !cancelled(err) && !errors.Is(err, errReported) {
+					cliDiagnostic("Edit rule JSON", err)
+					showError(err)
 				}
-				cliDiagnostic("Edit rule JSON", err)
-				ui.Error("Couldn't edit the rule. Check your editor and the JSON syntax.")
 				continue
 			}
 			d.match = m
@@ -323,6 +324,9 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterRoutingResponse, error) {
 			return c.AlterRouting(ctx, req)
 		}); err != nil {
+			if cancelled(err) {
+				return err
+			}
 			failWith(sp, "", err)
 			return errReported
 		}
@@ -335,8 +339,14 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 					failWith(sp, "", fmt.Errorf("the rule was only partially updated: moving it failed (%v), and restoring its previous state failed (%v)", err, rbErr))
 					return errReported
 				}
+				if cancelled(err) {
+					return err
+				}
 				failWith(sp, "", fmt.Errorf("the rule wasn't moved: %v; the earlier change was undone", err))
 				return errReported
+			}
+			if cancelled(err) {
+				return err
 			}
 			failWith(sp, "", err)
 			return errReported
@@ -631,24 +641,29 @@ func draftSummary(d ruleDraft, total int, all []subNodes) string {
 	return strings.Join(lines, "\n")
 }
 
-// editJSON opens the match in $VISUAL/$EDITOR and reads it back.
+// editJSON opens the match in the person's editor and reads it back.
 func editJSON(m ruleMatch) (ruleMatch, error) {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	raw, err := editText("masir-rule-*.json", string(b))
-	if err != nil {
-		return nil, err
-	}
+	var out ruleMatch
+	err := editText("masir-rule-*.json", string(b), func(raw string) (err error) {
+		out, err = editedMatch(raw)
+		return err
+	})
+	return out, err
+}
+
+func editedMatch(raw string) (ruleMatch, error) {
 	out, err := parseMatch(raw)
 	if err != nil {
 		return nil, err
 	}
 	for _, k := range []string{"outboundTag", "balancerTag", "ruleTag"} {
 		if _, ok := out[k]; ok {
-			return nil, ruleInputError{fmt.Sprintf("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)}
+			return nil, fail("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)
 		}
 	}
 	if len(out) == 0 {
-		return nil, ruleInputError{"a rule needs at least one thing to match"}
+		return nil, fail("a rule needs at least one thing to match")
 	}
 	return out, nil
 }

@@ -47,14 +47,17 @@ func problemTags(problems []*pb.RuleProblem) []string {
 	return tags
 }
 
+// confirmTurnOff asks the question of offerToTurnOff; tests answer it themselves.
+var confirmTurnOff = ui.Confirm
+
 // offerToTurnOff shows the rules that can't run and asks whether to turn them off. It
 // reports whether they were turned off. Nothing is asked without a terminal.
 func offerToTurnOff(problems []*pb.RuleProblem, question string) (bool, error) {
-	if !ui.Interactive() {
+	if !interactiveFn() {
 		return false, nil
 	}
 	ui.Note(problemText(problems), ui.Yellow("▲ Rules that can't run"))
-	ok, err := ui.Confirm(question, false)
+	ok, err := confirmTurnOff(question, false)
 	if err != nil || !ok {
 		return false, err
 	}

@@ -327,6 +327,7 @@ func rootCmd() *cobra.Command {
 	subUpdate := leaf("update [name]", "Refresh one subscription, or all", cmdSubUpdate, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"name"}, help: "only this subscription"})
 	subUpdate.ValidArgsFunction = completeSubs
+	_ = subUpdate.RegisterFlagCompletionFunc("name", completeSubs)
 	subRemove := leaf("remove [names...]", "Remove subscriptions", cmdSubRemove, cobra.ArbitraryArgs)
 	subRemove.Aliases = []string{"rm"}
 	subRemove.ValidArgsFunction = completeSubs
@@ -371,7 +372,7 @@ func rootCmd() *cobra.Command {
 
 	targetFlags := []flagSpec{
 		{names: []string{"outbound", "o"}, help: "proxy, direct, block, a proxy id, or outbound:<tag>"},
-		{names: []string{"via"}, help: "pin to a proxy id"},
+		{names: []string{"via"}, help: "pin to a proxy, by its id or name"},
 		{names: []string{"if-missing"}, help: "when a pinned proxy leaves its subscription: block (default) or proxy, the active one"},
 	}
 	rulesAdd := leaf("add", "Add a rule (a wizard in a terminal, or flags)", cmdRulesAdd, cobra.NoArgs,
@@ -385,6 +386,11 @@ func rootCmd() *cobra.Command {
 			flagSpec{names: []string{"append"}, bool: true, help: "add matcher values instead of replacing them"},
 			flagSpec{names: []string{"unset"}, many: true, help: "drop a matcher: domain, ip, port, ..."})...)
 	rulesEdit.ValidArgsFunction = completeRules
+	for _, c := range []*cobra.Command{rulesAdd, rulesEdit} {
+		_ = c.RegisterFlagCompletionFunc("via", completeVia)
+		_ = c.RegisterFlagCompletionFunc("network", cobra.FixedCompletions([]string{"tcp", "udp", "tcp,udp\tboth"}, cobra.ShellCompDirectiveNoFileComp))
+	}
+	_ = rulesEdit.RegisterFlagCompletionFunc("unset", cobra.FixedCompletions(orderedFlags, cobra.ShellCompDirectiveNoFileComp))
 	rulesEdit.Example = "# Change a rule from a menu\n" +
 		"masir rules edit netflix\n" +
 		"# Add another website to it\n" +
@@ -460,6 +466,8 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: you)"},
 		flagSpec{names: []string{"ports"}, bool: true, help: "Wait for the ports the service was using (default: yes)"},
 		flagSpec{names: []string{"stopped"}, bool: true, help: "The service's daemon has already stopped"})
+	_ = disable.Flags().MarkHidden("ports")
+	_ = disable.Flags().MarkHidden("stopped")
 	disable.Aliases = []string{"uninstall"}
 	runDaemon := leaf("run", "Run the daemon in the foreground", daemonRun, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default SUDO_UID"},
@@ -516,6 +524,7 @@ func rootCmd() *cobra.Command {
 	updateCmd.RunE = runE(cmdUpdate)
 	addFlags(updateCmd, []flagSpec{
 		{names: []string{"check"}, bool: true, help: "only report whether a newer version exists"},
+		{names: []string{"json"}, bool: true, help: "with --check: one JSON object"},
 		{names: []string{"yes", "y"}, bool: true, help: "install without asking"},
 		{names: []string{"force"}, bool: true, help: "install even if not newer, or over a development build"},
 		{names: []string{"channel"}, help: "check or install from stable or beta for this run only"},
@@ -547,6 +556,7 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"lines", "n"}, help: "how many recent entries to show (default 200)"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object per entry"})
 	logs.Aliases = []string{"log"}
+	_ = logs.RegisterFlagCompletionFunc("level", cobra.FixedCompletions([]string{"debug", "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp))
 	root.AddCommand(connect, disconnect, status,
 		leaf("doctor", "Check the installation and the network path, and suggest fixes", cmdDoctor, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"},
@@ -636,10 +646,8 @@ func cmdVersion(a args) error {
 		Xray   string `json:"xrayCore,omitempty"`
 	}{Masir: version}
 	if c, ok := runningDaemon(); ok {
-		ctx, cancel := rpc()
-		defer cancel()
-		if res, err := c.GetStatus(ctx, nil); err == nil {
-			v.Daemon, v.Xray = res.Status.Version, res.Status.XrayVersion
+		if st, err := promptStatus(c); err == nil {
+			v.Daemon, v.Xray = st.GetVersion(), st.GetXrayVersion()
 		}
 	}
 	if a.boolean("json", false) {

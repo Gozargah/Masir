@@ -221,14 +221,20 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		a.postUI(func() {
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
-			if a.subscriptionPage.id != id || a.subscriptionPage.session != session {
-				return
-			}
-			if a.navRev != nav {
+			same := a.subscriptionPage.id == id && a.subscriptionPage.session == session
+			if same {
 				a.subscriptionPage.busy = false
+			}
+			if !same || a.navRev != nav {
+				if err != nil {
+					title, act := "Couldn't save the subscription", "Save subscription"
+					if action == "remove" {
+						title, act = "Couldn't remove the subscription", "Remove subscription"
+					}
+					a.actionError(title, reportError(act, err, "try again in a moment"))
+				}
 				return
 			}
-			a.subscriptionPage.busy = false
 			if err != nil {
 				if action == "remove" {
 					a.subscriptionPage.err = reportError("Remove subscription", err, "couldn't remove the subscription. Try again")
