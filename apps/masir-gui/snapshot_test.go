@@ -709,6 +709,10 @@ func TestSnapshots(t *testing.T) {
 			"none": func(a *app, _ *ui.Tester) {
 				a.fastestNote = fastestNote{title: "No server responded", problem: true}
 			},
+			"expired": func(a *app, _ *ui.Tester) {
+				a.expireLatency(time.Now())
+				a.fastestNote = fastestNote{title: "The results are too old now. Try again."}
+			},
 			"refused": func(a *app, _ *ui.Tester) {
 				a.fastestNote = fastestNote{title: "Couldn't test the servers", hint: "Try again in a moment.", problem: true}
 			},

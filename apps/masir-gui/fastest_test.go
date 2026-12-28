@@ -1058,31 +1058,66 @@ func TestFastestOutcomeExpiresWithTheResults(t *testing.T) {
 }
 
 // Only a test nobody asked for can keep a search waiting while results expire, as when the
-// computer sleeps through it. An answer that is gone from the rows selects nothing.
-func TestFastestIgnoresAnExpiredAnswer(t *testing.T) {
-	f := ukServers()
-	f.status.Settings.Power = true
-	r := newFastestRig(t, f)
-	c := newAwayClock(t)
-	c.now = time.Now()
-	r.a.refreshActiveLatency(context.Background())
-	quiet := r.stream("s1")
-	r.a.useFastest()
-	r.until("the search's own test", func() bool { return r.opened() == 2 })
-	own := r.stream("s1")
-	r.answer(own, "c2", 20)
-	own.end <- io.EOF
-	r.until("its end", func() bool { return r.a.latencyTests == 0 })
-	r.a.leaveLatency()
-	c.now = c.now.Add(8 * time.Hour)
-	r.a.returnLatency()
-	if _, ok := r.a.latency[serverKey{"s1", "c2"}]; ok {
-		t.Fatal("the result didn't expire")
+// computer sleeps through it. What is left then, the server in use at most, compares with
+// nothing: the search selects nothing and says why, without blaming the servers.
+func TestFastestSaysWhenItsResultsExpired(t *testing.T) {
+	const old = "The results are too old now. Try again."
+	for _, tc := range []struct {
+		name          string
+		inUse, other  int64 // what they answer; zero stands for a failure
+		want          string
+		problem, away bool
+	}{
+		{name: "the server in use answers", inUse: 90, other: 20, want: old},
+		{name: "the server in use fails", inUse: 0, other: 20, want: old},
+		{name: "the area is out of sight", inUse: 0, other: 20, want: old, away: true},
+		{name: "no server ever answered", inUse: 0, other: 0, want: "No server responded", problem: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			f.status.Settings.Power = true
+			r := newFastestRig(t, f)
+			tt := tester(r.a)
+			tt.Advance(time.Second)
+			c := newAwayClock(t)
+			c.now = time.Now()
+			r.a.refreshActiveLatency(context.Background())
+			quiet := r.stream("s1")
+			r.a.useFastest()
+			r.until("the search's own test", func() bool { return r.opened() == 2 })
+			own := r.stream("s1")
+			r.answer(own, "c2", tc.other)
+			own.end <- io.EOF
+			r.until("its end", func() bool { return r.a.latencyTests == 0 })
+			r.a.leaveLatency()
+			c.now = c.now.Add(8 * time.Hour)
+			r.a.returnLatency()
+			if _, ok := r.a.latency[serverKey{"s1", "c2"}]; ok {
+				t.Fatal("the result didn't expire")
+			}
+			if tc.away {
+				r.a.query = "Germany" // the filtered list has no area once the search is over
+				r.a.refreshUI()
+			}
+			r.answer(quiet, "c1", tc.inUse)
+			quiet.end <- io.EOF
+			r.idle()
+			tt.Advance(time.Second)
+			r.wantSelections()
+			if tc.away {
+				r.wantNotices(old)
+				if n := r.a.noticeByID[r.a.notices[0]]; !n.routine() {
+					t.Fatalf("it is told as an error: %+v", n)
+				}
+				return
+			}
+			r.wantNotices()
+			line, ok := tt.Find(tc.want)
+			if !ok || line.H != fastestLineHeight || r.a.fastestNote.problem != tc.problem {
+				t.Fatalf("line at %v (%v), note = %+v, texts = %q", line, ok, r.a.fastestNote, tt.Texts())
+			}
+		})
 	}
-	r.answer(quiet, "c1", 90)
-	quiet.end <- io.EOF
-	r.idle()
-	r.wantSelections()
 }
 
 // A server that left and returned stays without a number that had expired before.

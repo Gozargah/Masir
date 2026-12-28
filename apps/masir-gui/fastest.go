@@ -47,8 +47,9 @@ type fastestPick struct {
 // fastestAnswer is a server that was measured, whether it responded or not. How fast it is
 // stands in its row, where a newer test can have replaced the search's own result.
 type fastestAnswer struct {
-	key serverKey
-	gen uint64
+	key       serverKey
+	gen       uint64
+	responded bool
 }
 
 // over reports that the probes' results have no use. A plain test is never over.
@@ -165,7 +166,7 @@ func (a *app) settleFastest(k serverKey, r *pb.LatencyResult) {
 	}
 	delete(p.waiting, k)
 	if r != nil {
-		p.heard = append(p.heard, fastestAnswer{key: k, gen: a.latencyGen[k]})
+		p.heard = append(p.heard, fastestAnswer{key: k, gen: a.latencyGen[k], responded: r.GetError() == ""})
 		for _, t := range p.idle {
 			t.Reset(latencyIdleLimit)
 		}
@@ -205,13 +206,18 @@ func (a *app) finishFastest(p *fastestPick) {
 
 	var best server
 	bestMs := int64(-1)
+	expired := false
 	for _, r := range p.heard {
 		s, listed := a.subscriptions.byKey[r.key]
 		if !listed || a.latencyGen[r.key] != r.gen { // a refresh removed or replaced it
 			continue
 		}
 		ms, shown := a.latency[r.key]
-		if !shown || ms < 0 { // it expired, or didn't respond
+		if !shown {
+			expired = expired || r.responded
+			continue
+		}
+		if ms < 0 { // it didn't respond
 			continue
 		}
 		if bestMs < 0 || ms < bestMs {
@@ -221,6 +227,8 @@ func (a *app) finishFastest(p *fastestPick) {
 	switch active, ok := a.activeKey(); {
 	case bestMs < 0 && p.err != nil && isConnectionDrop(p.err):
 		a.fail("Couldn't test the servers: ", p.err) // the one notice every action shares
+	case expired: // any server still measured has too few left to compare with
+		a.noteFastest(fastestNote{title: "The results are too old now. Try again."})
 	case bestMs < 0 && p.err != nil:
 		const action = "Couldn't test the servers"
 		recordFailure(action, p.err.Error())
