@@ -33,7 +33,7 @@ func (f *jsonCommandDaemon) GetActiveConfig(context.Context, *pb.GetActiveConfig
 
 // Exercise runE as well as the command: advice is rendered only when errors are
 // reported. The embedded nil client also catches any unexpected recovery RPC.
-func runJSONCommand(t *testing.T, f *jsonCommandDaemon, argv ...string) (string, string, int) {
+func runJSONCommand(t *testing.T, f pb.DaemonServiceClient, argv ...string) (string, string, int) {
 	t.Helper()
 	oldClient, oldExit, oldErr := cachedClient, exitStatus, lastErr
 	cachedClient, exitStatus = f, 0
