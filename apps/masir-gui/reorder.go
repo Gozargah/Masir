@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"reflect"
 	"slices"
 
 	"google.golang.org/grpc/codes"
@@ -107,6 +108,9 @@ func (o *orderedList) order() []string {
 // was is now called now. An item that wasn't there is first, and one that is gone has no
 // name now. Without this, a move shown meanwhile would put what it doesn't know last.
 func (o *orderedList) edited(was, now string) {
+	if now == "" {
+		o.removing(was)
+	}
 	order := slices.Clone(o.daemon)
 	at := slices.Index(order, was)
 	switch {
@@ -135,6 +139,24 @@ func (o *orderedList) edited(was, now string) {
 	}
 }
 
+// removing takes an item that is being removed out of the moves the daemon hasn't confirmed,
+// which it would refuse once the item is gone: the item stays where it is, and what was to
+// go before it goes before the one after it.
+func (o *orderedList) removing(id string) {
+	order := o.daemon
+	for i, m := range o.pending {
+		order = m.apply(order)
+		if at := slices.Index(order, id); at >= 0 && m.before == id {
+			m.before = ""
+			if at+1 < len(order) {
+				m.before = order[at+1]
+			}
+		}
+		m.ids = slices.DeleteFunc(slices.Clone(m.ids), func(moved string) bool { return moved == id })
+		o.pending[i] = m
+	}
+}
+
 // dragOrder is what a listState's Reorder calls: rows of the list, which shows the items
 // listed, were dropped before the row to. listed may lack items of the order, as one that is
 // being removed, so rows are not places in the order.
@@ -154,6 +176,12 @@ func (a *app) moveOrder(o *orderedList, m orderMove) {
 }
 
 func (a *app) sendMove(o *orderedList) {
+	for len(o.pending) > 0 && len(o.pending[0].ids) == 0 {
+		o.pending = o.pending[1:] // what it moved is being removed
+	}
+	if len(o.pending) == 0 {
+		return
+	}
 	o.sending = true
 	m := o.pending[0]
 	a.async(func() {
@@ -162,6 +190,12 @@ func (a *app) sendMove(o *orderedList) {
 		err := o.send(ctx, m)
 		a.post(func() {
 			o.sending = false
+			if status.Code(err) == codes.NotFound && !reflect.DeepEqual(o.pending[0], m) {
+				// An item it names was removed or renamed here meanwhile, and the daemon had that
+				// first. The move now says what it should.
+				a.sendMove(o)
+				return
+			}
 			if err != nil {
 				// The later moves were made on an order that never was.
 				o.pending = nil
@@ -178,14 +212,13 @@ func (a *app) sendMove(o *orderedList) {
 				o.reload()
 				return
 			}
-			o.daemon = m.apply(o.daemon)
+			o.daemon = o.pending[0].apply(o.daemon) // with what was removed or renamed since
 			o.pending = o.pending[1:]
-			if len(o.pending) > 0 {
-				a.sendMove(o)
-				return
-			}
 			// A list read before the move may still be on its way; this one replaces it.
 			o.reload()
+			if len(o.pending) > 0 {
+				a.sendMove(o)
+			}
 		})
 	})
 }

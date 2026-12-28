@@ -35,8 +35,22 @@ func (d *ruleOrderDaemon) MoveRules(_ context.Context, r *pb.MoveRulesRequest, _
 	if d.refuse != nil {
 		return nil, d.refuse
 	}
-	d.rules = arrange(d.rules, orderMove{r.RuleTags, r.BeforeRuleTag}.apply(ruleTags(d.rules)), (*pb.RoutingRule).GetRuleTag)
+	order := ruleTags(d.rules)
+	for _, tag := range append(slices.Clone(r.RuleTags), r.BeforeRuleTag) {
+		if tag != "" && !slices.Contains(order, tag) {
+			return nil, status.Errorf(codes.NotFound, "move rules: %q: not found", tag)
+		}
+	}
+	d.rules = arrange(d.rules, orderMove{r.RuleTags, r.BeforeRuleTag}.apply(order), (*pb.RoutingRule).GetRuleTag)
 	return &pb.MoveRulesResponse{}, nil
+}
+
+func (d *ruleOrderDaemon) RemoveRouting(_ context.Context, r *pb.RemoveRoutingRequest, _ ...grpc.CallOption) (*pb.RemoveRoutingResponse, error) {
+	if d.failRemove != nil {
+		return nil, d.failRemove
+	}
+	d.rules = slices.DeleteFunc(slices.Clone(d.rules), func(rule *pb.RoutingRule) bool { return rule.RuleTag == r.RuleTag })
+	return &pb.RemoveRoutingResponse{}, nil
 }
 
 // orderedRules has a rule of every kind, the kinds mixed, and shows them.
@@ -175,6 +189,50 @@ func TestDraggingBesideARuleBeingRemoved(t *testing.T) {
 	}
 	if want := []string{"shop", "bank", "music", "iran"}; !reflect.DeepEqual(listed(t, a, tt), want) {
 		t.Fatalf("rows = %q", listed(t, a, tt))
+	}
+}
+
+// Moves of a rule that is then removed, or to a place before it, wait for the daemon while it
+// goes. The others are still made, whichever of the two the daemon gets first.
+func TestRemovingARuleThatMovesName(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		removedFirst bool
+		refused      error
+		order        string
+		moves        []string
+	}{
+		{"after the move", false, nil, "shop music iran ports", []string{"shop>bank", "ports>"}},
+		{"before the move", true, nil, "shop music iran ports", []string{"shop>bank", "shop>music", "ports>"}},
+		{"refused", true, errFake, "shop bank music iran ports", []string{"shop>bank", "ports>"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d, _ := orderedRules(t)
+			d.failRemove = tc.refused
+			var calls []func()
+			a.async = func(fn func()) { calls = append(calls, fn) }
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"}) // on its way
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"bank"}, ""})
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"ports"}, "bank"})
+			a.removeRule("bank")
+			if len(calls) != 2 {
+				t.Fatalf("%d calls", len(calls))
+			}
+			if tc.removedFirst {
+				calls[0], calls[1] = calls[1], calls[0]
+			}
+			for len(calls) > 0 {
+				fn := calls[0]
+				calls = calls[1:]
+				fn()
+			}
+			if !reflect.DeepEqual(d.moves, tc.moves) || shownRules(a) != tc.order || strings.Join(ruleTags(d.rules), " ") != tc.order {
+				t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownRules(a), ruleTags(d.rules))
+			}
+			if want := tc.refused != nil; (len(a.notices) != 0) != want || a.ruleOrder.sending || len(a.ruleOrder.pending) != 0 {
+				t.Fatalf("notices %q, order %+v", a.notices, a.ruleOrder.pending)
+			}
+		})
 	}
 }
 

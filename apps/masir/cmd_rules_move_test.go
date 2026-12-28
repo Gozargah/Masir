@@ -51,7 +51,7 @@ func TestRulesMoveRefusesWhatItCantDo(t *testing.T) {
 	}{
 		{[]string{"nope", "first"}, `no rule named "nope"`},
 		{[]string{"a", "before", "nope"}, `no rule named "nope"`},
-		{[]string{"a", "before"}, "masir rules move 'a' before <other>"},
+		{[]string{"a", "before"}, "masir rules move " + quoteArg("a") + " before <other>"},
 		{[]string{"a", "before", "a"}, "can't go before itself"},
 		{[]string{"a", "9"}, "first, last, up, down, a number from 1 to 2, or before <other>"},
 		{[]string{"a", "0"}, "1 to 2"},
@@ -86,6 +86,21 @@ func TestRulesMoveWhileTheRulesChange(t *testing.T) {
 	}
 	if got := strings.Join(f.tags(), " "); got != "a c" || len(f.moves) != 0 {
 		t.Fatalf("order = %s, moves by position %v", got, f.moves)
+	}
+}
+
+// An older daemon is asked for a position, and has made the move by the time the neighbour
+// turns out to be gone.
+func TestRulesMoveByPositionWhileTheNeighbourGoes(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c", "d")}
+	f.onMove = func(f *editRulesDaemon) { f.rules = editRules("a", "c", "d") }
+	useEditRulesDaemon(t, f)
+	err := cmdRulesMove(args{pos: []string{"d", "before", "b"}})
+	if got := strings.Join(f.tags(), " "); got != "a d c" {
+		t.Fatalf("order = %s", got)
+	}
+	if err == nil || strings.Contains(err.Error(), "nothing was moved") || !strings.Contains(err.Error(), `"d" may be in another place`) {
+		t.Fatalf("the move was made, and it says: %v", err)
 	}
 }
 
