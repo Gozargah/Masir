@@ -19,6 +19,7 @@ type editRulesDaemon struct {
 	alterErr error
 	alters   []*pb.AlterRoutingRequest
 	moves    []*pb.MoveRoutingRequest
+	removed  []string
 	onMove   func(*editRulesDaemon)
 	onAlter  func(*editRulesDaemon)
 	moveErr  error

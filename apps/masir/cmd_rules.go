@@ -580,18 +580,24 @@ func cmdRulesList(a args) error {
 	return nil
 }
 
+// How `rules remove` asks which rules, and whether it's sure; tests answer both themselves.
+var (
+	pickRulesToRemove  = ui.MultiSelect[string]
+	confirmRemoveRules = ui.Confirm
+)
+
 func cmdRulesRemove(a args) error {
 	rules, err := listRules()
 	if err != nil {
 		return err
 	}
-	names := a.pos
+	names := dedupe(a.pos)
 	if len(names) == 0 {
 		if len(rules) == 0 {
 			ui.Info("No rules to remove.")
 			return nil
 		}
-		if !ui.Interactive() {
+		if !interactiveFn() {
 			return fail("name the rules to remove: masir rules rm <name...>")
 		}
 		all := nodesIfPinned(rules)
@@ -599,7 +605,11 @@ func cmdRulesRemove(a args) error {
 		for i, r := range rules {
 			opts[i] = ui.Option[string]{Label: r.RuleTag, Hint: "→ " + ui.StripANSI(ruleTargetText(r, all)), Value: r.RuleTag}
 		}
-		if names, err = ui.MultiSelect("Select rules to remove", opts, nil, true); err != nil {
+		if names, err = pickRulesToRemove("Select rules to remove", opts, nil, true); err != nil {
+			return err
+		}
+		ok, err := confirmRemoveRules(fmt.Sprintf("Remove %s? This can't be undone.", counted(len(names), "rule")), false)
+		if err != nil || !ok {
 			return err
 		}
 	}
