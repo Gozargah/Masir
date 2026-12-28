@@ -219,7 +219,27 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 	if proxyDial != nil {
 		m.viaProxy = &http.Client{Timeout: fetchTimeout, Transport: &http.Transport{DialContext: proxyDial}}
 	}
+	m.removeLeftovers()
 	return m, nil
+}
+
+// removeLeftovers deletes what a crash during a save left behind: a hidden copy of a
+// subscription, credentials included, that outlives the subscription itself. What can't be
+// deleted now is tried again at the next start.
+func (m *Manager) removeLeftovers() {
+	entries, err := userfs.ReadDir(m.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		target, ok := userfs.TempTarget(e.Name())
+		if !ok || !e.Type().IsRegular() {
+			continue
+		}
+		if id, ok := strings.CutSuffix(target, ".json"); ok && validID(id) {
+			_ = userfs.Remove(filepath.Join(m.dir, e.Name()))
+		}
+	}
 }
 
 func (m *Manager) List() ([]Subscription, error) {

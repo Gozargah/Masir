@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,6 +109,55 @@ func TestAddAndList(t *testing.T) {
 	all, err := m.List()
 	if err != nil || len(all) != 1 {
 		t.Fatalf("a failed add must not be saved; list = %d, %v", len(all), err)
+	}
+}
+
+func TestStartRemovesOnlyWhatACrashedSaveLeft(t *testing.T) {
+	m := newTestManager(t, nil)
+	const id = "0123456789abcdef"
+	leftovers := []string{
+		"." + id + ".json-0123456789ab", // a pinned write
+		"." + id + ".json-4294967295",   // a plain one
+		"." + LocalID + ".json-7",
+	}
+	keep := []string{
+		id + ".json",
+		LocalID + ".json",
+		id + ".json-0123456789ab",          // not hidden
+		"." + id + ".json",                 // no suffix
+		"." + id + ".json-",                // an empty one
+		"." + id + ".json-0123456789abc",   // too long
+		"." + id + ".json-ABCDEF012345",    // not ours
+		"." + id + ".json-1234567890.json", // something after it
+		".0123.json-0123456789ab",          // not a subscription
+		".notes.json-0123456789ab",
+		"." + id + ".txt-0123456789ab",
+		".DS_Store",
+	}
+	for _, name := range append(slices.Clone(leftovers), keep...) {
+		if err := os.WriteFile(filepath.Join(m.dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := "." + id + ".json-99"
+	if err := os.Mkdir(filepath.Join(m.dir, folder), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(m.dir, m.activePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := append(slices.Clone(keep), folder)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("after a start:\n got %q\nwant %q", got, want)
 	}
 }
 

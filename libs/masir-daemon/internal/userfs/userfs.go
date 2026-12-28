@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -237,6 +238,20 @@ func writePlain(path string, data []byte, sync bool) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
+}
+
+// tempName matches the names write gives its temporary files, with the target's name in
+// it: a pinned write ends them in randomSuffix, a plain one in os.CreateTemp's number.
+var tempName = regexp.MustCompile(`^\.(.+)-(?:[0-9a-f]{12}|[0-9]{1,10})$`)
+
+// TempTarget returns the name of the file that the temporary file called name was written
+// for. Such a file outlives its write only when the process died in the middle of it.
+func TempTarget(name string) (string, bool) {
+	m := tempName.FindStringSubmatch(name)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
 }
 
 // mkdirAllIn creates the missing directories of rel inside root, mode 0700 for the last

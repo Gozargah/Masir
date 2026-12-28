@@ -88,6 +88,20 @@ func TestPinRefusesASymlinkLeadingOut(t *testing.T) {
 	}
 }
 
+// The names are made in two places; TempTarget must know both.
+func TestTempTargetKnowsTheNamesWritesUse(t *testing.T) {
+	plain, err := os.CreateTemp(t.TempDir(), ".a.json-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = plain.Close()
+	for _, name := range []string{filepath.Base(plain.Name()), ".a.json-" + randomSuffix()} {
+		if target, ok := TempTarget(name); !ok || target != "a.json" {
+			t.Errorf("TempTarget(%q) = %q, %v", name, target, ok)
+		}
+	}
+}
+
 func TestRenameStaysInsideThePin(t *testing.T) {
 	dir := pinTemp(t)
 	from, to := filepath.Join(dir, "a.json"), filepath.Join(dir, "a.json.bad")
