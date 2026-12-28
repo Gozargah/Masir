@@ -134,6 +134,15 @@ func TestADifferentFailureStartsTheRetriesOver(t *testing.T) {
 	if s.lastErr != before {
 		t.Fatalf("failure = %q, want %q again", s.lastErr, before)
 	}
+	s.mu.Lock()
+	s.state = second
+	s.mu.Unlock()
+	if got := fmt.Sprint(retries(s, 45*retryEvery)); got != "[39]" {
+		t.Fatalf("retried at ticks %s, want the longest pause to stay when the other failure came back too", got)
+	}
+	if s.lastErr == before {
+		t.Fatalf("failure = %q, want the other one again", s.lastErr)
+	}
 }
 
 // A subscription can refresh more often than the longest pause between retries. When it

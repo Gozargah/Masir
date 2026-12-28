@@ -45,7 +45,7 @@ type Server struct {
 	lastErr           string                 // why what runs doesn't match the state, from a background apply
 	retryPause        int                    // ticks of retryEvery between retries, 0 before the first
 	retryIn           int                    // ticks left until the next one
-	retryMet          []string               // the failures those retries replaced since they started over
+	retryMet          []string               // the failures those retries have met since they started over
 	config            []byte                 // the composed Xray config, as written to xray.json
 	// ruleProblems are the enabled rules the geo data can't build, as of the last check
 	// (see gate); suspended is the subset the running config leaves out.
@@ -426,19 +426,22 @@ func (s *Server) retryLocked(ctx context.Context) bool {
 	switch {
 	case err == nil || !s.xray.Running():
 		s.resetRetryLocked()
-	case s.lastErr == before || slices.Contains(s.retryMet, s.lastErr) || len(s.retryMet) == maxRetryMet:
+	case s.lastErr == before || slices.Contains(s.retryMet, s.lastErr) || len(s.retryMet) >= maxRetryMet:
 		s.retryPause, s.retryIn = pause, pause
 	default:
 		// A new failure is as young as any other. One that comes back is not new: of two
 		// ports that are taken, Xray names the one it happened to try first.
-		s.retryMet = append(s.retryMet, before)
+		if len(s.retryMet) == 0 {
+			s.retryMet = append(s.retryMet, before)
+		}
+		s.retryMet = append(s.retryMet, s.lastErr)
 		s.retryPause, s.retryIn = 0, 0
 	}
 	return true
 }
 
-// maxRetryMet is how many failures in a row count as new ones. After that the retries get
-// rarer whatever the failure says.
+// maxRetryMet is how many different failures the retries tell apart. After that the
+// retries get rarer whatever the failure says.
 const maxRetryMet = 4
 
 // resetRetryLocked makes the next failure's first retry come after retryEvery again.
