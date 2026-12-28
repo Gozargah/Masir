@@ -124,6 +124,7 @@ func (a *app) installRouter() {
 // when it opens again.
 func (a *app) resetRouter() {
 	a.navRev++
+	a.ruleSession++ // the history is gone, and a rule page in it with it
 	if a.router.Path() == string(mainPath) && !a.router.CanGoBack() && !a.router.CanGoForward() {
 		return
 	}
@@ -206,7 +207,28 @@ func (a *app) goBack() {
 	}
 	a.router.Back()
 	a.syncPage()
+	for a.router.CanGoBack() && a.ruleFinished() {
+		a.router.Back()
+		a.syncPage()
+	}
 	a.requestHeight()
+}
+
+// ruleFinished reports whether Back has landed on a rule page that its own save or
+// removal would have left, had another page not been over it when the answer came.
+func (a *app) ruleFinished() bool {
+	st := &a.rulePage
+	switch a.path {
+	case ruleEditPath:
+		if st.saved {
+			st.saved = false // the details under a saved editor stay
+			return true
+		}
+		return st.removed
+	case ruleDetailsPath:
+		return st.removed
+	}
+	return false
 }
 
 // pageTransition places the two pages of a router change the way the two

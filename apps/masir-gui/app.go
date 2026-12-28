@@ -101,6 +101,7 @@ type app struct {
 	rulePage             rulePageState
 	ruleDraft            *rulePageState // a rule left half written when the panel closed
 	ruleCovered          bool           // another page was opened over the rule editor
+	ruleSession          uint64         // counts the rule pages opened and the panel's sessions
 	ruleApps             ruleAppState
 	ruleGeo              ruleGeoState
 	ruleGeoIP            ruleGeoState

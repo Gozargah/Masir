@@ -57,7 +57,11 @@ type rulePageState struct {
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
 	busy, more, removing               bool
-	removingAt                         time.Time // when removing began
+	// Its save or its removal was answered while another page was over it. Back from
+	// that page passes over a page the answer would have left: the editor once saved,
+	// the editor and the details once the rule is gone.
+	saved, removed bool
+	removingAt     time.Time // when removing began
 }
 
 type cachedRuleEntries struct {
@@ -125,6 +129,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 	return st
 }
 func (a *app) newRule() {
+	a.ruleSession++
 	a.rulePage = a.takeRuleDraft(nil)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
@@ -132,6 +137,7 @@ func (a *app) newRule() {
 	a.openPage(ruleEditPath)
 }
 func (a *app) editRule(r *pb.RoutingRule) {
+	a.ruleSession++
 	a.rulePage = a.takeRuleDraft(r)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
@@ -140,6 +146,7 @@ func (a *app) editRule(r *pb.RoutingRule) {
 }
 func (a *app) openRule(r *pb.RoutingRule) {
 	st := decodeRule(r)
+	a.ruleSession++
 	a.rulePage = st.clone()
 	st.more = true
 	a.ruleReview = st
@@ -305,7 +312,7 @@ func (a *app) saveRule() {
 		missing = st.missing
 	}
 	reviewOriginal := a.ruleReview.original
-	nav := a.navRev
+	nav, session := a.navRev, a.ruleSession
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -318,17 +325,22 @@ func (a *app) saveRule() {
 		}
 		a.postUI(func() {
 			current := a.navRev == nav
-			if current {
+			// Under another page the editor is still what Back returns to, so the
+			// answer is its own. Once the panel has closed it is nobody's.
+			covered := !current && a.ruleSession == session
+			if current || covered {
 				st.busy = false
-				if err != nil {
-					st.err = reportError("Save rule", err, "check the rule conditions and try again")
-					return
-				}
-			} else if err != nil {
-				if draft != nil {
+			}
+			if err != nil {
+				msg := reportError("Save rule", err, "check the rule conditions and try again")
+				if current || covered {
+					st.err = msg
+				} else if draft != nil {
 					a.ruleDraft = draft // what they wrote isn't saved anywhere else
 				}
-				a.actionError("Couldn't save the rule", reportError("Save rule", err, "check the rule conditions and try again"))
+				if !current {
+					a.actionError("Couldn't save the rule", msg)
+				}
 				return
 			}
 			disabled := false
@@ -357,6 +369,11 @@ func (a *app) saveRule() {
 			}
 			a.prefetchAppIcons()
 			a.loadSiteIcons()
+			if covered {
+				a.rulePage = decodeRule(updated)
+				a.rulePage.saved = true
+				return
+			}
 			if !current {
 				return
 			}
@@ -375,7 +392,7 @@ func (a *app) deleteSelectedRule() {
 		return
 	}
 	tag := st.original
-	nav := a.navRev
+	nav, session := a.navRev, a.ruleSession
 	st.busy = true
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -383,13 +400,15 @@ func (a *app) deleteSelectedRule() {
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
 			current := a.navRev == nav
-			if current {
+			covered := !current && a.ruleSession == session // as in saveRule
+			if current || covered {
 				st.busy = false
-				if err != nil {
-					st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
-					return
-				}
-			} else if err != nil {
+			}
+			if current && err != nil {
+				st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
+				return
+			}
+			if err != nil {
 				a.actionError("Couldn't remove the rule", reportError("Delete rule", err, "try again in a moment"))
 				return
 			}
@@ -401,6 +420,10 @@ func (a *app) deleteSelectedRule() {
 			}
 			a.indexRules()
 			delete(a.swipes, tag)
+			if covered {
+				st.removed = true
+				return
+			}
 			if !current {
 				return
 			}
