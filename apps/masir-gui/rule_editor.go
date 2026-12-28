@@ -305,7 +305,7 @@ func (a *app) saveRule() {
 		st.err = err.Error()
 		return
 	}
-	draft := st.draft()
+	draft, older := st.draft(), a.ruleDraft
 	original, target := st.original, st.target
 	missing := pb.MissingServer_MISSING_SERVER_UNSPECIFIED
 	if strings.HasPrefix(target, "config:") {
@@ -336,8 +336,10 @@ func (a *app) saveRule() {
 				msg := reportError("Save rule", err, "check the rule conditions and try again")
 				if current || covered {
 					st.err = msg
-				} else if draft != nil {
-					a.ruleDraft = draft // what they wrote isn't saved anywhere else
+				} else if draft != nil && (a.ruleDraft == nil || a.ruleDraft == older) {
+					// What they wrote isn't saved anywhere else. A draft put aside
+					// since the save is newer, and stays.
+					a.ruleDraft = draft
 				}
 				if !current {
 					a.actionError("Couldn't save the rule", msg)

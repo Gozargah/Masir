@@ -177,3 +177,61 @@ func TestAnImportLinkKeepsAHalfWrittenRule(t *testing.T) {
 		})
 	}
 }
+
+// Only one draft is kept, and the last one written is the one to keep.
+func TestAFailedSaveLeavesANewerDraft(t *testing.T) {
+	newApp := func() *app {
+		f := &ruleEditorDaemon{fakeDaemon: ukServers(), err: errFake}
+		a := newTestApp(f.fakeDaemon)
+		a.d = f
+		return a
+	}
+	closePanel := func(a *app) { (&shell{a: a}).stop() }
+	write := func(a *app, name string) {
+		a.rulePage.name, a.rulePage.target = name, "direct"
+		a.rulePage.values["ip"] = "10.0.0.0/8"
+	}
+
+	t.Run("written after the save", func(t *testing.T) {
+		a := newApp()
+		a.editRule(a.ruleByTag("r2"))
+		write(a, "Older")
+		release := held(a)
+		a.saveRule()
+		closePanel(a)
+		a.newRule()
+		write(a, "Newer")
+		closePanel(a)
+		release()
+		if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't save the rule" {
+			t.Fatalf("notices %q", a.notices)
+		}
+		a.newRule()
+		if a.rulePage.name != "Newer" {
+			t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.name)
+		}
+	})
+
+	// A draft from before the save is the older one, whether or not it was opened since.
+	for _, opened := range []bool{false, true} {
+		t.Run("written before the save", func(t *testing.T) {
+			a := newApp()
+			a.editRule(a.ruleByTag("r2"))
+			write(a, "Older")
+			closePanel(a)
+			a.newRule()
+			write(a, "Newer")
+			release := held(a)
+			a.saveRule()
+			closePanel(a)
+			if opened {
+				a.editRule(a.ruleByTag("r2"))
+			}
+			release()
+			a.newRule()
+			if a.rulePage.name != "Newer" {
+				t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.name)
+			}
+		})
+	}
+}
