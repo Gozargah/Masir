@@ -21,13 +21,16 @@ func (s *Server) GetSettings(ctx context.Context, _ *pb.GetSettingsRequest) (*pb
 
 func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsRequest) (*pb.UpdateSettingsResponse, error) {
 	var out store.Settings
-	hop := store.ExitHop("")
+	hop, turnedOff := store.ExitHop(""), 0
 	if req.ExitHop != nil {
 		var err error
 		if hop, err = pbToStoreExitHop(*req.ExitHop); err != nil {
 			return nil, err
 		}
 		if hop == store.ExitHopWARP {
+			s.mu.Lock()
+			turnedOff = s.exit.turnedOff
+			s.mu.Unlock()
 			// Before the change, which holds the lock that everything else waits for.
 			if err := s.prepareExit(ctx); err != nil {
 				return nil, toStatus(err)
@@ -80,6 +83,9 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		}
 		if hop != "" {
 			if hop == store.ExitHopWARP {
+				if s.exit.turnedOff != turnedOff {
+					return status.Error(codes.Aborted, "the exit hop was turned off while the WARP device was being registered")
+				}
 				if err := s.exitServerLocked(); err != nil {
 					return err
 				}
@@ -105,6 +111,9 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		commit: func(st store.State) {
 			if hop != "" {
 				s.exit.registerErr = ""
+			}
+			if hop == store.ExitHopNone {
+				s.exit.turnedOff++
 			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.

@@ -12,6 +12,7 @@ func TestExitHopHints(t *testing.T) {
 	for msg, want := range map[string]string{
 		"turn masir on first: a WARP device is registered through your server, never directly": "Connect first.",
 		"the exit hop doesn't work with this server: its config has no proxy server in it":     "This config has no server",
+		"the exit hop was turned off while the WARP device was being registered":               "The exit hop was turned off while",
 		"the server answers, but WARP behind it doesn't":                                       "Your server works, but WARP doesn't answer",
 		"the saved WARP device can't be read: it is a WireGuard device":                        "The saved WARP device is damaged. Get a new one",
 		"register with WARP: Cloudflare refused with status 403":                               "Cloudflare refused",

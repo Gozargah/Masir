@@ -59,6 +59,9 @@ type exitHop struct {
 	registering bool
 	registerErr string                // why the last registration failed, until the setting changes
 	routes      map[string]*exitRoute // by server; see exitRouteLocked
+	// turnedOff counts how often somebody chose no hop. A request to turn it on may wait for
+	// a registration, and must not undo a choice that was made after it.
+	turnedOff int
 
 	// path is the hop that runs, with the server it is behind; empty when none runs. What
 	// follows is about that path, and is dropped with it.

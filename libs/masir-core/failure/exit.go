@@ -12,6 +12,7 @@ var exitHints = []struct{ daemon, hint string }{
 	{"select a server first: a warp device", "select a server first. A WARP device is registered through it"},
 	{"turn masir on first: a warp device", "connect first. A WARP device is registered through your server, never directly"},
 	{"its config has no proxy server", "this config has no server for WARP to go through. Select another one, or turn the exit hop off"},
+	{"turned off while the warp device was being registered", "the exit hop was turned off while the WARP device was being registered. Turn it on again if you want it"},
 	{"already being registered", "a WARP device is already being registered"},
 	{"save the warp device", "Masir couldn't save the WARP device. Check disk space and permissions"},
 	{"cloudflare is refusing new devices", "Cloudflare isn't taking new devices from this server right now. Try later, or through another server"},

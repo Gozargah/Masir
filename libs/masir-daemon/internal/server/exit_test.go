@@ -353,6 +353,59 @@ func TestExitDeviceIsNeverRenewedDirectly(t *testing.T) {
 	})
 }
 
+// The first registration can take as long as Cloudflare does. A person who turns the hop off
+// meanwhile has chosen last.
+func TestExitHopTurnedOffDuringItsRegistration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		then []pb.ExitHop // chosen while the first registration is under way
+		want pb.ExitHop
+	}{
+		"off":              {[]pb.ExitHop{pb.ExitHop_EXIT_HOP_NONE}, pb.ExitHop_EXIT_HOP_NONE},
+		"off and on again": {[]pb.ExitHop{pb.ExitHop_EXIT_HOP_NONE, pb.ExitHop_EXIT_HOP_WARP}, pb.ExitHop_EXIT_HOP_WARP},
+		"on twice":         {[]pb.ExitHop{pb.ExitHop_EXIT_HOP_WARP}, pb.ExitHop_EXIT_HOP_WARP},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newExitTest(t, nil)
+			e.selectServer(e.server.Outbound)
+			on(t, e.Server)
+			asked, release := make(chan struct{}), make(chan struct{})
+			e.api.pause(func() { close(asked); <-release })
+			first := make(chan error, 1)
+			go func() { first <- e.setHop(pb.ExitHop_EXIT_HOP_WARP) }()
+			<-asked
+			var last chan error
+			for _, hop := range tc.then {
+				last = make(chan error, 1)
+				if hop == pb.ExitHop_EXIT_HOP_WARP { // waits for the registration
+					go func() { last <- e.setHop(hop) }()
+					continue
+				}
+				last <- e.setHop(hop)
+			}
+			close(release)
+			if err := <-last; err != nil {
+				t.Fatalf("the last choice: %v", err)
+			}
+			if err := <-first; tc.then[0] == pb.ExitHop_EXIT_HOP_NONE {
+				wantRefusal(t, err, codes.Aborted, "turned off while")
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			st := e.status()
+			if st.Settings.ExitHop != tc.want {
+				t.Fatalf("the exit hop is %v, but %v was chosen last", st.Settings.ExitHop, tc.want)
+			}
+			if saved, err := store.Load(e.dir); err != nil || storeToPBExitHop(saved.Settings.ExitHop) != tc.want {
+				t.Fatalf("saved %q, %v", saved.Settings.ExitHop, err)
+			}
+			// Cloudflare made the device, so the next time needs no other one.
+			if !st.ExitHop.HasDevice || e.api.made() != 1 {
+				t.Fatalf("has a device: %v, made %d", st.ExitHop.HasDevice, e.api.made())
+			}
+		})
+	}
+}
+
 func TestExitHopRegistrationFails(t *testing.T) {
 	e := newExitTest(t, nil)
 	e.selectServer(e.server.Outbound)

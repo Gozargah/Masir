@@ -103,7 +103,8 @@ terms](https://www.cloudflare.com/application/terms/). The request goes through 
 server and by no other way, so Cloudflare doesn't see your own address next to the device. While a
 config without a proxy server is selected, Masir refuses to ask at all. Selecting another server
 during the request doesn't move the request there. If it fails, the exit hop stays as it was and
-Masir says why.
+Masir says why. If you turn the exit hop off while the first device is being registered, it stays
+off. The device is kept for the next time.
 
 The device is saved as `warp.json` in Masir's configuration directory (`~/.config/masir`),
 readable by your user only. It is not part of the settings, and `masir get-config` and the app
