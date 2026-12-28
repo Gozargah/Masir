@@ -172,6 +172,26 @@ func TestExitHopWithAnOldDaemon(t *testing.T) {
 	}
 }
 
+// The setting is saved by the time the hop is checked. Quitting then ends only the wait, and
+// the command still ends as every other one that was quit.
+func TestQuitWhileTheExitHopIsChecked(t *testing.T) {
+	for _, argv := range [][]string{{"settings", "set", "exitHop", "warp"}, {"settings", "new-warp-device"}} {
+		f := newExitDaemon(pb.ExitHop_EXIT_HOP_WARP, &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_CHECKING})
+		f.st.ExitHop = f.after
+		oldCtx, oldClient, oldExit, oldErr := appCtx, cachedClient, exitStatus, lastErr
+		ctx, quit := context.WithCancel(context.Background())
+		appCtx, cachedClient, exitStatus = ctx, f, 0
+		time.AfterFunc(300*time.Millisecond, quit)
+		out, _ := captureCommandOutput(t, func() error { return executeCLI(ctx, argv) })
+		code := exitStatus
+		appCtx, cachedClient, exitStatus, lastErr = oldCtx, oldClient, oldExit, oldErr
+		if code != 130 {
+			t.Errorf("%v: exit %d, want 130:\n%s", argv, code, ui.StripANSI(out))
+		}
+		wantText(t, ui.StripANSI(out), "`masir status` shows whether it works")
+	}
+}
+
 func TestNewWarpDevice(t *testing.T) {
 	f := newExitDaemon(pb.ExitHop_EXIT_HOP_WARP, nil)
 	f.st.ExitHop = upHop()

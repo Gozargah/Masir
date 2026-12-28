@@ -121,7 +121,7 @@ func reportExit(sp *ui.Spinner, st *pb.Status, done string) error {
 	if n := exit.GetOtherExitRules(); n > 0 {
 		ui.Info(otherExitText(n))
 	}
-	return nil
+	return appCtx.Err() // quitting ended the wait, not the change
 }
 
 // exitCheckWait is a little more than the daemon's own check can take. A variable so the
