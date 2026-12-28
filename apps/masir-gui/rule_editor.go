@@ -38,6 +38,7 @@ type rulePageState struct {
 	invalid                            bool
 	loaded                             map[string]string
 	raw                                map[string]json.RawMessage
+	rule                               *pb.RoutingRule // as it was opened; nil for a new one
 	original, name, target             string
 	missing                            pb.MissingServer // once a pinned server is gone
 	values                             map[string]string
@@ -93,6 +94,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 	if r == nil {
 		return st
 	}
+	st.rule = r
 	st.original, st.name, st.target = r.RuleTag, r.RuleTag, r.Target
 	if r.WhenMissing != pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
 		st.missing = r.WhenMissing
@@ -123,14 +125,14 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 	return st
 }
 func (a *app) newRule() {
-	a.rulePage = decodeRule(nil)
+	a.rulePage = a.takeRuleDraft(nil)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
 	a.openPage(ruleEditPath)
 }
 func (a *app) editRule(r *pb.RoutingRule) {
-	a.rulePage = decodeRule(r)
+	a.rulePage = a.takeRuleDraft(r)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
@@ -296,6 +298,7 @@ func (a *app) saveRule() {
 		st.err = err.Error()
 		return
 	}
+	draft := st.draft()
 	original, target := st.original, st.target
 	missing := pb.MissingServer_MISSING_SERVER_UNSPECIFIED
 	if strings.HasPrefix(target, "config:") {
@@ -322,6 +325,9 @@ func (a *app) saveRule() {
 					return
 				}
 			} else if err != nil {
+				if draft != nil {
+					a.ruleDraft = draft // what they wrote isn't saved anywhere else
+				}
 				a.actionError("Couldn't save the rule", reportError("Save rule", err, "check the rule conditions and try again"))
 				return
 			}

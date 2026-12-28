@@ -248,6 +248,14 @@ func TestErrorSnapshots(t *testing.T) {
 			settings(a)
 			a.restoreAsked = true
 		}, scroll: 2400},
+		{ID: "51", View: "Rule editor", Title: "Half-written rule after the panel closed", Source: "rule_draft.go", setup: func(a *app) {
+			a.newRule()
+			a.rulePage.name, a.rulePage.target = "Work", "direct"
+			a.rulePage.values["ip"] = "10.0.0.0/8"
+			a.rulePage.expanded, a.rulePage.domainMode, a.rulePage.entry = "domain", 1, "intranet.exam"
+			(&shell{a: a}).stop()
+			a.newRule()
+		}},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}
 	type entry struct{ ID, View, Title, Note, Source, Dark, Light string }

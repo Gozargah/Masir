@@ -99,6 +99,8 @@ type app struct {
 	ruleServerFolds      serverSearchFolds
 	ruleReview           rulePageState
 	rulePage             rulePageState
+	ruleDraft            *rulePageState // a rule left half written when the panel closed
+	ruleCovered          bool           // another page was opened over the rule editor
 	ruleApps             ruleAppState
 	ruleGeo              ruleGeoState
 	ruleGeoIP            ruleGeoState

@@ -168,6 +168,8 @@ func (a *app) syncPage() {
 			a.motion.detail.x = 1
 		}
 	}
+	// A page pushed over the editor leaves it to come back to; Back leaves it for good.
+	a.ruleCovered = (a.path == ruleEditPath || a.ruleCovered) && pg.path != ruleEditPath && !a.router.CanGoForward()
 	a.path = pg.path
 	if !pg.main {
 		a.lastSub = pg.path
