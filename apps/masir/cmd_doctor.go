@@ -10,6 +10,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/libs/masir-core/doctor"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -65,11 +68,11 @@ func gatherDoctorEnv() doctor.Env {
 	env := doctor.Env{CLIVersion: version}
 	if c, ok := runningDaemon(); ok {
 		env.DaemonRunning = true
-		ctx, cancel := rpc()
-		defer cancel()
-		if res, err := c.GetStatus(ctx, &pb.GetStatusRequest{}); err != nil {
+		if st, err := promptStatus(c); status.Code(err) == codes.DeadlineExceeded {
+			env.StatusError = fmt.Sprintf("no answer within %s", statusTimeout)
+		} else if err != nil {
 			env.StatusError = err.Error()
-		} else if st := res.GetStatus(); st != nil {
+		} else if st != nil {
 			env.DaemonVersion = st.GetVersion()
 			env.XrayVersion = st.GetXrayVersion()
 			env.XrayRunning = st.GetXrayRunning()
@@ -85,7 +88,7 @@ func gatherDoctorEnv() doctor.Env {
 			env.StatusError = "the status reply was empty"
 		}
 		if env.StatusError == "" {
-			starts, err := xrayStartTimes(ctx, c)
+			starts, err := xrayStartTimes(appCtx, c)
 			if err != nil {
 				env.LogsError = err.Error()
 			} else {

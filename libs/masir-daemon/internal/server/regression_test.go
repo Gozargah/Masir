@@ -379,6 +379,65 @@ func TestSelectConfigReportsRollbackApplyFailureAndRetries(t *testing.T) {
 	}
 }
 
+// damageSelection selects a server, turns masir on and corrupts the saved selection.
+func damageSelection(t *testing.T) (s *Server, subID string, cfgs map[string]string) {
+	t.Helper()
+	s = newTestServer(t)
+	subID, cfgs = addSub(t, s, "Main", "Other")
+	if _, err := s.SelectConfig(context.Background(), &pb.SelectConfigRequest{SubscriptionId: subID, ConfigId: cfgs["Main"]}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, "active.json"), []byte(`{"subscriptionId":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.state.Settings.Power = true
+	s.mu.Unlock()
+	return s, subID, cfgs
+}
+
+func TestSelectConfigRepairsADamagedSelection(t *testing.T) {
+	s, subID, cfgs := damageSelection(t)
+	if _, err := s.SelectConfig(context.Background(), &pb.SelectConfigRequest{SubscriptionId: subID, ConfigId: cfgs["Other"]}); err != nil {
+		t.Fatalf("select a server over a damaged selection: %v", err)
+	}
+	if a, err := s.subs.Active(); err != nil || a.ConfigID != cfgs["Other"] {
+		t.Fatalf("selection = %+v, %v; want Other", a, err)
+	}
+	if bad, err := os.ReadFile(filepath.Join(s.dir, "active.json.bad")); err != nil || string(bad) != `{"subscriptionId":` {
+		t.Fatalf("damaged file kept aside = %q, %v", bad, err)
+	}
+	if st := statusOf(t, s); !st.ProxyRunning || st.LastError != "" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// Rolling back to no selection would send the proxy's traffic out directly.
+func TestFailedApplyOverADamagedSelectionKeepsTheNewOne(t *testing.T) {
+	s, subID, cfgs := damageSelection(t)
+	port, release := busyPort(t)
+	s.mu.Lock()
+	s.state.Settings.ProxyPort = port
+	s.mu.Unlock()
+	ctx := context.Background()
+	if _, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: subID, ConfigId: cfgs["Other"]}); err == nil {
+		t.Fatal("selection with a busy proxy port unexpectedly succeeded")
+	}
+	if a, err := s.subs.Active(); err != nil || a.ConfigID != cfgs["Other"] {
+		t.Fatalf("selection = %+v, %v; want Other", a, err)
+	}
+	if st := statusOf(t, s); st.LastError == "" {
+		t.Fatal("status did not report the failed apply")
+	}
+	release()
+	s.mu.Lock()
+	err := s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+}
+
 func TestExpectedXrayApplyErrorsAreOperational(t *testing.T) {
 	for _, err := range []error{
 		errors.New("listen tcp 127.0.0.1:7890: bind: address already in use"),

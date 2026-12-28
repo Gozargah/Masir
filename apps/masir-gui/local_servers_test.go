@@ -283,6 +283,36 @@ func TestLocalServerMenuRenamesAndDeletes(t *testing.T) {
 	}
 }
 
+// The panel can close on a rename that is still out. Its answer belongs to that page, not to
+// the one opened for the same server since.
+func TestALateRenameLeavesTheNextOneAlone(t *testing.T) {
+	a, d, _ := newLocalApp(t, "Mine")
+	key := serverKey{"local", "ownMine"}
+	var queued []func()
+	a.async = func(fn func()) { queued = append(queued, fn) }
+	rename := func(name string) (answer func()) {
+		a.openServerRename(key)
+		a.serverRename.name = name
+		a.renameServer()
+		return queued[len(queued)-1]
+	}
+	first := rename("First")
+	a.resetForOpen()
+	second := rename("Second")
+
+	first()
+	if !a.serverRename.busy {
+		t.Fatal("the first answer unlocked a rename that is still being saved")
+	}
+	second()
+	if a.serverRename.busy || a.path != mainPath {
+		t.Fatalf("the second answer left %s, busy %v", a.path, a.serverRename.busy)
+	}
+	if n := len(d.altered); n != 2 || d.altered[1].GetName() != "Second" {
+		t.Fatalf("requests %v", d.altered)
+	}
+}
+
 func TestImportServersFromJSON(t *testing.T) {
 	a, d, _ := newLocalApp(t)
 	a.openPage(addSubscriptionPath)

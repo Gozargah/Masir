@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
@@ -55,9 +58,9 @@ func serverCommands() *cobra.Command {
 		"masir server edit Home - < server.json"
 	remove := leaf("remove [id|name...]", "Remove your own servers", cmdServerRemove, cobra.ArbitraryArgs)
 	remove.Aliases = []string{"rm"}
-	for _, c := range []*cobra.Command{share, duplicate, rename, edit, remove} {
-		c.ValidArgsFunction = completeNodes
-	}
+	share.ValidArgsFunction, duplicate.ValidArgsFunction = completeNodes, completeNodes
+	rename.ValidArgsFunction, edit.ValidArgsFunction = completeOwnNode, completeOwnNode
+	remove.ValidArgsFunction = completeOwnNodes
 	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, remove)
 	server.Aliases = []string{"servers"}
 	return server
@@ -298,7 +301,7 @@ func cmdServerEdit(a args) error {
 	if len(pos) > 1 { // what follows the name may be a server: don't repeat it
 		return advised("Too many arguments: the new JSON comes from a file, or from standard input with -.", "See the usage:", "masir server edit --help")
 	}
-	if !hasInput && !ui.Interactive() {
+	if !hasInput && !interactiveFn() {
 		return advised("Without a terminal for the editor, pass the server's new JSON.", "From a file, or from standard input with -:",
 			"masir server edit <id|name> --file server.json", "masir server edit <id|name> -")
 	}
@@ -308,44 +311,52 @@ func cmdServerEdit(a args) error {
 	if err != nil {
 		return err
 	}
-	var changed string
-	if hasInput {
-		if changed, err = readServerInput(file); err != nil {
-			return err
-		}
-	} else {
-		cur, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetSubscriptionConfigJSONResponse, error) {
-			return c.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id})
+	save := func(changed string, typed bool) error {
+		res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterLocalConfigResponse, error) {
+			return c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
 		})
+		if err != nil {
+			return editFailure(cfg, err, typed)
+		}
+		ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(res.GetConfig().GetName()))) // the JSON may rename it
+		return nil
+	}
+	if hasInput {
+		changed, err := readServerInput(file)
 		if err != nil {
 			return err
 		}
-		if changed, err = editText("masir-server-*.json", cur.Json); err != nil {
-			return err
-		}
+		return save(changed, false)
+	}
+	cur, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetSubscriptionConfigJSONResponse, error) {
+		return c.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id})
+	})
+	if err != nil {
+		return err
+	}
+	// The editor opens again on a refusal, so the person can correct what they typed.
+	return editText("masir-server-*.json", cur.Json, func(changed string) error {
 		if strings.TrimSpace(changed) == strings.TrimSpace(cur.Json) {
 			ui.Info("Unchanged.")
 			return nil
 		}
-	}
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterLocalConfigResponse, error) {
-		return c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
+		return save(changed, true)
 	})
-	if err != nil {
-		return editFailure(cfg, err)
-	}
-	ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(res.GetConfig().GetName()))) // the JSON may rename it
-	return nil
 }
 
-// editFailure says why the daemon refused a server's new JSON.
-func editFailure(cfg *pb.SubscriptionConfig, err error) error {
+// editFailure says why the daemon refused a server's new JSON. typed means the person wrote
+// it in the editor just now, which opens again for them to correct it.
+func editFailure(cfg *pb.SubscriptionConfig, err error, typed bool) error {
 	const kept = "The server is as it was."
 	switch status.Code(err) {
 	case codes.Aborted:
 		return &userError{headline: fmt.Sprintf("%q was changed somewhere else in the meantime.", ui.Visual(cfg.Name)),
 			advice: advice{"Start again from the current version:", []string{"masir server edit " + cfg.Id}}, note: kept, cause: err}
 	case codes.InvalidArgument:
+		if typed {
+			// Only the daemon's own words say what to correct in the text.
+			return &userError{headline: "masir can't use this server.", details: hideAddresses(sentence(status.Convert(err).Message())), cause: err}
+		}
 		cliDiagnostic("Edit a server", err)
 		// Only the daemon's own words about the document's form are repeated. Other
 		// reasons come from Xray, and may quote the server's settings.
@@ -521,33 +532,131 @@ func ownSubs(all []subNodes) []subNodes {
 	return slices.DeleteFunc(slices.Clone(all), func(s subNodes) bool { return !s.sub.Local })
 }
 
-// editText opens text in $VISUAL or $EDITOR and returns what was saved.
-func editText(pattern, text string) (string, error) {
-	f, err := os.CreateTemp("", pattern)
+// confirmReopen asks whether to go back to the editor; tests answer it themselves.
+var confirmReopen = ui.Confirm
+
+// editText opens text in the person's editor and gives save what they wrote. When that
+// can't be used, it says why and opens the same file again, so a typing mistake never costs
+// the rest of the work. If they'd rather stop, the file stays and they are told where. The
+// error is errReported when everything about it was said.
+func editText(pattern, text string, save func(string) error) error {
+	f, err := os.CreateTemp("", pattern) // only the person can read it: a server has secrets
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer os.Remove(f.Name())
+	path := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			os.Remove(path)
+		}
+	}()
 	_, err = f.WriteString(strings.TrimRight(text, "\n") + "\n")
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
-	editor := os.Getenv("VISUAL")
-	if editor == "" {
-		editor = os.Getenv("EDITOR")
+	for {
+		editErr := openEditor(path)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		edited := string(raw)
+		if err = editErr; err == nil {
+			err = save(edited)
+		}
+		if err == nil {
+			return nil
+		}
+		if strings.TrimSpace(edited) == strings.TrimSpace(text) {
+			return err // nothing was typed: a wrong $EDITOR, say
+		}
+		if !cancelled(err) {
+			cliDiagnostic("Edit in the editor", err)
+			showError(err)
+			err = errReported
+			if interactiveFn() {
+				again, cerr := confirmReopen("Open it again?", true)
+				if cerr == nil && again {
+					continue
+				}
+				if cerr != nil {
+					err = cerr
+				}
+			}
+		}
+		keep = true
+		_ = os.Chmod(path, 0o600) // an editor may have put a new file in its place
+		ui.Info("What you typed is kept in this file. Delete it when you no longer need it:")
+		ui.Command(path)
+		return err
 	}
-	if editor == "" {
-		editor = "vi"
-	}
-	parts := strings.Fields(editor)
-	cmd := exec.Command(parts[0], append(parts[1:], f.Name())...)
+}
+
+func openEditor(path string) error {
+	argv := append(editorCommand(runtime.GOOS), path)
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return "", fail("editor: %v", err)
+		// In masir's words: Go's are "exit status 1" and "fork/exec ...: no such file".
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return &userError{headline: fmt.Sprintf("the editor %s ended with an error, so nothing was saved", argv[0]), cause: err}
+		}
+		return &userError{
+			headline: fmt.Sprintf("couldn't start the editor %s", argv[0]),
+			advice:   advice{text: "Set EDITOR to the editor you use."},
+			cause:    err,
+		}
 	}
-	raw, err := os.ReadFile(f.Name())
-	return string(raw), err
+	return nil
+}
+
+// editorCommand is $VISUAL or $EDITOR with its arguments, or an editor that goos has.
+func editorCommand(goos string) []string {
+	for _, name := range []string{"VISUAL", "EDITOR"} {
+		if argv := splitCommand(os.Getenv(name)); len(argv) > 0 && argv[0] != "" {
+			return argv
+		}
+	}
+	if goos == "windows" {
+		return []string{"notepad"}
+	}
+	return []string{"vi"}
+}
+
+// splitCommand splits a command at its spaces, except inside quotes. A backslash is kept as
+// it is: Windows paths are full of them.
+func splitCommand(s string) []string {
+	var argv []string
+	var word strings.Builder
+	inWord, quote := false, rune(0)
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				word.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, inWord = r, true
+		case unicode.IsSpace(r):
+			if inWord {
+				argv = append(argv, word.String())
+				word.Reset()
+				inWord = false
+			}
+		default:
+			word.WriteRune(r)
+			inWord = true
+		}
+	}
+	if inWord {
+		argv = append(argv, word.String())
+	}
+	return argv
 }

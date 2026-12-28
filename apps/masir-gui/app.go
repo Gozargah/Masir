@@ -99,6 +99,9 @@ type app struct {
 	ruleServerFolds      serverSearchFolds
 	ruleReview           rulePageState
 	rulePage             rulePageState
+	ruleDraft            *rulePageState // a rule left half written when the panel closed
+	ruleCovered          bool           // another page was opened over the rule editor
+	ruleSession          uint64         // counts the rule pages opened and the panel's sessions
 	ruleApps             ruleAppState
 	ruleGeo              ruleGeoState
 	ruleGeoIP            ruleGeoState
@@ -106,15 +109,20 @@ type app struct {
 	updates              updateStore
 
 	// What the daemon last said.
-	reachable   bool
-	status      *pb.Status
-	refreshRev  uint64
-	listRefresh uint64
-	down, up    uint64 // bytes per second
+	reachable  bool
+	startError string // why the app couldn't start a daemon, until one answers
+	// startFailedTold says a notice already carried it to someone on another page.
+	startFailedTold bool
+	status          *pb.Status
+	refreshRev      uint64
+	listRefresh     uint64
+	down, up        uint64 // bytes per second
 
 	// Connect on Launch is a one-shot decision for this process. The lists must have
 	// loaded before it can check for an active server, and a busy action defers it.
 	listsLoaded          bool
+	listsFailed          bool // the last fetch of the servers failed
+	listsLoading         bool // a fetch is out
 	launchConnectDone    bool
 	launchConnectWaiting bool
 
@@ -135,15 +143,16 @@ type app struct {
 	subscriptionList       listState
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
-	busy                   string          // what a running action is called, e.g. "Connecting…"
-	powerSending           bool            // a power call is out; a newer choice follows it
-	powerRPC               sync.Mutex      // held while a power change is on its way to the daemon
-	powerClosed            atomic.Bool     // the app is quitting: only its own Off may still be sent
-	powerDone              func()          // what the latest power choice runs once accepted
-	powerSlow              bool            // the latest power choice is taking long enough to say so
-	query                  string          // search in the server list
-	collapsedSubs          map[string]bool // subscription group IDs collapsed in server lists
-	collapsedRules         map[string]bool // rule section titles collapsed in rules panel
+	busy                   string                        // what a running action is called, e.g. "Connecting…"
+	powerSending           bool                          // a power call is out; a newer choice follows it
+	powerRPC               sync.Mutex                    // held while a power change is on its way to the daemon
+	powerClosed            atomic.Bool                   // the app is quitting: only its own Off may still be sent
+	powerDone              func()                        // what the latest power choice runs once accepted
+	powerFailed            func(title string, err error) // and what it runs once refused
+	powerSlow              bool                          // the latest power choice is taking long enough to say so
+	query                  string                        // search in the server list
+	collapsedSubs          map[string]bool               // subscription group IDs collapsed in server lists
+	collapsedRules         map[string]bool               // rule section titles collapsed in rules panel
 	ruleQuery              string
 	notices                []string // toasts waiting for the next frame
 	noticeByID             map[string]*notice
@@ -168,6 +177,8 @@ type app struct {
 	dns          textSetting
 	tunDNS       textSetting
 	noticeMarked bool // the analytics notice has been shown and marked
+	restoreAsked bool // Restore Defaults waits for a confirmation, since restoreAt
+	restoreAt    time.Time
 
 	// First-run onboarding and progressive GitHub star prompt.
 	onboardingDone        bool
@@ -432,6 +443,10 @@ func (a *app) applyStatus(st *pb.Status) {
 	if msg := st.GetLastError(); msg != "" && msg != previousStatus.GetLastError() {
 		recordFailure("Connection", msg)
 	}
+	if st.GetLastError() == "" && (st.GetXrayRunning() || !st.GetSettings().GetPower()) {
+		// Really gone, not just between two tries: the same error later is news again.
+		a.dismissed = ""
+	}
 	defer func() {
 		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
 			a.refreshStatus()
@@ -441,6 +456,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
+	a.clearStartError()
 	a.status = st
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false
@@ -490,6 +506,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.refreshRev = 0 // what changes until the next status isn't announced; fetch the lists then
 	a.trackStarConnection()
 	a.down, a.up = 0, 0
 	if changed {
@@ -506,6 +523,7 @@ func (a *app) setUnreachable() {
 func (a *app) refreshLists() {
 	a.listRefresh++
 	refresh := a.listRefresh
+	a.listsLoading = true
 	prevMetas := maps.Clone(a.rulesMetas)
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -514,9 +532,12 @@ func (a *app) refreshLists() {
 			return a.d.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
 		})
 		if err != nil {
+			recordFailure("Load the server list", err.Error())
 			a.post(func() {
 				if refresh == a.listRefresh {
 					a.refreshRev = 0 // let the next status retry even at the same revision
+					a.listsLoading, a.listsFailed = false, true
+					bump(a.uiSubs)
 				}
 			})
 			return
@@ -560,7 +581,9 @@ func (a *app) refreshLists() {
 		})
 		var rules []*pb.RoutingRule
 		var metas map[string]ruleMeta
-		if rerr == nil {
+		if rerr != nil {
+			recordFailure("Load the rules", rerr.Error())
+		} else {
 			rules = rulesRes.GetRules()
 			metas = make(map[string]ruleMeta, len(rules))
 			for _, r := range rules {
@@ -576,7 +599,14 @@ func (a *app) refreshLists() {
 			if refresh != a.listRefresh {
 				return
 			}
-			a.listsLoaded = true
+			first := !a.listsLoaded || a.listsFailed
+			a.listsLoaded, a.listsLoading, a.listsFailed = true, false, false
+			if first {
+				bump(a.uiSubs) // an empty list now means there are no servers
+			}
+			if rerr != nil {
+				a.refreshRev = 0 // the rules are still to come: the next status retries
+			}
 			a.localServers = subsRes.GetSupportsLocalConfigs()
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
@@ -759,7 +789,13 @@ func (a *app) switchOn() bool {
 	if on, ok := a.pend.power.get(); ok {
 		return on
 	}
-	return a.connected()
+	return a.connected() || a.connectFailed()
+}
+
+// connectFailed reports that masir is on but couldn't start, and the daemon is trying again
+// on its own. The switch stands at on then: the next click has to end the tries.
+func (a *app) connectFailed() bool {
+	return a.reachable && a.wantsOn() && !a.connected() && a.status.LastError != ""
 }
 
 // powerSettling reports that the person just moved the switch and the daemon is still

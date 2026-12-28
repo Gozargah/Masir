@@ -18,8 +18,10 @@ service DaemonService {
   // Sends the current traffic speed every interval while Xray runs, until the client
   // goes away. Nothing is sent while Xray is stopped.
   rpc WatchTraffic(WatchTrafficRequest) returns (stream WatchTrafficResponse);
-  // GetOutboundTraffic reports cumulative traffic bytes per outbound and server since the daemon started,
-  // including across Xray restarts. Totals are retained only for this process lifetime.
+  // GetOutboundTraffic reports cumulative traffic bytes per outbound and server. Both count
+  // across Xray restarts and start over with the daemon. A server keeps its total until
+  // then. The outbounds of a replaced profile, or of a server that no rule pins any more,
+  // are forgotten once their last connection ended, and count from zero if they come back.
   rpc GetOutboundTraffic(GetOutboundTrafficRequest) returns (GetOutboundTrafficResponse);
   // CaptureEvent records one anonymous client event for analytics. Events are dropped
   // silently when analytics is off.
@@ -165,8 +167,10 @@ message Status {
   // bundled says this daemon runs from the desktop app's bundle. Such a copy belongs to
   // the app updater: it must not replace itself, and an update of the app carries it.
   bool bundled = 29;
-  // Cumulative traffic bytes per outbound tag since the daemon started, retained across
-  // Xray restarts only for this daemon process lifetime.
+  // Cumulative traffic bytes per outbound tag, counted across Xray restarts and only for
+  // this daemon process lifetime. The outbounds of a replaced profile, or of a server that
+  // no rule pins any more, are forgotten once their last connection ended. Their bytes stay
+  // in the total of the server.
   repeated OutboundTraffic outbound_traffic = 30;
   // This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
   bool log_replay_marker = 31;

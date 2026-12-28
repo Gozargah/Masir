@@ -98,8 +98,10 @@ type DaemonServiceClient interface {
 	// Sends the current traffic speed every interval while Xray runs, until the client
 	// goes away. Nothing is sent while Xray is stopped.
 	WatchTraffic(ctx context.Context, in *WatchTrafficRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchTrafficResponse], error)
-	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server since the daemon started,
-	// including across Xray restarts. Totals are retained only for this process lifetime.
+	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server. Both count
+	// across Xray restarts and start over with the daemon. A server keeps its total until
+	// then. The outbounds of a replaced profile, or of a server that no rule pins any more,
+	// are forgotten once their last connection ended, and count from zero if they come back.
 	GetOutboundTraffic(ctx context.Context, in *GetOutboundTrafficRequest, opts ...grpc.CallOption) (*GetOutboundTrafficResponse, error)
 	// CaptureEvent records one anonymous client event for analytics. Events are dropped
 	// silently when analytics is off.
@@ -837,8 +839,10 @@ type DaemonServiceServer interface {
 	// Sends the current traffic speed every interval while Xray runs, until the client
 	// goes away. Nothing is sent while Xray is stopped.
 	WatchTraffic(*WatchTrafficRequest, grpc.ServerStreamingServer[WatchTrafficResponse]) error
-	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server since the daemon started,
-	// including across Xray restarts. Totals are retained only for this process lifetime.
+	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server. Both count
+	// across Xray restarts and start over with the daemon. A server keeps its total until
+	// then. The outbounds of a replaced profile, or of a server that no rule pins any more,
+	// are forgotten once their last connection ended, and count from zero if they come back.
 	GetOutboundTraffic(context.Context, *GetOutboundTrafficRequest) (*GetOutboundTrafficResponse, error)
 	// CaptureEvent records one anonymous client event for analytics. Events are dropped
 	// silently when analytics is off.

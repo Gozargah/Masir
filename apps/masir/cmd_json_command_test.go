@@ -18,6 +18,7 @@ type jsonCommandDaemon struct {
 	subs       []*pb.Subscription
 	selectErr  error
 	selections int
+	testErrs   map[string]error // by subscription id
 }
 
 func (f *jsonCommandDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest, ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
@@ -27,8 +28,15 @@ func (f *jsonCommandDaemon) SelectConfig(context.Context, *pb.SelectConfigReques
 	f.selections++
 	return &pb.SelectConfigResponse{}, f.selectErr
 }
+func (f *jsonCommandDaemon) CheckRules(context.Context, *pb.CheckRulesRequest, ...grpc.CallOption) (*pb.CheckRulesResponse, error) {
+	return &pb.CheckRulesResponse{Problems: []*pb.RuleProblem{iranProblem}}, nil
+}
 func (f *jsonCommandDaemon) GetActiveConfig(context.Context, *pb.GetActiveConfigRequest, ...grpc.CallOption) (*pb.GetActiveConfigResponse, error) {
 	return nil, errors.New("active lookup failed")
+}
+
+func (f *jsonCommandDaemon) GetXrayConfig(context.Context, *pb.GetXrayConfigRequest, ...grpc.CallOption) (*pb.GetXrayConfigResponse, error) {
+	return &pb.GetXrayConfigResponse{}, nil // masir is off
 }
 
 // Exercise runE as well as the command: advice is rendered only when errors are
@@ -114,12 +122,62 @@ func TestJSONInputKeepsHumanUsageReporting(t *testing.T) {
 	for _, command := range []string{"add", "edit"} {
 		t.Run(command, func(t *testing.T) {
 			out, diagnostic, code := runJSONCommand(t, &jsonCommandDaemon{}, "rules", command, "one", "extra", "--json", `{"domain":["example.com"]}`)
-			if code != 1 || !strings.Contains(out, "See the usage:") || diagnostic == "" {
+			if code != 1 || out != "" || !strings.Contains(diagnostic, "See the usage:") {
 				t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, diagnostic)
 			}
 		})
 	}
 }
+
+// `masir get-config > config.json` must not leave advice in the file.
+func TestAPipedFailureLeavesStdoutEmpty(t *testing.T) {
+	oldAlive, oldDial := daemonAliveFn, daemonDial
+	t.Cleanup(func() { daemonAliveFn, daemonDial = oldAlive, oldDial })
+	for _, tt := range []struct {
+		argv []string
+		want []string
+	}{
+		{[]string{"get-config"}, []string{"Xray isn't running", "Start it with:", "masir connect"}},
+		{[]string{"use", "cfg1"}, []string{"can't run with the installed geo data", "geoip:in-ir isn't in geoip.dat", "masir rules check", "Nothing was changed."}},
+		{[]string{"use", "a", "b"}, []string{"Too many arguments", "masir use --help"}},
+	} {
+		f := &jsonCommandDaemon{subs: []*pb.Subscription{{Id: "sub1", Configs: []*pb.SubscriptionConfig{{Id: "cfg1", Name: "Germany"}}}}, selectErr: brokenErr(t)}
+		daemonAliveFn = func() bool { return true }
+		daemonDial = func() (pb.DaemonServiceClient, error) { return f, nil }
+		out, diagnostic, code := runJSONCommand(t, f, tt.argv...)
+		if code != 1 || out != "" {
+			t.Errorf("%v: exit %d, stdout = %q, want it empty", tt.argv, code, out)
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(diagnostic, want) {
+				t.Errorf("%v: stderr lacks %q:\n%s", tt.argv, want, diagnostic)
+			}
+		}
+	}
+}
+
+// Without a daemon nothing runs, which is all there is to say. Starting one to say it
+// would leave a daemon behind, or refuse because the service is stopped.
+func TestGetConfigStartsNoDaemon(t *testing.T) {
+	oldAlive, oldEnsure, oldInstalled, oldClient := daemonAliveFn, daemonEnsure, serviceIsInstalled, cachedClient
+	t.Cleanup(func() {
+		daemonAliveFn, daemonEnsure, serviceIsInstalled, cachedClient = oldAlive, oldEnsure, oldInstalled, oldClient
+	})
+	daemonAliveFn = func() bool { return false }
+	daemonEnsure = func(bool) error { t.Error("started a daemon"); return errors.New("not in a test") }
+	for service, next := range map[bool]string{false: "masir connect", true: "masir daemon start"} {
+		serviceIsInstalled = func() bool { return service }
+		var code int
+		out := printed(t, func() {
+			cachedClient = nil
+			code = report(cmdGetConfig(args{}))
+		})
+		if code != 1 || !strings.Contains(out, "Xray isn't running") || !strings.Contains(out, next) {
+			t.Errorf("service installed %v: exit %d, want advice to run %s:\n%s", service, code, next, out)
+		}
+	}
+}
+
 func TestReportJSONPreservesCodedExit(t *testing.T) {
 	oldVerbose := verboseErrors
 	verboseErrors = false

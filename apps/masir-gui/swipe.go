@@ -47,6 +47,7 @@ type swipeSample struct {
 // swipe is one row's gesture state.
 type swipe struct {
 	confirmRemove bool
+	confirmAt     time.Time // when confirmRemove was asked
 	mode          swipeMode
 	x             float32 // where the row shows: 0 closed, -swipeWidth open
 	raw           float32 // where the fingers say it is, before the rubber band
