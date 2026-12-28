@@ -63,10 +63,10 @@ type exitHop struct {
 	// turnedOff counts how often somebody chose no hop. A request to turn it on may wait for
 	// a registration, and must not undo a choice that was made after it.
 	turnedOff int
-	// off lives until the hop comes on, for what must not go on then; endOff ends it. Both are
-	// nil while nobody has asked.
-	off    context.Context
-	endOff context.CancelFunc
+	// comesOn ends when the hop comes on the next time, for what must not go on then. It is
+	// nil while nobody waits for it.
+	comesOn     context.Context
+	tellComesOn context.CancelFunc
 
 	// path is the hop that runs, with the server it is behind; empty when none runs. What
 	// follows is about that path, and is dropped with it.
@@ -179,17 +179,15 @@ func (s *Server) mayProbe(c subs.Config) error {
 	return nil
 }
 
-// untilExitHop is a context that ends when the hop comes on. With the hop on it never ends.
+// untilExitHop is a context that ends when the hop comes on, also when it is on now and goes
+// off first: what was prepared in between may leave directly.
 func (s *Server) untilExitHop() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state.Settings.ExitHop == store.ExitHopWARP {
-		return context.Background()
+	if s.exit.comesOn == nil {
+		s.exit.comesOn, s.exit.tellComesOn = context.WithCancel(context.Background())
 	}
-	if s.exit.off == nil {
-		s.exit.off, s.exit.endOff = context.WithCancel(context.Background())
-	}
-	return s.exit.off
+	return s.exit.comesOn
 }
 
 // exitServerLocked refuses the hop without a selected server that can carry it.

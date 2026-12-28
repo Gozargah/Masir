@@ -21,7 +21,7 @@ func (s *Server) GetSettings(ctx context.Context, _ *pb.GetSettingsRequest) (*pb
 
 func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsRequest) (*pb.UpdateSettingsResponse, error) {
 	var out store.Settings
-	hop, turnedOff := store.ExitHop(""), 0
+	hop, turnedOff, comesOn := store.ExitHop(""), 0, false
 	if req.ExitHop != nil {
 		var err error
 		if hop, err = pbToStoreExitHop(*req.ExitHop); err != nil {
@@ -93,6 +93,7 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 				if err := s.exitServerLocked(); err != nil {
 					return err
 				}
+				comesOn = set.ExitHop != hop
 			}
 			set.ExitHop = hop
 		}
@@ -119,9 +120,9 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			if hop == store.ExitHopNone {
 				s.exit.turnedOff++
 			}
-			if hop == store.ExitHopWARP && s.exit.off != nil {
-				s.exit.endOff()
-				s.exit.off, s.exit.endOff = nil, nil
+			if comesOn && s.exit.comesOn != nil {
+				s.exit.tellComesOn()
+				s.exit.comesOn, s.exit.tellComesOn = nil, nil
 			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
