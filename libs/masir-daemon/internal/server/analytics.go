@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"runtime"
 	"strings"
 	"time"
@@ -151,6 +152,18 @@ func (s *Server) TrackPanic(value any, stack []byte) {
 		"app_version":       Version,
 		"stack_fingerprint": coreanalytics.StackFingerprint(stack),
 	}, true)
+}
+
+// RecordPanic leaves everything there is to know about a panic in method where it outlives
+// the daemon: its log, its diagnostics and the analytics outbox, sent now if a server is
+// connected. Like TrackPanic it avoids s.mu, which the handler that panicked may still hold.
+func (s *Server) RecordPanic(ctx context.Context, method string, value any, stack []byte) {
+	log.Printf("panic in %s: %v\n%s", method, value, stack)
+	s.diagnostic(ctx, "error", "Panic in "+method, fmt.Errorf("%v", value))
+	s.TrackPanic(value, stack)
+	if s.analytics != nil {
+		s.analytics.FlushAndClose()
+	}
 }
 
 func (s *Server) commonPropsLocked(st store.State) map[string]any {

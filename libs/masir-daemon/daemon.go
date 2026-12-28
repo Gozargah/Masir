@@ -196,12 +196,25 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	}
 	ready = true
 
+	guard := newPanicGuard(daemon)
+	log.Printf("serving %s (uid %d, root: %v) on %s", id.Name, id.UID, id.Privileged, sock)
+	return serve(ctx, daemon, guard, newGRPCServer(daemon, guard), lis)
+}
+
+func newGRPCServer(daemon *server.Server, guard *panicGuard) *grpc.Server {
 	// Editing sends a server's whole JSON back, which a provider may have padded past
 	// gRPC's 4 MiB default. The socket is only the served user's.
-	srv := grpc.NewServer(grpc.UnaryInterceptor(daemon.UnaryInterceptor()), grpc.MaxRecvMsgSize(16<<20))
+	srv := grpc.NewServer(grpc.ChainUnaryInterceptor(guard.unary, daemon.UnaryInterceptor()),
+		grpc.StreamInterceptor(guard.stream), grpc.MaxRecvMsgSize(16<<20))
 	pb.RegisterDaemonServiceServer(srv, daemon)
 	healthpb.RegisterHealthServer(srv, health.NewServer())
 	reflection.Register(srv)
+	return srv
+}
+
+// serve answers calls on lis until ctx is done, a client stops the daemon, or a handler
+// panics. It returns what run does.
+func serve(ctx context.Context, daemon *server.Server, guard *panicGuard, srv *grpc.Server, lis net.Listener) (restart, stillIdle bool, err error) {
 	// Serve on a goroutine so a stop is bounded: a call that never returns must not keep
 	// the daemon alive, nor the service manager waiting for it.
 	served := make(chan error, 1)
@@ -215,10 +228,16 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 		close(stopping)
 	}()
 
-	log.Printf("serving %s (uid %d, root: %v) on %s", id.Name, id.UID, id.Privileged, sock)
 	var serveErr error
 	select {
 	case serveErr = <-served:
+	case err := <-guard.failed:
+		// Everything from here on is on the guard's clock: it may need a lock the handler
+		// still holds.
+		log.Println("shutting down after a panic")
+		daemon.BeginShutdown()
+		gracefulStop(srv, shutdownGrace)
+		return false, false, err
 	case <-stopping:
 		// A supervisor's signal (launchd's bootout, systemd's stop) reaches us here and
 		// nobody is waiting for a reply; a client's Shutdown already closed stopped, and
