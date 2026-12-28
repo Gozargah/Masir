@@ -233,6 +233,11 @@ func (m *Manager) List() ([]Subscription, error) {
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.listLocked()
+}
+
+// listLocked is ListWithErrors with m.mu held.
+func (m *Manager) listLocked() ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -329,6 +334,10 @@ func (m *Manager) Add(ctx context.Context, rawURL, name string, customIntervalMi
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Again: another call may have saved the same URL during the download.
+	if err := m.checkUniqueURLLocked(u, ""); err != nil {
+		return nil, err
+	}
 	if err := m.save(s); err != nil {
 		return nil, err
 	}
@@ -382,6 +391,11 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.CustomIntervalMinutes = *customIntervalMinutes
 	}
 	if newURL != "" {
+		// Again: another call may have saved the same URL during the download.
+		if err := m.checkUniqueURLLocked(newURL, id); err != nil {
+			m.mu.Unlock()
+			return nil, err
+		}
 		s.URL = newURL
 		s.CheckedAt = m.now()
 		s.applyFetch(f, configs, s.CheckedAt)
@@ -1226,7 +1240,13 @@ func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
 }
 
 func (m *Manager) checkUniqueURL(u, exceptID string) error {
-	all, err := m.List()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.checkUniqueURLLocked(u, exceptID)
+}
+
+func (m *Manager) checkUniqueURLLocked(u, exceptID string) error {
+	all, _, err := m.listLocked()
 	if err != nil {
 		return err
 	}

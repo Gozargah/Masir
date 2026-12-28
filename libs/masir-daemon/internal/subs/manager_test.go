@@ -111,6 +111,72 @@ func TestAddAndList(t *testing.T) {
 	}
 }
 
+// Both calls pass the first check, because neither has saved anything while they download.
+func TestSameURLTwiceAtOnceIsSavedOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, alter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alter=%v", alter), func(t *testing.T) {
+			var both sync.WaitGroup
+			both.Add(2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/same" {
+					both.Done()
+					both.Wait()
+				}
+				_, _ = w.Write([]byte(trojanWS))
+			}))
+			t.Cleanup(srv.Close)
+			m := newTestManager(t, nil)
+			same, want := srv.URL+"/same", 1
+			second := func() error {
+				_, err := m.Add(ctx, same, "", 0)
+				return err
+			}
+			if alter {
+				other, err := m.Add(ctx, srv.URL+"/other", "", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = 2
+				second = func() error {
+					_, err := m.Alter(ctx, other.ID, nil, &same, nil)
+					return err
+				}
+			}
+			errs := make(chan error, 2)
+			go func() { errs <- second() }()
+			go func() {
+				_, err := m.Add(ctx, same, "", 0)
+				errs <- err
+			}()
+			a, b := <-errs, <-errs
+			if a != nil {
+				a, b = b, a
+			}
+			if a != nil || !errors.Is(b, ErrExists) {
+				t.Fatalf("results = %v and %v, want one success and one ErrExists", a, b)
+			}
+			all, err := m.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An Alter that lost keeps its own URL; an Add that lost leaves nothing.
+			if alter && len(all) == 1 && all[0].URL == same {
+				want = 1
+			}
+			saved := 0
+			for _, s := range all {
+				if s.URL == same {
+					saved++
+				}
+			}
+			if saved != 1 || len(all) != want {
+				t.Fatalf("%d of %d subscriptions have the URL, want 1 of %d", saved, len(all), want)
+			}
+		})
+	}
+}
+
 func TestListWithErrorsReportsUnreadableSubscription(t *testing.T) {
 	ctx := context.Background()
 	p := newProvider(t, trojanWS)
