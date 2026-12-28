@@ -269,3 +269,27 @@ func waitGone(t *testing.T, h *Held) {
 		t.Fatal("the hold is still running")
 	}
 }
+
+type hangingCloser struct{ until chan struct{} }
+
+func (c hangingCloser) Close() error { <-c.until; return nil }
+
+func TestATunThatNobodyWaitsForDoesNotStay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer restoreSeams()()
+		exited := make(chan struct{})
+		exit = func(int) { close(exited) }
+		askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
+			return status(1, true, true, true), nil
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		openBlock = func(bool) (io.Closer, error) { cancel(); return hangingCloser{exited}, nil }
+		began := time.Now()
+		if err := Run(ctx, Options{Ready: new(output)}); err == nil {
+			t.Fatal("no error")
+		}
+		if took := time.Since(began); took != closeLimit {
+			t.Fatalf("ended after %s, want %s", took, closeLimit)
+		}
+	})
+}

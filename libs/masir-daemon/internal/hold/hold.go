@@ -102,6 +102,7 @@ func Run(ctx context.Context, o Options) error {
 	}
 	if err != nil {
 		say(err.Error())
+		defer time.AfterFunc(closeLimit, func() { exit(1) }).Stop()
 		return errors.Join(err, b.Close())
 	}
 	began := time.Now()
