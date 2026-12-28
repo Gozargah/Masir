@@ -414,8 +414,10 @@ type Status struct {
 	// bundled says this daemon runs from the desktop app's bundle. Such a copy belongs to
 	// the app updater: it must not replace itself, and an update of the app carries it.
 	Bundled bool `protobuf:"varint,29,opt,name=bundled,proto3" json:"bundled,omitempty"`
-	// Cumulative traffic bytes per outbound tag since the daemon started, retained across
-	// Xray restarts only for this daemon process lifetime.
+	// Cumulative traffic bytes per outbound tag, counted across Xray restarts and only for
+	// this daemon process lifetime. The outbounds of a replaced profile, or of a server that
+	// no rule pins any more, are forgotten once their last connection ended. Their bytes stay
+	// in the total of the server.
 	OutboundTraffic []*OutboundTraffic `protobuf:"bytes,30,rep,name=outbound_traffic,json=outboundTraffic,proto3" json:"outbound_traffic,omitempty"`
 	// This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
 	LogReplayMarker bool `protobuf:"varint,31,opt,name=log_replay_marker,json=logReplayMarker,proto3" json:"log_replay_marker,omitempty"`

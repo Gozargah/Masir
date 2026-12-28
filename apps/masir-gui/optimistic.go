@@ -26,6 +26,8 @@ type opt[T any] struct {
 	v     T
 	until time.Time // zero while the call is in flight
 	gen   uint64    // ownership token of the latest set
+	// sending says a call for this value is out; choose sends a newer choice after it.
+	sending bool
 }
 
 func (o *opt[T]) set(v T) uint64 {
@@ -356,62 +358,110 @@ func (a *app) ruleList() []*pb.RoutingRule {
 
 // mutate asks the daemon for a change that already shows. If the daemon accepts it, the
 // change is held until the status carries it; if not, revert puts the screen back.
+//
+// It fetches no lists: the daemon announces every change with a status of a new revision,
+// and applyStatus fetches them for that.
 func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx context.Context) error) {
-	a.mutateWithRefresh(failPrefix, true, settle, revert, call)
+	a.mutateThen(failPrefix, settle, func() bool {
+		if revert != nil {
+			revert()
+		}
+		return true
+	}, nil, call)
 }
 
-func (a *app) mutateWithRefresh(failPrefix string, refresh bool, settle, revert func(), call func(ctx context.Context) error) {
+// mutateThen is mutate for a change made outside the panel: failed also hears of a refusal,
+// to report it where the change was made. revert reports whether the change was still the
+// person's latest choice; a refusal of one they have replaced is not news to them.
+func (a *app) mutateThen(failPrefix string, settle func(), revert func() bool, failed func(title string, err error), call func(ctx context.Context) error) {
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		err := call(ctx)
 		a.postUI(func() {
 			if err != nil {
-				if revert != nil {
-					revert()
+				if !revert() {
+					return
 				}
 				a.fail(failPrefix, err)
+				if failed != nil {
+					failed(strings.TrimSuffix(failPrefix, ": "), err)
+				}
 				return
 			}
 			if settle != nil {
 				settle()
 			}
-			if refresh {
-				a.refreshLists()
-			}
 		})
 	})
 }
 
-func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil) }
+// choose shows a setting's new value and saves it, one call at a time: a choice made while
+// an earlier one is on its way goes out when that one returns, so the daemon hears the
+// last choice last. An answer to an older choice is not the person's any more: it neither
+// settles the newer one nor takes it back.
+func choose[T comparable](a *app, o *opt[T], v T, failPrefix string, call func(ctx context.Context, v T) error) {
+	o.set(v)
+	if o.sending {
+		return
+	}
+	o.sending = true
+	sendChoice(a, o, failPrefix, call)
+}
+
+func sendChoice[T comparable](a *app, o *opt[T], failPrefix string, call func(ctx context.Context, v T) error) {
+	v, token := o.v, o.gen
+	a.async(func() {
+		ctx, cancel := rpc()
+		defer cancel()
+		err := call(ctx, v)
+		a.postUI(func() {
+			if o.gen != token && (err != nil || o.v != v) {
+				sendChoice(a, o, failPrefix, call)
+				return
+			}
+			o.sending = false
+			if err != nil {
+				o.revert()
+				a.fail(failPrefix, err)
+				return
+			}
+			o.done()
+		})
+	})
+}
+
+func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil, nil) }
 
 // setFallbackThen changes the fallback and runs success on the UI completion
 // path only if this request still owns the pending choice when the daemon
 // accepts it.
-func (a *app) setFallbackThen(f pb.Fallback, success func()) {
+func (a *app) setFallbackThen(f pb.Fallback, success func(), failed func(title string, err error)) {
 	token := a.pend.fallback.set(f)
 	a.syncTrayMenu()
-	revert := func() {
-		if a.pend.fallback.revertFor(token) {
-			a.syncTrayMenu()
+	revert := func() bool {
+		if !a.pend.fallback.revertFor(token) {
+			return false
 		}
+		a.syncTrayMenu()
+		return true
 	}
 	settle := func() {
 		if a.pend.fallback.doneFor(token) && success != nil {
 			success()
 		}
 	}
-	a.mutateWithRefresh("Couldn't change the mode: ", false, settle, revert, func(ctx context.Context) error {
+	a.mutateThen("Couldn't change the mode: ", settle, revert, failed, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
 }
 
-func (a *app) selectServer(s server) { a.selectServerThen(s, nil) }
+func (a *app) selectServer(s server) { a.selectServerThen(s, nil, nil) }
 
 // selectServerThen selects a server and runs success on the UI completion path
 // only if this request still owns the pending choice when the daemon accepts it.
-func (a *app) selectServerThen(s server, success func()) {
+func (a *app) selectServerThen(s server, success func(), failed func(title string, err error)) {
 	if a.open == sectionServers {
 		a.onSectionClosed(sectionServers)
 		a.open = sectionNone
@@ -420,25 +470,26 @@ func (a *app) selectServerThen(s server, success func()) {
 	a.requestHeight() // the list folds away, and the window with it
 	token := a.pend.active.set(s.key)
 	a.syncTrayMenu()
-	revert := func() {
-		if a.pend.active.revertFor(token) {
-			a.syncTrayMenu()
+	revert := func() bool {
+		if !a.pend.active.revertFor(token) {
+			return false
 		}
+		a.syncTrayMenu()
+		return true
 	}
 	settle := func() {
 		if a.pend.active.doneFor(token) && success != nil {
 			success()
 		}
 	}
-	a.mutateWithRefresh("Couldn't select that server: ", false, settle, revert, func(ctx context.Context) error {
+	a.mutateThen("Couldn't select that server: ", settle, revert, failed, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})
 }
 
 func (a *app) setRulesEnabled(on bool) {
-	a.pend.rulesEnabled.set(on)
-	a.mutate("Couldn't change the rules: ", a.pend.rulesEnabled.done, a.pend.rulesEnabled.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.rulesEnabled, on, "Couldn't change the rules: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{RulesEnabled: &on})
 		return err
 	})
@@ -484,48 +535,42 @@ func (a *app) removeRule(tag string) {
 }
 
 func (a *app) setAlwaysOnProxy(on bool) {
-	a.pend.alwaysOn.set(on)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.alwaysOn, on, "Couldn't save the setting: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AlwaysOnProxy: &on})
 		return err
 	})
 }
 
 func (a *app) setAllowLAN(on bool) {
-	a.pend.allowLAN.set(on)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.allowLAN, on, "Couldn't save the setting: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AllowLan: &on})
 		return err
 	})
 }
 
 func (a *app) setDoH(url string) {
-	a.pend.doh.set(url)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.doh, url, "Couldn't save the setting: ", func(ctx context.Context, url string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{DohDns: &url})
 		return err
 	})
 }
 
 func (a *app) setLogLevel(level string) {
-	a.pend.logLevel.set(level)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.logLevel, level, "Couldn't save the setting: ", func(ctx context.Context, level string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{XrayLogLevel: &level})
 		return err
 	})
 }
 
 func (a *app) setGateway(gateway string) {
-	a.pend.gateway.set(gateway)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.gateway, gateway, "Couldn't save the setting: ", func(ctx context.Context, gateway string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{TunGateway: &gateway})
 		return err
 	})
 }
 
 func (a *app) setSubInterval(minutes uint32) {
-	a.pend.subInterval.set(minutes)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.subInterval, minutes, "Couldn't save the setting: ", func(ctx context.Context, minutes uint32) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{SubIntervalMinutes: &minutes})
 		return err
 	})
@@ -563,7 +608,7 @@ func (a *app) sendPendingAnalytics() {
 	}
 	choice := a.pendingAnalytics
 	a.pend.analytics.set(*choice)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+	a.mutate("Couldn't save the setting: ", func() {
 		a.pend.analytics.done()
 		if *choice {
 			a.noticeMarked = true
@@ -614,7 +659,7 @@ func (a *app) setUpdateChannel(v string) {
 		return
 	}
 	a.pend.updateChannel.set(ch)
-	a.mutateWithRefresh("Couldn't save the setting: ", false, func() {
+	a.mutate("Couldn't save the setting: ", func() {
 		a.pend.updateChannel.done()
 		a.rememberUpdateChannel(ch)
 		a.onUpdateChannelChanged(ch, true)

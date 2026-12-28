@@ -68,3 +68,37 @@ func TestFramesAreErasedAfterTheTerminalNarrows(t *testing.T) {
 		t.Fatalf("nothing is left to erase: %q", got)
 	}
 }
+
+// The menu ends the spinner of a command the person quit. After Ctrl-C the menu ends too,
+// and main says Cancelled for it: the spinner has said it already.
+func TestTheSpinnerEndedForTheMenuIsTheOneCancelled(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		interrupted bool
+	}{
+		{"a question was quit and the menu goes on", false},
+		{"masir was asked to stop", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := Interrupted
+			t.Cleanup(func() { Interrupted = old; cancelShown.Store(false); spinning.Store(nil) })
+			Interrupted = func() bool { return tc.interrupted }
+			var buf bytes.Buffer
+			out := &pausable{w: &buf}
+			s := &Spinner{out: out, s: prompts.Spinner(prompts.SpinnerOptions{Output: out, IgnoreSignals: true})}
+			spinning.Store(s)
+			s.s.Start("Connecting")
+
+			CancelSpinner()
+			out.mu.Lock()
+			drawn := buf.String()
+			out.mu.Unlock()
+			if !strings.Contains(drawn, "Cancelled") || spinning.Load() != nil {
+				t.Fatalf("the spinner still runs: %q", drawn)
+			}
+			if got := cancelShown.Load(); got != tc.interrupted {
+				t.Errorf("Cancelled counts as said = %v, want %v", got, tc.interrupted)
+			}
+		})
+	}
+}

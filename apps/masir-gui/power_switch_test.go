@@ -6,6 +6,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/protobuf/proto"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // knobSpan is where the white knob of a switch starts and ends, from its left edge.
@@ -215,5 +218,59 @@ func TestHeaderNamesTheWaitOnlyWhenItIsLong(t *testing.T) {
 		if a.powerSlow {
 			t.Fatalf("on=%v: an accepted choice is called slow", tc.on)
 		}
+	}
+}
+
+// Masir is on but can't start, and the daemon tries again on its own. The header says so
+// without a pulse, and one click, here or in the tray, ends the tries.
+func TestAFailedStartCanBeTurnedOff(t *testing.T) {
+	failed := func() (*fakeDaemon, *app) {
+		f := ukServers()
+		f.status.Settings.Power = true
+		f.status.LastError = "failed to start Xray: listen tcp 127.0.0.1:7890: bind: address already in use"
+		return f, newTestApp(f)
+	}
+	f, a := failed()
+	tt := tester(a)
+	if !tt.HasText("Retrying…") || tt.HasText("Connecting...") || tt.HasText("Connecting…") {
+		t.Fatalf("header: %q", tt.Texts())
+	}
+	if _, _, _, pulse := a.statusText(); pulse {
+		t.Fatal("the header still pulses")
+	}
+	if left, _ := knobSpan(t, tt, powerSwitchRect(t, tt)); left < 10 {
+		t.Fatalf("the switch stands at off: knob at %v", left)
+	}
+	if a.trayLit() {
+		t.Fatal("the tray icon says connected")
+	}
+	if err := tt.Click("Connect"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if got := powerCalls(f); got != "off" {
+		t.Fatalf("the daemon was asked %q", got)
+	}
+	if !tt.HasText("Disconnected") || a.trayFooterState().state != "Disconnected" {
+		t.Fatalf("after the click: %q, tray %q", tt.Texts(), a.trayFooterState().state)
+	}
+
+	f, a = failed()
+	item := (&shell{a: a}).connectMenuItem()
+	if item.Label != "Couldn't connect" || a.trayFooterState().state != "Couldn't connect" {
+		t.Fatalf("tray item %q, footer %q", item.Label, a.trayFooterState().state)
+	}
+	item.Click(item, nil)
+	if got := powerCalls(f); got != "off" {
+		t.Fatalf("the tray asked %q", got)
+	}
+
+	// Without an error the daemon is still on its first try.
+	f, a = failed()
+	f.status = proto.Clone(f.status).(*pb.Status)
+	f.status.LastError = ""
+	a.applyStatus(f.status)
+	if title, _, _, pulse := a.statusText(); title != "Connecting..." || !pulse || a.switchOn() {
+		t.Fatalf("first try: %q pulse=%v on=%v", title, pulse, a.switchOn())
 	}
 }

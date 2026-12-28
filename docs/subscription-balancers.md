@@ -32,7 +32,8 @@ update bootstrap data live. Retired balanced profiles keep their handlers,
 dial chains, and bootstrap hostnames while existing flows drain, subject to
 a two-minute deadline and a cap of 256 retired handlers. Profile counters
 track traffic at the dispatch boundary and exclude forced probes and chained
-dials.
+dials. Once a retired handler is gone, its counters are read a last time and
+unregistered; the totals per server keep their bytes.
 
 ## Latency tests
 

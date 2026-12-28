@@ -23,8 +23,14 @@ type editRulesDaemon struct {
 	moves    []*pb.MoveRoutingRequest // by position, as an older daemon takes them
 	hasMove  bool                     // it has MoveRules
 	moved    []string                 // what MoveRules was asked: "tags>before"
+	removed  []string
 	onMove   func(*editRulesDaemon)
 	onAlter  func(*editRulesDaemon)
+	moveErr  error
+}
+
+func (f *editRulesDaemon) CheckRules(context.Context, *pb.CheckRulesRequest, ...grpc.CallOption) (*pb.CheckRulesResponse, error) {
+	return &pb.CheckRulesResponse{Problems: []*pb.RuleProblem{iranProblem}}, nil
 }
 
 func editRule(tag string, disabled bool) *pb.RoutingRule {
@@ -101,6 +107,9 @@ func (f *editRulesDaemon) MoveRules(_ context.Context, req *pb.MoveRulesRequest,
 		return nil, status.Error(codes.Unimplemented, "unknown method MoveRules")
 	}
 	f.moved = append(f.moved, strings.Join(req.RuleTags, ",")+">"+req.BeforeRuleTag)
+	if f.moveErr != nil {
+		return nil, f.moveErr
+	}
 	if f.onMove != nil {
 		cb := f.onMove
 		f.onMove = nil
@@ -122,6 +131,9 @@ func (f *editRulesDaemon) MoveRules(_ context.Context, req *pb.MoveRulesRequest,
 
 func (f *editRulesDaemon) MoveRouting(_ context.Context, req *pb.MoveRoutingRequest, _ ...grpc.CallOption) (*pb.MoveRoutingResponse, error) {
 	f.moves = append(f.moves, req)
+	if f.moveErr != nil {
+		return nil, f.moveErr
+	}
 	if f.onMove != nil {
 		cb := f.onMove
 		f.onMove = nil
@@ -391,5 +403,70 @@ func TestIfMissingAloneIsSavedAndNamesAGoneProxy(t *testing.T) {
 	gone := &pb.RoutingRule{Target: "config:s/c", TargetName: "Berlin", FellBack: true, ResolvedOutboundTag: "block"}
 	if got := ui.StripANSI(ruleTargetText(gone, nil)); got != "Berlin unavailable → blocked" {
 		t.Fatalf("text = %q", got)
+	}
+}
+
+func TestQuittingTheBrokenRulesQuestionLeavesTheRuleAsItWas(t *testing.T) {
+	quitAtTheQuestion(t)
+	t.Cleanup(func() { inRulesPrompt = false })
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	changed, moved, both := orig, orig, orig
+	changed.target, both.target = "direct", "direct"
+	moved.index, both.index = 2, 2
+	for name, tc := range map[string]struct {
+		f     *editRulesDaemon
+		draft ruleDraft
+	}{
+		"change":          {&editRulesDaemon{alterErr: brokenErr(t)}, changed},
+		"move":            {&editRulesDaemon{moveErr: brokenErr(t), hasMove: true}, moved},
+		"change and move": {&editRulesDaemon{moveErr: brokenErr(t), hasMove: true}, both},
+		"older daemon":    {&editRulesDaemon{moveErr: brokenErr(t)}, both},
+	} {
+		tc.f.rules = editRules("a", "b", "c")
+		useEditRulesDaemon(t, tc.f)
+		code := 0
+		out := printed(t, func() { code = report(saveRule(orig, tc.draft, editRules("a", "b", "c"), nil)) })
+		if code != 130 || strings.Contains(out, "error:") {
+			t.Errorf("%s: exit %d, want 130 and no failure:\n%s", name, code, out)
+		}
+		if i := tc.f.find("a"); i != 0 || tc.f.rules[i].Target != "proxy" {
+			t.Errorf("%s: the rule changed: %+v", name, tc.f.rules)
+		}
+	}
+}
+
+func TestUnsetRefusesANameThatIsNoMatcher(t *testing.T) {
+	for _, tc := range []struct {
+		unset string
+		fails bool
+		want  string // the match that is left
+	}{
+		{"domain", false, `{"inboundTag":["tun"],"port":"443"}`},
+		{"inboundTag", false, `{"domain":["example.com"],"port":"443"}`}, // from JSON; no flag sets it
+		{"inboundTag,inboundTag", false, `{"domain":["example.com"],"port":"443"}`},
+		{"source-port", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`}, // known, and not in this rule
+		{"sourcePort", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`},
+		{"app", false, `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`},
+		{"domains", true, ""},
+		{"port,domains", true, ""},
+	} {
+		rule := editRule("netflix", false)
+		rule.RuleJson = `{"domain":["example.com"],"inboundTag":["tun"],"port":"443"}`
+		f := &editRulesDaemon{rules: []*pb.RoutingRule{rule}}
+		useEditRulesDaemon(t, f)
+		_, err := captureCommandOutput(t, func() error {
+			return cmdRulesEdit(args{pos: []string{"netflix"}, flags: map[string][]string{"unset": {tc.unset}, "rename": {"films"}}})
+		})
+		if tc.fails {
+			if err == nil || !strings.Contains(err.Error(), `"domains"`) || !strings.Contains(err.Error(), "source-port") || len(f.alters) != 0 {
+				t.Errorf("--unset %s: %v, %d changes, want it refused with the names that work", tc.unset, err, len(f.alters))
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("--unset %s: %v", tc.unset, err)
+		} else if f.rules[0].RuleJson != tc.want {
+			t.Errorf("--unset %s left %s, want %s", tc.unset, f.rules[0].RuleJson, tc.want)
+		}
 	}
 }

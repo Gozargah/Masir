@@ -407,6 +407,48 @@ func TestCancelledRefreshIsNotAProviderFailure(t *testing.T) {
 	}
 }
 
+func TestScheduledRefreshTellsWhetherServersChanged(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS+"\n"+ssLink())
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	m.OnChange = func(context.Context) { got += "changed" }
+	m.OnRefresh = func(context.Context) { got += "refreshed" }
+	now := s.CreatedAt
+	m.now = func() time.Time { return now }
+	twin := strings.Replace(trojanWS, "tr.example.com:443", "twin.example.com:443", 1)
+	for _, tc := range []struct{ name, body, want string }{
+		{"same", trojanWS + "\n" + ssLink(), "refreshed"},
+		{"another order", ssLink() + "\n" + trojanWS, "refreshed"},
+		{"new password", ssLink() + "\n" + strings.Replace(trojanWS, "secret", "rotated", 1), "changed"},
+		{"new name", ssLink() + "\n" + strings.Replace(strings.Replace(trojanWS, "secret", "rotated", 1), "Trojan%20WS", "Renamed", 1), "changed"},
+		{"one less", ssLink(), "changed"},
+		{"one more", trojanWS + "\n" + ssLink(), "changed"},
+		{"same again", trojanWS + "\n" + ssLink(), "refreshed"},
+		// A rule whose saved ID is gone follows the first server with its name.
+		{"two with one name", trojanWS + "\n" + ssLink() + "\n" + twin, "changed"},
+		{"another name moved between them", trojanWS + "\n" + twin + "\n" + ssLink(), "refreshed"},
+		{"the two swapped", twin + "\n" + trojanWS + "\n" + ssLink(), "changed"},
+	} {
+		p.set(tc.body, http.StatusOK)
+		now, got = now.Add(13*time.Hour), ""
+		m.refreshDue(ctx)
+		if got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// A failed fetch keeps the servers, and says so in LastError.
+	p.set("", http.StatusBadGateway)
+	now, got = now.Add(13*time.Hour), ""
+	if m.refreshDue(ctx); got != "" {
+		t.Errorf("failed: %q", got)
+	}
+}
+
 // lateSubscriptionTransport models work that completes successfully after the
 // context expires, as parsing can: cancellation alone does not reject its result.
 type lateSubscriptionTransport struct{ body string }

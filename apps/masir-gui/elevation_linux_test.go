@@ -4,10 +4,51 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+// A session daemon that fails to start leaves what it wrote in a log only root can read,
+// and the failure names that log.
+func TestSessionDaemonKeepsItsOutput(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "it's masir")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho \"$@\" $(umask); echo broken >&2; exit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "masird.log")
+	run := func(log string) {
+		t.Helper()
+		cmd := exec.Command("/bin/sh", "-c", "umask 022; "+sessionScript(bin, 1000, log))
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%v: %s", err, out)
+		}
+	}
+	lines := func() string {
+		b, _ := os.ReadFile(log)
+		return strings.Join(strings.Split(strings.TrimSpace(string(b)), "\n"), "|")
+	}
+	const once = "daemon run --user 1000 0022|broken"
+	for _, want := range []string{once, once + "|" + once} { // the second start appends
+		run(log)
+		for end := time.Now().Add(10 * time.Second); lines() != want && time.Now().Before(end); {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := lines(); got != want {
+			t.Fatalf("log = %q, want %q", got, want)
+		}
+	}
+	if fi, err := os.Stat(log); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, %v", fi.Mode(), err)
+	}
+	run(filepath.Join(dir, "missing", "masird.log")) // no log is no reason not to start
+	if msg := rootStartFailure(sessionLogPath); !strings.Contains(msg, sessionLogPath) {
+		t.Fatalf("the failure doesn't name the log: %q", msg)
+	}
+}
 
 func TestClassifyPkexec(t *testing.T) {
 	for _, c := range []struct {

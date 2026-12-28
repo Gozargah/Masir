@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -71,15 +70,24 @@ func levelText(level string) string {
 	return ui.Blue(l)
 }
 
+const noConfigYet = "Xray isn't running, so there's no config yet."
+
 func cmdGetConfig(args) error {
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetXrayConfigResponse, error) {
-		return c.GetXrayConfig(ctx, &pb.GetXrayConfigRequest{})
-	})
+	c, ok := runningDaemon() // none is started only to say that nothing runs
+	if !ok && serviceIsInstalled() {
+		return advised(noConfigYet, "The masir service is stopped. Start it with:", "masir daemon start")
+	}
+	if !ok {
+		return advised(noConfigYet, "Start it with:", "masir connect")
+	}
+	ctx, cancel := rpc()
+	defer cancel()
+	res, err := c.GetXrayConfig(ctx, &pb.GetXrayConfigRequest{})
 	if err != nil {
 		return err
 	}
 	if res.Json == "" {
-		return advised("Xray isn't running, so there's no config yet.", "Start it with:", "masir connect")
+		return advised(noConfigYet, "Start it with:", "masir connect")
 	}
 	var out bytes.Buffer
 	if json.Indent(&out, []byte(res.Json), "", "  ") != nil {

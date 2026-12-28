@@ -13,6 +13,7 @@ import (
 type ruleMenu struct {
 	open          bool
 	confirmRemove bool
+	confirmAt     time.Time // when confirmRemove was asked
 	configKey     serverKey
 	config        *pb.SubscriptionConfig
 	tag           string
@@ -169,12 +170,15 @@ func (a *app) contextMenu(p palette) {
 					}
 					a.menuItem(p, "remove", title, iconTrash, true).OnClick(func() {
 						if a.menu.confirmRemove {
+							if !confirmReady(a.menu.confirmAt) {
+								return
+							}
 							a.closeMenu()
 							a.removeRule(k.tag)
 							a.refreshUI() // the optimistic removal shows at once
 							return
 						}
-						a.menu.confirmRemove = true
+						a.menu.confirmRemove, a.menu.confirmAt = true, ui.Current().Now()
 						bump(a.uiMenu)
 					})
 				})
@@ -227,11 +231,14 @@ func (a *app) serverMenu(p palette, k menuKey) {
 		a.menuItem(p, "delete", title, iconTrash, true).OnClick(func() {
 			defer a.refreshUI()
 			if a.menu.confirmRemove {
+				if !confirmReady(a.menu.confirmAt) {
+					return
+				}
 				a.closeMenu()
 				a.deleteServer(k.key)
 				return
 			}
-			a.menu.confirmRemove = true
+			a.menu.confirmRemove, a.menu.confirmAt = true, ui.Current().Now()
 			bump(a.uiMenu)
 		})
 	})

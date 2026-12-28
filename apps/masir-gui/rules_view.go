@@ -397,7 +397,14 @@ func (a *app) swipeButtons(p palette, r *pb.RoutingRule, sw *swipe) {
 	bar := ui.Row().Key("swipe-buttons").Style(style.Position(style.Absolute), style.Top(0), style.Bottom(0), style.Right(0), style.Padding(0, tw(1.5), 0, 0), style.Gap(tw(1.5)), style.Align(style.Center), style.Opacity(func() float64 { a.uiFrame.Get(); return float64(sw.buttonsOpacity()) }), style.X(func() float64 { a.uiFrame.Get(); return float64(sw.buttonsX()) }))
 	bar.Children(func() {
 		if sw.confirmRemove {
-			ruleRemoveButton(p, "confirm-swipe-remove", tw(7), false).OnClick(func() { sw.close(ui.Current().Now()); a.removeRule(r.RuleTag); a.refreshUI() })
+			ruleRemoveButton(p, "confirm-swipe-remove", tw(7), false).OnClick(func() {
+				if !confirmReady(sw.confirmAt) {
+					return
+				}
+				sw.close(ui.Current().Now())
+				a.removeRule(r.RuleTag)
+				a.refreshUI()
+			})
 			return
 		}
 		title := "Disable Rule"
@@ -406,7 +413,7 @@ func (a *app) swipeButtons(p palette, r *pb.RoutingRule, sw *swipe) {
 		}
 		a.swipeButton(p, "power", title, iconPower, false, !r.Disabled).OnClick(func() { sw.close(ui.Current().Now()); a.setRuleEnabled(r.RuleTag, r.Disabled); a.refreshUI() })
 		a.swipeButton(p, "edit", "Edit Rule", iconPencil, false, true).OnClick(func() { sw.close(ui.Current().Now()); a.editRule(r); a.refreshUI() })
-		a.swipeButton(p, "delete", "Remove Rule", iconTrash, true, true).OnClick(func() { sw.confirmRemove = true; a.refreshUI() })
+		a.swipeButton(p, "delete", "Remove Rule", iconTrash, true, true).OnClick(func() { sw.confirmRemove, sw.confirmAt = true, ui.Current().Now(); a.refreshUI() })
 	})
 }
 
