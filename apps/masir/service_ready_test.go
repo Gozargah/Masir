@@ -5,15 +5,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
+	"github.com/Gozargah/Masir/libs/masir-core/transport"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -120,15 +123,84 @@ func TestTheServiceIsFoundByTheUidItServes(t *testing.T) {
 		}
 	}
 
-	old := elevated
-	t.Cleanup(func() { elevated = old })
-	elevated = func() bool { return true }
-	if got, want := serviceSocket("4000000"), paths.PrivilegedSocketPath(4000000); got != want {
-		t.Errorf("as root: %s, want %s", got, want)
+	oldElevated, oldDefinition := elevated, serviceDefinitionPathFn
+	t.Cleanup(func() { elevated, serviceDefinitionPathFn = oldElevated, oldDefinition })
+	t.Setenv("SUDO_UID", "77") // `sudo -u` leaves the caller's behind, which says nothing about the service
+	own := filepath.Join(dir, "own")
+	if err := os.WriteFile(own, fmt.Appendf(nil, "ExecStart=masir daemon run --user %d\n", os.Getuid()), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	elevated = func() bool { return false }
-	if got, want := serviceSocket(""), paths.PrivilegedSocketPath(os.Getuid()); got != want {
-		t.Errorf("as the person: %s, want %s", got, want)
+	for _, tc := range []struct {
+		name       string
+		root       bool
+		user, path string
+		want       int
+	}{
+		{"root, told", true, "4000000", unit, 4000000},
+		{"root, from the definition", true, "", unit, 1000},
+		{"root, from sudo", true, "", "", 77},
+		{"the person it serves", false, "", own, os.Getuid()},
+		{"a person, no uid in the definition", false, "", "", os.Getuid()},
+		{"somebody else", false, "", unit, 1000},
+	} {
+		elevated = func() bool { return tc.root }
+		serviceDefinitionPathFn = func() string { return tc.path }
+		if got, want := serviceSocket(tc.user), paths.PrivilegedSocketPath(tc.want); got != want {
+			t.Errorf("%s: %s, want %s", tc.name, got, want)
+		}
+	}
+}
+
+// The service talks only to the user it serves and to root. Anybody else who may use sudo
+// can restart it, and learns that it runs from being turned away.
+func TestAServiceThatTurnsThisUserAwayRuns(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root is never turned away")
+	}
+	dir, err := os.MkdirTemp("/tmp", "mr") // short: unix socket paths are
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s.sock")
+	if serviceAnswersAt(sock, false) {
+		t.Error("a missing socket answered")
+	}
+	l, err := transport.Listen(sock, transport.Peer{UID: os.Getuid() + 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if serviceAnswersAt(sock, false) {
+		t.Error("a daemon that is booting answered")
+	}
+	srv := grpc.NewServer()
+	pb.RegisterDaemonServiceServer(srv, answeringDaemon{})
+	go srv.Serve(l)
+	t.Cleanup(srv.Stop)
+	if !serviceAnswersAt(sock, false) {
+		t.Error("a daemon that serves somebody else looks dead")
+	}
+	if serviceAnswersAt(sock, true) {
+		t.Error("being turned away counted as an answer for the user it serves")
+	}
+}
+
+// A daemon that dies closes the connections it hadn't accepted, too.
+func TestACrashIsNotBeingTurnedAway(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s.sock")
+	l, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.(*net.UnixListener).SetUnlinkOnClose(false) // nor does a crash remove it
+	time.AfterFunc(200*time.Millisecond, func() { l.Close() })
+	if serviceAnswersAt(sock, false) {
+		t.Error("a daemon that crashed at boot answered")
 	}
 }
 

@@ -32,6 +32,14 @@ func Cancelled() {
 	Outro(Gray("Cancelled"))
 }
 
+// CancelSpinner ends the running spinner, if there is one, as cancelled. It is for a menu
+// that goes on after a command the person quit; Cancelled can still speak later.
+func CancelSpinner() {
+	if s := spinning.Load(); s != nil {
+		s.end("Cancelled", 1)
+	}
+}
+
 // Spinner is clack's spinner on a terminal. When output is piped, or the terminal can't
 // redraw a line, it prints only the outcome.
 //

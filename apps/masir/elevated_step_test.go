@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -26,12 +27,13 @@ func printed(t *testing.T, fn func()) string {
 
 func withService(t *testing.T, running, silent bool, restart func() error) {
 	t.Helper()
-	installed, alive, elevate, oldRestart, oldWait := serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn
+	installed, alive, serviceAlive, elevate, oldRestart, oldWait := serviceIsInstalled, daemonAliveFn, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn
 	t.Cleanup(func() {
-		serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn = installed, alive, elevate, oldRestart, oldWait
+		serviceIsInstalled, daemonAliveFn, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn = installed, alive, serviceAlive, elevate, oldRestart, oldWait
 	})
 	serviceIsInstalled = func() bool { return true }
 	daemonAliveFn = func() bool { return running }
+	serviceAliveFn = daemonAliveFn
 	canElevateSilentlyFn = func() bool { return silent }
 	restartServiceFn = restart
 	waitServiceReadyFn = func(string) error { return nil }
@@ -72,6 +74,45 @@ func TestStartLeavesARunningServiceAlone(t *testing.T) {
 	})
 	if out := printed(t, func() { _ = daemonStart(args{}) }); !strings.Contains(out, "already running") {
 		t.Errorf("out:\n%s", out)
+	}
+}
+
+// The service's daemon opens its socket before it has booted, and may still crash.
+func TestStartWaitsForAServiceThatIsBooting(t *testing.T) {
+	withService(t, true, true, func() error {
+		t.Error("a booting service was restarted")
+		return nil
+	})
+	waitServiceReadyFn = func(string) error { return errors.New("no answer") }
+	code := 0
+	start := func() {
+		code = 0
+		if err := daemonStart(args{}); err != nil {
+			code = report(err)
+		}
+	}
+	out := printed(t, start)
+	if code != 1 || strings.Contains(out, "already running") || !strings.Contains(out, "hasn't answered yet") || !strings.Contains(out, "Its log is in ") {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	waitServiceReadyFn = func(string) error { return context.Canceled }
+	if out = printed(t, start); code != 130 || strings.Contains(out, "answered") {
+		t.Errorf("after quitting: exit %d\n%s", code, out)
+	}
+}
+
+// A daemon the person runs by hand answers on their own socket. It isn't the service.
+func TestStartIsNotFooledByAnotherDaemon(t *testing.T) {
+	starts := 0
+	withService(t, false, true, func() error { starts++; return nil })
+	daemonAliveFn = func() bool { return true }
+	out := printed(t, func() {
+		if err := daemonStart(args{}); err != nil {
+			t.Error(err)
+		}
+	})
+	if starts != 1 || !strings.Contains(out, "The masir service is running.") {
+		t.Errorf("started %d times\n%s", starts, out)
 	}
 }
 
