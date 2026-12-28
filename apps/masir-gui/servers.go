@@ -206,7 +206,7 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 		cancel()
 	})
 	if pick != nil {
-		pick.moving = func() { timer.Reset(limit) }
+		pick.idle = append(pick.idle, timer)
 	}
 	var running atomic.Int32
 	running.Store(int32(len(subIDs)))
@@ -272,6 +272,7 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 				if reported && pick.err == nil {
 					pick.err = err
 				}
+				var left []server
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
@@ -283,10 +284,16 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 							}
 						}
 						delete(a.testing, key)
+						if s, listed := a.subscriptions.byKey[key]; listed && err != nil && late == nil && a.borrowsFastest(key) {
+							left = append(left, s)
+							continue
+						}
 						a.settleFastest(key, late)
 					}
 				}
-				if !quiet && !reported && err != nil {
+				if len(left) > 0 {
+					a.takeOverFastest(left) // and it reports what becomes of them
+				} else if !quiet && !reported && err != nil {
 					a.fail("Couldn't complete the latency test: ", err)
 				}
 				bump(a.uiLatency)

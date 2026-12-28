@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -24,6 +25,7 @@ import (
 
 // fastestPick is one search. Only the main thread reads or changes it.
 type fastestPick struct {
+	ctx    context.Context // its probes'
 	cancel context.CancelFunc
 	ended  bool // selected, given up or stopped: what its probes still say is dropped
 
@@ -33,9 +35,9 @@ type fastestPick struct {
 	total   int
 	answers []fastestAnswer // in the order they came, which decides a tie
 	err     error           // the first subscription that couldn't be tested
-	// moving starts the idle limit of the search's own probes over. They can wait for the
-	// daemon's slots behind a test that was running already, whose results show it is moving.
-	moving func()
+	// idle holds the idle limits of the search's own probes. They can wait for the daemon's
+	// slots behind a test that was running already, whose results show it is moving.
+	idle []*time.Timer
 
 	// The connection as it stood at the start.
 	power  bool
@@ -79,14 +81,14 @@ func (a *app) useFastest() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &fastestPick{cancel: cancel, waiting: make(map[serverKey]bool, len(targets)), power: a.chosenPower(), active: a.chosenServer()}
+	p := &fastestPick{ctx: ctx, cancel: cancel, waiting: make(map[serverKey]bool, len(targets)), power: a.chosenPower(), active: a.chosenServer()}
 	for _, s := range targets {
 		p.waiting[s.key] = !a.testing[s.key]
 	}
 	p.total = len(p.waiting)
 	a.fastest = p
 	bump(a.uiLatency)
-	a.probeFor(p, ctx, false, targets)
+	a.probeFor(p, p.ctx, false, targets)
 }
 
 // stopFastest ends the search and its probes, and changes nothing. The rows stop at once,
@@ -161,8 +163,10 @@ func (a *app) settleFastest(k serverKey, r *pb.LatencyResult) {
 		return
 	}
 	delete(p.waiting, k)
-	if r != nil && p.moving != nil {
-		p.moving()
+	if r != nil {
+		for _, t := range p.idle {
+			t.Reset(latencyIdleLimit)
+		}
 	}
 	if r != nil && r.GetError() == "" {
 		p.answers = append(p.answers, fastestAnswer{key: k, ms: r.GetLatencyMs(), gen: a.latencyGen[k]})
@@ -172,6 +176,25 @@ func (a *app) settleFastest(k serverKey, r *pb.LatencyResult) {
 		return
 	}
 	bump(a.uiLatency)
+}
+
+// takeOverFastest makes the servers the search only waited for its own, and tests them. It is
+// for the ones a test that ended early left out.
+func (a *app) takeOverFastest(left []server) {
+	p := a.fastest
+	for _, s := range left {
+		p.waiting[s.key] = true
+	}
+	a.probeFor(p, p.ctx, false, left)
+}
+
+// borrowsFastest says whether the search waits for a probe of k that it didn't start.
+func (a *app) borrowsFastest(k serverKey) bool {
+	if a.fastest == nil {
+		return false
+	}
+	own, waiting := a.fastest.waiting[k]
+	return waiting && !own
 }
 
 func (a *app) finishFastest(p *fastestPick) {

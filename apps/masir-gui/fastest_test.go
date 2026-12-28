@@ -461,6 +461,60 @@ func TestFastestWaitsForTestsAlreadyRunning(t *testing.T) {
 	r.idle()
 }
 
+// A test the search only waited for can fail, or give up while the daemon is busy with other
+// servers. The search then tests what is left itself, so it still compares every server.
+func TestFastestTakesOverATestThatEndsEarly(t *testing.T) {
+	start := func() *fastestRig {
+		r := newFastestRig(t, ukServers())
+		r.a.testServers()
+		borrowed := r.stream("s1")
+		r.a.useFastest()
+		r.answer(borrowed, "c1", 80)
+		if r.opened() != 1 {
+			t.Fatal("the search tests servers that were under test already")
+		}
+		borrowed.end <- context.DeadlineExceeded
+		r.until("the search's own test", func() bool { return r.opened() == 2 })
+		if own := r.stream("s1"); !slices.Equal(own.ids, []string{"c2"}) || !r.a.testing[serverKey{"s1", "c2"}] {
+			t.Fatalf("the search tests %v; testing = %v", own.ids, r.a.testing)
+		}
+		r.wantSelections()
+		r.wantNotices() // nothing was lost
+		return r
+	}
+
+	r := start()
+	r.answer(r.stream("s1"), "c2", 20)
+	r.idle()
+	r.wantSelections("s1/c2")
+	r.wantNotices()
+
+	r = start()
+	own := r.stream("s1")
+	r.a.stopFastest()
+	if own.ctx.Err() == nil || len(r.a.testing) != 0 {
+		t.Fatalf("Stop left the test it took over: testing = %v", r.a.testing)
+	}
+	r.idle()
+
+	// One that can't be tested at all is told once, with the reason, where the search ran.
+	r = newFastestRig(t, ukServers())
+	tt := tester(r.a)
+	r.a.testServers()
+	r.a.useFastest()
+	tt.Frame()
+	r.stream("s1").end <- errors.New("the daemon could not test it")
+	r.until("the search's own test", func() bool { return r.opened() == 2 })
+	r.stream("s1").end <- errors.New("the daemon could not test it")
+	r.idle()
+	tt.Frame()
+	if !tt.HasText("Couldn't test the servers. Try again in a moment.") {
+		t.Fatalf("texts = %v", tt.Texts())
+	}
+	r.wantNotices()
+	r.wantSelections()
+}
+
 // Whatever the person does about the connection while the test runs is the last word.
 func TestFastestNeverSwitchesUnderThePerson(t *testing.T) {
 	pending := func(a *app) { a.async = func(func()) {} } // the daemon hasn't answered yet
