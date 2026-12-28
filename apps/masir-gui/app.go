@@ -321,7 +321,7 @@ type app struct {
 	movableSubs       bool                    // the daemon keeps an order of subscriptions
 	subscriptionOrder orderedList             // subscriptions_order.go
 	movableServers    bool                    // the daemon keeps an order of the servers in a subscription
-	serverOrders      map[string]*orderedList // by subscription, those with a move on its way; servers_order.go
+	serverOrders      map[string]*orderedList // by subscription, those with a move or a removal on its way; servers_order.go
 	localServers      bool                    // the daemon can import, duplicate and edit servers
 	serverEdits       map[serverKey]*serverEdit
 	serverRename      serverRenameState

@@ -20,9 +20,10 @@ import (
 // serverOrderDaemon keeps an order of servers, as the daemon does since MoveConfigs.
 type serverOrderDaemon struct {
 	*fakeDaemon
-	refuse   error
-	moves    []string // "sub:ids>before"
-	provider map[string][]*pb.SubscriptionConfig
+	refuse       error
+	refuseRemove error
+	moves        []string // "sub:ids>before"
+	provider     map[string][]*pb.SubscriptionConfig
 }
 
 func (d *serverOrderDaemon) ListSubscriptions(ctx context.Context, r *pb.ListSubscriptionsRequest, o ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
@@ -41,11 +42,24 @@ func (d *serverOrderDaemon) MoveConfigs(_ context.Context, r *pb.MoveConfigsRequ
 		return nil, d.refuse
 	}
 	was := d.configs[r.SubscriptionId]
+	for _, id := range append(slices.Clone(r.ConfigIds), r.BeforeConfigId) {
+		if id != "" && !slices.Contains(configIDs(was), id) {
+			return nil, status.Errorf(codes.NotFound, "move servers: %q: not found", id)
+		}
+	}
 	if _, moved := d.provider[r.SubscriptionId]; !moved {
 		d.provider[r.SubscriptionId] = was
 	}
 	d.configs[r.SubscriptionId] = arrange(was, orderMove{r.ConfigIds, r.BeforeConfigId}.apply(configIDs(was)), (*pb.SubscriptionConfig).GetId)
 	return &pb.MoveConfigsResponse{}, nil
+}
+
+func (d *serverOrderDaemon) RemoveLocalConfig(_ context.Context, r *pb.RemoveLocalConfigRequest, _ ...grpc.CallOption) (*pb.RemoveLocalConfigResponse, error) {
+	if d.refuseRemove != nil {
+		return nil, d.refuseRemove
+	}
+	d.configs["my"] = slices.DeleteFunc(slices.Clone(d.configs["my"]), func(c *pb.SubscriptionConfig) bool { return c.Id == r.ConfigId })
+	return &pb.RemoveLocalConfigResponse{}, nil
 }
 
 func (d *serverOrderDaemon) ResetConfigOrder(_ context.Context, r *pb.ResetConfigOrderRequest, _ ...grpc.CallOption) (*pb.ResetConfigOrderResponse, error) {
@@ -419,5 +433,69 @@ func TestManyServersStayCheapToDrag(t *testing.T) {
 	}
 	if now := serverRows(a, tt); abs32(now[from].Y-rows[to].Y) > 1 {
 		t.Fatalf("the list was scrolled: %s is at %v, not %v", from, now[from], rows[to])
+	}
+}
+
+// A server of the person's own can be deleted while moves that name it wait for the daemon,
+// as a rule can. Its row stays until the daemon has answered, so a move may also begin then.
+func TestDeletingAServerThatMovesName(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		movesFirst bool
+		refused    error
+		order      string
+		moves      []string
+	}{
+		{"moved, then deleted", true, nil, "m4 m3 m1", []string{"my:m4>m2", "my:m4>m3", "my:m1>"}},
+		{"deleted, then moved", false, nil, "m4 m3 m1", []string{"my:m4>m2", "my:m4>m3", "my:m1>"}},
+		{"moved, then refused", true, errFake, "m4 m3 m1 m2", []string{"my:m4>m2", "my:m2>", "my:m1>m2"}},
+		{"refused, moved meanwhile", false, errFake, "m4 m3 m1 m2", []string{"my:m4>m2", "my:m2>", "my:m1>m2"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d, _ := orderedServers(t)
+			for _, id := range []string{"m3", "m4"} {
+				d.configs["my"] = append(d.configs["my"], &pb.SubscriptionConfig{Id: id, Name: "Node " + id, Protocol: "vless"})
+			}
+			a.refreshLists()
+			d.refuseRemove = tc.refused
+			release := func() {}
+			move := func() {
+				release = held(a)
+				a.moveOrder(a.serverOrder("my"), orderMove{[]string{"m4"}, "m2"})
+				a.moveOrder(a.serverOrder("my"), orderMove{[]string{"m2"}, ""})
+				a.moveOrder(a.serverOrder("my"), orderMove{[]string{"m1"}, "m2"})
+			}
+			if tc.movesFirst {
+				move()
+			}
+			var remove, answer func()
+			async := a.async
+			a.async = func(fn func()) { remove = fn }
+			a.deleteServer(serverKey{"my", "m2"})
+			a.async = async
+			if !tc.movesFirst {
+				a.refreshLists() // read before the daemon removes it
+				move()
+			}
+			// The daemon removes it before it gets the first move, and says so after.
+			post := a.post
+			a.post = func(fn func()) { answer = fn }
+			remove()
+			a.post = post
+			release()
+			if len(a.notices) != 0 {
+				t.Fatalf("before the answer: %q", a.notices)
+			}
+			answer()
+			release()
+			a.async = func(fn func()) { fn() }
+			a.refreshLists()
+			if want := "a1 a2 a3 a4 " + tc.order + " b1 b2 b3"; !reflect.DeepEqual(d.moves, tc.moves) || shownServers(a) != want || strings.Join(configIDs(d.configs["my"]), " ") != tc.order {
+				t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownServers(a), configIDs(d.configs["my"]))
+			}
+			if (len(a.notices) != 0) != (tc.refused != nil) || len(a.serverOrders) != 0 {
+				t.Fatalf("notices %q, still waiting for %v", a.notices, a.serverOrders)
+			}
+		})
 	}
 }
