@@ -967,6 +967,67 @@ func TestFastestResultsExpireAfterThePanelClosed(t *testing.T) {
 	r.wantSelections()
 }
 
+// Other tests go on beside a long search: the app measures the server in use, and a refresh
+// brings what the command line measured. The search goes by what the rows show at its end.
+func TestFastestGoesByTheNewestResults(t *testing.T) {
+	const already = "The fastest server is already selected"
+	probed := func(ms int64) func(*fastestRig) { // the server in use, s1/c1, measured again
+		return func(r *fastestRig) {
+			r.a.refreshActiveLatency(context.Background())
+			r.until("the background test", func() bool { return r.opened() == 2 })
+			s := r.stream("s1")
+			r.answer(s, "c1", ms)
+			s.end <- io.EOF
+			r.until("its end", func() bool { return r.running.Load() == 1 && len(r.posts) == 0 })
+		}
+	}
+	refreshed := func(ms int64) func(*fastestRig) {
+		return func(r *fastestRig) {
+			key, configs := serverKey{"s1", "c1"}, slices.Clone(r.d.configs["s1"])
+			configs[0] = proto.Clone(configs[0]).(*pb.SubscriptionConfig)
+			newer := time.Now().Add(time.Second).UnixMilli()
+			configs[0].Latency = &pb.LatencyResult{LatencyMs: ms, TestedAtMs: newer}
+			r.d.configs["s1"] = configs
+			r.a.refreshLists()
+			r.until("the refresh", func() bool { return r.a.latencyAt[key] == newer })
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		first int64 // what s1/c1 answers the search; s1/c2 takes 60 ms
+		then  func(*fastestRig)
+		row   int64
+		want  []string
+	}{
+		{"it failed since", 20, probed(0), -1, []string{"s1/c2"}},
+		{"it is slower now", 20, probed(90), 90, []string{"s1/c2"}},
+		{"it is slower in a refresh", 20, refreshed(90), 90, []string{"s1/c2"}},
+		{"it took as long again", 20, probed(20), 20, nil},
+		{"a refresh brought the same number", 20, refreshed(20), 20, nil},
+		{"it is faster now", 90, probed(20), 20, nil},
+		{"it works now", 0, probed(20), 20, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			f.status.Settings.Power = true
+			r := newFastestRig(t, f)
+			r.a.useFastest()
+			s := r.stream("s1")
+			r.answer(s, "c1", tc.first)
+			tc.then(r)
+			if ms := r.a.latency[serverKey{"s1", "c1"}]; ms != tc.row {
+				t.Fatalf("the row shows %d ms, want %d", ms, tc.row)
+			}
+			r.answer(s, "c2", 60)
+			r.idle()
+			r.wantSelections(tc.want...)
+			if said := r.a.fastestNote.title == already || hasNotice(r.a, already); said != (tc.want == nil) {
+				t.Fatalf("note = %q, notices = %q", r.a.fastestNote.text(), r.a.notices)
+			}
+		})
+	}
+}
+
 // The line that says how a search ended speaks of numbers in the rows, and goes with them.
 func TestFastestOutcomeExpiresWithTheResults(t *testing.T) {
 	r := newFastestRig(t, ukServers())

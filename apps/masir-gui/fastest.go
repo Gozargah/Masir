@@ -33,7 +33,7 @@ type fastestPick struct {
 	// the probe, rather than finding one running.
 	waiting map[serverKey]bool
 	total   int
-	answers []fastestAnswer // in the order they came, which decides a tie
+	heard   []fastestAnswer // in the order they came, which decides a tie
 	err     error           // the first subscription that couldn't be tested
 	// idle holds the idle limits of the search's own probes. They can wait for the daemon's
 	// slots behind a test that was running already, whose results show it is moving.
@@ -44,9 +44,10 @@ type fastestPick struct {
 	active serverKey
 }
 
+// fastestAnswer is a server that was measured, whether it responded or not. How fast it is
+// stands in its row, where a newer test can have replaced the search's own result.
 type fastestAnswer struct {
 	key serverKey
-	ms  int64
 	gen uint64
 }
 
@@ -164,12 +165,10 @@ func (a *app) settleFastest(k serverKey, r *pb.LatencyResult) {
 	}
 	delete(p.waiting, k)
 	if r != nil {
+		p.heard = append(p.heard, fastestAnswer{key: k, gen: a.latencyGen[k]})
 		for _, t := range p.idle {
 			t.Reset(latencyIdleLimit)
 		}
-	}
-	if r != nil && r.GetError() == "" {
-		p.answers = append(p.answers, fastestAnswer{key: k, ms: r.GetLatencyMs(), gen: a.latencyGen[k]})
 	}
 	if len(p.waiting) == 0 {
 		a.finishFastest(p)
@@ -206,16 +205,17 @@ func (a *app) finishFastest(p *fastestPick) {
 
 	var best server
 	bestMs := int64(-1)
-	for _, r := range p.answers {
+	for _, r := range p.heard {
 		s, listed := a.subscriptions.byKey[r.key]
 		if !listed || a.latencyGen[r.key] != r.gen { // a refresh removed or replaced it
 			continue
 		}
-		if _, shown := a.latency[r.key]; !shown { // it expired
+		ms, shown := a.latency[r.key]
+		if !shown || ms < 0 { // it expired, or didn't respond
 			continue
 		}
-		if bestMs < 0 || r.ms < bestMs {
-			best, bestMs = s, r.ms
+		if bestMs < 0 || ms < bestMs {
+			best, bestMs = s, ms
 		}
 	}
 	switch active, ok := a.activeKey(); {
