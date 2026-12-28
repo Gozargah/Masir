@@ -847,6 +847,74 @@ func TestRunRetriesWithoutWaitingForTheRegularCheck(t *testing.T) {
 	<-done
 }
 
+// A refresh the person asked for can fail while Run is asleep until the regular check. Its
+// retry is due sooner than that.
+func TestRunRetriesAFailureThatCameWhileItSlept(t *testing.T) {
+	previousDelays := retryDelays
+	retryDelays = []time.Duration{300 * time.Millisecond}
+	t.Cleanup(func() { retryDelays = previousDelays })
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	time.Sleep(200 * time.Millisecond) // nothing is due, so Run is asleep by now
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(context.Background(), s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	refreshed := make(chan struct{}, 1)
+	m.OnChange = func(context.Context) { refreshed <- struct{}{} }
+	p.set(trojanWS, http.StatusOK)
+	select {
+	case <-refreshed:
+	case <-time.After(10 * time.Second):
+		t.Error("Run slept through the retry")
+	}
+	cancel()
+	<-done
+}
+
+// A failure that was saved before this process started has no count here, and is retried
+// a minute after it happened. Run must not sleep past that.
+func TestRunWakesForAFailureFromBeforeItStarted(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(ctx, s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	failed, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := NewManager(m.dir, m.activePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := failed.CheckedAt.Add(10 * time.Second)
+	next.now = func() time.Time { return now }
+	if wait := next.nextCheck(); wait != 50*time.Second {
+		t.Fatalf("Run sleeps %v, want the 50s left until the retry", wait)
+	}
+	now = failed.CheckedAt.Add(2 * time.Minute)
+	if wait := next.nextCheck(); wait != checkEvery {
+		t.Fatalf("Run sleeps %v after the retry was due, want the regular %v", wait, checkEvery)
+	}
+}
+
 func TestTestLatency(t *testing.T) {
 	ctx := context.Background()
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

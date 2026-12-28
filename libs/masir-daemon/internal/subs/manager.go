@@ -190,6 +190,7 @@ type Manager struct {
 	activeCache Active
 	activeKnown bool
 	failures    map[string]refreshFailure // by subscription ID; only since this process started
+	wake        chan struct{}             // a failure was planned that Run may be sleeping past
 
 	// Log reports background activity. OnChange runs after a subscription's configs
 	// change or it's removed, so whoever pins configs can rebuild. Both are optional and
@@ -214,6 +215,7 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 		direct:     &http.Client{Timeout: fetchTimeout},
 		subCache:   make(map[string]*cachedSub),
 		failures:   make(map[string]refreshFailure),
+		wake:       make(chan struct{}, 1),
 		now:        time.Now,
 	}
 	if proxyDial != nil {
@@ -766,12 +768,18 @@ func (m *Manager) defaultInterval() time.Duration {
 func (m *Manager) Run(ctx context.Context) {
 	for {
 		m.refreshDue(ctx)
+		select {
+		case <-m.wake: // its own failures are in the plan that follows
+		default:
+		}
 		t := time.NewTimer(m.nextCheck())
 		select {
 		case <-ctx.Done():
 			t.Stop()
 			return
 		case <-t.C:
+		case <-m.wake: // a refresh the person asked for failed: its retry may come first
+			t.Stop()
 		}
 	}
 }
@@ -784,17 +792,32 @@ func (m *Manager) failed(id string, now time.Time) {
 	// Spread them out: everything that failed with the network would come back at once.
 	f.retryAt = now.Add(delay + mrand.N(delay/10))
 	m.failures[id] = f
+	select {
+	case m.wake <- struct{}{}:
+	default:
+	}
 }
 
 // nextCheck is how long Run sleeps: until the next retry, if that comes before the regular
 // check. A retry that is already past has had its turn, and waits for the regular check.
 func (m *Manager) nextCheck() time.Duration {
+	all, _ := m.List()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	wait, now := checkEvery, m.now()
-	for _, f := range m.failures {
-		if d := f.retryAt.Sub(now); d > 0 {
+	sooner := func(at time.Time) {
+		if d := at.Sub(now); d > 0 {
 			wait = min(wait, d)
+		}
+	}
+	for _, f := range m.failures {
+		sooner(f.retryAt)
+	}
+	// A failure saved before this process started is retried as due says, with no count here.
+	for i := range all {
+		s := &all[i]
+		if _, counted := m.failures[s.ID]; !counted && !s.Local() && s.LastError != "" {
+			sooner(cmp.Or(s.CheckedAt, s.CreatedAt).Add(retryDelays[0]))
 		}
 	}
 	return wait
