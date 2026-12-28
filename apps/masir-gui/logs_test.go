@@ -386,7 +386,7 @@ func TestLogsHoldNoSecrets(t *testing.T) {
 			t.Errorf("the page shows %q:\n%s", s, screen)
 		}
 	}
-	for _, want := range []string{"Masir log: 4 lines, times in UTC\nApp v0.1.0 · background service v0.1.0 · ", " [warn", " [error] open <path>: denied for <email>\n", "\n    dial <"} {
+	for _, want := range []string{"Masir log: 5 lines, times in UTC\nApp v0.1.0 · background service v0.1.0 · ", " [warn", " [error] open <path>: denied for <email>\n", "\n    dial <"} {
 		if !strings.Contains(copied, want) {
 			t.Errorf("no %q in the copied log:\n%s", want, copied)
 		}
