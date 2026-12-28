@@ -922,3 +922,66 @@ func TestExitHopServerTrafficCountsAsTheProxy(t *testing.T) {
 		t.Errorf("outbounds = %+v, want only the proxy with %+v", got, want)
 	}
 }
+
+// A latency test runs its servers as it found them. One that began before the hop came on
+// would go on sending a provider's health checks from the person's own address.
+func TestLatencyTestEndsWhenTheExitHopComesOn(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	direct := e.ownAddress()
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts and never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	res, err := e.ImportLocalConfigs(t.Context(), &pb.ImportLocalConfigsRequest{Text: fmt.Sprintf(`{"remarks":"Slow","outbounds":[
+			{"tag":"node","protocol":"trojan","settings":{"address":"127.0.0.1","port":%d,"password":"x"},"streamSettings":{"security":"tls"}},
+			{"tag":"free","protocol":"freedom"}],
+		"routing":{"rules":[{"network":"tcp,udp","outboundTag":"node"}]},
+		"observatory":{"subjectSelector":["node","free"],"probeURL":%q,"probeInterval":"100ms","enableConcurrency":true}}`,
+		silent.Addr().(*net.TCPAddr).Port, e.exitService.api+"/probe")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.selectServer(e.server.Outbound)
+	done := make(chan error, 1)
+	go func() {
+		done <- e.TestSubscriptionLatency(&pb.TestSubscriptionLatencyRequest{SubscriptionId: res.SubscriptionId}, &testSubscriptionLatencyStream{ctx: t.Context()})
+	}()
+	for deadline := time.Now().Add(10 * time.Second); len(direct()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the test sent no health check")
+		}
+	}
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		wantRefusal(t, err, codes.Aborted, "exit hop was turned on")
+	case <-time.After(3 * time.Second):
+		t.Fatal("the test goes on with the hop on")
+	}
+	before := len(direct())
+	time.Sleep(time.Second)
+	if n := len(direct()); n != before {
+		t.Fatalf("%d health checks left directly with the hop on", n-before)
+	}
+
+	// The next one follows the hop, and turning it on again when it is on ends nothing.
+	again := make(chan error, 1)
+	go func() {
+		again <- e.TestSubscriptionLatency(&pb.TestSubscriptionLatencyRequest{SubscriptionId: res.SubscriptionId}, &testSubscriptionLatencyStream{ctx: t.Context()})
+	}()
+	time.Sleep(500 * time.Millisecond)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-again:
+		t.Fatalf("a test that keeps to the servers ended: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if n := len(direct()); n != before {
+		t.Fatal("a new test sent a health check directly")
+	}
+}

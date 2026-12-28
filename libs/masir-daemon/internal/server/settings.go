@@ -119,6 +119,10 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			if hop == store.ExitHopNone {
 				s.exit.turnedOff++
 			}
+			if hop == store.ExitHopWARP && s.exit.off != nil {
+				s.exit.endOff()
+				s.exit.off, s.exit.endOff = nil, nil
+			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
 			if req.Analytics != nil && s.analytics != nil {

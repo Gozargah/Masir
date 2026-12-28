@@ -78,7 +78,8 @@ A balanced subscription entry comes with settings of its provider, and those can
 from your own address while the exit hop is on. Its health checks go only to its servers: one that
 would go out directly counts as failed, and so does every check that fails while your network is
 down, because asking an address directly whether it is would show yours. The checks leave from the
-servers and not from WARP. A latency test keeps to the servers too.
+servers and not from WARP. A latency test keeps to the servers too, and one that is under way when
+you turn the exit hop on ends there.
 
 What your network still sees is what it takes to reach servers: connections to the selected one, to
 those that rules name and to all that a health check covers, and the lookup of their names. A
