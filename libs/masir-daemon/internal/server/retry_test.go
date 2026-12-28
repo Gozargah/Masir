@@ -122,6 +122,18 @@ func TestADifferentFailureStartsTheRetriesOver(t *testing.T) {
 	if s.lastErr == before || !s.xray.Running() {
 		t.Fatalf("failure = %q after %q, running = %v", s.lastErr, before, s.xray.Running())
 	}
+
+	// Xray names whichever of two taken ports it tried first, so one problem can alternate
+	// between two failures. One that comes back is not new.
+	s.mu.Lock()
+	s.state = first
+	s.mu.Unlock()
+	if got := fmt.Sprint(retries(s, 40*retryEvery)); got != "[7 39]" {
+		t.Fatalf("retried at ticks %s, want the pause to go on doubling for a failure that came back", got)
+	}
+	if s.lastErr != before {
+		t.Fatalf("failure = %q, want %q again", s.lastErr, before)
+	}
 }
 
 // A subscription can refresh more often than the longest pause between retries. When it
