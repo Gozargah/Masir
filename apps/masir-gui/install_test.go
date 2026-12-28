@@ -153,6 +153,9 @@ func TestTheServiceCardIsReadAgainAfterAnError(t *testing.T) {
 	}
 
 	a.notices = nil
+	// After an install the app starts from the service's copy, which it looks for on this
+	// machine. A test has none.
+	a.binary = "test-masir"
 	startServiceFn = func(string) error {
 		info.Running = true
 		return errors.New("the service was started but didn't answer")
