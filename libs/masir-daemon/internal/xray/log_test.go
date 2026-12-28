@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	applog "github.com/xtls/xray-core/app/log"
 	clog "github.com/xtls/xray-core/common/log"
@@ -220,5 +221,51 @@ func TestErrorLogStaysBounded(t *testing.T) {
 	h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "late"})
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("a message after Close opened the log again: %v", err)
+	}
+}
+
+// Xray can echo a value of any size from a subscription, and rotating makes no room for a
+// record that is larger than the whole file.
+func TestErrorLogCutsAHugeRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "error.log")
+	h, err := newErrorLog(&applog.Config{ErrorLogPath: path, ErrorLogLevel: clog.Severity_Warning}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	const records = 4
+	for pad := range records { // the cut lands on every byte of a character
+		h.Handle(&clog.GeneralMessage{Severity: clog.Severity_Warning, Content: "bad value " + strings.Repeat("x", pad) + strings.Repeat("世", maxErrorLog/2)})
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > maxErrorLog {
+		t.Fatalf("the log has %d bytes, want at most %d", len(raw), maxErrorLog)
+	}
+	if !utf8.Valid(raw) || !strings.HasSuffix(string(raw), "\n") {
+		t.Errorf("a character was cut in half, or the last line doesn't end: %q", raw[max(0, len(raw)-20):])
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != records {
+		t.Fatalf("%d lines, want one for each of %d records", len(lines), records)
+	}
+	for _, line := range lines {
+		if len(line) >= maxErrorRecord || len(line) < maxErrorRecord-10 {
+			t.Errorf("a line has %d bytes, want about %d", len(line), maxErrorRecord)
+		}
+		if _, err := time.Parse("2006/01/02 15:04:05.000000", line[:26]); err != nil || !strings.Contains(line[:100], "bad value ") {
+			t.Errorf("the record lost its beginning: %q", line[:100])
+		}
+	}
+
+	// The logger must not take the cut for a short write, and the caller keeps its bytes.
+	record := []byte(strings.Repeat("y", maxErrorLog+1) + "\n")
+	if n, err := h.file.Write(record); n != len(record) || err != nil {
+		t.Errorf("write = %d, %v, want %d", n, err, len(record))
+	}
+	if strings.Trim(string(record), "y") != "\n" {
+		t.Error("the write changed the caller's record")
 	}
 }

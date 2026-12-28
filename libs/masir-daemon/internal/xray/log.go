@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	applog "github.com/xtls/xray-core/app/log"
 	clog "github.com/xtls/xray-core/common/log"
@@ -77,6 +78,10 @@ func newErrorLog(cfg *applog.Config, xray clog.Handler) (*teeHandler, error) {
 // maxErrorLog is how large the error log grows before it becomes the older of two files.
 const maxErrorLog = 5 << 20
 
+// maxErrorRecord is how much of one record is kept. Xray can echo a value of megabytes from
+// a subscription, which nobody reads and which can be larger than the whole log.
+const maxErrorRecord = 64 << 10
+
 // errorLogFile is the error log on disk, kept to two files of maxErrorLog each: the root
 // daemon's is in memory on Linux. teeHandler's lock guards it.
 type errorLogFile struct {
@@ -100,6 +105,10 @@ func (f *errorLogFile) open() error {
 }
 
 func (f *errorLogFile) Write(p []byte) (int, error) {
+	written := len(p) // a cut record counts as written in full
+	if len(p) > maxErrorRecord {
+		p = cutRecord(p)
+	}
 	if f.size > 0 && f.size+int64(len(p)) > maxErrorLog {
 		f.rotate()
 	}
@@ -110,7 +119,23 @@ func (f *errorLogFile) Write(p []byte) (int, error) {
 	}
 	n, err := f.file.Write(p)
 	f.size += int64(n)
-	return n, err
+	if err != nil {
+		return n, err
+	}
+	return written, nil
+}
+
+// cutRecord returns the beginning of a record that is too long, as a line that says so.
+func cutRecord(p []byte) []byte {
+	const end = "… (cut)\n"
+	n := maxErrorRecord - len(end)
+	for range utf8.UTFMax - 1 { // don't leave half a character
+		if utf8.RuneStart(p[n]) {
+			break
+		}
+		n--
+	}
+	return append(p[:n:n], end...) // a copy: the record is the logger's
 }
 
 // rotate moves the log aside. Windows renames only a closed file. A log from before there
