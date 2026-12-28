@@ -223,9 +223,11 @@ func (s *State) newRule(tag string, raw []byte, target Target) (Rule, error) {
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return Rule{}, fmt.Errorf("rule is not a JSON object: %w", ErrInvalid)
 	}
-	for _, k := range []string{"outboundTag", "balancerTag"} {
-		if _, ok := m[k]; ok {
-			return Rule{}, fmt.Errorf("rule JSON can't set %s; use the target: %w", k, ErrInvalid)
+	for key := range m {
+		for _, k := range []string{"outboundTag", "balancerTag"} {
+			if strings.EqualFold(key, k) { // as Xray reads it
+				return Rule{}, fmt.Errorf("rule JSON can't set %s; use the target: %w", k, ErrInvalid)
+			}
 		}
 	}
 	if t, ok := m["ruleTag"]; ok {

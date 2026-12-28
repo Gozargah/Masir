@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -338,6 +340,10 @@ func Build(in Input) (Output, error) {
 		if _, ok := m["ip"]; ok {
 			userIPRules = true
 		}
+		// Masir says these, in whatever spelling the decoder would take for them.
+		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
+			return strings.EqualFold(key, "ruleTag") || strings.EqualFold(key, "outboundTag") || strings.EqualFold(key, "balancerTag")
+		})
 		m["ruleTag"], _ = json.Marshal(rr.Rule.Tag)
 		m["outboundTag"], _ = json.Marshal(rr.OutboundTag)
 		rules = append(rules, m)

@@ -647,3 +647,16 @@ func TestProviderCannotSetWhatMasirKnowsAboutItsProfile(t *testing.T) {
 		t.Fatalf("the way to the server: %v, %d requests left directly", err, direct.Load())
 	}
 }
+
+// A rule's target is chosen beside its JSON. The JSON can't name another one.
+func TestRuleJSONCannotNameItsTarget(t *testing.T) {
+	st := testState(t)
+	st.Rules = []store.Rule{{Tag: "mine", Target: store.Target{Kind: store.TargetProxy},
+		Match: json.RawMessage(`{"domain":["full:mine.test"],"outboundtag":"direct","ruletag":"theirs","balancertag":"masir-fallback"}`)}}
+	e := newExitEngine(t)
+	e.use(Input{State: st, Active: json.RawMessage(activeOut), Exit: &Exit{Device: testDevice()}})
+	got, err := e.TestRoute(context.Background(), xray.RouteQuery{Domain: "mine.test", Port: 443})
+	if err != nil || got.OutboundTag != xray.ExitTag || got.RuleTag != "mine" {
+		t.Fatalf("goes to %q by rule %q, %v; want %q by mine", got.OutboundTag, got.RuleTag, err, xray.ExitTag)
+	}
+}
