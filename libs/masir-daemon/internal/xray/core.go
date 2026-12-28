@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
@@ -143,7 +144,7 @@ const SelectedInboundTag = "masir-selected"
 
 // DNSUpstreamRuleTag names the rule for Masir's DNS over HTTPS requests. Like
 // SelectedInboundTag's, it may not lead to a provider's direct outbound.
-const DNSUpstreamRuleTag = "masir-dns-upstream"
+const DNSUpstreamRuleTag = route.DNSUpstream
 
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")

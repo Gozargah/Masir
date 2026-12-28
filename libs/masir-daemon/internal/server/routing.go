@@ -191,10 +191,12 @@ func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*
 	if res.RuleTag != "" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		// A tag can be reused across applies. Only credit a verified user match.
+		// A tag can be reused across applies. Only credit a verified user match, and name no
+		// rule that may be another one by now.
 		if generation != s.routingGeneration {
 			return out, nil
 		}
+		out.RuleTag = res.RuleTag
 		for _, r := range s.resolved {
 			if r.Rule.Tag == res.RuleTag {
 				out.MatchedUserRule = true
