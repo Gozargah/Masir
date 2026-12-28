@@ -82,9 +82,12 @@ func dial() (pb.DaemonServiceClient, error) {
 // daemon call and latency probe derives from it, so quitting cancels them all.
 var appCtx = context.Background()
 
-// rpc is a context for one daemon call. Fetching a subscription can take a while.
+// rpcTimeout bounds one daemon call. Fetching a subscription can take a while.
+const rpcTimeout = 90 * time.Second
+
+// rpc is a context for one daemon call.
 func rpc() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(appCtx, 90*time.Second)
+	return context.WithTimeout(appCtx, rpcTimeout)
 }
 
 // cancelled reports whether err means the user quit, rather than a failure.

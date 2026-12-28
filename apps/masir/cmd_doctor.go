@@ -1,18 +1,10 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/doctor"
-	"github.com/Gozargah/Masir/libs/masir-core/paths"
-	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // cmdDoctor gathers what the daemon reports, then runs the read-only checks.
@@ -58,47 +50,14 @@ func cmdDoctor(a args) error {
 	return doctorExit(reports)
 }
 
-// gatherDoctorEnv reads what the daemon knows. A socket that answers but fails
-// its status call stays an unknown state instead of pretending the daemon is
-// healthy; a daemon that is down leaves only the saved proxy port to test.
+// gatherDoctorEnv reads what the running daemon knows, without starting one.
 func gatherDoctorEnv() doctor.Env {
-	env := doctor.Env{CLIVersion: version}
-	if c, ok := runningDaemon(); ok {
-		env.DaemonRunning = true
-		ctx, cancel := rpc()
-		defer cancel()
-		if res, err := c.GetStatus(ctx, &pb.GetStatusRequest{}); err != nil {
-			env.StatusError = err.Error()
-		} else if st := res.GetStatus(); st != nil {
-			env.DaemonVersion = st.GetVersion()
-			env.XrayVersion = st.GetXrayVersion()
-			env.XrayRunning = st.GetXrayRunning()
-			env.TunRunning = st.GetTunRunning()
-			env.ProxyAddress = st.GetProxyAddress()
-			env.LastError = st.GetLastError()
-			if s := st.GetSettings(); s != nil {
-				env.TunGateway = s.GetTunGateway()
-				env.Power = s.GetPower()
-				env.AlwaysOnProxy = s.GetAlwaysOnProxy()
-			}
-		} else {
-			env.StatusError = "the status reply was empty"
-		}
-		if env.StatusError == "" {
-			starts, err := xrayStartTimes(ctx, c)
-			if err != nil {
-				env.LogsError = err.Error()
-			} else {
-				env.XrayStarts = starts
-			}
-		}
-	}
-	if env.ProxyAddress == "" {
-		// The daemon is down, but the port it would bind is still worth testing:
-		// that is exactly when another proxy can be holding it.
-		env.ProxyAddress = configuredProxyAddress()
-	}
-	return env
+	return doctor.Gather(appCtx, doctor.Source{
+		Client:  doctor.CLI,
+		Version: version,
+		Daemon:  runningDaemon,
+		Timeout: rpcTimeout,
+	})
 }
 
 // doctorExit turns the worst result into the command's exit code: 2 for a
@@ -111,64 +70,4 @@ func doctorExit(reports []doctor.Report) error {
 		exitStatus = 1
 	}
 	return nil
-}
-
-// xrayStartTimes reads the daemon's own record of Xray starts from its log
-// history. The daemon logs each start with a timestamp, so the count does not
-// depend on Xray's own log level or on the service journal being readable.
-func xrayStartTimes(ctx context.Context, c pb.DaemonServiceClient) ([]time.Time, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	stream, err := c.StreamLogs(ctx, &pb.StreamLogsRequest{MinLevel: "info"})
-	if err != nil {
-		return nil, err
-	}
-	var starts []time.Time
-	for {
-		res, err := stream.Recv()
-		if err == io.EOF {
-			return starts, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		e := res.GetEntry()
-		if e == nil || !strings.Contains(strings.ToLower(e.GetMessage()), "xray started") {
-			continue
-		}
-		starts = append(starts, time.UnixMilli(e.GetTimestampMs()))
-	}
-}
-
-// configuredProxyAddress reads the saved settings, for the case where the
-// daemon is down and cannot report its address. The read is bounded: a home
-// directory on a hung mount must not stall the whole command before the checks
-// even start.
-func configuredProxyAddress() string {
-	done := make(chan string, 1)
-	go func() { done <- readConfiguredProxyAddress() }()
-	select {
-	case addr := <-done:
-		return addr
-	case <-time.After(500 * time.Millisecond):
-		return ""
-	}
-}
-
-func readConfiguredProxyAddress() string {
-	dir, err := paths.ConfigDirNoCreate()
-	if err != nil {
-		return ""
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err != nil {
-		return ""
-	}
-	var s struct {
-		ProxyPort int `json:"proxyPort"`
-	}
-	if json.Unmarshal(data, &s) != nil || s.ProxyPort <= 0 || s.ProxyPort > 65535 {
-		return ""
-	}
-	return fmt.Sprintf("127.0.0.1:%d", s.ProxyPort)
 }
