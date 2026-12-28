@@ -60,9 +60,6 @@ func daemon() (pb.DaemonServiceClient, error) {
 
 // runningDaemon returns a client only if a daemon already answers; it never starts one.
 func runningDaemon() (pb.DaemonServiceClient, bool) {
-	if cachedClient != nil && !cachedClientFromDial {
-		return cachedClient, true // a test's: it must never reach the daemon of this machine
-	}
 	if !daemonAliveFn() {
 		return nil, false
 	}
