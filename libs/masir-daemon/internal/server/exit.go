@@ -419,6 +419,8 @@ type exitRun struct {
 	was          pb.ExitHopState
 }
 
+const warpDown = "the server answers, but WARP behind it doesn't"
+
 // checkExit asks once and says when to ask again; zero means when something changes.
 func (s *Server) checkExit(ctx context.Context) time.Duration {
 	ctx, stop := s.stoppingContext(ctx)
@@ -435,6 +437,8 @@ func (s *Server) checkExit(ctx context.Context) time.Duration {
 	seen, otherWorks, err := s.askExit(ctx, run)
 	if otherWorks {
 		s.moveExit(ctx, run)
+		// When it moved, this is about a path that is gone, and is dropped.
+		s.settleExit(ctx, run, pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, warpDown, trace{})
 		return s.exitService.recheckDown
 	}
 	state, failure := pb.ExitHopState_EXIT_HOP_STATE_UP, ""
@@ -444,7 +448,7 @@ func (s *Server) checkExit(ctx context.Context) time.Duration {
 	case err != nil:
 		state, failure = pb.ExitHopState_EXIT_HOP_STATE_SERVER_DOWN, "the selected server doesn't answer"
 		if _, err := s.askTrace(ctx, s.xray.DialExitServer, s.exitService.serverTimeout); err == nil {
-			state, failure = pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, "the server answers, but WARP behind it doesn't"
+			state, failure = pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, warpDown
 		}
 	}
 	if !s.settleExit(ctx, run, state, failure, seen) {
@@ -590,10 +594,13 @@ func (s *Server) tryExit(ctx context.Context, run exitRun, over warp.Transport) 
 
 // moveExit brings the hop up over the other transport. It is an apply like any other: the
 // hop that runs is gone before the new one is there, and nothing leaves in between.
+//
+// It waits while what is saved fails to run. An apply would try that again and could drop
+// every connection for it, so retryLocked decides when, and the next check after it moves.
 func (s *Server) moveExit(ctx context.Context, run exitRun) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ctx.Err() != nil || s.exit.path != run.path {
+	if ctx.Err() != nil || s.exit.path != run.path || s.lastErr != "" {
 		return
 	}
 	s.exit.cancelCheck = nil // the apply ends the check of the old path, and this is that check

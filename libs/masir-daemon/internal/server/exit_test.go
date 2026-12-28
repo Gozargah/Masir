@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -802,6 +803,84 @@ func TestExitHopLatencyTestsStayOffTheOwnNetwork(t *testing.T) {
 			if left := measure(pb.ExitHop_EXIT_HOP_WARP); len(left) != 0 {
 				t.Fatalf("with the hop on, a latency test left directly: %v", left)
 			}
+		})
+	}
+}
+
+// What is saved can fail to run, by a port that is taken or a server that Xray can't use.
+// Then the config from before goes on, with its hop. That hop may need the other transport,
+// but trying what is saved can drop every connection, and retryLocked says how often.
+func TestExitHopWhileTheSavedConfigFails(t *testing.T) {
+	for name, breaks := range map[string]func(e *exitTest) (mend func()){
+		"a taken port": func(e *exitTest) func() {
+			busy, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			e.t.Cleanup(func() { _ = busy.Close() })
+			next := e.state.Clone()
+			if err := next.AddInbound("extra", fmt.Appendf(nil, `{"listen":"127.0.0.1","port":%d,"protocol":"socks"}`, busy.Addr().(*net.TCPAddr).Port)); err != nil {
+				e.t.Fatal(err)
+			}
+			e.state = next
+			return func() { _ = busy.Close() }
+		},
+		"a server that crashes Xray": func(e *exitTest) func() {
+			set := func(outbound json.RawMessage) {
+				if err := e.subs.SetActive(subs.Active{SubscriptionID: "sub", ConfigID: "one", Name: "One", Outbound: outbound}); err != nil {
+					e.t.Fatal(err)
+				}
+			}
+			set(json.RawMessage(`{"protocol":"vless","settings":{"address":"192.0.2.9","port":443,"id":"5b2f7f0e-6a47-4b0c-9d3e-0c9a6c1d7e11","encryption":"none"},
+				"streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"xhttp"}}}}`))
+			return func() { set(e.server.Outbound) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newExitTest(t, savedDevice)
+			e.selectServer(e.server.Outbound)
+			on(t, e.Server)
+			if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+				t.Fatal(err)
+			}
+			e.wantTransport(pb.ExitTransport_EXIT_TRANSPORT_HTTP3)
+			answered := e.watchLeaks()
+
+			e.mu.Lock()
+			mend := breaks(e)
+			err := e.reconcileLocked(context.Background())
+			e.mu.Unlock()
+			if err == nil || !e.xray.Running() {
+				t.Fatalf("setup: apply = %v, running = %v", err, e.xray.Running())
+			}
+			before := answered()
+			e.wantTransport(pb.ExitTransport_EXIT_TRANSPORT_HTTP3)
+			for deadline := time.Now().Add(10 * time.Second); answered() == before; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatal("the config from before doesn't carry traffic")
+				}
+			}
+			if got := len(retries(e.Server, time.Minute)); got != 2 {
+				t.Fatalf("retried %d times in a minute, want 2", got)
+			}
+
+			_, gen, _, _ := e.xray.OutboundTraffic(context.Background())
+			e.server.DropUDP(true)
+			e.wantState(pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN)
+			time.Sleep(time.Second) // several checks
+			if _, now, _, _ := e.xray.OutboundTraffic(context.Background()); now != gen {
+				t.Fatal("the hop's checks restarted Xray for a config that fails")
+			}
+			if e.logged("Going on over HTTP/2") {
+				t.Fatal("the log says the hop moved")
+			}
+
+			mend()
+			e.subscriptionsChanged(context.Background())
+			if st := e.status(); st.LastError != "" {
+				t.Fatalf("mended: %s", st.LastError)
+			}
+			e.wantTransport(pb.ExitTransport_EXIT_TRANSPORT_HTTP2)
 		})
 	}
 }
