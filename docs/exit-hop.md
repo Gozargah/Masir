@@ -100,8 +100,10 @@ with Cloudflare's WARP service, as the 1.1.1.1 app does. That is one request. Cl
 with the addresses of the tunnel, and with the address and public key of its own end, which Masir
 checks on every connection. By doing this you accept [Cloudflare's
 terms](https://www.cloudflare.com/application/terms/). The request goes through your selected
-server and by no other way, so Cloudflare doesn't see your own address next to the device. If the
-request fails, the exit hop stays as it was and Masir says why.
+server and by no other way, so Cloudflare doesn't see your own address next to the device. While a
+config without a proxy server is selected, Masir refuses to ask at all. Selecting another server
+during the request doesn't move the request there. If it fails, the exit hop stays as it was and
+Masir says why.
 
 The device is saved as `warp.json` in Masir's configuration directory (`~/.config/masir`),
 readable by your user only. It is not part of the settings, and `masir get-config` and the app
@@ -110,7 +112,8 @@ so turning it on again asks Cloudflare for nothing.
 
 Masir never replaces the device by itself. If the file is missing or damaged, traffic stays
 blocked and Masir asks you to get a new one. A new device is registered first, and the old one is
-then removed from Cloudflare if it answers.
+then removed from Cloudflare if it answers. That request too goes only through a proxy server; if
+none is selected by then, the old device stays registered.
 
 Cloudflare doesn't document this registration service, and may change, limit or block it. A
 device that is already registered doesn't need it again. But Cloudflare's answer dates a free

@@ -70,9 +70,9 @@ func ExitServer(active json.RawMessage, profile *subs.OutboundProfile) (udp bool
 		if json.Unmarshal(raw, &o) != nil {
 			continue
 		}
-		switch strings.ToLower(o.Protocol) {
-		case "", "freedom", "direct", "blackhole", "block", "dns", "loopback":
-		case "http":
+		switch {
+		case !xray.IsServer(o.Protocol):
+		case strings.EqualFold(o.Protocol, "http"):
 			web = true
 		default:
 			return true, nil

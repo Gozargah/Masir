@@ -11,9 +11,14 @@ import (
 
 	"github.com/xtls/xray-core/app/outbound"
 	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
+	routesession "github.com/xtls/xray-core/app/router/session"
+	"github.com/xtls/xray-core/common/buf"
 	corenet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/net/cnc"
+	"github.com/xtls/xray-core/common/pipe"
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
+	xruntime "github.com/xtls/xray-core/core/runtime"
 )
 
 const (
@@ -44,22 +49,74 @@ func (c *Core) DialExit(ctx context.Context, network, addr string) (net.Conn, er
 	return c.dialTagLocked(ctx, ExitTag, network, addr)
 }
 
+// ErrNoServer means the selected config leaves from this machine and not from a server.
+var ErrNoServer = errors.New("the selected config has no proxy server in it")
+
+// IsServer reports whether an outbound of this protocol leaves through a proxy server.
+func IsServer(protocol string) bool {
+	switch strings.ToLower(protocol) {
+	case "", "freedom", "direct", "blackhole", "block", "dns", "loopback":
+		return false
+	}
+	return true
+}
+
 // DialExitServer opens a connection through the selected server that skips the exit hop:
 // for registering with the exit's provider, and for telling a dead server from a dead exit.
 // Nothing else may use it, since it leaves from the server's own address.
+//
+// It never leaves from this machine's address. Xray looks an outbound up by its tag some time
+// after a dial has returned, and by then the tag can belong to another config. So the server
+// is looked up here, and the connection stays with it whatever is selected next.
 func (c *Core) DialExitServer(ctx context.Context, network, addr string) (net.Conn, error) {
+	dest, err := corenet.ParseDestination(network + ":" + addr)
+	if err != nil {
+		return nil, err
+	}
+	ctx = session.ContextWithOutbounds(ctx, []*session.Outbound{{OriginalTarget: dest, Target: dest}})
+	// The server looks names up, so choosing it waits for no DNS answer.
+	ctx = session.ContextWithContent(ctx, &session.Content{SkipDNSResolve: true})
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	if !c.hasSelectionLocked() {
 		return nil, ErrNoSelection
 	}
-	for _, o := range c.cur.outbounds {
-		if o.Tag == ProxyTag || strings.HasPrefix(o.Tag, ExitServerPrefix) {
-			return c.dialTagLocked(ctx, o.Tag, network, addr)
-		}
+	tag, err := c.exitServerLocked(ctx)
+	if err != nil {
+		return nil, err
 	}
-	// A profile without an exit hop. Its router picks the server, and never "direct".
-	return c.dialSelectedLocked(ctx, network, addr)
+	handler := c.inst.Outbound.GetHandler(tag)
+	if handler == nil {
+		return nil, ErrNoSelection
+	}
+	limits := pipe.OptionsFromContext(ctx)
+	upReader, upWriter := pipe.New(limits...)
+	downReader, downWriter := pipe.New(limits...)
+	go handler.Dispatch(xruntime.ContextWithInstance(ctx, c.inst.Instance), &buf.Link{Reader: upReader, Writer: downWriter})
+	return cnc.NewConnection(cnc.ConnectionInputMulti(upWriter), cnc.ConnectionOutputMulti(downReader)), nil
+}
+
+// exitServerLocked is the outbound of the selected server for the connection in ctx.
+func (c *Core) exitServerLocked(ctx context.Context) (string, error) {
+	if i := slices.IndexFunc(c.cur.outbounds, func(o item) bool { return o.Tag == ProxyTag }); i >= 0 {
+		var o struct {
+			Protocol string `json:"protocol"`
+		}
+		if err := json.Unmarshal(c.cur.outbounds[i].JSON, &o); err != nil || !IsServer(o.Protocol) {
+			return "", ErrNoServer
+		}
+		return ProxyTag, nil
+	}
+	// A profile's router picks the server, and for these two tags never "direct".
+	inbound := &session.Inbound{Tag: SelectedInboundTag}
+	if c.cur.hasOutbound(ExitTag) {
+		inbound.Tag = ExitServerTag
+	}
+	route, err := c.inst.routes.PickRoute(routesession.AsRoutingContext(session.ContextWithInbound(ctx, inbound)))
+	if err != nil {
+		return "", err
+	}
+	return route.GetOutboundTag(), nil
 }
 
 // ResetExit builds the exit hop again, with a new connection to the server. The hop keeps

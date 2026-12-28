@@ -9,9 +9,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,5 +460,54 @@ func TestExitHopLiveProfile(t *testing.T) {
 	}
 	if second.Packets() == 0 {
 		t.Fatal("the profile's other server carried nothing")
+	}
+}
+
+// A connection to WARP's registration service keeps to the server it was opened through,
+// also when another config is selected at that moment.
+func TestDialExitServerNeverLeavesDirectly(t *testing.T) {
+	var direct atomic.Int64
+	own := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	t.Cleanup(own.Close)
+	site := strings.TrimPrefix(own.URL, "http://")
+	server := warptest.NewServer(t, warptest.NewPeer(t))
+	profile := poolProfile(strings.Replace(string(server.Outbound), "{", `{"tag":"node",`, 1), `{"tag":"free","protocol":"freedom"}`)
+	profile.Routing = json.RawMessage(`{"rules":[{"network":"tcp,udp","outboundTag":"free"}]}`)
+
+	for name, in := range map[string]Input{"server": {Active: server.Outbound}, "profile": {ActiveProfile: profile}} {
+		t.Run(name, func(t *testing.T) {
+			e := newExitEngine(t)
+			in.State = testState(t)
+			e.use(in)
+			ctx, cancel := context.WithCancel(context.Background())
+			var wg sync.WaitGroup
+			defer func() { cancel(); wg.Wait() }()
+			var opened atomic.Int64
+			for range 8 {
+				wg.Go(func() {
+					for ctx.Err() == nil {
+						conn, err := e.DialExitServer(ctx, "tcp", site)
+						if err != nil {
+							continue
+						}
+						opened.Add(1)
+						_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+						_, _ = io.Copy(io.Discard, conn)
+						_ = conn.Close()
+					}
+				})
+			}
+			without := Input{State: in.State, Active: json.RawMessage(`{"protocol":"freedom"}`)}
+			for end := time.Now().Add(2 * time.Second); time.Now().Before(end); {
+				e.use(without)
+				e.use(in)
+			}
+			if opened.Load() == 0 {
+				t.Fatal("nothing was opened")
+			}
+			if n := direct.Load(); n != 0 {
+				t.Fatalf("%d of %d connections left from the person's own address", n, opened.Load())
+			}
+		})
 	}
 }

@@ -215,7 +215,8 @@ func (s *Server) saveExitDeviceLocked(d warp.Device) error {
 
 // registerExit asks Cloudflare for a device, through the selected server and by no other
 // way: Cloudflare would otherwise learn the person's own address together with the keys.
-// Expects s.exitRegister held, and s.mu not.
+// DialExitServer holds to that when the selection changes meanwhile; the check here says what
+// to do about it. Expects s.exitRegister held, and s.mu not.
 func (s *Server) registerExit(ctx context.Context) (warp.Device, error) {
 	if s.xray.Running() && !s.xray.HasSelection() {
 		return warp.Device{}, status.Error(codes.FailedPrecondition, "select a server first: a WARP device is registered through it")
@@ -223,6 +224,12 @@ func (s *Server) registerExit(ctx context.Context) (warp.Device, error) {
 	if !s.xray.HasSelection() {
 		return warp.Device{}, status.Error(codes.FailedPrecondition,
 			"turn masir on first: a WARP device is registered through your server, never directly")
+	}
+	s.mu.Lock()
+	err := s.exitServerLocked()
+	s.mu.Unlock()
+	if err != nil {
+		return warp.Device{}, toStatus(err)
 	}
 	s.setRegistering(true, "")
 	// Not the caller's context: a device that Cloudflare has made is worth saving even when

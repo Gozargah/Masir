@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +32,7 @@ type cloudflare struct {
 	n       int // devices made
 	deleted []string
 	answer  http.HandlerFunc // instead of a device
+	wait    func()           // before the next device
 }
 
 func (c *cloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -42,6 +45,12 @@ func (c *cloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if c.answer != nil {
 		c.answer(w, r)
 		return
+	}
+	if wait := c.wait; wait != nil {
+		c.wait = nil
+		c.mu.Unlock()
+		wait()
+		c.mu.Lock()
 	}
 	var asked struct{ Key string }
 	if json.NewDecoder(r.Body).Decode(&asked) != nil {
@@ -65,6 +74,13 @@ func (c *cloudflare) refuse(h http.HandlerFunc) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.answer = h
+}
+
+// pause runs wait while the next registration is with Cloudflare.
+func (c *cloudflare) pause(wait func()) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.wait = wait
 }
 
 type exitTest struct {
@@ -106,9 +122,15 @@ func newExitTest(t *testing.T, prepare func(dir string, peer *warptest.Peer)) *e
 
 func (e *exitTest) selectServer(outbound json.RawMessage) {
 	e.t.Helper()
+	e.selectActive(subs.Active{Outbound: outbound})
+}
+
+func (e *exitTest) selectActive(active subs.Active) {
+	e.t.Helper()
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := e.subs.SetActive(subs.Active{SubscriptionID: "sub", ConfigID: "one", Name: "One", Outbound: outbound}); err != nil {
+	active.SubscriptionID, active.ConfigID, active.Name = "sub", "one", "One"
+	if err := e.subs.SetActive(active); err != nil {
 		e.t.Fatal(err)
 	}
 	if err := e.reconcileLocked(context.Background()); err != nil {
@@ -241,6 +263,94 @@ func TestExitHopRegistersOnceThroughTheServer(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ownAddress serves WARP's registration service at an address this machine reaches without a
+// server too, so that a request that goes out directly shows. Through the server the same
+// address leads to e.api.
+func (e *exitTest) ownAddress() (requests func() []string) {
+	e.t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		mu.Unlock()
+		http.StripPrefix("/api", e.api).ServeHTTP(w, r)
+	}))
+	e.t.Cleanup(web.Close)
+	e.exitService.api = web.URL + "/api"
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func (e *exitTest) logged(words string) bool {
+	history, _, unsubscribe := e.logs.subscribeWithHistory()
+	unsubscribe()
+	return slices.ContainsFunc(history, func(l *pb.LogEntry) bool { return strings.Contains(l.Message, words) })
+}
+
+const noServer = `{"protocol":"freedom"}`
+
+// A config without a proxy server can be selected while the hop is off, and it goes out from
+// the person's own address. Neither a registration nor the removal of a device may use it.
+func TestExitDeviceIsNeverRenewedDirectly(t *testing.T) {
+	renew := func(e *exitTest) error {
+		_, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{})
+		return err
+	}
+	for name, selected := range map[string]subs.Active{
+		"server":  {Outbound: json.RawMessage(noServer)},
+		"profile": {Profile: &subs.OutboundProfile{Outbounds: []json.RawMessage{json.RawMessage(`{"tag":"free","protocol":"freedom"}`)}, Routing: json.RawMessage(`{}`)}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newExitTest(t, savedDevice)
+			direct := e.ownAddress()
+			e.selectActive(selected)
+			on(t, e.Server)
+			wantRefusal(t, renew(e), codes.FailedPrecondition, "no proxy server")
+			if seen := direct(); len(seen) != 0 {
+				t.Fatalf("left from the person's own address: %v", seen)
+			}
+			if d, err := warp.Load(e.dir); err != nil || d.ID != e.peer.Device.ID {
+				t.Fatalf("a refused renewal left %q, %v", d.ID, err)
+			}
+		})
+	}
+
+	t.Run("selected during a renewal", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		direct := e.ownAddress()
+		e.selectServer(e.server.Outbound)
+		on(t, e.Server)
+		asked, release := make(chan struct{}), make(chan struct{})
+		e.api.pause(func() { close(asked); <-release })
+		done := make(chan error, 1)
+		go func() { done <- renew(e) }()
+		<-asked
+		e.selectServer(json.RawMessage(noServer))
+		close(release)
+		if err := <-done; err != nil {
+			t.Fatalf("a registration that is already with Cloudflare: %v", err)
+		}
+		if d, err := warp.Load(e.dir); err != nil || d.ID != "device-1" {
+			t.Fatalf("saved %q, %v", d.ID, err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if seen := direct(); len(seen) != 0 {
+				t.Fatalf("left from the person's own address: %v", seen)
+			}
+			if e.logged("the previous WARP device is still registered") {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("nobody tried to remove the old device")
+			}
+		}
+	})
 }
 
 func TestExitHopRegistrationFails(t *testing.T) {
