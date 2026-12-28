@@ -10,12 +10,33 @@ permissions:
 
 jobs:
   ci:
-    # Every other job waits for this one, directly or through `release`: a tag whose tests
-    # fail publishes nothing.
+    # Every job that builds or publishes waits for this one, directly or through `release`:
+    # a tag whose tests fail publishes nothing.
     uses: ./.github/workflows/ci.yml
 
+  geo:
+    # One upstream release for every job that packs geo data. "latest" can change between
+    # them, and the command line and the app would then ship different data.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.latest.outputs.tag }}
+    steps:
+      - name: Find the latest geo data release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api repos/Loyalsoldier/v2ray-rules-dat/releases/latest --jq .tag_name)
+          # An empty tag would make every job use "latest" again.
+          if ! [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::unexpected geo data release tag: $tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   release:
-    needs: ci
+    needs: [ci, geo]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -44,6 +65,7 @@ jobs:
         run: sh scripts/with-xray.sh goreleaser release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MASIR_GEO_TAG: ${{ needs.geo.outputs.tag }}
           # The minisign public key(s) the built masir checks releases against.
           MASIR_UPDATE_PUBKEY: ${{ vars.MASIR_UPDATE_PUBKEY }}
           # Public PostHog project token and host, stored as repository variables.
@@ -75,7 +97,7 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" checksums.txt.minisig --clobber
   gui:
     # After the draft release exists, so `gh release upload` has somewhere to put the apps.
-    needs: release
+    needs: [release, geo]
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +116,7 @@ jobs:
       MASIR_UPDATE_PUBKEY: ${{ vars.MASIR_UPDATE_PUBKEY }}
       MASIR_POSTHOG_KEY: ${{ vars.MASIR_POSTHOG_KEY }}
       MASIR_POSTHOG_HOST: ${{ vars.MASIR_POSTHOG_HOST }}
+      MASIR_GEO_TAG: ${{ needs.geo.outputs.tag }}
       MASIR_SIGN_COMPONENTS: "1"
       # The signing keys are set only on the steps that build with them.
     steps:
