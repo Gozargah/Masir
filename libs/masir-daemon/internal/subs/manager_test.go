@@ -14,12 +14,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
 // provider is a fake subscription server whose body and status can change between fetches.
@@ -109,6 +112,159 @@ func TestAddAndList(t *testing.T) {
 	}
 }
 
+// The selection is saved beside the other settings, not in the subscriptions' folder, and
+// its copy holds the chosen servers' credentials too.
+func TestStartRemovesWhatACrashedSaveOfTheSelectionLeft(t *testing.T) {
+	m := newTestManager(t, nil)
+	dir := filepath.Dir(m.activePath)
+	leftovers := []string{".active.json-0123456789ab", ".active.json-42"}
+	keep := []string{
+		"active.json",
+		"active.json.bad",
+		".settings.json-0123456789ab", // another writer's, which may be at work
+		".active.json-0123456789abc",
+		"subscriptions",
+	}
+	for _, name := range append(slices.Clone(leftovers), keep...) {
+		if name == "subscriptions" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewManager(m.dir, m.activePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	slices.Sort(keep)
+	if !slices.Equal(got, keep) {
+		t.Fatalf("after a start:\n got %q\nwant %q", got, keep)
+	}
+}
+
+func TestStartRemovesOnlyWhatACrashedSaveLeft(t *testing.T) {
+	m := newTestManager(t, nil)
+	const id = "0123456789abcdef"
+	leftovers := []string{
+		"." + id + ".json-0123456789ab", // a pinned write
+		"." + id + ".json-4294967295",   // a plain one
+		"." + LocalID + ".json-7",
+	}
+	keep := []string{
+		id + ".json",
+		LocalID + ".json",
+		id + ".json-0123456789ab",          // not hidden
+		"." + id + ".json",                 // no suffix
+		"." + id + ".json-",                // an empty one
+		"." + id + ".json-0123456789abc",   // too long
+		"." + id + ".json-ABCDEF012345",    // not ours
+		"." + id + ".json-1234567890.json", // something after it
+		".0123.json-0123456789ab",          // not a subscription
+		".notes.json-0123456789ab",
+		"." + id + ".txt-0123456789ab",
+		".DS_Store",
+	}
+	for _, name := range append(slices.Clone(leftovers), keep...) {
+		if err := os.WriteFile(filepath.Join(m.dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := "." + id + ".json-99"
+	if err := os.Mkdir(filepath.Join(m.dir, folder), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewManager(m.dir, m.activePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(m.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	want := append(slices.Clone(keep), folder)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("after a start:\n got %q\nwant %q", got, want)
+	}
+}
+
+// Both calls pass the first check, because neither has saved anything while they download.
+func TestSameURLTwiceAtOnceIsSavedOnce(t *testing.T) {
+	ctx := context.Background()
+	for _, alter := range []bool{false, true} {
+		t.Run(fmt.Sprintf("alter=%v", alter), func(t *testing.T) {
+			var both sync.WaitGroup
+			both.Add(2)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/same" {
+					both.Done()
+					both.Wait()
+				}
+				_, _ = w.Write([]byte(trojanWS))
+			}))
+			t.Cleanup(srv.Close)
+			m := newTestManager(t, nil)
+			same, want := srv.URL+"/same", 1
+			second := func() error {
+				_, err := m.Add(ctx, same, "", 0)
+				return err
+			}
+			if alter {
+				other, err := m.Add(ctx, srv.URL+"/other", "", 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = 2
+				second = func() error {
+					_, err := m.Alter(ctx, other.ID, nil, &same, nil)
+					return err
+				}
+			}
+			errs := make(chan error, 2)
+			go func() { errs <- second() }()
+			go func() {
+				_, err := m.Add(ctx, same, "", 0)
+				errs <- err
+			}()
+			a, b := <-errs, <-errs
+			if a != nil {
+				a, b = b, a
+			}
+			if a != nil || !errors.Is(b, ErrExists) {
+				t.Fatalf("results = %v and %v, want one success and one ErrExists", a, b)
+			}
+			all, err := m.List()
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An Alter that lost keeps its own URL; an Add that lost leaves nothing.
+			if alter && len(all) == 1 && all[0].URL == same {
+				want = 1
+			}
+			saved := 0
+			for _, s := range all {
+				if s.URL == same {
+					saved++
+				}
+			}
+			if saved != 1 || len(all) != want {
+				t.Fatalf("%d of %d subscriptions have the URL, want 1 of %d", saved, len(all), want)
+			}
+		})
+	}
+}
+
 func TestListWithErrorsReportsUnreadableSubscription(t *testing.T) {
 	ctx := context.Background()
 	p := newProvider(t, trojanWS)
@@ -173,7 +329,7 @@ func TestUpdateKeepsLatencyAndSurvivesFailure(t *testing.T) {
 	}
 }
 
-func TestRefreshApplyUsesCallerContext(t *testing.T) {
+func TestRefreshApplyOutlivesTheFetch(t *testing.T) {
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			p := newProvider(t, trojanWS)
@@ -202,11 +358,52 @@ func TestRefreshApplyUsesCallerContext(t *testing.T) {
 			if err := applyCtx.Err(); err != nil {
 				t.Fatalf("apply context already canceled: %v", err)
 			}
+			// A person's Ctrl-C must not stop the apply of servers already saved. The
+			// daemon stopping does end a background one.
 			cancel()
-			if !errors.Is(applyCtx.Err(), context.Canceled) {
-				t.Fatal("apply context did not preserve caller cancellation")
+			if canceled := applyCtx.Err() != nil; canceled != background {
+				t.Fatalf("apply canceled with its caller = %v, want %v", canceled, background)
 			}
 		})
+	}
+}
+
+func TestCancelledRefreshIsNotAProviderFailure(t *testing.T) {
+	var hang atomic.Bool
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(srv.Close)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(m.path(s.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hang.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	if _, err := m.Update(ctx, s.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("update = %v, want the caller's cancellation", err)
+	}
+	after, err := os.ReadFile(m.path(s.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("a cancelled refresh changed the subscription:\n%s", after)
 	}
 }
 
@@ -377,6 +574,74 @@ func TestFetchRetriesThroughProxy(t *testing.T) {
 	}
 }
 
+// A blocked provider often accepts the connection, or drops it, and never answers.
+func TestUpdateFallsBackToTheProxyWhenTheDirectRouteHangs(t *testing.T) {
+	previousTimeout, previousDirect := refreshTimeout, directTimeout
+	refreshTimeout, directTimeout = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { refreshTimeout, directTimeout = previousTimeout, previousDirect })
+
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	p := newProvider(t, trojanWS)
+	var dials atomic.Int32
+	m := newTestManager(t, func(ctx context.Context, network, _ string) (net.Conn, error) {
+		dials.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, network, p.srv.Listener.Addr().String())
+	})
+	s, err := m.Add(context.Background(), "http://"+silent.Addr().String()+"/sub", "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials.Store(0)
+	m.viaProxy.CloseIdleConnections()
+	p.set(ssLink(), http.StatusOK)
+	u, err := m.Update(context.Background(), s.ID)
+	if err != nil {
+		t.Fatalf("update = %v, want success through the proxy", err)
+	}
+	if len(u.Configs) != 1 || u.Configs[0].Name != "SS" || dials.Load() != 1 {
+		t.Fatalf("configs = %+v after %d proxy dials, want the new server after 1", u.Configs, dials.Load())
+	}
+}
+
+// With masir off nothing can take over, so a slow provider keeps the time it always had.
+func TestSlowProviderIsNotCutShortWithoutAProxy(t *testing.T) {
+	previousDirect := directTimeout
+	directTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { directTimeout = previousDirect })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(4 * directTimeout)
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(slow.Close)
+	m := newTestManager(t, func(context.Context, string, string) (net.Conn, error) { return nil, xray.ErrNotRunning })
+	if _, err := m.Add(context.Background(), slow.URL, "", 0); err != nil {
+		t.Fatalf("a slow provider failed: %v", err)
+	}
+}
+
+// A subscription whose servers have all expired is the one that most needs its refresh,
+// and then the proxy runs but reaches nothing.
+func TestSlowProviderIsAskedAgainWhenTheProxyFails(t *testing.T) {
+	previousDirect := directTimeout
+	directTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { directTimeout = previousDirect })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(4 * directTimeout)
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(slow.Close)
+	m := newTestManager(t, func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("the proxy's server doesn't answer")
+	})
+	if _, err := m.Add(context.Background(), slow.URL, "", 0); err != nil {
+		t.Fatalf("a slow provider failed behind a dead proxy: %v", err)
+	}
+}
+
 func TestAlterAndRemove(t *testing.T) {
 	ctx := context.Background()
 	p := newProvider(t, trojanWS)
@@ -476,19 +741,177 @@ func TestFollowActive(t *testing.T) {
 func TestDue(t *testing.T) {
 	now := time.Now()
 	s := Subscription{CreatedAt: now.Add(-time.Hour), CheckedAt: now.Add(-time.Hour)}
-	if s.due(now, DefaultInterval) {
+	if s.due(now, DefaultInterval, time.Time{}) {
 		t.Error("due an hour into a 12h interval")
 	}
-	if !s.due(now, 30*time.Minute) {
+	if !s.due(now, 30*time.Minute, time.Time{}) {
 		t.Error("not due an hour into a 30m setting")
 	}
 	s.CustomIntervalMinutes = 30
-	if !s.due(now, DefaultInterval) {
+	if !s.due(now, DefaultInterval, time.Time{}) {
 		t.Error("its own 30m interval wins over the setting")
 	}
 	s = Subscription{CheckedAt: now.Add(-45 * time.Minute), LastError: "boom"}
-	if !s.due(now, DefaultInterval) {
-		t.Error("a failed subscription should retry after 30m")
+	if !s.due(now, DefaultInterval, time.Time{}) {
+		t.Error("a failed subscription should retry before its next interval")
+	}
+	if s.due(now, DefaultInterval, now.Add(time.Second)) {
+		t.Error("due before the retry its failures earned")
+	}
+}
+
+func TestFailedRefreshRetriesSoonThenBacksOff(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := s.CreatedAt.Add(DefaultInterval)
+	m.now = func() time.Time { return now }
+	// refresh runs what Run would, and reports whether the subscription was tried.
+	refresh := func() bool {
+		t.Helper()
+		m.refreshDue(ctx)
+		got, err := m.Get(s.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.CheckedAt.Equal(now)
+	}
+	failInARow := func() {
+		t.Helper()
+		p.set("", http.StatusBadGateway)
+		if !refresh() {
+			t.Fatal("not refreshed when its interval was over")
+		}
+		for i, minutes := range []int{1, 5, 15, 30, 30} {
+			delay := time.Duration(minutes) * time.Minute
+			failedAt := now
+			if wait := m.nextCheck(); wait < min(delay, checkEvery) || wait > checkEvery || (minutes == 1 && wait > 2*delay) {
+				t.Fatalf("after failure %d Run sleeps %v", i+1, wait)
+			}
+			if now = failedAt.Add(delay - time.Second); refresh() {
+				t.Fatalf("failure %d was retried before %v", i+1, delay)
+			}
+			if now = failedAt.Add(delay + delay/10); !refresh() {
+				t.Fatalf("failure %d was not retried after %v", i+1, delay)
+			}
+		}
+	}
+	failInARow()
+	p.set(trojanWS, http.StatusOK)
+	now = now.Add(time.Hour)
+	if !refresh() || m.nextCheck() != checkEvery {
+		t.Fatalf("after a success Run sleeps %v, want the regular %v", m.nextCheck(), checkEvery)
+	}
+	now = now.Add(DefaultInterval)
+	failInARow()
+}
+
+func TestRunRetriesWithoutWaitingForTheRegularCheck(t *testing.T) {
+	previousDelays := retryDelays
+	retryDelays = []time.Duration{300 * time.Millisecond} // longer than a slow disk takes to save
+	t.Cleanup(func() { retryDelays = previousDelays })
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(context.Background(), s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	refreshed := make(chan struct{}, 1)
+	m.OnChange = func(context.Context) { refreshed <- struct{}{} }
+	tries := 0
+	m.Diagnostic = func(context.Context, string, string, error) {
+		if tries++; tries == 3 {
+			p.set(trojanWS, http.StatusOK)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	select {
+	case <-refreshed:
+	case <-time.After(10 * time.Second):
+		t.Error("Run did not retry")
+	}
+	cancel()
+	<-done
+}
+
+// A refresh the person asked for can fail while Run is asleep until the regular check. Its
+// retry is due sooner than that.
+func TestRunRetriesAFailureThatCameWhileItSlept(t *testing.T) {
+	previousDelays := retryDelays
+	retryDelays = []time.Duration{300 * time.Millisecond}
+	t.Cleanup(func() { retryDelays = previousDelays })
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.Run(ctx)
+	}()
+	time.Sleep(200 * time.Millisecond) // nothing is due, so Run is asleep by now
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(context.Background(), s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	refreshed := make(chan struct{}, 1)
+	m.OnChange = func(context.Context) { refreshed <- struct{}{} }
+	p.set(trojanWS, http.StatusOK)
+	select {
+	case <-refreshed:
+	case <-time.After(10 * time.Second):
+		t.Error("Run slept through the retry")
+	}
+	cancel()
+	<-done
+}
+
+// A failure that was saved before this process started has no count here, and is retried
+// a minute after it happened. Run must not sleep past that.
+func TestRunWakesForAFailureFromBeforeItStarted(t *testing.T) {
+	ctx := context.Background()
+	p := newProvider(t, trojanWS)
+	m := newTestManager(t, nil)
+	s, err := m.Add(ctx, p.srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.set("", http.StatusBadGateway)
+	if _, err := m.Update(ctx, s.ID); !errors.Is(err, ErrFetch) {
+		t.Fatalf("got %v, want ErrFetch", err)
+	}
+	failed, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := NewManager(m.dir, m.activePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := failed.CheckedAt.Add(10 * time.Second)
+	next.now = func() time.Time { return now }
+	if wait := next.nextCheck(); wait != 50*time.Second {
+		t.Fatalf("Run sleeps %v, want the 50s left until the retry", wait)
+	}
+	now = failed.CheckedAt.Add(2 * time.Minute)
+	if wait := next.nextCheck(); wait != checkEvery {
+		t.Fatalf("Run sleeps %v after the retry was due, want the regular %v", wait, checkEvery)
 	}
 }
 
@@ -536,6 +959,87 @@ func TestTestLatency(t *testing.T) {
 
 	if err := m.TestLatency(ctx, s.ID, []string{"nope"}, target.URL, nil, func(string, Latency) {}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown config id: %v", err)
+	}
+}
+
+// instantResults is a manager with n servers whose tests end at once, without a probe:
+// each calls build, which must fail.
+func instantResults(t *testing.T, n int, build func(i int) error) (*Manager, *Subscription) {
+	t.Helper()
+	m := newTestManager(t, nil)
+	s := &Subscription{ID: newID(), Name: "many"}
+	for i := range n {
+		out := json.RawMessage(fmt.Sprintf(`{"protocol":"freedom","tag":"%d"}`, i))
+		s.Configs = append(s.Configs, Config{ID: fmt.Sprintf("c%d", i), Outbound: out, Profile: &OutboundProfile{Outbounds: []json.RawMessage{out}}})
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.save(s); err != nil {
+		t.Fatal(err)
+	}
+	m.BuildProbeProfile = func(c Config) ([]byte, error) {
+		i, _ := strconv.Atoi(strings.TrimPrefix(c.ID, "c"))
+		return nil, build(i)
+	}
+	return m, s
+}
+
+func TestLatencyResultsShareWrites(t *testing.T) {
+	const n = 500
+	m, s := instantResults(t, n, func(int) error { return errors.New("no route") })
+	reader, err := NewManager(m.dir, m.activePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every write replaces the file, and at least one report follows each.
+	writes, reports := 0, 0
+	var last os.FileInfo
+	err = m.TestLatency(context.Background(), s.ID, nil, "", nil, func(id string, l Latency) {
+		reports++
+		fi, err := os.Stat(m.path(s.ID))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !sameFileStat(last, fi) {
+			writes++
+			last = fi
+		}
+		c, err := reader.Config(s.ID, id)
+		if err != nil || c.Latency == nil || c.Latency.Error != l.Error || !c.Latency.TestedAt.Equal(l.TestedAt) {
+			t.Errorf("%s reported before its result was saved (read error: %v)", id, err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reports != n || writes > n/5 {
+		t.Fatalf("%d reports after %d writes, want %d reports and far fewer writes", reports, writes, n)
+	}
+}
+
+func TestCancelledLatencyTestKeepsFinishedResults(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const finished = 100
+	m, s := instantResults(t, 2*finished, func(i int) error {
+		if i == finished {
+			cancel()
+		}
+		return errors.New("no route")
+	})
+	reported := map[string]bool{}
+	if err := m.TestLatency(ctx, s.ID, nil, "", nil, func(id string, _ Latency) { reported[id] = true }); err != nil {
+		t.Fatal(err)
+	}
+	after, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range after.Configs {
+		if want := i < finished; reported[c.ID] != want || (c.Latency != nil) != want {
+			t.Fatalf("%s: reported=%v saved=%v, want %v", c.ID, reported[c.ID], c.Latency != nil, want)
+		}
 	}
 }
 
@@ -1090,6 +1594,72 @@ func TestStaleRefreshFailureDoesNotMarkNewURL(t *testing.T) {
 	}
 	if got.LastError != "" || got.URL != newURL || len(got.Configs) == 0 || got.Configs[0].Protocol == "trojan" {
 		t.Fatalf("stale failed refresh polluted newer subscription: %+v", got)
+	}
+}
+
+// A refresh that takes longer than another change must still be saved, unless that change
+// brought newer servers.
+func TestRefreshIsSavedDespiteAnotherChange(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name   string
+		during func(t *testing.T, m *Manager, id string)
+	}{
+		{"failed refresh", func(t *testing.T, m *Manager, id string) {
+			if _, err := m.Update(ctx, id); !errors.Is(err, ErrFetch) {
+				t.Errorf("the other refresh = %v, want ErrFetch", err)
+			}
+		}},
+		{"rename", func(t *testing.T, m *Manager, id string) {
+			name := "renamed"
+			if _, err := m.Alter(ctx, id, &name, nil, nil); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started, release := make(chan struct{}), make(chan struct{})
+			var count atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				switch count.Add(1) {
+				case 1:
+					_, _ = w.Write([]byte(trojanWS))
+				case 2:
+					close(started)
+					<-release
+					_, _ = w.Write([]byte(links()))
+				default:
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			}))
+			defer srv.Close()
+			m := newTestManager(t, nil)
+			s, err := m.Add(ctx, srv.URL, "mine", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := m.Update(ctx, s.ID)
+				done <- err
+			}()
+			<-started
+			tc.during(t, m, s.ID)
+			close(release)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			got, err := m.Get(s.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Configs) != 4 || got.LastError != "" {
+				t.Fatalf("stored %d configs with error %q, want the 4 the provider served", len(got.Configs), got.LastError)
+			}
+			if tc.name == "rename" && got.Name != "renamed" {
+				t.Fatalf("name = %q, the refresh undid the rename", got.Name)
+			}
+		})
 	}
 }
 
