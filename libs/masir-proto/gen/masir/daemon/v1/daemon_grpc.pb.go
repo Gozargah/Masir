@@ -36,6 +36,7 @@ const (
 	DaemonService_SetPower_FullMethodName                  = "/masir.daemon.v1.DaemonService/SetPower"
 	DaemonService_SetFallback_FullMethodName               = "/masir.daemon.v1.DaemonService/SetFallback"
 	DaemonService_SetTunEnabled_FullMethodName             = "/masir.daemon.v1.DaemonService/SetTunEnabled"
+	DaemonService_RenewExitDevice_FullMethodName           = "/masir.daemon.v1.DaemonService/RenewExitDevice"
 	DaemonService_ListRoutingRules_FullMethodName          = "/masir.daemon.v1.DaemonService/ListRoutingRules"
 	DaemonService_AddRouting_FullMethodName                = "/masir.daemon.v1.DaemonService/AddRouting"
 	DaemonService_RemoveRouting_FullMethodName             = "/masir.daemon.v1.DaemonService/RemoveRouting"
@@ -113,6 +114,9 @@ type DaemonServiceClient interface {
 	SetPower(ctx context.Context, in *SetPowerRequest, opts ...grpc.CallOption) (*SetPowerResponse, error)
 	SetFallback(ctx context.Context, in *SetFallbackRequest, opts ...grpc.CallOption) (*SetFallbackResponse, error)
 	SetTunEnabled(ctx context.Context, in *SetTunEnabledRequest, opts ...grpc.CallOption) (*SetTunEnabledResponse, error)
+	// Registers another WARP device in place of the saved one, through the selected server.
+	// FAILED_PRECONDITION without a running selection.
+	RenewExitDevice(ctx context.Context, in *RenewExitDeviceRequest, opts ...grpc.CallOption) (*RenewExitDeviceResponse, error)
 	// routing
 	ListRoutingRules(ctx context.Context, in *ListRoutingRulesRequest, opts ...grpc.CallOption) (*ListRoutingRulesResponse, error)
 	AddRouting(ctx context.Context, in *AddRoutingRequest, opts ...grpc.CallOption) (*AddRoutingResponse, error)
@@ -381,6 +385,16 @@ func (c *daemonServiceClient) SetTunEnabled(ctx context.Context, in *SetTunEnabl
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetTunEnabledResponse)
 	err := c.cc.Invoke(ctx, DaemonService_SetTunEnabled_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RenewExitDevice(ctx context.Context, in *RenewExitDeviceRequest, opts ...grpc.CallOption) (*RenewExitDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RenewExitDeviceResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RenewExitDevice_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -852,6 +866,9 @@ type DaemonServiceServer interface {
 	SetPower(context.Context, *SetPowerRequest) (*SetPowerResponse, error)
 	SetFallback(context.Context, *SetFallbackRequest) (*SetFallbackResponse, error)
 	SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error)
+	// Registers another WARP device in place of the saved one, through the selected server.
+	// FAILED_PRECONDITION without a running selection.
+	RenewExitDevice(context.Context, *RenewExitDeviceRequest) (*RenewExitDeviceResponse, error)
 	// routing
 	ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error)
 	AddRouting(context.Context, *AddRoutingRequest) (*AddRoutingResponse, error)
@@ -979,6 +996,9 @@ func (UnimplementedDaemonServiceServer) SetFallback(context.Context, *SetFallbac
 }
 func (UnimplementedDaemonServiceServer) SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetTunEnabled not implemented")
+}
+func (UnimplementedDaemonServiceServer) RenewExitDevice(context.Context, *RenewExitDeviceRequest) (*RenewExitDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewExitDevice not implemented")
 }
 func (UnimplementedDaemonServiceServer) ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRoutingRules not implemented")
@@ -1405,6 +1425,24 @@ func _DaemonService_SetTunEnabled_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).SetTunEnabled(ctx, req.(*SetTunEnabledRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RenewExitDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RenewExitDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RenewExitDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RenewExitDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RenewExitDevice(ctx, req.(*RenewExitDeviceRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2184,6 +2222,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetTunEnabled",
 			Handler:    _DaemonService_SetTunEnabled_Handler,
+		},
+		{
+			MethodName: "RenewExitDevice",
+			Handler:    _DaemonService_RenewExitDevice_Handler,
 		},
 		{
 			MethodName: "ListRoutingRules",

@@ -21,6 +21,19 @@ func (s *Server) GetSettings(ctx context.Context, _ *pb.GetSettingsRequest) (*pb
 
 func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsRequest) (*pb.UpdateSettingsResponse, error) {
 	var out store.Settings
+	hop := store.ExitHop("")
+	if req.ExitHop != nil {
+		var err error
+		if hop, err = pbToStoreExitHop(*req.ExitHop); err != nil {
+			return nil, err
+		}
+		if hop == store.ExitHopWARP {
+			// Before the change, which holds the lock that everything else waits for.
+			if err := s.prepareExit(ctx); err != nil {
+				return nil, toStatus(err)
+			}
+		}
+	}
 	turnOn := req.AlwaysOnProxy != nil && *req.AlwaysOnProxy
 	wasIdle := false
 	err := s.changeWith(ctx, "settings updated", func(st *store.State) error {
@@ -65,6 +78,14 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			}
 			set.UpdateChannel = ch
 		}
+		if hop != "" {
+			if hop == store.ExitHopWARP {
+				if err := s.exitServerLocked(); err != nil {
+					return err
+				}
+			}
+			set.ExitHop = hop
+		}
 		out = *set
 		return set.Validate()
 	}, changeHooks{
@@ -82,6 +103,9 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			}
 		},
 		commit: func(st store.State) {
+			if hop != "" {
+				s.exit.registerErr = ""
+			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
 			if req.Analytics != nil && s.analytics != nil {
@@ -246,7 +270,25 @@ func toPBSettings(s store.Settings) *pb.Settings {
 		Analytics:          s.Analytics,
 		RulesEnabled:       s.RulesEnabled,
 		UpdateChannel:      storeToPBChannel(s.UpdateChannel),
+		ExitHop:            storeToPBExitHop(s.ExitHop),
 	}
+}
+
+func storeToPBExitHop(hop store.ExitHop) pb.ExitHop {
+	if hop == store.ExitHopWARP {
+		return pb.ExitHop_EXIT_HOP_WARP
+	}
+	return pb.ExitHop_EXIT_HOP_NONE
+}
+
+func pbToStoreExitHop(hop pb.ExitHop) (store.ExitHop, error) {
+	switch hop {
+	case pb.ExitHop_EXIT_HOP_NONE:
+		return store.ExitHopNone, nil
+	case pb.ExitHop_EXIT_HOP_WARP:
+		return store.ExitHopWARP, nil
+	}
+	return "", status.Error(codes.InvalidArgument, "exit hop must be none or warp")
 }
 
 func storeToPBChannel(ch store.UpdateChannel) pb.UpdateChannel {

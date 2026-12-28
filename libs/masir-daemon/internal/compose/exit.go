@@ -31,9 +31,8 @@ func exitOutbounds(in Input, server profileTarget) (outbounds []any, rule obj, e
 	if len(in.Active) == 0 && in.ActiveProfile == nil {
 		return []any{blocked}, nil, nil
 	}
-	servers, dialer := []json.RawMessage{in.Active}, server.tag
+	dialer := server.tag
 	if in.ActiveProfile != nil {
-		servers = in.ActiveProfile.Outbounds
 		digest, err := profileDigest(in.ActiveProfile)
 		if err != nil {
 			return nil, nil, err
@@ -42,7 +41,7 @@ func exitOutbounds(in Input, server profileTarget) (outbounds []any, rule obj, e
 		outbounds = append(outbounds, obj{"tag": dialer, "protocol": "loopback", "settings": obj{"inboundTag": xray.ExitServerTag}})
 		rule = obj{"ruleTag": xray.ExitServerTag, "inboundTag": []string{xray.ExitServerTag}, "outboundTag": server.tag}
 	}
-	if err := carriesExit(servers); err != nil {
+	if err := CanCarryExit(in.Active, in.ActiveProfile); err != nil {
 		return nil, nil, err
 	}
 	if in.Exit.Device == nil {
@@ -55,11 +54,14 @@ func exitOutbounds(in Input, server profileTarget) (outbounds []any, rule obj, e
 	return append(outbounds, hop), rule, nil
 }
 
-// carriesExit refuses what can never carry the hop's UDP packets, so that the person hears
+// CanCarryExit refuses what can never carry the hop's UDP packets, so that the person hears
 // it once instead of from every connection. Many servers drop UDP by their own settings.
 // Only the health check can tell those.
-func carriesExit(servers []json.RawMessage) error {
-	http := false
+func CanCarryExit(active json.RawMessage, profile *subs.OutboundProfile) error {
+	servers, http := []json.RawMessage{active}, false
+	if profile != nil {
+		servers = profile.Outbounds
+	}
 	for _, raw := range servers {
 		var o struct {
 			Protocol string `json:"protocol"`

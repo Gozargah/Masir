@@ -130,7 +130,10 @@ func (s Service) do(ctx context.Context, method, path, token string, body []byte
 		if u, ok := errors.AsType[*url.Error](err); ok {
 			err = u.Err
 		}
-		return nil, err
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("Cloudflare didn't answer through the server in time")
+		}
+		return nil, fmt.Errorf("no answer from Cloudflare through the server: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))

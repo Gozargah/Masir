@@ -200,9 +200,15 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	}
 	defer s.changes.notify()
 	s.prepareSoon(runs)
+	exitPath := ""
+	if runs {
+		exitPath = p.ExitPath()
+	}
+	s.exitAppliedLocked(exitPath)
 
 	// xray.json is output: what runs (or would), for people to read. Never read back.
 	if raw, err := p.Marshal(); err == nil {
+		raw = s.hideExitKey(raw)
 		s.config = raw
 		if err := userfs.WriteOutput(filepath.Join(s.dir, "xray.json"), raw); err != nil {
 			s.Log("warn", "write xray.json: "+err.Error())
@@ -229,7 +235,11 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 		ActiveID:             active.ConfigID,
 		ActiveSubscriptionID: active.SubscriptionID,
 		Resolve:              s.resolveTarget,
+		Exit:                 s.exitLocked(st),
 	})
+	if errors.Is(err, compose.ErrExitServer) {
+		return nil, out, exitRefusal(err)
+	}
 	if err != nil {
 		return nil, out, status.Error(codes.Internal, "compose: "+err.Error())
 	}

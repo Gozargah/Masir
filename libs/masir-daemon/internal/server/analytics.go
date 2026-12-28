@@ -35,7 +35,7 @@ var ignoredRPCs = map[string]bool{
 // Only explicit user actions get attempt/outcome pairs. Successful status reads,
 // list refreshes, streams, and latency batches must stay quiet.
 var measuredRPCs = map[string]bool{
-	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true,
+	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true, "RenewExitDevice": true,
 	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "SetRuleEnabled": true,
 	"AddInbound": true, "RemoveInbound": true, "AlterInbound": true,
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,

@@ -58,6 +58,24 @@ func (c *Core) DialExitServer(ctx context.Context, network, addr string) (net.Co
 	return c.dialSelectedLocked(ctx, network, addr)
 }
 
+// ResetExit builds the exit hop again, with a new connection to the server. The hop keeps
+// one connection for as long as it lives, and that one can be dead without either end
+// knowing: after a sleep or a change of network, or when a balancer has moved on.
+func (c *Core) ResetExit(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cur == nil || c.inst == nil {
+		return ErrNotRunning
+	}
+	for _, o := range c.cur.outbounds {
+		if o.Tag == ExitTag {
+			c.inst.cutOutbound(ctx, ExitTag)
+			return c.addOutbound(ctx, o)
+		}
+	}
+	return nil
+}
+
 // HasSelection reports whether Xray runs with a selected server.
 func (c *Core) HasSelection() bool { return Selected{Core: c}.Running() }
 
@@ -90,6 +108,17 @@ func (p *Profile) exitDialer() string {
 	return o.StreamSettings.Sockopt.DialerProxy
 }
 
+// ExitPath names the exit hop with the outbound it goes through, and changes when either
+// does. It is "" without a hop that lets traffic out. It holds keys: compare it, never show it.
+func (p *Profile) ExitPath() string {
+	dialer := p.exitDialer()
+	if dialer == "" {
+		return ""
+	}
+	outbounds := byTag(p.outbounds)
+	return string(outbounds[ExitTag].JSON) + string(outbounds[dialer].JSON)
+}
+
 // exitChange is what a live apply has to do about the exit hop.
 //
 // The hop holds one long connection through the server it was built on, and a handler that
@@ -118,6 +147,16 @@ func planExit(old, next *Profile) exitChange {
 // selectedOutbound reports an outbound that carries the selected server's traffic.
 func selectedOutbound(tag string) bool {
 	return tag == ProxyTag || strings.HasPrefix(tag, "masir-profile/") && strings.Contains(tag, "/active-")
+}
+
+// Close closes the exit hop before the rest. Xray closes its outbounds under a lock that a
+// WireGuard outbound needs to find the server it dials through. One that is just connecting
+// would wait for that lock, and Close for it, for ever.
+func (i *instance) Close() error {
+	if h := i.Outbound.GetHandler(ExitTag); h != nil {
+		_ = h.Close()
+	}
+	return i.Instance.Close()
 }
 
 // cutOutbound removes an outbound and ends its connections, where removeOutbound lets them

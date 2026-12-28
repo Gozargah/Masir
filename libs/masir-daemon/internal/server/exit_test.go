@@ -1,0 +1,411 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp/warptest"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+// cloudflare is a registration service behind a warptest server.
+type cloudflare struct {
+	mu      sync.Mutex
+	peerKey string
+	n       int // devices made
+	deleted []string
+	answer  http.HandlerFunc // instead of a device
+}
+
+func (c *cloudflare) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r.Method == http.MethodDelete {
+		c.deleted = append(c.deleted, strings.TrimPrefix(r.URL.Path, "/reg/"))
+		return
+	}
+	if c.answer != nil {
+		c.answer(w, r)
+		return
+	}
+	c.n++
+	fmt.Fprintf(w, `{"id":"device-%d","token":"secret-token-%d","config":{"client_id":"AQID",
+		"peers":[{"public_key":%q,"endpoint":{"v4":"192.0.2.1:0","host":"engage.example.com:2408"}}],
+		"interface":{"addresses":{"v4":"172.16.0.2"}}}}`, c.n, c.n, c.peerKey)
+}
+
+func (c *cloudflare) made() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+func (c *cloudflare) refuse(h http.HandlerFunc) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.answer = h
+}
+
+type exitTest struct {
+	*Server
+	t      *testing.T
+	peer   *warptest.Peer
+	server *warptest.Server
+	api    *cloudflare
+}
+
+// newExitTest is a booted daemon whose selected server is on loopback, with WARP and its
+// registration service reachable only through that server. prepare runs before the boot.
+func newExitTest(t *testing.T, prepare func(dir string, peer *warptest.Peer)) *exitTest {
+	t.Helper()
+	peer := warptest.NewPeer(t)
+	e := &exitTest{t: t, peer: peer, server: warptest.NewServer(t, peer), api: &cloudflare{peerKey: peer.Device.PeerKey}}
+	e.server.Serve(e.api)
+	s := newTestServer(t)
+	s.exitService = exitService{
+		api: warptest.API, trace: warptest.Site, registerTimeout: 3 * time.Second,
+		exitTimeout: 1500 * time.Millisecond, serverTimeout: 1500 * time.Millisecond,
+		recheckDown: 100 * time.Millisecond, recheckUp: 100 * time.Millisecond,
+	}
+	settings := s.state.Settings
+	settings.RulesEnabled = true
+	if err := store.Save(s.dir, store.State{Settings: settings}); err != nil {
+		t.Fatal(err)
+	}
+	if prepare != nil {
+		prepare(s.dir, peer)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	boot(ctx, t, s, s.dir)
+	e.Server = s
+	return e
+}
+
+func (e *exitTest) selectServer(outbound json.RawMessage) {
+	e.t.Helper()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.subs.SetActive(subs.Active{SubscriptionID: "sub", ConfigID: "one", Name: "One", Outbound: outbound}); err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.reconcileLocked(context.Background()); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *exitTest) setHop(hop pb.ExitHop) error {
+	_, err := e.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{ExitHop: &hop})
+	return err
+}
+
+func (e *exitTest) wantState(want pb.ExitHopState) *pb.ExitHopStatus {
+	e.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		st := e.status().ExitHop
+		if st.State == want {
+			return st
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("exit hop is %v (%s), want %v", st.State, st.Error, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func wantRefusal(t *testing.T, err error, code codes.Code, words string) {
+	t.Helper()
+	if status.Code(err) != code || !strings.Contains(status.Convert(err).Message(), words) {
+		t.Fatalf("got %v, want %v saying %q", err, code, words)
+	}
+}
+
+func savedDevice(dir string, peer *warptest.Peer) {
+	if err := warp.Save(dir, peer.Device); err != nil {
+		panic(err)
+	}
+}
+
+func TestExitHopNeedsAServerAndPower(t *testing.T) {
+	e := newExitTest(t, nil)
+	const on = pb.ExitHop_EXIT_HOP_WARP
+	wantRefusal(t, e.setHop(on), codes.FailedPrecondition, "select a server")
+	e.selectServer(e.server.Outbound)
+	wantRefusal(t, e.setHop(on), codes.FailedPrecondition, "turn masir on first")
+	_, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{})
+	wantRefusal(t, err, codes.FailedPrecondition, "turn masir on first")
+	wantRefusal(t, e.setHop(pb.ExitHop_EXIT_HOP_UNSPECIFIED), codes.InvalidArgument, "none or warp")
+	if e.api.made() != 0 {
+		t.Fatal("a device was registered without the server")
+	}
+	if got := e.status(); got.Settings.ExitHop != pb.ExitHop_EXIT_HOP_NONE || got.ExitHop.State != pb.ExitHopState_EXIT_HOP_STATE_OFF {
+		t.Fatalf("a refused change was saved: %v", got.ExitHop)
+	}
+
+	e.selectServer(json.RawMessage(`{"protocol":"http","settings":{"address":"127.0.0.1","port":1}}`))
+	wantRefusal(t, e.setHop(on), codes.FailedPrecondition, "HTTP proxy")
+}
+
+// The registration service answers only behind the server, so a device proves which way the
+// request went.
+func TestExitHopRegistersOnceThroughTheServer(t *testing.T) {
+	e := newExitTest(t, nil)
+	e.selectServer(e.server.Outbound)
+	on(t, e.Server)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_NONE); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.status().ExitHop; st.State != pb.ExitHopState_EXIT_HOP_STATE_OFF || !st.HasDevice {
+		t.Fatalf("turned off: %v", st)
+	}
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.api.made(); n != 1 {
+		t.Fatalf("registered %d devices, want 1", n)
+	}
+	first, err := warp.Load(e.dir)
+	if err != nil || first.ID != "device-1" {
+		t.Fatalf("saved %q, %v", first.ID, err)
+	}
+
+	// Another device is another registration. It replaces the first, which is given up.
+	if _, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := warp.Load(e.dir)
+	if err != nil || second.ID != "device-2" || second.PrivateKey == first.PrivateKey {
+		t.Fatalf("after a new device: %q, %v", second.ID, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		e.api.mu.Lock()
+		deleted := strings.Join(e.api.deleted, ",")
+		e.api.mu.Unlock()
+		if deleted == "device-1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("removed %q from Cloudflare, want device-1", deleted)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// What people read, copy and send has no secrets in it.
+	config, err := e.GetXrayConfig(context.Background(), &pb.GetXrayConfigRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(e.dir, "xray.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(config.Json, "wireguard") {
+		t.Fatal("the config doesn't show the hop")
+	}
+	settings, err := os.ReadFile(filepath.Join(e.dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for where, text := range map[string]string{"the config": config.Json, "xray.json": string(file), "the settings": string(settings), "the status": e.status().String()} {
+		for _, secret := range []string{first.PrivateKey, second.PrivateKey, first.Token, second.Token} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s holds a secret", where)
+			}
+		}
+	}
+}
+
+func TestExitHopRegistrationFails(t *testing.T) {
+	e := newExitTest(t, nil)
+	e.selectServer(e.server.Outbound)
+	on(t, e.Server)
+	e.api.refuse(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) })
+	wantRefusal(t, e.setHop(pb.ExitHop_EXIT_HOP_WARP), codes.Unavailable, "status 403")
+	st := e.status()
+	if st.Settings.ExitHop != pb.ExitHop_EXIT_HOP_NONE || st.ExitHop.State != pb.ExitHopState_EXIT_HOP_STATE_OFF ||
+		!strings.Contains(st.ExitHop.Error, "status 403") || st.ExitHop.HasDevice || st.LastError != "" {
+		t.Fatalf("after a refusal: %v, last error %q", st.ExitHop, st.LastError)
+	}
+
+	// The state says what the wait is for.
+	release := make(chan struct{})
+	e.api.refuse(func(http.ResponseWriter, *http.Request) { <-release })
+	done := make(chan error, 1)
+	go func() { done <- e.setHop(pb.ExitHop_EXIT_HOP_WARP) }()
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_REGISTERING)
+	_, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{})
+	wantRefusal(t, err, codes.Aborted, "already")
+	wantRefusal(t, <-done, codes.Unavailable, "in time")
+	close(release)
+
+	e.api.refuse(nil)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	if st := e.status().ExitHop; !st.HasDevice {
+		t.Fatalf("after it worked: %v", st)
+	}
+	// A device that couldn't be renewed is still the device.
+	e.api.refuse(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTooManyRequests) })
+	_, err = e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{})
+	wantRefusal(t, err, codes.Unavailable, "too many requests")
+	if d, err := warp.Load(e.dir); err != nil || d.ID != "device-1" {
+		t.Fatalf("a failed renewal left %q, %v", d.ID, err)
+	}
+}
+
+func TestExitHopStatusTellsTheExitFromTheServer(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	e.selectServer(e.server.Outbound)
+	// With a device, nothing has to be registered, so masir may be off.
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_IDLE)
+	on(t, e.Server)
+	st := e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
+	if st.Ip != warptest.ExitIP || st.Country != "NL" || st.Error != "" || st.CheckedAtMs == 0 {
+		t.Fatalf("up: %v", st)
+	}
+
+	e.server.DropUDP(true)
+	st = e.wantState(pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN)
+	if !strings.Contains(st.Error, "UDP") || st.Ip != "" {
+		t.Fatalf("without UDP: %v", st)
+	}
+	if e.status().LastError != "" {
+		t.Fatal("a hop that is down isn't a config that failed")
+	}
+	e.server.DropUDP(false)
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
+
+	e.server.Stop()
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_SERVER_DOWN)
+
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_NONE); err != nil {
+		t.Fatal(err)
+	}
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_OFF)
+	if e.api.made() != 0 {
+		t.Fatal("registered a device although one was saved")
+	}
+}
+
+// Without a usable device the hop stays on and lets nothing out, and nothing registers
+// another one behind the person's back.
+func TestExitHopWithoutItsDevice(t *testing.T) {
+	for name, content := range map[string]string{"missing": "", "damaged": `{"privateKey":"secr`} {
+		t.Run(name, func(t *testing.T) {
+			e := newExitTest(t, func(dir string, peer *warptest.Peer) {
+				st, err := store.Load(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				st.Settings.ExitHop, st.Settings.Power = store.ExitHopWARP, true
+				if err := store.Save(dir, st); err != nil {
+					t.Fatal(err)
+				}
+				if content != "" {
+					if err := os.WriteFile(filepath.Join(dir, warp.File), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			e.selectServer(e.server.Outbound)
+			st := e.wantState(pb.ExitHopState_EXIT_HOP_STATE_NO_DEVICE)
+			if st.Error == "" || strings.Contains(st.Error, "secr") || st.HasDevice {
+				t.Fatalf("status: %v", st)
+			}
+			if _, err := e.askTrace(context.Background(), xray.Selected{Core: e.xray}.Dial, time.Second); err == nil {
+				t.Fatal("traffic left without the hop")
+			}
+			if e.api.made() != 0 {
+				t.Fatal("a device was registered without being asked for")
+			}
+			if _, err := e.RenewExitDevice(context.Background(), &pb.RenewExitDeviceRequest{}); err != nil {
+				t.Fatal(err)
+			}
+			if st := e.status().ExitHop; !st.HasDevice || st.State == pb.ExitHopState_EXIT_HOP_STATE_NO_DEVICE {
+				t.Fatalf("after a new device: %v", st)
+			}
+		})
+	}
+}
+
+func TestExitHopCountsRulesThatLeaveElsewhere(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	e.selectServer(e.server.Outbound)
+	ctx := context.Background()
+	if _, err := e.AddOutbound(ctx, &pb.AddOutboundRequest{Tag: "mine", OutboundJson: trojan("mine.example.com")}); err != nil {
+		t.Fatal(err)
+	}
+	for tag, target := range map[string]string{"a": "outbound:mine", "b": "proxy", "c": "direct"} {
+		if _, err := e.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: tag, RuleJson: `{"domain":["` + tag + `.example.com"]}`, Target: target}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := e.status().ExitHop.OtherExitRules; n != 0 {
+		t.Fatalf("%d rules leave elsewhere although there is no hop", n)
+	}
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.status().ExitHop.OtherExitRules; n != 1 {
+		t.Fatalf("%d rules leave elsewhere, want 1", n)
+	}
+}
+
+// An app from before the hop changes other settings without touching it, and settings saved
+// by a daemon from before it read as none.
+func TestExitHopIsLeftAloneByOlderVersions(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	e.selectServer(e.server.Outbound)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	lan := true
+	res, err := e.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{AllowLan: &lan})
+	if err != nil || res.Settings.ExitHop != pb.ExitHop_EXIT_HOP_WARP {
+		t.Fatalf("another setting changed the hop: %v, %v", res, err)
+	}
+	st, err := store.Load(e.dir)
+	if err != nil || st.Settings.ExitHop != store.ExitHopWARP {
+		t.Fatalf("saved %q, %v", st.Settings.ExitHop, err)
+	}
+	path := filepath.Join(e.dir, "settings.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old map[string]any
+	if err := json.Unmarshal(raw, &old); err != nil {
+		t.Fatal(err)
+	}
+	delete(old, "exitHop")
+	raw, _ = json.Marshal(old)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := store.Load(e.dir); err != nil || st.Settings.ExitHop != store.ExitHopNone {
+		t.Fatalf("settings from before the hop read as %q, %v", st.Settings.ExitHop, err)
+	}
+}

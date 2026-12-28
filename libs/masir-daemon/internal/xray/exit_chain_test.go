@@ -17,12 +17,12 @@ import (
 // chainProfile sends everything through WARP behind server. Nothing else routes anywhere.
 func chainProfile(t *testing.T, server string, device warp.Device) *Profile {
 	t.Helper()
-	exit, err := device.Outbound("exit", "proxy")
+	exit, err := device.Outbound(ExitTag, ProxyTag)
 	if err != nil {
 		t.Fatal(err)
 	}
 	proxy := strings.Replace(server, "{", `{"tag":"proxy",`, 1)
-	return profile(t, "", baseOutbounds+","+proxy+","+string(exit), `{"ruleTag":"all","network":"tcp,udp","outboundTag":"exit"}`)
+	return profile(t, "", baseOutbounds+","+proxy+","+string(exit), `{"ruleTag":"all","network":"tcp,udp","outboundTag":"masir-exit"}`)
 }
 
 func fetch(c *Core, url string, timeout time.Duration) (string, error) {
@@ -66,5 +66,34 @@ func TestWireGuardOutboundDialsThroughTheServer(t *testing.T) {
 	server.DropUDP(true)
 	if body, err := fetch(c, warptest.Site, time.Second); err == nil {
 		t.Fatalf("answered without the exit:\n%s", body)
+	}
+}
+
+// Masir is often turned off while the hop is still connecting.
+func TestCloseWhileTheExitConnects(t *testing.T) {
+	peer := warptest.NewPeer(t)
+	server := warptest.NewServer(t, peer)
+	p := chainProfile(t, string(server.Outbound), peer.Device)
+	for i := range 40 {
+		c := New("")
+		if err := c.Apply(context.Background(), p); err != nil {
+			t.Fatal(err)
+		}
+		for range 8 {
+			go func() {
+				if conn, err := c.DialExit(context.Background(), "tcp", "203.0.113.9:80"); err == nil {
+					_, _ = conn.Write([]byte("x"))
+					_ = conn.Close()
+				}
+			}()
+		}
+		time.Sleep(time.Duration(i) * 25 * time.Microsecond)
+		closed := make(chan struct{})
+		go func() { _ = c.Close(); close(closed) }()
+		select {
+		case <-closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("round %d: Close never returned", i)
+		}
 	}
 }

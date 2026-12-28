@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,8 @@ const (
 	Endpoint = "192.0.2.1:2408"
 	// Site is an address both ends serve a trace page at, each with its own answer.
 	Site = "http://203.0.113.9/cdn-cgi/trace"
+	// API is where a Server's registration service is. Only a Server leads there.
+	API = "http://203.0.113.9/api"
 	// ExitIP and ServerIP are what the trace page calls the visitor at either end.
 	ExitIP, ServerIP = "198.51.100.7", "198.51.100.200"
 	userID           = "5b2f7f0e-6a47-4b0c-9d3e-0c9a6c1d7e11"
@@ -67,6 +70,7 @@ type Server struct {
 	Outbound json.RawMessage // reaches the server from the Xray under test
 	packets  atomic.Int64
 	dropUDP  atomic.Bool
+	api      atomic.Pointer[http.Handler]
 	inst     *core.Instance
 }
 
@@ -79,6 +83,9 @@ func (s *Server) Packets() int64 { return s.packets.Load() }
 // DropUDP makes it a server that carries TCP only.
 func (s *Server) DropUDP(drop bool) { s.dropUDP.Store(drop) }
 
+// Serve answers requests to API.
+func (s *Server) Serve(h http.Handler) { s.api.Store(&h) }
+
 func NewServer(t testing.TB, peer *Peer) *Server {
 	t.Helper()
 	s := &Server{}
@@ -90,10 +97,27 @@ func NewServer(t testing.TB, peer *Peer) *Server {
 			{"tag":"site","protocol":"freedom","settings":{"redirect":%q,"firewall":[{"action":"allow"}]}},
 			{"tag":"warp","protocol":"freedom","settings":{"redirect":%q,"firewall":[{"action":"allow"}]}}],
 		"routing":{"rules":[{"network":"udp","ip":["192.0.2.1"],"port":2408,"outboundTag":"warp"}]}}`,
-		port, userID, trace(t, ServerIP, "off"), relay))
+		port, userID, s.site(t), relay))
 	s.Outbound = json.RawMessage(fmt.Sprintf(
 		`{"protocol":"vless","settings":{"address":"127.0.0.1","port":%d,"id":%q,"encryption":"none"}}`, port, userID))
 	return s
+}
+
+func (s *Server) site(t testing.TB) string {
+	t.Helper()
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := s.api.Load(); h != nil && strings.HasPrefix(r.URL.Path, "/api/") {
+			http.StripPrefix("/api", *h).ServeHTTP(w, r)
+			return
+		}
+		tracePage(w, ServerIP, "off")
+	}))
+	t.Cleanup(web.Close)
+	return web.Listener.Addr().String()
+}
+
+func tracePage(w http.ResponseWriter, ip, on string) {
+	fmt.Fprintf(w, "fl=1\nip=%s\nloc=NL\nwarp=%s\n", ip, on)
 }
 
 // relay counts the datagrams on their way to the peer.
@@ -156,7 +180,7 @@ func (s *Server) relay(t testing.TB, to int) string {
 func trace(t testing.TB, ip, on string) string {
 	t.Helper()
 	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, "fl=1\nip=%s\nloc=NL\nwarp=%s\n", ip, on)
+		tracePage(w, ip, on)
 	}))
 	t.Cleanup(web.Close)
 	return web.Listener.Addr().String()

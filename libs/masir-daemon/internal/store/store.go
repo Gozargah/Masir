@@ -359,6 +359,9 @@ func Load(dir string) (State, error) {
 	if st.Settings.UpdateChannel == "" {
 		st.Settings.UpdateChannel = UpdateChannelStable
 	}
+	if st.Settings.ExitHop == "" {
+		st.Settings.ExitHop = ExitHopNone
+	}
 	if err := st.Settings.Validate(); err != nil {
 		return State{}, fmt.Errorf("%s: %w", settingsFile, err)
 	}
@@ -431,7 +434,8 @@ func settingsEqual(a, b Settings) bool {
 		a.XrayLogLevel == b.XrayLogLevel &&
 		a.Analytics == b.Analytics &&
 		a.RulesEnabled == b.RulesEnabled &&
-		a.UpdateChannel == b.UpdateChannel
+		a.UpdateChannel == b.UpdateChannel &&
+		a.ExitHop == b.ExitHop
 }
 
 func RulesEqual(a, b []Rule) bool {

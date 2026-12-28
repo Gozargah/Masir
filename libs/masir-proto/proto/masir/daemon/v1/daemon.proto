@@ -33,6 +33,9 @@ service DaemonService {
   rpc SetPower(SetPowerRequest) returns (SetPowerResponse);
   rpc SetFallback(SetFallbackRequest) returns (SetFallbackResponse);
   rpc SetTunEnabled(SetTunEnabledRequest) returns (SetTunEnabledResponse);
+  // Registers another WARP device in place of the saved one, through the selected server.
+  // FAILED_PRECONDITION without a running selection.
+  rpc RenewExitDevice(RenewExitDeviceRequest) returns (RenewExitDeviceResponse);
   // routing
   rpc ListRoutingRules(ListRoutingRulesRequest) returns (ListRoutingRulesResponse);
   rpc AddRouting(AddRoutingRequest) returns (AddRoutingResponse);
@@ -170,6 +173,38 @@ message Status {
   repeated OutboundTraffic outbound_traffic = 30;
   // This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
   bool log_replay_marker = 31;
+  // The exit hop, apart from the server it is behind. Unset from an older daemon.
+  ExitHopStatus exit_hop = 32;
+}
+
+// ExitHopStatus says whether proxied traffic can leave. It never falls back: in every state
+// but UP (and OFF, where there is no hop) proxied traffic may not get out at all.
+message ExitHopStatus {
+  ExitHopState state = 1;
+  // Why it is down, or why the last registration failed. A sentence for the person.
+  string error = 2;
+  // What a site sees, from the last check that succeeded: Cloudflare's address and its
+  // country (ISO 3166-1 alpha-2). Only while UP.
+  string ip = 3;
+  string country = 4;
+  // A device is registered, so turning the hop on needs no registration.
+  bool has_device = 5;
+  // Active rules that name another server or a custom outbound. Their traffic leaves from
+  // there and not through the hop.
+  uint32 other_exit_rules = 6;
+  int64 checked_at_ms = 7;
+}
+
+enum ExitHopState {
+  EXIT_HOP_STATE_UNSPECIFIED = 0;
+  EXIT_HOP_STATE_OFF = 1;         // the setting is none
+  EXIT_HOP_STATE_REGISTERING = 2; // asking Cloudflare for a device
+  EXIT_HOP_STATE_IDLE = 3;        // on, and Xray isn't running or has no server
+  EXIT_HOP_STATE_CHECKING = 4;    // running, and not checked since it last changed
+  EXIT_HOP_STATE_UP = 5;
+  EXIT_HOP_STATE_EXIT_DOWN = 6;   // the server answers and WARP doesn't, as when a server drops UDP
+  EXIT_HOP_STATE_SERVER_DOWN = 7; // the server itself doesn't answer
+  EXIT_HOP_STATE_NO_DEVICE = 8;   // the saved device is missing or damaged; RenewExitDevice makes one
 }
 
 message GetStatusRequest {}
@@ -221,6 +256,13 @@ enum Fallback {
   FALLBACK_PROXY = 2;
 }
 
+// Where proxied traffic leaves for the internet, past the selected server.
+enum ExitHop {
+  EXIT_HOP_UNSPECIFIED = 0; // an older daemon, which has no exit hop
+  EXIT_HOP_NONE = 1;        // from the server
+  EXIT_HOP_WARP = 2;        // through Cloudflare WARP behind the server
+}
+
 // Xray runs while power or always_on_proxy is on. The proxy inbound runs whenever
 // Xray does; the TUN only while power and tun are on and the daemon is root.
 message Settings {
@@ -239,6 +281,7 @@ message Settings {
   bool analytics = 13;              // send anonymous usage/error events to PostHog
   bool rules_enabled = 14;          // false runs without the user's rules; each rule keeps its own disabled flag
   UpdateChannel update_channel = 15; // release channel for masir updates (default stable)
+  ExitHop exit_hop = 16;             // default none
 }
 
 message GetSettingsRequest {}
@@ -264,6 +307,10 @@ message UpdateSettingsRequest {
   optional bool analytics = 10;             // anonymous usage/error events
   optional bool rules_enabled = 11;         // false runs without the user's rules, keeping them saved
   optional UpdateChannel update_channel = 12; // stable or beta release channel
+  // EXIT_HOP_WARP fails with FAILED_PRECONDITION until a server is selected that can carry
+  // it. The first time, it also needs Xray running, because the device is registered through
+  // the server; the call then takes as long as Cloudflare does. Nothing is saved when it fails.
+  optional ExitHop exit_hop = 13;
 }
 message UpdateSettingsResponse { Settings settings = 1; }
 
@@ -279,6 +326,9 @@ message SetFallbackResponse {}
 // Nothing is saved in that case; elevate the daemon and call again.
 message SetTunEnabledRequest { bool enabled = 1; }
 message SetTunEnabledResponse {}
+
+message RenewExitDeviceRequest {}
+message RenewExitDeviceResponse {}
 
 message StreamLogsRequest {
   bool follow = 1;       // send history, then keep streaming
