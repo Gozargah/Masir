@@ -427,14 +427,17 @@ func rootCmd() *cobra.Command {
 		"# Stop sharing the proxy with other devices\n" +
 		"masir settings set allowLan off\n" +
 		"# Several values for a list setting\n" +
-		"masir settings set dnsServers 1.1.1.1 9.9.9.9"
+		"masir settings set dnsServers 1.1.1.1 9.9.9.9\n" +
+		"# Leave through Cloudflare WARP, past your server\n" +
+		"masir settings set exitHop warp"
 	settingsReset := leaf("reset <key>", "Put a setting back to its default", cmdSettingsReset, cobra.ExactArgs(1))
 	for _, c := range []*cobra.Command{settingsGet, settingsSet, settingsReset} {
 		c.ValidArgsFunction = completeSettingKeys
 	}
 	settingsSet.ValidArgsFunction = completeSetting
+	exitDevice := leaf("new-warp-device", "Register another WARP device for the exit hop", cmdExitDevice, cobra.NoArgs)
 	settings := group("settings", "View or change settings (a menu in a terminal)",
-		settingsList, settingsGet, settingsSet, settingsReset)
+		settingsList, settingsGet, settingsSet, settingsReset, exitDevice)
 	settings.Args = cobra.NoArgs
 	settings.RunE = runE(cmdSettings)
 

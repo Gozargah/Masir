@@ -176,6 +176,12 @@ func statusLine(st *pb.Status) string {
 	}
 	if st.ActiveConfigName != "" {
 		state += fmt.Sprintf("  %s %s", ui.Dim("via"), ui.Cyan(ui.Visual(st.ActiveConfigName)))
+		if exitHop(st.GetSettings()) == "warp" {
+			state += ui.Dim(" → ") + ui.Cyan("WARP")
+			if exitDown(st.GetExitHop()) {
+				state += " " + ui.Red("(down)")
+			}
+		}
 	}
 	return state
 }

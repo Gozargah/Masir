@@ -18,7 +18,7 @@ import (
 type setting struct {
 	key, label, desc string
 	aliases          []string
-	kind             string // "bool", "list", "mode", "level", or "" for text
+	kind             string // "bool", "list", "mode", "level", "channel", "exit", or "" for text
 	deprecated       bool   // kept for scripts, and not shown
 	get              func(*pb.Settings) string
 	validate         func(string) error
@@ -40,6 +40,8 @@ var settingsTable = []setting{
 			}
 			return nil
 		}},
+	{key: exitHopKey, label: "Exit hop", desc: "where proxied traffic leaves, past your server", aliases: []string{"exit", "warp"}, kind: "exit",
+		get: exitHop, validate: validateExitHop},
 	{key: "mixedPort", label: "Proxy port", desc: "SOCKS5 and HTTP on one port", aliases: []string{"port", "proxyport"},
 		get: func(s *pb.Settings) string { return strconv.Itoa(int(s.GetProxyPort())) },
 		validate: func(v string) error {
@@ -133,6 +135,11 @@ var settingsTable = []setting{
 		}},
 }
 
+// hidden settings are left out of lists: deprecated ones, and what this daemon is too old for.
+func (s setting) hidden(now *pb.Settings) bool {
+	return s.deprecated || s.kind == "exit" && s.get(now) == ""
+}
+
 // values are the choices of a setting that has a fixed set of them.
 func (s setting) values() []ui.Option[string] {
 	switch s.kind {
@@ -142,6 +149,11 @@ func (s setting) values() []ui.Option[string] {
 		return []ui.Option[string]{
 			{Label: "Proxy", Hint: "route unmatched traffic through the active proxy", Value: "proxy"},
 			{Label: "Direct", Hint: "send unmatched traffic directly without proxy", Value: "direct"},
+		}
+	case "exit":
+		return []ui.Option[string]{
+			{Label: "None", Hint: "sites see your server (default)", Value: "none"},
+			{Label: "WARP", Hint: "sites see Cloudflare; needs a server that carries UDP", Value: "warp"},
 		}
 	case "level":
 		return []ui.Option[string]{
@@ -246,6 +258,13 @@ func normValue(s setting, v string) (string, error) {
 		v = strings.Join(splitList(strings.ReplaceAll(v, " ", ",")), ",")
 	case "mode", "channel":
 		v = strings.ToLower(v)
+	case "exit":
+		switch v = strings.ToLower(v); v {
+		case "off", "no", "false", "server":
+			v = "none"
+		case "on", "yes", "true":
+			v = "warp"
+		}
 	case "level":
 		v = strings.ToLower(strings.TrimSpace(v))
 		if v == "warn" {
@@ -262,6 +281,9 @@ func normValue(s setting, v string) (string, error) {
 
 // applySetting saves one value and reports how it took effect.
 func applySetting(s setting, v string) error {
+	if s.kind == "exit" {
+		return setExitHop(v)
+	}
 	if s.kind == "mode" {
 		if err := setFallback(v); err != nil {
 			return err
@@ -347,7 +369,7 @@ func cmdSettings(a args) error {
 			w = max(w, ui.Width(s.label))
 		}
 		for _, s := range settingsTable {
-			if s.deprecated {
+			if s.hidden(res.Settings) {
 				continue
 			}
 			// The value is part of the label, so all of them show and not only one row's.
@@ -375,13 +397,19 @@ func cmdSettings(a args) error {
 func editSetting(s setting, res *pb.GetSettingsResponse) error {
 	cur, def := s.get(res.Settings), s.get(res.Defaults)
 	if cur != def {
-		what, err := ui.Select(s.label, []ui.Option[string]{
+		opts := []ui.Option[string]{
 			{Label: "Change it", Hint: "now " + ui.StripANSI(displayValue(s, cur)), Value: "change"},
 			{Label: "Reset to default", Hint: "follow the default again: " + ui.StripANSI(displayValue(s, def)), Value: "reset"},
-			{Label: "Back", Value: "back"},
-		}, "change")
+		}
+		if s.kind == "exit" {
+			opts = append(opts, ui.Option[string]{Label: "New WARP device", Hint: "register another one in place of this", Value: "device"})
+		}
+		what, err := ui.Select(s.label, append(opts, ui.Option[string]{Label: "Back", Value: "back"}), "change")
 		if err != nil || what == "back" {
 			return err
+		}
+		if what == "device" {
+			return cmdExitDevice(args{})
 		}
 		if what == "reset" {
 			return applySetting(s, def)
@@ -394,7 +422,7 @@ func editSetting(s setting, res *pb.GetSettingsResponse) error {
 		var on bool
 		on, err = ui.Confirm(fmt.Sprintf("%s? (%s)", s.label, s.desc), cur == "true")
 		v = strconv.FormatBool(on)
-	case "mode", "level", "channel":
+	case "mode", "level", "channel", "exit":
 		v, err = ui.Select(s.label+" ("+s.desc+")", s.values(), cur)
 	default:
 		v, err = ui.Text(fmt.Sprintf("%s (%s)", s.label, s.desc), cur, func(in string) error {
@@ -423,7 +451,7 @@ func cmdSettingsList(a args) error {
 	if a.boolean("json", false) {
 		out := make(map[string]any, len(settingsTable))
 		for _, s := range settingsTable {
-			if s.deprecated {
+			if s.hidden(res.Settings) {
 				continue
 			}
 			out[s.key] = jsonValue(s, s.get(res.Settings))
@@ -437,7 +465,7 @@ func cmdSettingsList(a args) error {
 	}
 	var rows [][2]string
 	for _, s := range settingsTable {
-		if s.deprecated {
+		if s.hidden(res.Settings) {
 			continue
 		}
 		v := s.get(res.Settings)
@@ -473,6 +501,9 @@ func cmdSettingsGet(a args) error {
 	res, err := loadSettings()
 	if err != nil {
 		return err
+	}
+	if s.kind == "exit" && s.get(res.Settings) == "" {
+		return errNoExitHop()
 	}
 	fmt.Println(s.get(res.Settings))
 	return nil
