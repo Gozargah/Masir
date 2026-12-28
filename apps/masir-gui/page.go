@@ -19,6 +19,7 @@ const (
 	onboardingPath          pagePath = "/onboarding"
 	renameServerPath        pagePath = "/servers/rename"
 	troubleshootingPath     pagePath = "/troubleshooting"
+	logsPath                pagePath = "/logs"
 )
 
 // page is one page of the panel: where the router shows it, how tall it opens
@@ -83,9 +84,17 @@ func init() {
 			path:   troubleshootingPath,
 			title:  "Troubleshooting",
 			height: troubleshootingHeight,
-			enter:  (*app).runChecks,
+			enter:  (*app).enterTroubleshooting,
 			leave:  (*app).stopChecks,
 			build:  (*app).troubleshootingView,
+		},
+		{
+			path:   logsPath,
+			title:  "Recent Logs",
+			height: logsHeight,
+			enter:  (*app).enterLogs,
+			leave:  (*app).leaveLogs,
+			build:  (*app).logsView,
 		},
 	}
 }

@@ -7,7 +7,7 @@ Baseline review before the implementation. The first three sections describe cur
 | Destination | Contents | Coverage gap |
 | --- | --- | --- |
 | [Desktop file](../apps/masir-gui/desktop_errors.go), `masir-gui.log` under the user's Masir config directory | Time, action, sanitized error. Rotates at 1 MiB with one previous file. Settings points to the terminal command. | [Analytics sanitization](../libs/masir-core/analytics/sanitize.go) cuts the message at roughly 200 bytes. A joined cause can disappear. The 64-entry queue silently drops overflow and has no shutdown drain. A daemon failure can be missed when the GUI is closed. |
-| [Daemon stream](../libs/masir-daemon/internal/server/logs.go), `masir logs` | Last 1,000 entries in memory and live events, including forwarded Xray output. | Lost on daemon restart. Publishing to this stream alone does not write a file. |
+| [Daemon stream](../libs/masir-daemon/internal/server/logs.go), `masir logs` | Last 1,000 entries in memory and live events, including forwarded Xray output. The app shows them redacted on the Recent Logs page. | Lost on daemon restart. Publishing to this stream alone does not write a file. |
 | [Xray file](../libs/masir-daemon/internal/xray/log.go), `xray-error.log` | Main Xray instance's own messages at its configured level, also forwarded to the stream. [Directory selection](../libs/masir-daemon/internal/server/state.go) depends on privileges, with stdout fallback. | Failures before the logger starts, including port checks and configuration composition, may never appear. Probe instances have logging disabled. |
 | [Process output](../apps/masir/cmd_misc.go), `masird.log` or service manager output | Startup and process diagnostics. Destination depends on supervisor and OS. | Separate from the stream. No guarantee that an RPC failure reaches it. |
 | [Analytics](../libs/masir-daemon/internal/server/analytics.go) | Selected sanitized events when enabled. | Optional telemetry cannot serve as local incident history. |
@@ -41,7 +41,20 @@ Baseline review before the implementation. The first three sections describe cur
 - **Raw errors stay off the page.** A check keeps what the system or the daemon said in `Result.Cause`. The page shows plain words from the [failure hints](../libs/masir-core/failure) instead. The command line still prints the raw text.
 - **"Copy Report"** puts the whole run on the clipboard as text: versions, OS, each check's result, its cause and its advice. What the checks, the daemon or the system said goes through [diagnostics redaction](../libs/masir-core/diagnostics), which removes links, addresses, credentials, paths and quoted names. Only the commands in the advice are kept as written. Nothing is sent anywhere.
 
-The page reads the current state and the last error. It keeps no history: a failure that has cleared is only in the logs.
+The page reads the current state and the last error. It keeps no history: a failure that has cleared is only in the logs, which open from the end of the page.
+
+## The Recent Logs page
+
+[Recent Logs](../apps/masir-gui/logs_view.go) answers "what happened" inside the app. It shows the daemon's log, which carries Xray's own messages too, and follows it.
+
+- **Where it opens from.** Troubleshooting, "Show Logs". Going back shows the same check results instead of running the checks again.
+- **What it shows.** Time, level and text of each entry, newest at the bottom, with warnings and errors tinted. "Warnings & Errors" hides the rest, as `--level warn` does. The list follows new lines until someone scrolls up, and "Newest" goes back to them.
+- **How much.** The last 500 lines, and besides them the last 200 warnings and errors, so a burst of debug lines doesn't push an error out. One entry is cut at about 2,000 bytes. New lines reach the page at most ten times a second, together.
+- **When it reads.** [The reader](../apps/masir-gui/logs.go) has a stream open only while the page is. Leaving the page or closing the panel ends it. When the daemon goes away its last lines stay, and the reader asks again until the daemon answers; it never starts one. A replay adds only entries the page doesn't have, with or without `Status.log_replay_marker`, as in `masir logs`.
+- **What it leaves out.** Every entry is cleaned of control sequences and redacted by [daemonlog.Redact](../libs/masir-core/daemonlog/daemonlog.go) as it is read, before any other part of the app sees it. That is diagnostics redaction (links, addresses, domains, credentials, paths and quoted text) plus the server and subscription names the daemon logs without quotes. The page and the clipboard have the same text, and the raw text is not kept. A new daemon message that ends in a name must quote it or be added there. Redaction works on patterns: a host name without a dot, a domain in a non-Latin script or a rule's tag is not recognized.
+- **"Copy Log"** puts the lines shown on the clipboard, after the filter, under the app's and the daemon's version. Times are UTC there. Nothing is sent anywhere.
+
+The app's own failures, in `masir-gui.log`, are not on the page. `masir logs` merges them.
 
 ## Proposed presentation and diagnostic map
 
@@ -85,7 +98,7 @@ Each row describes one outcome. Use one primary surface per action. A list badge
 - Preserve diagnostic depth without retaining secrets. Remove credentials, authorization headers, subscription URLs and tokens, private keys, raw profiles, request and response bodies, and private names. Redact each cause before writing. Escape embedded newlines and control characters. Do not truncate the causal chain to the analytics limit.
 - Keep separate, permission-restricted writers for desktop and daemon. A privileged service must never append to a user-controlled file. Expose authorized daemon history through the existing service boundary. Keep Xray's configured level independent of operation failures.
 - Bound disk use through rotation and retention. Drain queued writes on normal exit. Make queue overflow and disk failures observable through a separate fallback without recursive logging. Keep disk I/O off UI frames. Do not assume the daemon is running to open desktop history.
-- Keep following the log in the terminal. The Troubleshooting page says what is wrong now; the terminal shows what happened. Settings offers `masir logs --follow` with Copy and Open in Terminal. Use `--level error` for failures, `--no-follow` for a snapshot and `--json` for structured output.
+- The app shows recent logs redacted, and the terminal has the full log. Troubleshooting says what is wrong now, and Recent Logs what happened lately. Settings keeps offering `masir logs --follow` with Copy and Open in Terminal, for the raw text, the app's own failures and longer sessions, and its hint names Troubleshooting for the rest. Never show or copy an entry in the app that hasn't been through `daemonlog.Redact`. Use `--level error` for failures, `--no-follow` for a snapshot and `--json` for structured output.
 - Prefer structured daemon reasons over matching exception strings. Older daemons receive safe action-specific fallback copy. Keep technical CLI diagnostics available. Review persisted LastError and update job fields for secrets before changing their compatibility contract.
 
 ## Verification before shipping

@@ -51,6 +51,7 @@ type fakeDaemon struct {
 	restartVersion                       string
 	checkAge                             time.Duration // the last check's max age
 	legacyUpdateChannel                  bool
+	daemonLog                            *fakeLog
 }
 
 func (f *fakeDaemon) log(s string) {
@@ -280,11 +281,17 @@ func (f *fakeDaemon) GetSiteIcon(_ context.Context, r *pb.GetSiteIconRequest, _ 
 }
 
 func (f *fakeDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	if f.daemonLog != nil {
+		return f.daemonLog.status()
+	}
 	return &pb.GetStatusResponse{Status: f.status}, nil
 }
 
-// StreamLogs is an empty log history.
-func (f *fakeDaemon) StreamLogs(context.Context, *pb.StreamLogsRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.StreamLogsResponse], error) {
+// StreamLogs is an empty log history, unless the test has a log.
+func (f *fakeDaemon) StreamLogs(ctx context.Context, r *pb.StreamLogsRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.StreamLogsResponse], error) {
+	if f.daemonLog != nil {
+		return f.daemonLog.stream(ctx, r)
+	}
 	return fakeLogStream{}, nil
 }
 
@@ -399,6 +406,7 @@ func newTestApp(f *fakeDaemon) *app {
 	nowTime = time.Now
 	troubleshootChecks = func() []doctor.Check { return fakeChecks(nil) } // never the machine the tests run on
 	troubleshootConfigDir = func() (string, error) { return "", errors.New("no settings in a test") }
+	startLogReader = func(*app, func()) {}          // it reads for as long as the page is open
 	powerSlowAfter = func(time.Duration, func()) {} // a slow toggle is a test of its own
 	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")

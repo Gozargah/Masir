@@ -455,7 +455,7 @@ func (a *app) loggingSection(p palette) {
 				ui.Dynamic(func() {
 					a.uiRevision.Get()
 					a.uiStatus.Get()
-					hint := "Run this command in Terminal to see recent errors and follow new activity."
+					hint := "Troubleshooting shows recent logs. To follow the full log, run this command in Terminal."
 					if a.logLevel() == "none" {
 						hint = "Xray logging is off. You can still follow Masir’s own errors."
 					}

@@ -22,10 +22,11 @@ func (a *app) troubleshootingView(p palette) {
 		})
 		ui.ScrollView().Key("troubleshooting-scroll").Label("Troubleshooting results").Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).
 			ScrollbarInsets(style.Pad(0, 2, 0)).Children(func() {
-			// Each part of the page is a child of this column, so another one (such as
-			// recent logs) only has to be added here.
+			// Each part of the page is a child of this column, so another one only has
+			// to be added here.
 			ui.Column().Style(style.Gap(tw(3)), style.Padding(0, pageInset, tw(2)), style.NoShrink(true)).Children(func() {
 				a.checkSection(p)
+				a.logsSection(p)
 			})
 		})
 		a.checkFooter(p)

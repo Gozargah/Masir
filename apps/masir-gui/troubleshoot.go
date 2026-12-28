@@ -30,6 +30,7 @@ type checkState struct {
 	env     doctor.Env
 	at      time.Time // when the run ended
 	from    pagePath  // the page Troubleshooting was opened from
+	keep    bool      // coming back shows the last run instead of a new one
 }
 
 // checkCallTimeout bounds what the run asks the daemon. A daemon that doesn't
@@ -44,8 +45,18 @@ var (
 
 // openTroubleshooting shows the page, which runs the checks as it opens.
 func (a *app) openTroubleshooting() {
-	a.checks.from = a.path
+	a.checks.from, a.checks.keep = a.path, false
 	a.openPage(troubleshootingPath)
+}
+
+// enterTroubleshooting checks again whenever the page shows, except on the way back from
+// the logs: they were opened to make sense of these results.
+func (a *app) enterTroubleshooting() {
+	if a.checks.keep {
+		a.checks.keep = false
+		return
+	}
+	a.runChecks()
 }
 
 // openCheckSettings goes to Settings from a check's advice: back to it when the page

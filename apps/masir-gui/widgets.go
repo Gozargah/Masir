@@ -115,6 +115,11 @@ func iconButton(key string, icon *ui.SVG, title string, p palette, size iconSize
 
 // copyButton copies text and says so in its own place: the icon is a check for a moment.
 func copyButton(title, text string, build func(icon *ui.SVG, title string) ui.Element) {
+	copyButtonFor(title, func() string { return text }, build)
+}
+
+// copyButtonFor is copyButton for text that is only put together when it is asked for.
+func copyButtonFor(title string, text func() string, build func(icon *ui.SVG, title string) ui.Element) {
 	c := ui.Current()
 	copied := ui.NewSignal(false)
 	revert := func() {}
@@ -124,7 +129,7 @@ func copyButton(title, text string, build func(icon *ui.SVG, title string) ui.El
 			icon, name = iconCheck, "Copied"
 		}
 		build(icon, name).OnClick(func() {
-			c.WriteClipboard(text)
+			c.WriteClipboard(text())
 			c.Announce("Copied")
 			copied.Set(true)
 			revert()
