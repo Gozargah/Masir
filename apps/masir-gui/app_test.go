@@ -50,6 +50,8 @@ type fakeDaemon struct {
 	restartVersion                       string
 	checkAge                             time.Duration // the last check's max age
 	legacyUpdateChannel                  bool
+	failRenew                            error
+	defaultExitHop                       pb.ExitHop
 }
 
 func (f *fakeDaemon) log(s string) {
@@ -188,6 +190,9 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	if r.XrayLogLevel != nil {
 		f.log("log level " + *r.XrayLogLevel)
 	}
+	if r.ExitHop != nil {
+		f.log("exit hop " + r.ExitHop.String())
+	}
 	if r.Analytics != nil {
 		f.log("analytics " + map[bool]string{true: "on", false: "off"}[*r.Analytics])
 		f.mu.Lock()
@@ -234,8 +239,15 @@ func (f *fakeDaemon) GetSettings(context.Context, *pb.GetSettingsRequest, ...grp
 		XrayLogLevel:       "warning",
 		Analytics:          true,
 		RulesEnabled:       true,
+		ExitHop:            f.defaultExitHop,
 	}}, nil
 }
+
+func (f *fakeDaemon) RenewExitDevice(context.Context, *pb.RenewExitDeviceRequest, ...grpc.CallOption) (*pb.RenewExitDeviceResponse, error) {
+	f.log("renew exit device")
+	return &pb.RenewExitDeviceResponse{}, f.failRenew
+}
+
 func (f *fakeDaemon) SetRuleEnabled(_ context.Context, r *pb.SetRuleEnabledRequest, _ ...grpc.CallOption) (*pb.SetRuleEnabledResponse, error) {
 	f.log("rule " + r.RuleTags[0] + map[bool]string{true: " on", false: " off"}[r.Enabled])
 	return &pb.SetRuleEnabledResponse{}, f.failEnable

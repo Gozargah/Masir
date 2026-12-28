@@ -101,8 +101,14 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 				sub = a.connectionResult()
 			}
 			if !healthy {
+				if issue := a.exitHopIssue(); issue != "" && !now.Before(a.connection.resultUntil) {
+					sub = issue
+				}
 				return "Connection issue", sub, p.degraded, false
 			}
+		}
+		if issue := a.exitHopIssue(); issue != "" {
+			return "Connection issue", issue, p.degraded, false
 		}
 		return "Connected", sub, p.healthy, false
 	case a.wantsOn():
@@ -318,6 +324,7 @@ func (a *app) routingCard(p palette) {
 	card.Children(func() {
 		a.serverRow(p)
 		a.accordion("servers", a.open == sectionServers, func() { a.serverPicker(p) })
+		a.exitPathRow(p)
 		ui.Box().Style(style.Height(0.7), style.Background(p.borderSubtle), style.NoShrink(true))
 		a.rulesHeader(p)
 		a.accordion("rules", a.open == sectionRules, func() { a.rulesPanel(p) })

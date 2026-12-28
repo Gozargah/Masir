@@ -226,7 +226,9 @@ func (a *app) restoreDefaults() {
 			SubIntervalMinutes: proto.Uint32(d.GetSubIntervalMinutes()),
 			XrayLogLevel:       proto.String(d.GetXrayLogLevel()),
 		}
+		sendExitDefault(req, d)
 		a.postUI(func() {
+			a.exit.err = ""
 			a.mutate("Couldn't restore the defaults: ", func() {
 				a.portText, a.portEdited, a.portErr = fmt.Sprint(d.GetProxyPort()), false, ""
 				a.dns.text, a.dns.err = strings.Join(d.GetDnsServers(), ", "), ""

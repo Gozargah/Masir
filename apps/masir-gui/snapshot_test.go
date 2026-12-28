@@ -343,6 +343,31 @@ func TestSnapshots(t *testing.T) {
 			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
 			a.refreshUI()
 		}},
+		{"exit-hop-main-dark", true, exitHopShot(exitUp)},
+		{"exit-hop-main-light", false, exitHopShot(exitUp)},
+		{"exit-hop-main-checking-dark", true, exitHopShot(exitChecking)},
+		{"exit-hop-main-down-dark", true, exitHopShot(exitUDPBlocked)},
+		{"exit-hop-main-down-light", false, exitHopShot(exitUDPBlocked)},
+		{"exit-hop-main-long-name-dark", true, func(a *app, tt *ui.Tester) {
+			a.d.(*fakeDaemon).configs["s1"] = []*pb.SubscriptionConfig{{Id: "c1", Name: "A server with quite a long name for one line", Protocol: "vless"}}
+			a.refreshLists()
+			exitHopShot(func(st *pb.Status) {
+				exitUp(st)
+				st.ExitHop.Ip = "2606:4700:103:1111:2222:3333:4444:5555"
+			})(a, tt)
+		}},
+		{"exit-hop-settings-off-light", false, exitHopSettingsShot(func(st *pb.Status) { exitOff(st) })},
+		{"exit-hop-settings-registering-dark", true, exitHopSettingsShot(func(st *pb.Status) {
+			exitOff(st)
+			st.ExitHop.State = pb.ExitHopState_EXIT_HOP_STATE_REGISTERING
+		})},
+		{"exit-hop-settings-on-dark", true, exitHopSettingsShot(exitUp)},
+		{"exit-hop-settings-on-light", false, exitHopSettingsShot(exitUp)},
+		{"exit-hop-settings-down-dark", true, exitHopSettingsShot(func(st *pb.Status) {
+			exitUDPBlocked(st)
+			st.ExitHop.OtherExitRules = 2
+		})},
+		{"exit-hop-settings-down-light", false, exitHopSettingsShot(exitUDPBlocked)},
 		{"servers-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click(ltr("United Kingdom")) }},
 		{"servers-favourites-dark", true, func(a *app, tt *ui.Tester) {
 			a.toggleFavourite(serverKey{"s1", "c2"})

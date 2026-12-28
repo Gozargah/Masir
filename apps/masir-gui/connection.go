@@ -29,6 +29,11 @@ type connectionIdentity struct {
 	content              string
 	power, tun, proxy    bool
 	fallback             pb.Fallback
+	// The way out after the server: a check from before the hop came, went or broke says
+	// nothing about the path now.
+	exitHop     pb.ExitHop
+	exitState   pb.ExitHopState
+	exitCountry string
 }
 
 func (a *app) activeConfigContentID() string {
@@ -54,6 +59,10 @@ func (a *app) connectionIdentity() connectionIdentity {
 		tun:       st.GetTunRunning(),
 		proxy:     st.GetProxyRunning(),
 		fallback:  st.GetSettings().GetFallback(),
+
+		exitHop:     st.GetSettings().GetExitHop(),
+		exitState:   st.GetExitHop().GetState(),
+		exitCountry: st.GetExitHop().GetCountry(),
 	}
 }
 
@@ -90,6 +99,8 @@ func (a *app) connectionMessage() (string, bool) {
 		return "Waiting for daemon", false
 	case s.testing:
 		return "Checking…", false
+	case a.connected() && a.exitHopIssue() != "":
+		return a.exitHopIssue() + ". Proxied traffic is blocked", false
 	case !s.checked || s.identity != a.connectionIdentity():
 		if !a.wantsOn() {
 			return "Disconnected", false
