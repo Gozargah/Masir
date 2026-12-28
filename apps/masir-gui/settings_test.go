@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -528,6 +529,68 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	a3.loadGUISettings()
 	if !a3.disconnectOnQuitEnabled() {
 		t.Fatal("loaded disconnectOnQuit should be true")
+	}
+}
+
+// A file cut short by a crash is kept aside, not replaced by the next save.
+func TestUnreadableGUISettingsAreKeptAside(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	const cut = `{"favourite_servers": ["s1/`
+	if err := os.WriteFile(a.guiSettingsFile, []byte(cut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.loadGUISettings()
+	a.flushGUISettings()
+	if b, err := os.ReadFile(a.guiSettingsFile + ".corrupt"); err != nil || string(b) != cut {
+		t.Fatalf("the unreadable file is gone: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(a.guiSettingsFile); err != nil || !json.Valid(b) {
+		t.Fatalf("the new file: %q, %v", b, err)
+	}
+}
+
+// A save that fails leaves the settings as they were, and nothing beside them.
+func TestAFailedGUISettingsSaveKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gui-settings.json")
+	for _, step := range []int{1, 2} { // the second replaces a file that is there
+		if err := writeGUISettingsFile(path, guiSettings{OnboardingStep: step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), `"onboarding_step": 2`) {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", fi.Mode(), err)
+	}
+
+	// A directory in the file's place refuses the last step.
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if writeGUISettingsFile(blocked, guiSettings{}) == nil {
+		t.Fatal("replaced a directory")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 2 {
+		t.Fatalf("a failed save left something behind: %v", left)
+	}
+
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		return // a directory's mode stops neither
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if writeGUISettingsFile(path, guiSettings{OnboardingStep: 1}) == nil {
+		t.Fatal("a save into a read-only directory worked")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(saved) {
+		t.Fatalf("the failed save changed the file: %q, %v", b, err)
 	}
 }
 
