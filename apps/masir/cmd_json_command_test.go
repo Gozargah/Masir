@@ -131,6 +131,8 @@ func TestJSONInputKeepsHumanUsageReporting(t *testing.T) {
 
 // `masir get-config > config.json` must not leave advice in the file.
 func TestAPipedFailureLeavesStdoutEmpty(t *testing.T) {
+	oldAlive, oldDial := daemonAliveFn, daemonDial
+	t.Cleanup(func() { daemonAliveFn, daemonDial = oldAlive, oldDial })
 	for _, tt := range []struct {
 		argv []string
 		want []string
@@ -140,6 +142,8 @@ func TestAPipedFailureLeavesStdoutEmpty(t *testing.T) {
 		{[]string{"use", "a", "b"}, []string{"Too many arguments", "masir use --help"}},
 	} {
 		f := &jsonCommandDaemon{subs: []*pb.Subscription{{Id: "sub1", Configs: []*pb.SubscriptionConfig{{Id: "cfg1", Name: "Germany"}}}}, selectErr: brokenErr(t)}
+		daemonAliveFn = func() bool { return true }
+		daemonDial = func() (pb.DaemonServiceClient, error) { return f, nil }
 		out, diagnostic, code := runJSONCommand(t, f, tt.argv...)
 		if code != 1 || out != "" {
 			t.Errorf("%v: exit %d, stdout = %q, want it empty", tt.argv, code, out)
@@ -148,6 +152,28 @@ func TestAPipedFailureLeavesStdoutEmpty(t *testing.T) {
 			if !strings.Contains(diagnostic, want) {
 				t.Errorf("%v: stderr lacks %q:\n%s", tt.argv, want, diagnostic)
 			}
+		}
+	}
+}
+
+// Without a daemon nothing runs, which is all there is to say. Starting one to say it
+// would leave a daemon behind, or refuse because the service is stopped.
+func TestGetConfigStartsNoDaemon(t *testing.T) {
+	oldAlive, oldEnsure, oldInstalled, oldClient := daemonAliveFn, daemonEnsure, serviceIsInstalled, cachedClient
+	t.Cleanup(func() {
+		daemonAliveFn, daemonEnsure, serviceIsInstalled, cachedClient = oldAlive, oldEnsure, oldInstalled, oldClient
+	})
+	daemonAliveFn = func() bool { return false }
+	daemonEnsure = func(bool) error { t.Error("started a daemon"); return errors.New("not in a test") }
+	for service, next := range map[bool]string{false: "masir connect", true: "masir daemon start"} {
+		serviceIsInstalled = func() bool { return service }
+		var code int
+		out := printed(t, func() {
+			cachedClient = nil
+			code = report(cmdGetConfig(args{}))
+		})
+		if code != 1 || !strings.Contains(out, "Xray isn't running") || !strings.Contains(out, next) {
+			t.Errorf("service installed %v: exit %d, want advice to run %s:\n%s", service, code, next, out)
 		}
 	}
 }
