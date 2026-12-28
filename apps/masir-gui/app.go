@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -307,12 +308,14 @@ type app struct {
 	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
 
 	// My Servers (local_servers.go).
-	localServers     bool // the daemon can import, duplicate and edit servers
-	serverEdits      map[serverKey]*serverEdit
-	serverRename     serverRenameState
-	holdServerEdits  bool // tests drive saves themselves
-	panelHidden      func() bool
-	openServerDialog func(mygo.OpenDialogOptions) ([]string, error)
+	movableSubs       bool        // the daemon keeps an order of subscriptions
+	subscriptionOrder orderedList // subscriptions_order.go
+	localServers      bool        // the daemon can import, duplicate and edit servers
+	serverEdits       map[serverKey]*serverEdit
+	serverRename      serverRenameState
+	holdServerEdits   bool // tests drive saves themselves
+	panelHidden       func() bool
+	openServerDialog  func(mygo.OpenDialogOptions) ([]string, error)
 
 	onHeight func(float32) // tells the window how tall the content is at rest
 
@@ -363,6 +366,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		version:        version,
 	}
 	a.installRouter()
+	a.initSubscriptionOrder()
 	// rulesPanelRows binds the rules list's key and labels to the items of the
 	// list it is about to build.
 	a.serversList.Key = func(i int) any {
@@ -521,7 +525,11 @@ func (a *app) refreshLists() {
 			})
 			return
 		}
-		subs := localFirst(subsRes.GetSubscriptions())
+		movable := subsRes.GetSupportsMovingSubscriptions()
+		subs := subsRes.GetSubscriptions()
+		if !movable {
+			subs = localFirst(subs) // this daemon lists them by age, whatever the person wants
+		}
 		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
 		for _, id := range subsRes.GetFailedSubscriptionIds() {
 			incompleteSubs[id] = true
@@ -578,6 +586,16 @@ func (a *app) refreshLists() {
 			}
 			a.listsLoaded = true
 			a.localServers = subsRes.GetSupportsLocalConfigs()
+			if a.movableSubs != movable {
+				a.movableSubs = movable
+				bump(a.uiSubs)
+			}
+			if listed := subscriptionIDs(subs); movable {
+				if order := a.subscriptionOrder.fetched(listed); !slices.Equal(order, listed) {
+					subs = arrange(subs, order, (*pb.Subscription).GetId)
+					servers = arrange(servers, order, serverSubscription)
+				}
+			}
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.

@@ -234,6 +234,8 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
+		{"subscriptions-move-dark", true, func(a *app, tt *ui.Tester) { subscriptionMoveSnapshot(a, tt, "Move Primary") }},
+		{"subscriptions-move-light", false, func(a *app, tt *ui.Tester) { subscriptionMoveSnapshot(a, tt, "Move My Servers") }},
 		{"subscription-skipped", true, func(a *app, tt *ui.Tester) {
 			s := a.subscriptions.subscriptions[0]
 			s.Configs = s.Configs[:min(2, len(s.Configs))]
@@ -753,6 +755,23 @@ func subscriptionSnapshotData(a *app) {
 		{Id: "s4", Name: "My subscription with a very long descriptive name", Url: "https://example.com/sub", ConfigCount: 1},
 	}
 	a.refreshUI()
+}
+
+// subscriptionMoveSnapshot is a daemon that keeps the order, so My Servers is on the page.
+func subscriptionMoveSnapshot(a *app, tt *ui.Tester, open string) {
+	subscriptionSnapshotData(a)
+	subs := a.subscriptions.subscriptions
+	a.subscriptions.subscriptions = []*pb.Subscription{subs[0], {Id: "local", Name: "My Servers", Local: true, ConfigCount: 3}, subs[1], subs[2]}
+	a.movableSubs = true
+	a.subscriptionOrder.fetched(subscriptionIDs(a.subscriptions.subscriptions))
+	a.subsRev++
+	a.openPage(subscriptionsPath)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if err := tt.Click(open); err != nil {
+		panic(err)
+	}
+	tt.Advance(time.Second)
 }
 
 func headerSessionSnapshot(a *app, tt *ui.Tester) {
