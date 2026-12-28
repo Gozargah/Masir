@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+  # The release workflow runs the tests of the tagged commit before it builds anything.
+  # The other jobs skip a tag: the release does those builds itself.
+  workflow_call:
 
 permissions:
   contents: read
@@ -15,6 +18,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -34,7 +38,9 @@ jobs:
           sh scripts/test-modules.sh $race
 
   build:
+    if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -58,3 +64,39 @@ jobs:
             build/release/*.zip
             build/release/checksums.txt
           retention-days: 7
+
+  gui:
+    # The release's Linux build, for one architecture: it compiles the app with the MyGo
+    # patches and the mygo_patched tag, which the tests leave out. It signs nothing.
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+      - name: Build the Linux app (amd64)
+        run: make gui GUI_OS=linux GUI_ARCHES=amd64
+
+  proto-lint:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: "**/go.sum"
+      - name: Install buf
+        run: |
+          go install github.com/bufbuild/buf/cmd/buf@v1.74.0
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Fetch the master branch that buf compares with
+        # A pull request is checked out without a local master; a push to master is on it.
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin +refs/heads/master:refs/heads/master
+      - name: Lint the protobufs and check they stay compatible
+        run: make proto-lint
