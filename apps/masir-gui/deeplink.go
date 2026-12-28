@@ -99,6 +99,7 @@ func (a *app) startImportSubscription(subURL, name string, interval uint32) {
 		return
 	}
 	if a.path != addSubscriptionPath {
+		a.keepRuleDraft() // the link can come while the panel is open on the editor
 		a.resetRouter()
 		a.openPage(addSubscriptionPath)
 	}

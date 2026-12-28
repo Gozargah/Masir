@@ -147,3 +147,33 @@ func TestAHalfWrittenRuleSurvivesThePanelClosing(t *testing.T) {
 		kept(t, a, true)
 	})
 }
+
+// On Windows and Linux the panel stays open beside a browser, so a masir://import link can
+// arrive over the rule editor.
+func TestAnImportLinkKeepsAHalfWrittenRule(t *testing.T) {
+	for name, over := range map[string]func(*app){
+		"in the editor":   func(*app) {},
+		"behind Settings": func(a *app) { a.openPage(settingsPath) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &ruleEditorDaemon{fakeDaemon: ukServers()}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			a.newRule()
+			a.rulePage.name = "Work"
+			over(a)
+			a.startImportSubscription("https://example.com/sub", "Sub", 0)
+			if a.path != addSubscriptionPath {
+				t.Fatalf("the link opened %s", a.path)
+			}
+			if a.ruleCovered {
+				t.Fatal("the import page counts as open over the editor it replaced")
+			}
+			a.goBack()
+			a.newRule()
+			if a.rulePage.name != "Work" {
+				t.Fatalf("the rule is lost: name %q", a.rulePage.name)
+			}
+		})
+	}
+}
