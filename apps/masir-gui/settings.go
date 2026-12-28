@@ -30,6 +30,7 @@ const defaultGateway = "10.10.20.1/24"
 
 // enterSettings refreshes what the settings page shows as it opens.
 func (a *app) enterSettings() {
+	a.restoreAsked = false
 	a.refreshCLIState()     // check the command-line tool in the background
 	a.refreshLoginState()   // the login item
 	a.refreshServiceState() // and the service, which may be stopped

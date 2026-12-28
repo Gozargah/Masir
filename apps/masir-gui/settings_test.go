@@ -351,8 +351,54 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
 	f.status.Settings.ProxyPort = 9999
 	a := newTestApp(f)
+	a.openPage(settingsPath)
+	tt := newTestUI(a.view, panelWidth, settingsHeight)
+	toEnd := func() {
+		tt.Advance(time.Second)
+		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 3000)
+		tt.Advance(time.Second)
+	}
+	toEnd()
+	first, _ := tt.Find("Restore Defaults")
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	keep, ok := tt.Find("Keep Settings")
+	if !ok || abs32(keep.Y-first.Y) > 1 || abs32(keep.H-first.H) > 1 {
+		t.Fatalf("the safe choice isn't where the click was: %+v, was %+v", keep, first)
+	}
+	if err := tt.Click("Restore"); err != nil { // too soon to be meant
+		t.Fatal(err)
+	}
+	if f.called("port 7890") {
+		t.Fatalf("restored without a confirmation: %v", f.calls)
+	}
 
-	a.restoreDefaults()
+	// Keeping them, or leaving the page, takes the question back.
+	if err := tt.Click("Keep Settings"); err != nil || a.restoreAsked {
+		t.Fatalf("still asking: %v", err)
+	}
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	a.goBack()
+	a.openPage(settingsPath)
+	tt.Advance(time.Second)
+	if a.restoreAsked || f.called("port 7890") {
+		t.Fatalf("asking=%v calls=%v", a.restoreAsked, f.calls)
+	}
+
+	toEnd()
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(confirmGuard)
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("port 7890"); n != 1 || a.restoreAsked {
+		t.Fatalf("restored %d times, asking=%v", n, a.restoreAsked)
+	}
 	for _, want := range []string{
 		"always on off", "lan off", "port 7890",
 		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8", "tun dns ",

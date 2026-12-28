@@ -244,6 +244,10 @@ func TestErrorSnapshots(t *testing.T) {
 			a.setUnreachable()
 			a.startFailed("This app ships no masir executable. Install Masir again.")
 		}},
+		{ID: "50", View: "Settings", Title: "Restore defaults confirmation", Source: "settings_view.go", setup: func(a *app) {
+			settings(a)
+			a.restoreAsked = true
+		}, scroll: 2400},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}
 	type entry struct{ ID, View, Title, Note, Source, Dark, Light string }

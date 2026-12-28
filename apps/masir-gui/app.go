@@ -173,6 +173,8 @@ type app struct {
 	dns          textSetting
 	tunDNS       textSetting
 	noticeMarked bool // the analytics notice has been shown and marked
+	restoreAsked bool // Restore Defaults waits for a confirmation, since restoreAt
+	restoreAt    time.Time
 
 	// First-run onboarding and progressive GitHub star prompt.
 	onboardingDone        bool
