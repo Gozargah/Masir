@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -245,26 +246,59 @@ func cmdRulesMove(a args) error {
 		return err
 	}
 	tag := a.arg(0)
-	if rulePosition(rules, tag) < 0 {
-		return fail("no rule named %q", tag)
+	index, err := rulePlace(rules, tag, strings.ToLower(a.arg(1)), a.arg(2))
+	if err != nil {
+		return err
 	}
-	index := 0
-	switch where := strings.ToLower(a.arg(1)); where {
-	case "first":
-	case "last":
-		index = len(rules) - 1
-	default:
-		n, err := strconv.Atoi(where)
-		if err != nil || n < 1 || n > len(rules) {
-			return fail("a position is first, last, or a number from 1 to %d", len(rules))
-		}
-		index = n - 1
+	err = moveRule(tag, moveIntent(tag, rules, index))
+	if errors.Is(err, errRulesChanged) {
+		return advised("The rules changed meanwhile, so nothing was moved.", "See them as they are now:", "masir rules list")
 	}
-	if err := moveRule(tag, moveIntent(tag, rules, index)); err != nil {
+	if err != nil {
 		return err
 	}
 	ui.Success(ui.Visual(fmt.Sprintf("Rule %q is now #%d of %d.", tag, index+1, len(rules))))
 	return nil
+}
+
+// rulePlace returns the place tag gets, from 0, for a place by name or number.
+func rulePlace(rules []*pb.RoutingRule, tag, where, other string) (int, error) {
+	at, last := rulePosition(rules, tag), len(rules)-1
+	if at < 0 {
+		return 0, fail("no rule named %q", tag)
+	}
+	if other != "" && where != "before" {
+		return 0, fail("%q takes no other rule; did you mean \"before\"?", where)
+	}
+	switch where {
+	case "first", "top":
+		return 0, nil
+	case "last", "bottom":
+		return last, nil
+	case "up":
+		return max(at-1, 0), nil
+	case "down":
+		return min(at+1, last), nil
+	case "before":
+		if other == "" {
+			return 0, fail("name the rule to go before: masir rules move %s before <other>", quoteArg(tag))
+		}
+		next := rulePosition(rules, other)
+		switch {
+		case next < 0:
+			return 0, fail("no rule named %q", other)
+		case next == at:
+			return 0, fail("a rule can't go before itself")
+		case next > at:
+			next-- // it leaves its own place first
+		}
+		return next, nil
+	}
+	n, err := strconv.Atoi(where)
+	if err != nil || n < 1 || n > len(rules) {
+		return 0, fail("a place is first, last, up, down, a number from 1 to %d, or before <other>", len(rules))
+	}
+	return n - 1, nil
 }
 
 func rulesCheckCommands() []*cobra.Command {

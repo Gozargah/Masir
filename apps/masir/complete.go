@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -140,12 +141,22 @@ func completeSetting(c *cobra.Command, args []string, typed string) ([]string, c
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// completeRuleMove offers the rules, then the places, then what to go before.
 func completeRuleMove(c *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
-	if len(args) == 0 {
+	const none = cobra.ShellCompDirectiveNoFileComp
+	switch {
+	case len(args) == 0:
 		return completeRules(c, args, typed)
+	case len(args) == 2 && strings.EqualFold(args[1], "before"):
+		rules, d := completeRules(c, nil, typed)
+		return otherRules(rules, args[0]), d
+	case len(args) == 1:
+		return []string{"first\tchecked before every other rule", "last\tchecked after every other rule", "up\tone place up", "down\tone place down", "before\tright above another one"}, none
 	}
-	if len(args) > 1 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	return []string{"first\tchecked before every other rule", "last\tchecked after every other rule"}, cobra.ShellCompDirectiveNoFileComp
+	return nil, none
+}
+
+// otherRules drops the choice tag: a rule can't go before itself.
+func otherRules(choices []string, tag string) []string {
+	return slices.DeleteFunc(choices, func(c string) bool { return strings.HasPrefix(c, tag+"\t") })
 }

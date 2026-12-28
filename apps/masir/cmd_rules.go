@@ -520,6 +520,7 @@ func cmdRulesList(a args) error {
 		return err
 	}
 	if a.boolean("json", false) {
+		res.SupportsMovingRules = false // for clients, not about the rules
 		fmt.Println(protojson.MarshalOptions{Multiline: true}.Format(res))
 		return nil
 	}

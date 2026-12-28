@@ -10,6 +10,8 @@ import (
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -18,7 +20,9 @@ type editRulesDaemon struct {
 	rules    []*pb.RoutingRule
 	alterErr error
 	alters   []*pb.AlterRoutingRequest
-	moves    []*pb.MoveRoutingRequest
+	moves    []*pb.MoveRoutingRequest // by position, as an older daemon takes them
+	hasMove  bool                     // it has MoveRules
+	moved    []string                 // what MoveRules was asked: "tags>before"
 	onMove   func(*editRulesDaemon)
 	onAlter  func(*editRulesDaemon)
 }
@@ -90,6 +94,30 @@ func (f *editRulesDaemon) AlterRouting(_ context.Context, req *pb.AlterRoutingRe
 		cb(f)
 	}
 	return &pb.AlterRoutingResponse{}, nil
+}
+
+func (f *editRulesDaemon) MoveRules(_ context.Context, req *pb.MoveRulesRequest, _ ...grpc.CallOption) (*pb.MoveRulesResponse, error) {
+	if !f.hasMove {
+		return nil, status.Error(codes.Unimplemented, "unknown method MoveRules")
+	}
+	f.moved = append(f.moved, strings.Join(req.RuleTags, ",")+">"+req.BeforeRuleTag)
+	if f.onMove != nil {
+		cb := f.onMove
+		f.onMove = nil
+		cb(f)
+	}
+	i := f.find(req.RuleTags[0])
+	if i < 0 || req.BeforeRuleTag != "" && f.find(req.BeforeRuleTag) < 0 {
+		return nil, status.Error(codes.NotFound, "move rules: not found")
+	}
+	r := f.rules[i]
+	f.rules = slices.Delete(f.rules, i, i+1)
+	at := len(f.rules)
+	if req.BeforeRuleTag != "" {
+		at = f.find(req.BeforeRuleTag)
+	}
+	f.rules = slices.Insert(f.rules, at, r)
+	return &pb.MoveRulesResponse{}, nil
 }
 
 func (f *editRulesDaemon) MoveRouting(_ context.Context, req *pb.MoveRoutingRequest, _ ...grpc.CallOption) (*pb.MoveRoutingResponse, error) {
