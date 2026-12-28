@@ -381,6 +381,34 @@ func TestFastestShowsAllOfALongReason(t *testing.T) {
 	}
 }
 
+// The line under the button is the last to scroll into view. An outcome that lands while
+// only the button shows brings its line along, as no toast repeats it.
+func TestFastestShowsTheOutcomeOfAHalfVisibleArea(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	r := newFastestRig(t, f)
+	tt := tester(r.a)
+	r.a.serversList.ScrollToEnd()
+	tt.Advance(time.Second)
+	if err := tt.Click(fastestLabel); err != nil {
+		t.Fatal(err)
+	}
+	s := r.stream("s1")
+	list := r.a.serversList.list.Bounds()
+	tt.Scroll(ui.Point{X: list.X + 20, Y: list.Y + 60}, 0, -(fastestAreaPad + fastestAreaGap + fastestLineHeight))
+	tt.Advance(time.Second)
+	if line, ok := tt.Find("Tests every server, so it can take a while"); !ok || line.Y < list.Y+list.H {
+		t.Fatalf("the line at %v (%v) isn't just under the list at %v", line, ok, list)
+	}
+	s.end <- io.EOF
+	r.idle()
+	tt.Advance(time.Second)
+	if line, ok := tt.Find("No server responded"); !ok || line.Y+line.H > list.Y+list.H {
+		t.Fatalf("the outcome is at %v (%v) in the list at %v; notices = %q", line, ok, list, r.a.notices)
+	}
+	r.wantNotices()
+}
+
 // Without the area on screen a toast says it, once for all the subscriptions.
 func TestFastestTellsAPersonWhoScrolledAway(t *testing.T) {
 	f := multiSubDaemon()

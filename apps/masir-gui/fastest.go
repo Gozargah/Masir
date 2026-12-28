@@ -225,9 +225,7 @@ func (a *app) noteFastest(n fastestNote) {
 		n.active = a.chosenServer()
 		a.fastestNote = n
 		bump(a.uiLatency)
-		if n.hint != "" {
-			a.serversList.ScrollToEnd() // a long reason takes another line
-		}
+		a.serversList.ScrollToEnd() // its line may be below the edge, and a long reason takes another
 	case n.hint != "":
 		a.actionError(n.title, n.hint)
 	case n.problem:
