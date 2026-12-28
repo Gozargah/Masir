@@ -21,6 +21,7 @@ type serverPickerKey struct {
 	folds     uint64
 	active    serverKey
 	hasActive bool
+	unknown   bool
 	fastest   bool // the list ends with the fastest-server area
 }
 
@@ -36,7 +37,7 @@ func (a *app) serverPickerKey() serverPickerKey {
 		foldRev = a.mainServerFolds.rev
 	}
 	active, ok := a.activeKey()
-	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, fastest: a.showsFastest()}
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, unknown: a.serversUnknown(), fastest: a.showsFastest()}
 }
 
 func (a *app) serverPicker(p palette) {
@@ -85,6 +86,10 @@ func (a *app) serverPickerRows(p palette) {
 	if !hasServers {
 		ui.Column().Key("server-empty").Style(style.Height(height)).Children(func() {
 			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
+				if a.serversUnknown() {
+					label(serversAwaited, sizeSubhead, 18, 500, p.muted)
+					return
+				}
 				label("No matching servers", sizeSubhead, 18, 500, p.muted)
 				label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
 			})
@@ -537,7 +542,7 @@ func (a *app) serverRow(p palette) {
 		srv, ok := a.active()
 		if !ok {
 			// Only the no-selection guidance depends on reachability.
-			return fmt.Sprint(!a.reachable && len(a.subscriptions.servers) == 0, len(a.subscriptions.servers))
+			return fmt.Sprint(a.serversUnknown(), len(a.subscriptions.servers))
 		}
 		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback(), a.status.GetActiveStale())
 	}, func(string) {
@@ -560,8 +565,8 @@ func (a *app) serverRow(p palette) {
 				subtitle := "Choose a server to connect"
 				if !ok && len(a.subscriptions.servers) == 0 {
 					subtitle = "Add a config to get started"
-					if !a.reachable {
-						subtitle = "Waiting for available servers"
+					if a.serversUnknown() {
+						subtitle = serversAwaited
 					}
 				}
 				if ok {
@@ -574,6 +579,9 @@ func (a *app) serverRow(p palette) {
 						}
 					}
 					subtitle = sub + " • " + extra
+					if sub == "" { // the lists are still loading
+						subtitle = extra
+					}
 					if a.status.GetActiveStale() && sub == "" {
 						subtitle = "Removed • Still in use"
 					}

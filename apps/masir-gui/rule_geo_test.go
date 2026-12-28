@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
@@ -316,5 +317,20 @@ func TestRulePickersShareSelectionRowStyleAndTallerHeights(t *testing.T) {
 				t.Fatalf("manual entry did not update selection status for %s", tc.key)
 			}
 		})
+	}
+}
+
+// Settings has no control for the lists; the one that looks again is beside the search.
+func TestMissingGeoListsPointToRefresh(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.newRule()
+	a.toggleRuleAccordion("domain")
+	tt := tester(a)
+	tt.Advance(time.Second)
+	if !tt.HasText("No website lists installed. Try refreshing the list.") {
+		t.Fatalf("texts %q", tt.Texts())
+	}
+	if _, ok := tt.Find("Refresh website lists"); !ok {
+		t.Fatal("no refresh control")
 	}
 }

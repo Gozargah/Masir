@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/failure"
@@ -153,6 +154,15 @@ func (a *app) testServers(only ...server) {
 	a.probeServers(context.Background(), false, targets)
 }
 
+// quietProbeLimit bounds a probe nobody asked for.
+const quietProbeLimit = 2 * time.Minute
+
+// latencyIdleLimit ends a test the person started, or a search for the fastest server, once
+// nothing has answered for this long.
+// The whole test has no limit: a server that doesn't answer holds one of the daemon's few
+// probe slots for up to 16 seconds, so a long list of them takes many minutes.
+const latencyIdleLimit = time.Minute
+
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
 	a.probeFor(nil, parent, quiet, targets)
 }
@@ -179,12 +189,36 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 	for id := range bySub {
 		subIDs = append(subIDs, id)
 	}
+	if len(subIDs) == 0 {
+		return
+	}
 	sort.Strings(subIDs)
+	// The subscriptions share the daemon's slots, so one can wait while another's servers
+	// are measured: a result from any of them shows that the test is moving.
+	ctx, cancel := context.WithCancel(parent)
+	limit := latencyIdleLimit
+	if quiet {
+		limit = quietProbeLimit
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(limit, func() {
+		timedOut.Store(true)
+		cancel()
+	})
+	if pick != nil {
+		pick.moving = func() { timer.Reset(limit) }
+	}
+	var running atomic.Int32
+	running.Store(int32(len(subIDs)))
 	for _, id := range subIDs {
 		cfgs := bySub[id]
 		a.async(func() {
-			ctx, cancel := pick.probeContext(parent)
-			defer cancel()
+			defer func() {
+				if running.Add(-1) == 0 {
+					timer.Stop()
+					cancel()
+				}
+			}()
 			stream, err := a.d.TestSubscriptionLatency(ctx, &pb.TestSubscriptionLatencyRequest{SubscriptionId: id, ConfigIds: cfgs})
 			done := map[string]bool{}
 			var saved map[string]*pb.LatencyResult
@@ -194,6 +228,9 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 					if recvErr != nil {
 						err = recvErr
 						break
+					}
+					if !quiet {
+						timer.Reset(limit)
 					}
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
@@ -218,6 +255,9 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 				if len(done) < len(cfgs) {
 					saved = a.savedLatencies(parent, id)
 				}
+			}
+			if err != nil && !errors.Is(err, io.EOF) && timedOut.Load() {
+				err = context.DeadlineExceeded // not a cancellation, which is what gRPC saw
 			}
 			a.post(func() { // whatever didn't answer is no longer being measured
 				if pick.over() {

@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/egoist/mygo/ui"
 	"testing"
+	"time"
 )
 
 func TestAddSubscriptionEnterFromEveryInput(t *testing.T) {
@@ -66,5 +67,19 @@ func TestAddSubscriptionEnterWithEmptyURL(t *testing.T) {
 	tt.Frame()
 	if a.subBusy || a.path != addSubscriptionPath || f.count("add ") != 0 {
 		t.Fatal("empty URL submitted")
+	}
+}
+
+// The label is optional, so what is typed or pasted first is the link.
+func TestAddConfigStartsInTheLink(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := tester(a)
+	if err := tt.Click("Add Config"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	tt.Type("https://example.com/sub")
+	if a.subURL != "https://example.com/sub" || a.subName != "" {
+		t.Fatalf("typed into label %q, link %q", a.subName, a.subURL)
 	}
 }

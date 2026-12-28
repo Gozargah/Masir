@@ -23,11 +23,21 @@ func (a *app) mainView(p palette) {
 		col.Children(func() {
 			a.header(p)
 			a.banner(p)
-			ui.Show(func() bool {
+			ui.DynamicOn(func() serversState {
 				a.uiStatus.Get()
 				a.uiSubs.Get()
-				return a.reachable && len(a.subscriptions.servers) == 0
-			}, func() { a.emptyState(p) }, func() { a.modeSection(p); a.routingCard(p) })
+				return a.serversState()
+			}, func(st serversState) {
+				switch st {
+				case serversNone:
+					a.emptyState(p)
+				case serversFailed:
+					a.loadFailedState(p)
+				default:
+					a.modeSection(p)
+					a.routingCard(p)
+				}
+			})
 			a.starPromptBanner(p)
 			a.footer(p)
 		})
@@ -69,6 +79,8 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 			return a.busy, "Starting the background service", p.degraded, true
 		}
 		return "Disconnected", "The background service is stopped", p.neutral, false
+	case !a.reachable && a.startError != "" && a.busy == "":
+		return "Couldn't start Masir", "Retrying…", p.degraded, false
 	case !a.reachable:
 		return "Starting…", "Waiting for the masir daemon", p.degraded, true
 	case a.powerSettling() && !a.switchOn():
@@ -81,6 +93,12 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 		return a.busy, "Stopping core...", p.degraded, true
 	case a.busy != "":
 		return a.busy, "Starting core...", p.degraded, true
+	case a.connectFailed():
+		// The banner says why. A pulse would promise an end that may never come.
+		if a.switchOn() {
+			return "Couldn't connect", "Retrying…", p.degraded, false
+		}
+		return "Disconnected", "Ready to connect", p.neutral, false
 	case a.switchOn() != a.connected():
 		// The daemon took the choice, and its status is a moment behind.
 		if a.switchOn() {
@@ -139,9 +157,9 @@ func (a *app) powerSwitch(p palette) {
 		a.uiSubs.Get()
 		// With the daemon down the server list is unknown, but connect can bring it
 		// up (starting a stopped service, or a root daemon when none is installed);
-		// only an empty list while the daemon answers keeps the switch off. A running
-		// connection can always be ended, even once its last server was removed.
-		return a.serviceBusy || (a.reachable && !a.switchOn() && len(a.subscriptions.servers) == 0)
+		// only a list known to be empty while the daemon answers keeps the switch off. A
+		// running connection can always be ended, even once its last server was removed.
+		return a.serviceBusy || (!a.switchOn() && a.serversState() == serversNone)
 	}))
 }
 
@@ -163,7 +181,18 @@ func (a *app) headerStatus(p palette) {
 			on = a.switchOn()
 		}
 		detail, _ := a.connectionMessage()
-		status := ui.ButtonBase().Key("test-connection").Label("Test connection").Tooltip(detail+"\nClick to check connection").Style(style.Cursor(style.CursorPointer), style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Disabled(!a.reachable || a.busy != "")
+		status := ui.ButtonBase().Key("test-connection").Label("Test connection").Style(style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0))
+		// A check says something about a connection. Without one, its result shows nowhere.
+		canTest := a.connected() && a.reachable && a.busy == ""
+		if canTest {
+			status.Tooltip(detail + "\nClick to check connection").Style(style.Cursor(style.CursorPointer))
+		} else {
+			status.Tooltip(detail).Disabled(true)
+			if a.busy == "" && !pulse {
+				// "Disconnected" is the state, not a control waiting for something.
+				status.Style(style.Disabled(style.Opacity(1)))
+			}
+		}
 		status.Children(func() {
 			dot := ui.Box().Style(style.Width(tw(2.5)), style.Height(tw(2.5))).Style(style.Radius(tw(1.25)), style.NoShrink(true)).Style(style.Margin(tw(1.5), 0, 0))
 			statusDot(dot, color, connecting, on, p)
@@ -195,7 +224,7 @@ func (a *app) headerStatus(p palette) {
 		})
 		status.OnClick(func() {
 			defer a.refreshUI()
-			if a.reachable && a.busy == "" {
+			if canTest {
 				a.testConnection()
 			}
 		})
@@ -217,33 +246,71 @@ func (a *app) banner(p palette) {
 		a.uiRevision.Get()
 		a.uiStatus.Get()
 		a.connectionWarnings(p)
+		if !a.reachable && a.startError != "" {
+			errorBanner(p, "Couldn't start Masir", a.startError, nil)
+			return
+		}
 		if a.status == nil || a.status.LastError == "" || a.status.LastError == a.dismissed {
 			return
 		}
-		ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
-				title := "Couldn't connect"
-				if a.status.GetXrayRunning() {
-					title = "Couldn't apply changes"
-				}
-				label(title, sizeSubhead, 16, 600, p.errorC)
-				label(inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
-			})
-			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
-				defer a.refreshUI()
-				a.dismissed = a.status.LastError
-			})
+		title := "Couldn't connect"
+		if a.status.GetXrayRunning() {
+			title = "Couldn't apply changes"
+		}
+		errorBanner(p, title, inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), func() {
+			defer a.refreshUI()
+			a.dismissed = a.status.LastError
 		})
 	})
 }
 
-func (a *app) emptyState(p palette) {
-	ui.Column().Style(style.Align(style.Center), style.Gap(tw(3.5)), style.Padding(tw(6)), style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
-		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(p.accentSurface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(iconLayers).Style(style.FontSize(24), style.TextColor(p.accent))
+// errorBanner is a card saying what is wrong, with a button to close it if dismiss is set.
+func errorBanner(p palette, title, detail string, dismiss func()) {
+	ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
+			label(title, sizeSubhead, 16, 600, p.errorC)
+			label(detail, sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
 		})
-		label("No Servers Yet", sizeTitle, 17, 600, p.text)
-		label("Add your subscription link, or import a single config.", sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+		if dismiss != nil {
+			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(dismiss)
+		}
+	})
+}
+
+// serversState is what the main page knows about the servers.
+type serversState int
+
+const (
+	// serversShown: there are servers, or it isn't known yet whether there are. Until the
+	// first list arrives the page keeps the shape it will most likely have.
+	serversShown serversState = iota
+	serversNone
+	serversFailed // the first list couldn't be loaded; a later one keeps the servers shown
+)
+
+func (a *app) serversState() serversState {
+	switch {
+	case !a.reachable || len(a.subscriptions.servers) > 0:
+		return serversShown
+	case a.listsLoaded:
+		return serversNone
+	case a.listsFailed:
+		return serversFailed
+	}
+	return serversShown
+}
+
+// serversUnknown reports that no servers show because none have arrived yet, which says
+// nothing about whether there are any.
+func (a *app) serversUnknown() bool {
+	return (!a.reachable || !a.listsLoaded) && len(a.subscriptions.servers) == 0
+}
+
+// serversAwaited stands in for the servers while serversUnknown.
+const serversAwaited = "Waiting for available servers"
+
+func (a *app) emptyState(p palette) {
+	mainNotice(p, iconLayers, p.accent, p.accentSurface, "No Servers Yet", "Add your subscription link, or import a single config.", func() {
 		btn := ui.ButtonBase().Key("empty-add").Style(style.Height(36), style.Padding(0, tw(3.5)), style.Radius(tw(2)), style.Background(p.accent), style.Gap(tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer)).Style(style.Margin(tw(1), 0, 0))
 		btn.Children(func() {
 			ui.Icon(iconPlus).Style(style.FontSize(15), style.TextColor(style.Hex("#ffffff")))
@@ -253,6 +320,31 @@ func (a *app) emptyState(p palette) {
 			defer a.refreshUI()
 			a.openPage(addSubscriptionPath)
 		})
+	})
+}
+
+// loadFailedState stands where the servers would: the daemon may well have some, so this
+// must not read as there being none.
+func (a *app) loadFailedState(p palette) {
+	mainNotice(p, iconWarning, p.degraded, p.degradedSurface, "Couldn't load your servers", "The background service didn't send the list.", func() {
+		ui.DynamicOn(binding(a, func() bool { a.uiSubs.Get(); return a.listsLoading }), func(loading bool) {
+			button("retry-lists", "Try Again", true, false, loading, p).Style(style.Margin(tw(1), 0, 0)).OnClick(func() {
+				defer a.refreshUI()
+				a.refreshLists()
+			})
+		})
+	})
+}
+
+// mainNotice is the card in place of the servers and rules when there are none to show.
+func mainNotice(p palette, icon *ui.SVG, color, surface style.Color, title, detail string, action func()) {
+	ui.Column().Style(style.Align(style.Center), style.Gap(tw(3.5)), style.Padding(tw(6)), style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
+		ui.Box().Style(style.Width(tw(12)), style.Height(tw(12))).Style(style.Radius(tw(4)), style.Background(surface), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			ui.Icon(icon).Style(style.FontSize(24), style.TextColor(color))
+		})
+		label(title, sizeTitle, 17, 600, p.text)
+		label(detail, sizeCaption, 15, 400, p.muted).Style(style.TextAlign(style.Center))
+		action()
 	})
 }
 

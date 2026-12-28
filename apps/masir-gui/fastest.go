@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -23,9 +22,6 @@ import (
 // connection in the meantime ends it: selecting a server, changing the power, starting a
 // test, or leaving the list it runs in.
 
-// probeLimit ends a test that stopped getting anywhere.
-const probeLimit = 2 * time.Minute
-
 // fastestPick is one search. Only the main thread reads or changes it.
 type fastestPick struct {
 	cancel context.CancelFunc
@@ -37,6 +33,9 @@ type fastestPick struct {
 	total   int
 	answers []fastestAnswer // in the order they came, which decides a tie
 	err     error           // the first subscription that couldn't be tested
+	// moving starts the idle limit of the search's own probes over. They can wait for the
+	// daemon's slots behind a test that was running already, whose results show it is moving.
+	moving func()
 
 	// The connection as it stood at the start.
 	power  bool
@@ -51,16 +50,6 @@ type fastestAnswer struct {
 
 // over reports that the probes' results have no use. A plain test is never over.
 func (p *fastestPick) over() bool { return p != nil && p.ended }
-
-// probeContext bounds a plain test. A search has a Stop button instead: a long list of dead
-// servers takes minutes at the daemon's gentle pace, and choosing from the part that was
-// reached by then would not be the command line's answer.
-func (p *fastestPick) probeContext(parent context.Context) (context.Context, context.CancelFunc) {
-	if p == nil {
-		return context.WithTimeout(parent, probeLimit)
-	}
-	return context.WithCancel(parent)
-}
 
 func (p *fastestPick) progress() string {
 	return fmt.Sprintf("Tested %d of %d", p.total-len(p.waiting), p.total)
@@ -172,6 +161,9 @@ func (a *app) settleFastest(k serverKey, r *pb.LatencyResult) {
 		return
 	}
 	delete(p.waiting, k)
+	if r != nil && p.moving != nil {
+		p.moving()
+	}
 	if r != nil && r.GetError() == "" {
 		p.answers = append(p.answers, fastestAnswer{key: k, ms: r.GetLatencyMs(), gen: a.latencyGen[k]})
 	}
@@ -212,7 +204,7 @@ func (a *app) finishFastest(p *fastestPick) {
 	case ok && active == best.key:
 		a.noteFastest(fastestNote{title: "The fastest server is already selected"})
 	default:
-		a.selectServerFor("fastest", best, nil)
+		a.selectServerFor("fastest", best, nil, nil)
 	}
 }
 

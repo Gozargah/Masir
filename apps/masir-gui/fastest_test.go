@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -562,6 +563,182 @@ func TestFastestOutlivesBackgroundUpdates(t *testing.T) {
 	r.answer(s, "c2", 20)
 	r.idle()
 	r.wantSelections("s1/c2")
+}
+
+// A search has no limit on all of it, but ends as a plain test does once nothing has answered
+// for a while: with the fastest of those that did, or with the reason where it ran.
+func TestFastestEndsWhenTheDaemonFallsSilent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer bool
+	}{{"nothing answered", false}, {"one server answered", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := ukServers()
+				a := newTestApp(f)
+				d := &silentAfterDaemon{fakeDaemon: f}
+				if tc.answer {
+					d.first = "c2"
+				}
+				a.d = d
+				a.open = sectionServers
+				a.refreshUI()
+				tt := tester(a)
+				start := time.Now()
+				if err := tt.Click(fastestLabel); err != nil { // the fakes run it to its end
+					t.Fatal(err)
+				}
+				if took := time.Since(start); took != latencyIdleLimit {
+					t.Fatalf("ended after %v", took)
+				}
+				tt.Frame()
+				if a.fastest != nil || len(a.testing) != 0 || len(a.notices) != 0 {
+					t.Fatalf("fastest = %v, testing = %v, notices = %q", a.fastest, a.testing, a.notices)
+				}
+				const why = "Couldn't test the servers. The request timed out. Try again."
+				if tt.HasText(why) == tc.answer || f.called("select s1/c2") != tc.answer {
+					t.Fatalf("calls = %v, texts = %v", f.calls, tt.Texts())
+				}
+			})
+		})
+	}
+}
+
+// silentAfterDaemon answers for one server, if it is given, and then never again.
+type silentAfterDaemon struct {
+	*fakeDaemon
+	first string
+}
+
+func (d *silentAfterDaemon) TestSubscriptionLatency(ctx context.Context, _ *pb.TestSubscriptionLatencyRequest, _ ...grpc.CallOption) (grpc.ServerStreamingClient[pb.TestSubscriptionLatencyResponse], error) {
+	return &silentAfterStream{ctx: ctx, first: d.first}, nil
+}
+
+type silentAfterStream struct {
+	grpc.ClientStream
+	ctx   context.Context
+	first string
+}
+
+func (s *silentAfterStream) Recv() (*pb.TestSubscriptionLatencyResponse, error) {
+	if id := s.first; id != "" {
+		s.first = ""
+		return &pb.TestSubscriptionLatencyResponse{ConfigId: id, Result: &pb.LatencyResult{LatencyMs: 40, TestedAtMs: 2}}, nil
+	}
+	<-s.ctx.Done()
+	return nil, status.FromContextError(s.ctx.Err()).Err()
+}
+
+// The daemon takes tests in turn, so a search started behind a long one hears nothing from
+// its own probes for minutes. The results it waits for with them show it is moving.
+func TestFastestOutlastsATestItWaitsBehind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := multiSubDaemon()
+		f.configs["s1"] = manyConfigs(20)
+		a := newTestApp(f)
+		a.d = &slowLatencyDaemon{fakeDaemon: f, every: 16 * time.Second, answers: map[string]int{"s1": 20}}
+		var mu sync.Mutex
+		a.post = func(fn func()) { mu.Lock(); defer mu.Unlock(); fn() }
+		var wg sync.WaitGroup
+		a.async = func(fn func()) { wg.Go(fn) }
+		var long []server
+		for _, s := range a.subscriptions.servers {
+			if s.key.sub == "s1" {
+				long = append(long, s)
+			}
+		}
+		mu.Lock()
+		a.testServers(long...)
+		a.useFastest()
+		p := a.fastest
+		mu.Unlock()
+		time.Sleep(19 * 16 * time.Second)
+		synctest.Wait()
+		mu.Lock()
+		if a.fastest != p || p.err != nil || len(p.waiting) != 5 {
+			t.Errorf("the search was cut short: %s, %v", p.progress(), p.err)
+		}
+		mu.Unlock()
+		wg.Wait()
+		if a.fastest != nil || len(a.testing) != 0 {
+			t.Fatalf("still testing %v", a.testing)
+		}
+	})
+}
+
+// The list has folded over the choice by the time the daemon refuses it, so this is told as
+// for a row the person clicked: once, and not at all when they have chosen another since.
+func TestFastestReportsARefusedSelection(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		f := ukServers()
+		f.failSelect = errFake
+		r := newFastestRig(t, f)
+		tt := tester(r.a)
+		r.a.useFastest()
+		s := r.stream("s1")
+		r.answer(s, "c1", 90)
+		release := func() {}
+		if replaced {
+			release = held(r.a)
+		}
+		r.answer(s, "c2", 20)
+		if replaced {
+			r.a.pend.active.set(serverKey{"s1", "c1"}) // a newer choice, still on its way
+		}
+		release()
+		r.idle()
+		tt.Advance(time.Second)
+		r.wantSelections("s1/c2")
+		if !slices.Equal(r.d.reasons, []string{"fastest"}) {
+			t.Fatalf("reasons = %v", r.d.reasons)
+		}
+		if key, _ := r.a.activeKey(); key != (serverKey{"s1", "c1"}) || r.a.fastestNote != (fastestNote{}) {
+			t.Fatalf("active = %v, note = %q", key, r.a.fastestNote.text())
+		}
+		if replaced {
+			r.wantNotices()
+		} else if len(r.a.notices) != 1 || r.a.noticeByID[r.a.notices[0]].title != "Couldn't select that server" {
+			t.Fatalf("notices = %q", r.a.notices)
+		}
+	}
+}
+
+// Servers that haven't arrived are not too few to choose from, and there is nothing to test
+// yet: no button shows for them, whether they are awaited or couldn't be loaded.
+func TestFastestWaitsForTheServerList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failed bool
+		text   string
+	}{
+		"loading": {false, serversAwaited},
+		"failed":  {true, "Couldn't load your servers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			a.listsLoaded, a.subscriptions = false, subscriptionStore{}
+			a.serverRowsRev++
+			a.open = sectionServers
+			release := held(a)
+			a.refreshLists()
+			if tc.failed {
+				f.failLists = errFake
+				release()
+			}
+			tt := tester(a)
+			tt.Advance(time.Second)
+			if _, ok := tt.Find(fastestLabel); ok || !tt.HasText(tc.text) {
+				t.Fatalf("without a list: %q", tt.Texts())
+			}
+			f.failLists = nil
+			a.refreshLists()
+			release()
+			tt.Advance(time.Second)
+			if _, ok := tt.Find(fastestLabel); !ok || tt.HasText(tc.text) {
+				t.Fatalf("once loaded: %q", tt.Texts())
+			}
+		})
+	}
 }
 
 func TestFastestSkipsAServerARefreshTookAway(t *testing.T) {

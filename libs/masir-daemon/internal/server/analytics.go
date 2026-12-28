@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"runtime"
 	"strings"
 	"time"
@@ -33,14 +34,15 @@ var ignoredRPCs = map[string]bool{
 }
 
 // Only explicit user actions get attempt/outcome pairs. Successful status reads,
-// list refreshes, streams, and latency batches must stay quiet.
+// list refreshes, streams, and latency batches must stay quiet, and so must CheckUpdate:
+// the app asks whenever its window opens, mostly to hear that nothing is new.
 var measuredRPCs = map[string]bool{
 	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true,
 	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "SetRuleEnabled": true,
 	"AddInbound": true, "RemoveInbound": true, "AlterInbound": true,
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,
 	"UpdateSubscription": true, "AddSubscription": true, "RemoveSubscription": true, "AlterSubscription": true, "SelectConfig": true,
-	"CheckUpdate": true, "StartUpdate": true, "PauseUpdate": true, "ResumeUpdate": true, "StopUpdate": true,
+	"StartUpdate": true, "PauseUpdate": true, "ResumeUpdate": true, "StopUpdate": true,
 }
 
 // trackLocked records an event while s.mu is held. It only reads st and immutable
@@ -151,6 +153,18 @@ func (s *Server) TrackPanic(value any, stack []byte) {
 		"app_version":       Version,
 		"stack_fingerprint": coreanalytics.StackFingerprint(stack),
 	}, true)
+}
+
+// RecordPanic leaves everything there is to know about a panic in method where it outlives
+// the daemon: its log, its diagnostics and the analytics outbox, sent now if a server is
+// connected. Like TrackPanic it avoids s.mu, which the handler that panicked may still hold.
+func (s *Server) RecordPanic(ctx context.Context, method string, value any, stack []byte) {
+	log.Printf("panic in %s: %v\n%s", method, value, stack)
+	s.diagnostic(ctx, "error", "Panic in "+method, fmt.Errorf("%v", value))
+	s.TrackPanic(value, stack)
+	if s.analytics != nil {
+		s.analytics.FlushAndClose()
+	}
 }
 
 func (s *Server) commonPropsLocked(st store.State) map[string]any {
@@ -265,14 +279,6 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		if ignoredRPCs[method] {
 			return handler(ctx, req)
 		}
-		if !measuredRPCs[method] {
-			resp, err := handler(ctx, req)
-			if err != nil && status.Code(err) != codes.Canceled {
-				s.diagnostic(ctx, "error", method, err)
-				s.trackError("rpc_failed", err, map[string]any{"method": method}, false)
-			}
-			return resp, err
-		}
 		source := "rpc"
 		if md, ok := metadata.FromIncomingContext(ctx); ok {
 			switch v := md.Get("masir-client"); {
@@ -282,6 +288,15 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		}
 		op := coreanalytics.NewOperation(method, source)
 		ctx = context.WithValue(ctx, operationKey{}, op)
+		if !measuredRPCs[method] {
+			ctx = context.WithValue(ctx, unreportedKey{}, true)
+			resp, err := handler(ctx, req)
+			if err != nil && status.Code(err) != codes.Canceled {
+				s.diagnostic(ctx, "error", method, err)
+				s.trackError("rpc_failed", err, map[string]any{"method": method}, false)
+			}
+			return resp, err
+		}
 		s.track("operation_started", op.Props(""))
 		resp, err := handler(ctx, req)
 		outcome := "success"
@@ -356,6 +371,10 @@ func (s *Server) refreshSubscriptionCounts() {
 }
 
 type operationKey struct{}
+
+// unreportedKey marks a request whose operation sends no events of its own: it still
+// names the request in diagnostics, but nothing may call it a parent.
+type unreportedKey struct{}
 
 func operationProps(ctx context.Context, props map[string]any) map[string]any {
 	if props == nil {

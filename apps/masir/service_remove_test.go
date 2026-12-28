@@ -303,3 +303,16 @@ func containsText(haystack, needle string) bool {
 	}
 	return false
 }
+
+// Only masir itself passes these, to the elevated copy of the command.
+func TestDisableHelpHidesInternalFlags(t *testing.T) {
+	out, _, code := runJSONCommand(t, &jsonCommandDaemon{}, "daemon", "disable", "--help")
+	if code != 0 || !strings.Contains(out, "--user") {
+		t.Fatalf("exit %d, help = %q", code, out)
+	}
+	for _, flag := range []string{"--ports", "--stopped"} {
+		if strings.Contains(out, flag) {
+			t.Errorf("help shows %s:\n%s", flag, out)
+		}
+	}
+}

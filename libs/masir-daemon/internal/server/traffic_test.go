@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -364,4 +367,215 @@ func TestTrafficSurvivesXrayPowerCycle(t *testing.T) {
 	if len(respOn.Servers) != 1 || respOn.Servers[0].UploadBytes != 2048 || respOn.Servers[0].DownloadBytes != 4096 {
 		t.Fatalf("traffic did not survive restart: %+v", respOn)
 	}
+}
+
+// A provider that changes its list at every refresh gives each profile new outbound tags.
+// The old ones must leave the counters and the status, and take no traffic with them.
+func TestReplacedProfilesLeaveOnlyTheirTraffic(t *testing.T) {
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
+	echo, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer echo.Close()
+	go func() {
+		for {
+			conn, err := echo.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+
+	s := newTestServer(t)
+	ctx := context.Background()
+	s.state.Settings.Power = true
+	s.state.Settings.Fallback = store.FallbackProxy
+	s.state.Settings.RulesEnabled = true
+	s.state.Rules = []store.Rule{{Tag: "echo", Match: json.RawMessage(`{"ip":["127.0.0.1/32"]}`), Target: store.Target{Kind: store.TargetProxy}}}
+	use := func(revision int) {
+		t.Helper()
+		profile := &subs.OutboundProfile{
+			Outbounds: []json.RawMessage{
+				json.RawMessage(fmt.Sprintf(`{"tag":"node-%d","protocol":"freedom"}`, revision)),
+				json.RawMessage(`{"tag":"spare","protocol":"freedom"}`),
+			},
+			Routing: json.RawMessage(`{}`),
+		}
+		if err := s.subs.SetActive(subs.Active{SubscriptionID: "feed", ConfigID: "pool", Outbound: []byte(`{"protocol":"freedom"}`), Profile: profile}); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		err := s.reconcileLocked(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const message = "some traffic"
+	exchange := func(conn net.Conn) {
+		t.Helper()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := conn.Write([]byte(message)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.ReadFull(conn, make([]byte, len(message))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dial := func() net.Conn {
+		t.Helper()
+		conn, err := s.xray.Dial(ctx, "tcp", echo.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	var sent uint64
+	send := func() {
+		t.Helper()
+		conn := dial()
+		defer conn.Close()
+		exchange(conn)
+		sent += uint64(len(message))
+	}
+	wantTotal := func(when string) {
+		t.Helper()
+		var got xray.Traffic
+		for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			s.collectTraffic(ctx)
+			if got = s.serverTraffic("feed", "pool"); got == (xray.Traffic{Up: sent, Down: sent}) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: total = %+v, want %d each way", when, got, sent)
+			}
+		}
+	}
+	size := func() (counters, status int) {
+		t.Helper()
+		raw, _, ok, err := s.xray.OutboundTraffic(ctx)
+		if err != nil || !ok {
+			t.Fatalf("outbound stats: ok=%v err=%v", ok, err)
+		}
+		return len(raw), len(s.status().OutboundTraffic)
+	}
+
+	use(0)
+	send()
+	wantTotal("first profile")
+	counters, status := size()
+	_, gen, _, _ := s.xray.OutboundTraffic(ctx)
+
+	// One connection outlives its profile, and its traffic still counts.
+	open := dial()
+	defer open.Close()
+	exchange(open)
+	sent += uint64(len(message))
+	const revisions = 15
+	for i := 1; i <= revisions; i++ {
+		use(i)
+		send()
+	}
+	wantTotal("after the changes")
+	if grown, _ := size(); grown < counters+revisions {
+		t.Fatalf("setup: %d counters after %d changes, want them to pile up first", grown, revisions)
+	}
+
+	// The connection's own profile keeps two outbounds, each counted once or twice.
+	settled := func(extra int) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			s.collectTraffic(ctx)
+			c, st := size()
+			if c <= counters+extra && st <= status+extra {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("still %d counters and %d in the status, from %d and %d", c, st, counters, status)
+			}
+		}
+	}
+	settled(3)
+	wantTotal("after the old counters left")
+	exchange(open)
+	sent += uint64(len(message))
+	wantTotal("a connection of a replaced profile")
+	open.Close()
+	settled(0)
+	wantTotal("after the last connection ended")
+
+	// A profile that comes back counts from zero, and that adds to the total.
+	use(1)
+	send()
+	wantTotal("a profile that came back")
+	if _, now, _, _ := s.xray.OutboundTraffic(ctx); now != gen {
+		t.Fatal("Xray restarted, which clears the counters by itself")
+	}
+
+	// Xray can also stop before the old counters could go.
+	use(2)
+	if err := s.xray.Close(); err != nil {
+		t.Fatal(err)
+	}
+	use(3)
+	settled(0)
+	wantTotal("after a restart")
+}
+
+// Xray can stop before a pinned server's counters could go. Its row must not outlive them.
+func TestRowsOfRemovedServersEndWithXray(t *testing.T) {
+	s := newTestServer(t)
+	pins := map[string]string{"sub-s1-gone": "s1/gone", "sub-s1-kept": "s1/kept"}
+	s.updateTraffic(map[string]xray.Traffic{"sub-s1-gone": {Up: 5, Down: 7}, "sub-s1-kept": {Up: 1, Down: 2}, "proxy": {Up: 3, Down: 4}}, 1, true, "", "", pins)
+	s.updateTraffic(map[string]xray.Traffic{"sub-s1-kept": {Up: 1, Down: 2}}, 2, true, "", "", pins)
+
+	if row, ok := s.cumulativeOutbound["sub-s1-gone"]; ok {
+		t.Fatalf("the removed server still has a row: %+v", row)
+	}
+	if got := s.cumulativeOutbound["sub-s1-kept"]; got != (xray.Traffic{Up: 2, Down: 4}) {
+		t.Fatalf("a server that still runs = %+v, want both readings", got)
+	}
+	if got := s.cumulativeOutbound["proxy"]; got != (xray.Traffic{Up: 3, Down: 4}) {
+		t.Fatalf("the selected server's row = %+v", got)
+	}
+	if got := s.serverTraffic("s1", "gone"); got != (xray.Traffic{Up: 5, Down: 7}) {
+		t.Fatalf("the removed server's total = %+v", got)
+	}
+}
+
+// A connection can outlive the rule that pinned its server. What it still sends belongs to
+// that server, and its row is forgotten once the connection ends.
+func TestAnUnpinnedServerKeepsCountingItsOpenConnections(t *testing.T) {
+	s := newTestServer(t)
+	const tag = "sub-s1-c1"
+	total := func(want uint64) {
+		t.Helper()
+		if got := s.serverTraffic("s1", "c1"); got != (xray.Traffic{Up: want, Down: 2 * want}) {
+			t.Fatalf("the server's total = %+v, want %d up and %d down", got, want, 2*want)
+		}
+	}
+	read := func(gen, up uint64, pins map[string]string) {
+		s.updateTraffic(map[string]xray.Traffic{tag: {Up: up, Down: 2 * up}}, gen, true, "", "", pins)
+	}
+	pins := map[string]string{tag: "s1/c1"}
+	read(1, 5, pins)
+	read(1, 12, nil) // no rule pins it now
+	total(12)
+
+	// Nothing may stay behind once the counters are gone, whichever way they go.
+	s.dropOutbounds([]string{tag})
+	if row, ok := s.cumulativeOutbound[tag]; ok || len(s.outboundServer) != 0 {
+		t.Fatalf("after it was forgotten: row %+v, servers %v", row, s.outboundServer)
+	}
+	total(12)
+	read(1, 3, pins)
+	s.updateTraffic(map[string]xray.Traffic{"proxy": {}}, 2, true, "", "", nil)
+	if len(s.outboundServer) != 0 {
+		t.Fatalf("after Xray restarted: servers %v", s.outboundServer)
+	}
+	total(15)
 }

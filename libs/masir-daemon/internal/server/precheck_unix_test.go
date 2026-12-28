@@ -87,6 +87,18 @@ func TestNoRulesNothingToCheck(t *testing.T) {
 	}
 }
 
+func TestRulesThatAreOffAreNotChecked(t *testing.T) {
+	s, _ := geoServer(t, []string{"ir"}, []string{"google"})
+	addRule(t, s, "ssh", `{"port":"22"}`, "direct")
+	off := false
+	if _, err := s.UpdateSettings(context.Background(), &pb.UpdateSettingsRequest{RulesEnabled: &off}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.checkWithNewVersion(context.Background(), "/nonexistent/masir"); err != nil {
+		t.Fatalf("with the rules off the new version isn't even run: %v", err)
+	}
+}
+
 // A rule added by editing routing.json while the daemon runs isn't in its memory, but it is
 // what the new version will load when it starts, so it is what the new version is asked about.
 func TestUpdateChecksTheSavedRulesNotOnlyTheDaemonsCopy(t *testing.T) {

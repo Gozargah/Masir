@@ -20,7 +20,7 @@ const powerGrace = 500 * time.Millisecond
 // powerSlowAfter schedules that; tests replace it.
 var powerSlowAfter = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
 
-func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
+func (a *app) setPower(on bool) { a.setPowerThen(on, nil, nil) }
 
 // setPowerThen changes the connection state and runs success on the UI
 // completion path only if this request still owns the pending choice when the
@@ -28,12 +28,16 @@ func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
 //
 // The switch never waits for the daemon. A choice made while an earlier one is still
 // being applied replaces it, and goes out when the earlier call returns.
-func (a *app) setPowerThen(on bool, success func()) {
+func (a *app) setPowerThen(on bool, success func(), failed func(title string, err error)) {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
-	if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+	if a.updateBlocksPower() {
+		a.warnPower("Wait for the update to finish")
+		return
+	}
+	if a.serviceBusy {
 		return
 	}
 	if on && a.selectionGone() && a.fallback() != pb.Fallback_FALLBACK_DIRECT {
@@ -41,12 +45,7 @@ func (a *app) setPowerThen(on bool, success func()) {
 		if a.open != sectionServers {
 			a.toggle(sectionServers)
 		}
-		const message = "Select a server to connect"
-		if a.panelHidden != nil && a.panelHidden() {
-			showTrayNotification(message)
-		} else {
-			a.notifyWarning(message)
-		}
+		a.warnPower("Select a server to connect")
 		return
 	}
 	a.connection.checked = false
@@ -63,12 +62,22 @@ func (a *app) setPowerThen(on bool, success func()) {
 			}
 		})
 	})
-	a.powerDone = success
+	a.powerDone, a.powerFailed = success, failed
 	a.syncTrayMenu()
 	if !a.powerSending {
 		a.powerSending = true
 		a.sendPower()
 	}
+}
+
+// warnPower says why a power choice was not taken, where the person made it: the tray's
+// menu has no toasts.
+func (a *app) warnPower(message string) {
+	if a.isPanelHidden() {
+		showTrayNotification(message)
+		return
+	}
+	a.notifyWarning(message)
 }
 
 // sendPower sends the person's latest choice, one call at a time, until the daemon has
@@ -86,8 +95,8 @@ func (a *app) sendPower() {
 				a.sendPower()
 				return
 			}
-			success := a.powerDone
-			a.busy, a.powerSending, a.powerDone = "", false, nil
+			success, failed := a.powerDone, a.powerFailed
+			a.busy, a.powerSending, a.powerDone, a.powerFailed = "", false, nil, nil
 			if err != nil {
 				a.pend.power.revert()
 			} else {
@@ -103,6 +112,9 @@ func (a *app) sendPower() {
 					title = "Couldn't disconnect"
 				}
 				a.fail(title, err)
+				if failed != nil {
+					failed(title, err)
+				}
 			}
 		})
 	})
@@ -287,7 +299,7 @@ func (a *app) runServiceWait() error {
 func (a *app) withServiceBusy(fn func() error) error {
 	var acquired bool
 	a.postUI(func() {
-		if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting || a.daemonStartInProgress() {
+		if a.serviceBusy || a.updateBlocksPower() || a.daemonStartInProgress() {
 			return
 		}
 		a.serviceBusy = true
@@ -311,7 +323,16 @@ func (a *app) becomePrivileged() error {
 	if err := startRootDaemon(a.daemonPath()); err != nil {
 		return err
 	}
-	return a.waitForRoot("the daemon didn't start with root permission")
+	return a.waitForRoot(rootStartFailure(sessionLogPath))
+}
+
+// rootStartFailure says where the daemon's own words are, on systems that keep them.
+func rootStartFailure(log string) string {
+	msg := "the daemon didn't start with root permission"
+	if log != "" {
+		msg += "; see " + log
+	}
+	return msg
 }
 
 // waitForRoot waits until the daemon answers and reports that it runs as root.
@@ -488,19 +509,54 @@ func (a *app) startDaemonIfIdle(ctx context.Context) daemonStartOutcome {
 	return daemonStartOutcome{step: daemonStart}
 }
 
+// startFailed keeps why the app couldn't start a daemon, for the main page to show until
+// one answers. The page is where the person looks; anywhere else they are told once.
+func (a *app) startFailed(why string) {
+	first := !a.startFailedTold
+	a.startFailedTold = true
+	if first && (a.path != mainPath || !a.onboardingDone) {
+		a.actionError("Couldn't start Masir", why)
+	}
+	if a.startError == why {
+		return
+	}
+	a.startError = why
+	a.refreshStatus()
+	a.syncTrayMenu()
+}
+
+// noteStart takes what one attempt of the watch came to. Waiting for an update isn't a
+// failure, and a daemon left to its service is no longer this app's to start.
+func (a *app) noteStart(out daemonStartOutcome) {
+	switch {
+	case out.noBinary:
+		a.startFailed("This app ships no masir executable. Install Masir again.")
+	case out.err != nil:
+		a.startFailed(reportError("Start daemon", out.err, "restart the app and try again"))
+	case out.step == daemonLeaveToService:
+		a.clearStartError()
+	}
+}
+
+func (a *app) clearStartError() {
+	a.startFailedTold = false
+	if a.startError == "" {
+		return
+	}
+	a.startError = ""
+	a.refreshStatus()
+}
+
 // watch keeps a status stream open for as long as ctx lives: it starts the daemon when
 // none answers, and dials again when the daemon goes away or is replaced (an update, or
 // a root daemon taking over).
 func (a *app) watch(ctx context.Context) {
-	var once sync.Once
 	var failed int // consecutive failed starts
-	warn := func(msg string) {
-		once.Do(func() { a.postUI(func() { a.notifyError(msg) }) })
-	}
 	for ctx.Err() == nil {
 		if !client.Alive() {
 			a.post(a.setUnreachable)
 			out := a.startDaemonIfIdle(ctx)
+			a.post(func() { a.noteStart(out) })
 			if out.err == nil && !out.noBinary && out.step == daemonWait {
 				// An update or a service action is restarting the daemon. Starting
 				// another one here would race it for the socket, and an idle start
@@ -515,7 +571,6 @@ func (a *app) watch(ctx context.Context) {
 				continue
 			}
 			if out.noBinary {
-				warn("Couldn't start the masir daemon: the app ships no masir executable")
 				sleep(ctx, 5*time.Second)
 				continue
 			}
@@ -523,7 +578,6 @@ func (a *app) watch(ctx context.Context) {
 				if dir, e := paths.ConfigDir(); e == nil {
 					coreanalytics.StartupFailure(dir, version, "gui", "daemon_start", err)
 				}
-				warn("Couldn't start Masir. " + reportError("Start daemon", err, "restart the app and try again"))
 				// Start fails as soon as the daemon does, so back off rather than spawn
 				// a broken daemon every three seconds.
 				failed++
