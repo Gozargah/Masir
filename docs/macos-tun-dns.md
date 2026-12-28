@@ -30,6 +30,12 @@ domains, are preserved. A service that has no DNS protocol yet gets one added,
 and a DNS protocol that is inactive (`__INACTIVE__`) is re-enabled for the
 override.
 
+An update is the exception: while `masir daemon hold` keeps traffic in
+([updates](updates.md#traffic-while-the-service-restarts)), the stopping daemon leaves the
+override and its journal, and the next one takes both over without restoring in between.
+Names don't resolve meanwhile. If no tunnel comes up, the hold or the new daemon restores
+from the journal.
+
 Original **configured** addresses are recorded by service UUID in
 `/var/db/masir-dns/recovery.json`, before preferences are committed. The record
 also carries whether the protocol was inactive and whether Masir had to create

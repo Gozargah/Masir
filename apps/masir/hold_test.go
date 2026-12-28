@@ -56,23 +56,21 @@ func TestOnlyADefinitionThatRestartsTheServiceHoldsTraffic(t *testing.T) {
 	if err := os.WriteFile(path, []byte("same"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	old := applyServiceDefinitionFn
-	t.Cleanup(func() { applyServiceDefinitionFn = old })
 	for name, tc := range map[string]struct {
 		text  string
 		retry bool
 		fails error
 		want  []string
 	}{
-		"unchanged": {"same", false, nil, nil},
+		"unchanged": {"same", false, nil, []string{"apply"}},
 		"retried":   {"same", true, nil, []string{"hold 501", "apply"}},
 		"changed":   {"new", false, nil, []string{"hold 501", "apply"}},
 		"fails":     {"new", false, errors.New("no"), []string{"hold 501", "apply", "release"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			did := recordHold(t)
-			applyServiceDefinitionFn = func(string, string, bool) error { *did = append(*did, "apply"); return tc.fails }
-			if err := applyHeld(path, tc.text, "501", tc.retry); !errors.Is(err, tc.fails) {
+			apply := func() error { *did = append(*did, "apply"); return tc.fails }
+			if err := applyHeld(path, tc.text, "501", tc.retry, apply); !errors.Is(err, tc.fails) {
 				t.Fatal(err)
 			}
 			if !slices.Equal(*did, tc.want) {

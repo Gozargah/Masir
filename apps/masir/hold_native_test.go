@@ -115,12 +115,14 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	defer subscription.Close()
 
 	t.Cleanup(func() {
-		if t.Failed() && runtime.GOOS == "darwin" {
-			out, _ := command("sudo", "-n", "tail", "-60", "/var/log/masird.log")
-			t.Logf("service log:\n%s", out)
+		out, _ := os.ReadFile(daemonLogPath())
+		if runtime.GOOS == "darwin" {
+			out, _ = command("sudo", "-n", "cat", daemonLogPath())
 		}
+		t.Logf("service log:\n%s", out)
+		// The version that hangs leaves nothing to stop, so this may complain.
 		if out, err := command(root(masir, "daemon", "disable")...); err != nil {
-			t.Errorf("service cleanup: %v %s", err, out)
+			t.Logf("service cleanup: %v %s", err, out)
 		}
 	})
 	if err := os.MkdirAll(config, 0o700); err != nil {
@@ -165,7 +167,9 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	}
 
 	// watch reports how often a connection would have gone around the tunnel meanwhile.
-	watch := func(during func()) (around, looks int) {
+	// On Windows it also counts lookups that could reach the local network's resolver. The
+	// other systems' own resolver settings stay as they are meanwhile.
+	watch := func(during func()) (around, lookups, looks int) {
 		var stop atomic.Bool
 		var wg sync.WaitGroup
 		wg.Go(func() {
@@ -174,6 +178,9 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 				if leavesFrom() == network {
 					around++
 				}
+				if runtime.GOOS == "windows" && asksLocalResolver(network) {
+					lookups++
+				}
 				time.Sleep(time.Millisecond)
 			}
 		})
@@ -181,7 +188,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		time.Sleep(time.Second)
 		stop.Store(true)
 		wg.Wait()
-		return around, looks
+		return around, lookups, looks
 	}
 	newVersion := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -192,7 +199,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	}
 
 	before := status().GetStartedAtMs()
-	around, looks := watch(func() {
+	around, lookups, looks := watch(func() {
 		if runtime.GOOS == "darwin" {
 			run("sudo", "-n", "launchctl", "kickstart", "-k", "system/"+service.Label)
 		} else {
@@ -200,14 +207,14 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		}
 		tunnelAfter(before)
 	})
-	t.Logf("plain restart: %d of %d looks around the tunnel", around, looks)
-	if around == 0 {
+	t.Logf("plain restart: %d of %d looks around the tunnel, %d lookups", around, looks, lookups)
+	if around == 0 || runtime.GOOS == "windows" && lookups == 0 {
 		t.Fatal("nothing went around the tunnel during a plain restart, so the next checks prove nothing")
 	}
 
 	before = status().GetStartedAtMs()
 	var dials sync.WaitGroup
-	around, looks = watch(func() {
+	around, lookups, looks = watch(func() {
 		began := time.Now()
 		dials.Go(func() { // connections that programs open while traffic is held
 			for time.Since(began) < 5*time.Second {
@@ -230,9 +237,9 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		t.Logf("the tunnel was back after %s", time.Since(began).Round(time.Millisecond))
 	})
 	dials.Wait()
-	t.Logf("new version: %d of %d looks around the tunnel", around, looks)
-	if around != 0 {
-		t.Errorf("connections went around the tunnel %d times while a new version started", around)
+	t.Logf("new version: %d of %d looks around the tunnel, %d lookups", around, looks, lookups)
+	if around != 0 || lookups != 0 {
+		t.Errorf("%d connections and %d lookups went around the tunnel while a new version started", around, lookups)
 	}
 
 	// The network has to come back without the tunnel when the new version doesn't work.
@@ -252,7 +259,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	around, looks = watch(func() {
+	around, _, looks = watch(func() {
 		newVersion()
 		time.Sleep(20 * time.Second)
 	})
@@ -270,6 +277,18 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "curl", "-sS", "-m", "15", "-o", os.DevNull, "https://github.com/").CombinedOutput(); err != nil {
 		t.Errorf("no name or no connection after a version that hangs: %v %s", err, out)
 	}
+}
+
+// asksLocalResolver reports whether a lookup could be sent to the first address of the
+// local network, where routers are. Windows decides that when the socket is connected.
+func asksLocalResolver(network string) bool {
+	ip := net.ParseIP(network).To4()
+	c, err := net.Dial("udp4", net.IPv4(ip[0], ip[1], ip[2], 1).String()+":53")
+	if err != nil {
+		return false
+	}
+	c.Close()
+	return true
 }
 
 // leavesFrom is the address that a connection to the internet gets now, or "". It sends

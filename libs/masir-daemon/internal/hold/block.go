@@ -16,6 +16,9 @@ import (
 // is reserved for documentation, so no network uses it.
 const address = "192.0.2.1/30"
 
+// noResolver is an address in the block, where a lookup gets no answer.
+const noResolver = "192.0.2.2"
+
 // block opens the TUN that takes the traffic. It is Xray's, as the daemon's is, so it
 // works wherever that one does. Nothing reads it.
 func block(keepDNS bool) (io.Closer, error) {
@@ -43,6 +46,7 @@ func config(goos, name string, keepDNS bool) *tun.Config {
 			// The local network's route is more specific than any here, and that is where
 			// most resolvers are. macOS and Linux keep the daemon's own override instead.
 			c.AutoSystemWfpBlockLeak = []string{"dns"}
+			c.DNS = []string{noResolver} // the filter needs one that it lets lookups go to
 		}
 	default:
 		c.Gateway = []string{address}

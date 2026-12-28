@@ -68,6 +68,10 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   runs. With systemd-resolved masked, the tunnel must still answer lookups through the
   nftables rule, or, without `nft`, refuse to start and name it. Without `python3` these
   steps are a `SKIP`, not a failure.
+- No packet to a probed address leaves past the tunnel while the service restarts into a
+  new version or gets a new unit; a plain restart proves that the count sees them. With a
+  version that hangs, traffic waits and the network is back after 30 seconds. With one that
+  crashes it is back at once.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.

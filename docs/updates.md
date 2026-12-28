@@ -159,6 +159,33 @@ one shared desktop update, not a guarantee of exactly one HTTP request.
 The app bundle has one writer (MyGo's updater). A daemon or CLI inside `*.app` refuses to
 replace itself and says to update the app.
 
+### Traffic while the service restarts
+
+The restart takes the tunnel down for a moment. So that nothing leaves around it, a second
+process runs meanwhile: `masir daemon hold`. It opens a TUN of its own before the old one
+goes away, with more specific routes, and drops what arrives there. Programs send it again
+a moment later. The daemon starts it when it restarts itself into a new version; an
+elevated `import-desktop`, `sync-unit`, `install-package` or `rollback` starts it before it
+restarts the service.
+
+- It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
+  off.
+- After 30 seconds (`hold.Limit`) it ends anyway. **A failed update then has network, but
+  without the tunnel**, and the system's DNS is restored. The same happens at once when
+  the hold's process dies: the system removes its TUN and routes. On Linux systemd ends it
+  when the new version crashes, so the network is back sooner there.
+- An update never depends on it. If it can't start within five seconds, the daemon logs why
+  and restarts as it did before.
+- On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
+  one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a
+  more specific route than the hold. The hold's lock, `/var/run/masir/hold.lock`, tells
+  them. On Windows a WFP filter does this, only when the service's own binary runs the
+  hold: during an offline desktop import lookups can still reach the local resolver.
+- What the tunnel doesn't carry anyway isn't held either: the local network and other VPNs.
+- `masir daemon restart`, `enable` and a crash are not updates and hold nothing.
+- The version that is being replaced has to know the hold. The first update to a version
+  with it restarts as before, unless a command in the list above does it.
+
 ### Replacing the desktop app manually
 
 Launching a newer signed desktop app compares its release with the installed daemon

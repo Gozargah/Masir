@@ -132,6 +132,15 @@ subscriptions while smoke-testing unless that is the change under test.
   removal must name the uid the service serves (`--user`, or sudo's `SUDO_UID` as the
   daemon's own fallback): sudo sets the real uid to 0, so `os.Getuid()` names root, which
   no daemon serves, and the port wait would refuse after the service was already gone.
+- **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
+  before the old daemon's goes away, so nothing leaves around the tunnel until the new one
+  runs. Work that restarts the service for an update goes through `holdTrafficFn`
+  (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
+  ends after `hold.Limit` whatever the new version does, a failed hold never stops an
+  update, and it is its own process with nothing left behind when it dies. Don't replace it
+  with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
+  system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
+  `docs/updates.md`.
 - **On Unix the CLI is a client, not a supervisor, and never runs as root.** A root
   `masir` reads root's config directory and looks for root's socket, while the daemon it
   starts serves `SUDO_UID`: they never meet, and the command waits out a timeout it

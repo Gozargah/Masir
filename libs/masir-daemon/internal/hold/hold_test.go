@@ -35,6 +35,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func TestRunSaysWhyItCannotHold(t *testing.T) {
+	oldAsk, oldOpen, oldLock := askStatus, openBlock, takeLock
+	defer func() { askStatus, openBlock, takeLock = oldAsk, oldOpen, oldLock }()
+	askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
+		return status(1, true, true, true), nil
+	}
+	unlocked := false
+	takeLock = func(context.Context) (func(), error) { return func() { unlocked = true }, nil }
+	openBlock = func(bool) (io.Closer, error) { return nil, errors.New("no adapter") }
+	var out output
+	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "no adapter\n" || !unlocked {
+		t.Fatal(err, out.String(), unlocked)
+	}
+}
+
 type output struct{ strings.Builder }
 
 func (*output) Close() error { return nil }
@@ -168,7 +183,7 @@ func TestStart(t *testing.T) {
 		}
 	})
 	t.Run("a masir without the command", func(t *testing.T) {
-		if h, err := start(child("unknown"), 10*time.Second); h != nil || err == nil {
+		if h, err := start(child("unknown"), 10*time.Second); h != nil || err == nil || err.Error() != "masir: unknown command" {
 			t.Fatal(h, err)
 		}
 	})
@@ -221,6 +236,10 @@ func TestOnlyWindowsBlocksDNSItself(t *testing.T) {
 		if got := len(config(goos, "x", false).AutoSystemWfpBlockLeak); got != 0 {
 			t.Errorf("%s without KeepDNS: %d", goos, got)
 		}
+	}
+	// Xray refuses the filter without a resolver inside the TUN.
+	if c := config("windows", "x", true); len(c.DNS) != 1 {
+		t.Errorf("DNS = %v", c.DNS)
 	}
 	if c := config("linux", "x", true); len(c.Gateway) != 0 {
 		t.Errorf("Linux connections would keep the hold's address: %v", c.Gateway)

@@ -42,7 +42,6 @@ var (
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
 	holdTrafficFn            = holdTraffic
-	applyServiceDefinitionFn = applyServiceDefinition
 	installBinaryFn          = installBinary
 	installServiceFn         = installService
 	waitServiceReadyFn       = waitServiceReady
@@ -1216,17 +1215,25 @@ func syncServiceUnit(user string) error {
 
 func applySyncedServiceUnit(user string, retry bool) error {
 	return syncServiceUnitWith(user, func(path, text string) error {
-		return applyHeld(path, text, user, retry)
+		return applyHeld(path, text, user, retry, func() error {
+			return applyServiceDefinition(path, text, retry)
+		})
 	})
 }
 
-// applyHeld writes the definition, and holds traffic when that restarts the service.
-func applyHeld(path, text, user string, retry bool) error {
+// applyHeld runs apply, which makes text the definition at path, and holds traffic unless
+// that leaves the service alone: when nothing changes and it isn't a retry.
+func applyHeld(path, text, user string, retry bool, apply func() error) error {
 	if old, err := os.ReadFile(path); err == nil && string(old) == text && !retry {
-		return nil
+		return apply()
 	}
+	return whileHeld(user, apply)
+}
+
+// whileHeld holds traffic for a restart of the service, and lets it go if that fails.
+func whileHeld(user string, restart func() error) error {
 	release := holdTrafficFn(user)
-	err := applyServiceDefinitionFn(path, text, retry)
+	err := restart()
 	if err != nil {
 		release()
 	}

@@ -54,7 +54,8 @@ type Options struct {
 	// KeepDNS also blocks lookups to the local network's resolver on Windows, for every
 	// program but this executable. It must be the daemon's own.
 	KeepDNS bool
-	Ready   io.WriteCloser // gets one line, and is closed: a caller may wait for its end
+	// Ready gets one line, a reason if it fails, and is closed: a caller may wait for its end.
+	Ready io.WriteCloser
 }
 
 // These are replaced in tests.
@@ -85,11 +86,13 @@ func Run(ctx context.Context, o Options) error {
 	}
 	unlock, err := takeLock(ctx)
 	if err != nil {
+		say(err.Error())
 		return err
 	}
 	defer unlock()
 	b, err := openBlock(o.KeepDNS)
 	if err != nil {
+		say(err.Error()) // a Windows service has no stderr that could tell
 		return fmt.Errorf("hold traffic: %w", err)
 	}
 	began := time.Now()
@@ -203,7 +206,10 @@ func start(cmd *exec.Cmd, timeout time.Duration) (*Held, error) {
 			return nil, nil
 		}
 		h.Release()
-		return nil, errors.New("the process that holds traffic didn't start")
+		if line == "" {
+			line = "the process that does it stopped"
+		}
+		return nil, errors.New(line)
 	case <-time.After(timeout):
 		h.Release()
 		return nil, fmt.Errorf("traffic wasn't held within %s", timeout)
