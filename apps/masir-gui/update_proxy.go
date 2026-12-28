@@ -15,9 +15,9 @@ import (
 )
 
 const (
-	// localProxyWait bounds how long the local proxy may take to bring a response's
-	// headers. MyGo gives a request and its redirects 30 seconds, so a dead server
-	// leaves the other path half of them.
+	// localProxyWait bounds how long the path tried first may take to bring a response's
+	// headers while the local proxy runs. MyGo gives a request and its redirects 30
+	// seconds, so a dead server or a hung direct path leaves the other half of them.
 	localProxyWait = 15 * time.Second
 	// localProxyRest is how long requests start on the other path after it answered
 	// what the local proxy couldn't: the redirects of one check must not each wait out
@@ -131,7 +131,13 @@ func (t *updateTransport) localFirst(req *http.Request, addr *url.URL) (*http.Re
 }
 
 func (t *updateTransport) systemFirst(req *http.Request) (*http.Response, error) {
-	resp, err := t.system.RoundTrip(req)
+	var resp *http.Response
+	var err error
+	if t.proxy.addr.Load() == nil {
+		resp, err = t.system.RoundTrip(req) // no other path to leave time for
+	} else {
+		resp, err = within(t.system, req, t.wait)
+	}
 	if err == nil || req.Context().Err() != nil || t.proxy.addr.Load() == nil {
 		return resp, err
 	}

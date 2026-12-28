@@ -37,11 +37,11 @@ Masir never changes the system's proxy settings.
   or the system, or directly. The app never starts the proxy or connects for an update.
 - **When the path in use brings no response, the request is tried once on the other.** This
   covers a proxy that stopped or started a moment before its status arrived, and an active
-  server that is dead. The local proxy has 15 seconds to bring a response's headers. If the
-  other path then answers, requests start there for 30 seconds, or until the proxy
-  restarts, so the redirects of one check don't each wait. A `403` or `429` through the
-  proxy is asked for once more on the other path, because GitHub limits its API by address
-  and many people share a server's.
+  server that is dead. While the proxy runs, the first path has 15 seconds to bring a
+  response's headers. If the proxy doesn't and the other path answers, requests start there
+  for 30 seconds, or until the proxy restarts, so the redirects of one check don't each
+  wait. A `403` or `429` through the proxy is asked for once more on the other path, because
+  GitHub limits its API by address and many people share a server's.
 - **A download that breaks halfway fails** and offers **Retry**, which starts it over on the
   path that works then. A delta that breaks falls back to the full archive. The shared
   update restarts the service only after its download is complete and verified.

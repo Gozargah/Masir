@@ -357,6 +357,42 @@ func TestAppUpdateLeavesADeadServer(t *testing.T) {
 	}
 }
 
+// While the proxy rests, a direct path that connects and then says nothing must leave
+// time for the proxy. Without a proxy, a slow direct path keeps all the time MyGo gives.
+func TestAppUpdateLeavesAHungDirectPath(t *testing.T) {
+	n := newUpdateNet(t)
+	a, f, rt := proxyUpdater(t, n)
+	rt.wait = 50 * time.Millisecond
+	dial := rt.system.DialContext
+	rt.system.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		time.Sleep(4 * rt.wait)
+		return dial(ctx, network, addr)
+	}
+	fetchUpdate(t, archiveURL, string(n.archive))
+	if n.direct.Load() != 1 {
+		t.Fatalf("%d direct connections without a proxy", n.direct.Load())
+	}
+
+	rt.system.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		c, silent := net.Pipe()
+		t.Cleanup(func() { silent.Close() })
+		return c, nil
+	}
+	p := newFakeProxy(t, n)
+	a.applyStatus(proxyStatus(f, p, true))
+	rt.rest(a.localProxy.addr.Load())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // MyGo's wait, shorter
+	defer cancel()
+	body, err := mygoGet(ctx, archiveURL)
+	if err != nil {
+		t.Fatalf("the proxy was not tried: %v", err)
+	}
+	body.Close()
+	if p.carried() != 1 || rt.resting(a.localProxy.addr.Load()) {
+		t.Fatal("the resting proxy was not used when the direct path hung")
+	}
+}
+
 // Many people share a server's address, and GitHub limits its API by address.
 func TestAppUpdateAsksDirectlyWhenTheServerIsRefused(t *testing.T) {
 	n := newUpdateNet(t)
