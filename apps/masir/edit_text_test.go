@@ -143,6 +143,27 @@ func TestAnEditorThatDoesNotStartIsReportedOnce(t *testing.T) {
 	}
 }
 
+// What Go says about a command that failed, "exit status 1" or "exec: ...", is not masir's
+// wording, and tells the person nothing about what to do.
+func TestAnEditorThatFailsIsReportedInWords(t *testing.T) {
+	for name, editor := range map[string]string{"it fails": "false", "it isn't there": "/nonexistent/editor"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("VISUAL", "")
+			t.Setenv("EDITOR", editor)
+			t.Setenv("TMPDIR", t.TempDir())
+			err := editText("masir-test-*", "{}", func(string) error { t.Error("saved"); return nil })
+			if err == nil || !strings.Contains(err.Error(), "editor") {
+				t.Fatalf("err = %v", err)
+			}
+			for _, internal := range []string{"exit status", "exec:", "no such file", "not found"} {
+				if strings.Contains(err.Error(), internal) {
+					t.Errorf("%q shows %q", err, internal)
+				}
+			}
+		})
+	}
+}
+
 func TestEditorCommand(t *testing.T) {
 	for _, tc := range []struct {
 		visual, editor, goos string

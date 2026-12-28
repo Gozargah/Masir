@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -429,7 +430,16 @@ func openEditor(path string) error {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fail("editor: %v", err)
+		// In masir's words: Go's are "exit status 1" and "fork/exec ...: no such file".
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return &userError{headline: fmt.Sprintf("the editor %s ended with an error, so nothing was saved", argv[0]), cause: err}
+		}
+		return &userError{
+			headline: fmt.Sprintf("couldn't start the editor %s", argv[0]),
+			advice:   advice{text: "Set EDITOR to the editor you use."},
+			cause:    err,
+		}
 	}
 	return nil
 }
