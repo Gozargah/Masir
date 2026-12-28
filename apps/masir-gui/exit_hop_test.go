@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -141,6 +144,66 @@ func TestRefusedExitHopSaysWhyInPlace(t *testing.T) {
 	tt.Frame()
 	if hasTextLike(tt, "Connect first.") {
 		t.Error("the reason outlived the connection it was about")
+	}
+}
+
+// slowExitDaemon answers a change of the hop when told to, or when the app gives up on it.
+type slowExitDaemon struct {
+	*fakeDaemon
+	asked  chan pb.ExitHop
+	answer chan struct{}
+}
+
+func (d *slowExitDaemon) UpdateSettings(ctx context.Context, r *pb.UpdateSettingsRequest, _ ...grpc.CallOption) (*pb.UpdateSettingsResponse, error) {
+	d.asked <- r.GetExitHop()
+	select {
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-d.answer:
+		return &pb.UpdateSettingsResponse{}, nil
+	}
+}
+
+// Two requests on their way at once can reach the daemon in either order. So the last choice
+// is sent when the one before it has ended, and ends it: that one may be waiting for
+// Cloudflare.
+func TestQuickExitHopChoicesReachTheDaemonInOrder(t *testing.T) {
+	const none, on = pb.ExitHop_EXIT_HOP_NONE, pb.ExitHop_EXIT_HOP_WARP
+	for name, choices := range map[string][]pb.ExitHop{
+		"off and on": {none, on}, "on and off": {on, none}, "on, off and on": {on, none, on},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newExitApp(exitUp)
+			d := &slowExitDaemon{f, make(chan pb.ExitHop, len(choices)), make(chan struct{})}
+			a.d = d
+			ui := make(chan func(), 8)
+			a.async = func(fn func()) { go fn() }
+			a.post = func(fn func()) { ui <- fn }
+			for i, hop := range choices {
+				a.setExitHop(map[pb.ExitHop]string{none: "none", on: "warp"}[hop])
+				if i == 0 {
+					<-d.asked
+				}
+			}
+			select {
+			case hop := <-d.asked:
+				t.Fatalf("%v was sent while the first request was on its way", hop)
+			case <-time.After(50 * time.Millisecond):
+			}
+			(<-ui)() // the first request ended, without an answer
+			last := choices[len(choices)-1]
+			if hop := <-d.asked; hop != last {
+				t.Fatalf("sent %v, want %v", hop, last)
+			}
+			d.answer <- struct{}{}
+			(<-ui)()
+			if hop, ok := a.pend.exitHop.get(); !ok || hop != last || a.pend.exitHop.inFlight() || a.exit.err != "" {
+				t.Fatalf("shows %v (%v), in flight %v, error %q", hop, ok, a.pend.exitHop.inFlight(), a.exit.err)
+			}
+			if len(d.asked) != 0 {
+				t.Fatal("sent once more")
+			}
+		})
 	}
 }
 

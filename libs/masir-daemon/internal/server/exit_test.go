@@ -410,6 +410,30 @@ func TestExitHopTurnedOffDuringItsRegistration(t *testing.T) {
 	}
 }
 
+// The app takes a choice back by ending its request, and then sends the next one. The first
+// may still wait for its turn here and must not come after it.
+func TestExitHopChoiceThatWasTakenBack(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	e.selectServer(e.server.Outbound)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	ctx, takeBack := context.WithCancel(context.Background())
+	hop := pb.ExitHop_EXIT_HOP_NONE
+	done := make(chan error, 1)
+	e.mu.Lock()
+	go func() {
+		_, err := e.UpdateSettings(ctx, &pb.UpdateSettingsRequest{ExitHop: &hop})
+		done <- err
+	}()
+	takeBack()
+	e.mu.Unlock()
+	wantRefusal(t, <-done, codes.Canceled, "")
+	if got := e.status().Settings.ExitHop; got != pb.ExitHop_EXIT_HOP_WARP {
+		t.Fatalf("the exit hop is %v", got)
+	}
+}
+
 func TestExitHopRegistrationFails(t *testing.T) {
 	e := newExitTest(t, nil)
 	e.selectServer(e.server.Outbound)

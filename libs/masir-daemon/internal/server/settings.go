@@ -82,6 +82,10 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			set.UpdateChannel = ch
 		}
 		if hop != "" {
+			// Taken back while it waited: what came after it may be saved already.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if hop == store.ExitHopWARP {
 				if s.exit.turnedOff != turnedOff {
 					return status.Error(codes.Aborted, "the exit hop was turned off while the WARP device was being registered")

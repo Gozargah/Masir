@@ -16,6 +16,7 @@ type exitHopState struct {
 	err      string // why the last change was refused, shown under the setting
 	refused  uint64 // counts refusals, so the drop-down goes back even when nothing drew between
 	renewing bool
+	takeBack func() // ends the change that is on its way
 }
 
 // exitHopOffered reports a daemon that has the setting. An older one says nothing about it.
@@ -94,21 +95,39 @@ func (a *app) setExitHop(value string) {
 		hop = pb.ExitHop_EXIT_HOP_WARP
 	}
 	a.exit.err = ""
-	token := a.pend.exitHop.set(hop)
+	a.pend.exitHop.set(hop)
+	if a.pend.exitHop.sending {
+		a.exit.takeBack()
+		return
+	}
+	a.pend.exitHop.sending = true
+	a.sendExitHop()
+}
+
+// sendExitHop sends the choice on screen. Like choose, it sends one at a time, so the daemon
+// hears the last one last. But a choice can wait half a minute for Cloudflare, so a newer
+// one ends it instead of waiting for it.
+func (a *app) sendExitHop() {
+	o := &a.pend.exitHop
+	hop, token := o.v, o.gen
+	ctx, cancel := rpc()
+	a.exit.takeBack = cancel
 	a.async(func() {
-		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{ExitHop: &hop})
 		a.postUI(func() {
-			if err == nil {
-				a.pend.exitHop.doneFor(token)
+			if o.gen != token && (err != nil || o.v != hop) {
+				a.sendExitHop()
 				return
 			}
-			detail := reportError("Couldn't change the exit hop", err, "try again in a moment")
-			if a.pend.exitHop.revertFor(token) {
-				a.exit.err = detail
+			o.sending = false
+			if err != nil {
+				o.revert()
+				a.exit.err = reportError("Couldn't change the exit hop", err, "try again in a moment")
 				a.exit.refused++
+				return
 			}
+			o.done()
 		})
 	})
 }
