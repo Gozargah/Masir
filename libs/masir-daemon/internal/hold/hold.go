@@ -24,6 +24,9 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/libs/masir-core/client"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -85,7 +88,11 @@ func Run(ctx context.Context, o Options) error {
 		_ = o.Ready.Close()
 	}
 	before, err := askStatus(ctx, o.Socket, askTimeout)
-	if err != nil || !before.GetTunRunning() {
+	if grpcstatus.Code(err) == codes.DeadlineExceeded {
+		say("the daemon didn't say in time whether its tunnel runs")
+		return err
+	}
+	if err != nil || !before.GetTunRunning() { // no daemon has no tunnel either
 		say(sayIdle)
 		return nil
 	}

@@ -190,9 +190,9 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 			}
 		}
 		defer func() {
-			if err != nil {
+			if err != nil && !hold.Active() {
 				recoverDNS() // this start failed, and the next one may not come
-			}
+			} // else the end of the hold does it, and names must not leak until then
 		}()
 		go func() {
 			hold.Wait(ctx)

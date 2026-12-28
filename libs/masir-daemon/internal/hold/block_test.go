@@ -26,7 +26,7 @@ func TestRoutesWinOverTheDaemons(t *testing.T) {
 }
 
 func TestOnlyWindowsBlocksDNSItself(t *testing.T) {
-	for goos, want := range map[string]int{"darwin": 0, "linux": 0, "windows": 1} {
+	for goos, want := range map[string]int{"darwin": 0, "linux": 0, "windows": 2} {
 		if got := len(config(goos, "x", true).AutoSystemWfpBlockLeak); got != want {
 			t.Errorf("%s: %d", goos, got)
 		}

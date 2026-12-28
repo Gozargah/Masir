@@ -12,6 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -48,6 +51,16 @@ func TestRunSaysWhyItCannotHold(t *testing.T) {
 	if err := Run(t.Context(), Options{Ready: &out}); err == nil || out.String() != "no adapter\n" || locks != 0 {
 		t.Fatal(err, out.String(), locks)
 	}
+
+	asked := askStatus
+	askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
+		return nil, grpcstatus.Error(codes.DeadlineExceeded, "busy")
+	}
+	out.Reset()
+	if err := Run(t.Context(), Options{Ready: &out}); err == nil || strings.TrimSpace(out.String()) == sayIdle {
+		t.Fatal("a busy daemon passes for one without a tunnel", err, out.String())
+	}
+	askStatus = asked
 
 	closed := 0
 	openBlock = func(bool) (io.Closer, error) { return closer{&closed}, nil }

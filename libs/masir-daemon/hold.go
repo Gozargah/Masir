@@ -19,15 +19,25 @@ import (
 // replaced by one whose tunnel runs, or for hold.Limit. It is what `masir daemon hold` does.
 func RunHold(ctx context.Context, socket string, ready io.WriteCloser) error {
 	if err := wintun.Ensure(assetDir()); err != nil {
-		log.Printf("write wintun.dll beside the executable: %v", err)
+		// The masir that installs an update can run from a directory of the user's. Not the
+		// service's DLL: an update may have to move that directory.
+		if err := wintun.Load(service.InstallDir() + "-hold"); err != nil {
+			log.Printf("load wintun.dll: %v", err)
+		}
 	}
 	xlog.RegisterHandler(holdLogger{}) // Xray's own writes to stdout, which is ready's
 	self, _ := os.Executable()
 	return hold.Run(ctx, hold.Options{
 		Socket:  socket,
-		KeepDNS: !service.Installed() || self == service.BinaryPath(),
+		KeepDNS: !service.Installed() || sameFile(self, service.BinaryPath()),
 		Ready:   ready,
 	})
+}
+
+func sameFile(a, b string) bool {
+	x, errA := os.Stat(a)
+	y, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(x, y)
 }
 
 type holdLogger struct{}

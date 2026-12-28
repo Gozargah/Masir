@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -224,6 +227,43 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	if around == 0 || runtime.GOOS == "windows" && lookups == 0 {
 		t.Fatal("nothing went around the tunnel during a plain restart, so the next checks prove nothing")
 	}
+
+	// The masir that installs an update isn't the service's, and on Windows its directory
+	// isn't one that the driver may be loaded from.
+	t.Run("from another directory", func(t *testing.T) {
+		argv := root(masir, "daemon", "hold", "--user", u.Uid)
+		cmd := exec.Command(argv[0], argv[1:]...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		limit := time.AfterFunc(20*time.Second, func() { _ = cmd.Process.Kill() })
+		defer limit.Stop()
+		said, _ := bufio.NewReader(stdout).ReadString('\n')
+		if from := leavesFrom(); strings.TrimSpace(said) != "holding" || from != "192.0.2.1" {
+			t.Errorf("said %q, and connections leave from %s", said, from)
+		}
+		if runtime.GOOS == "darwin" {
+			run("sudo", "-n", "pkill", "-f", "masir daemon hold")
+		} else {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+		t.Logf("its messages: %s", stderr.String())
+		for deadline := time.Now().Add(5 * time.Second); leavesFrom() == "192.0.2.1"; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("its routes outlive it")
+			}
+		}
+		if from := leavesFrom(); from == network {
+			t.Error("the tunnel's routes are gone")
+		}
+	})
 
 	before = status().GetStartedAtMs()
 	var dials sync.WaitGroup

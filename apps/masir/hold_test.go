@@ -8,6 +8,9 @@ import (
 	"testing"
 )
 
+// A hold runs this executable again, which here is the test itself.
+func init() { holdTrafficFn = func(string) func() { return func() {} } }
+
 // recordHold replaces the hold with one that writes down when it starts and ends.
 func recordHold(t *testing.T) *[]string {
 	t.Helper()

@@ -187,7 +187,9 @@ restarts the service.
   them. Whoever changes the system's DNS has a second lock, a daemon for as long as its
   tunnel runs, so the end of a hold can't undo what a daemon that is just starting has set
   up. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
-  hold: during an offline desktop import they can still reach the local resolver.
+  hold: during an offline desktop import or a rollback they can still reach the local
+  resolver. Those run from a directory that the driver can't be loaded from, so a copy of
+  `wintun.dll` stays in `%ProgramFiles%\masir-hold`.
 - A version from before the hold restores the system's DNS when it starts. After a
   rollback to one, lookups can reach the local resolver until its tunnel runs; other
   traffic is still held.
