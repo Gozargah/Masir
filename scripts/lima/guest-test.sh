@@ -310,10 +310,10 @@ if [ -n "${SUB_URL:-}" ]; then
 				tunnel_up && why="$why; a TUN is there"
 				nft list table inet masir_dns >/dev/null 2>&1 && why="$why; the DNS rule is there"
 				[ -n "$why" ] && return 1
-				for _ in 1 2 3; do # the internet itself may fail once
-					su - "$u" -c "curl -s -m 4 -o /dev/null http://1.1.1.1/" && return 0
-				done
-				why="1.1.1.1 doesn't answer, routed by: $(ip route get 1.1.1.1 | head -1)"
+				# Whether an answer comes is up to the host's internet connection.
+				settle=1 leaked true
+				[ "$leaks" -gt 0 ] && return 0
+				why="nothing leaves on $dev; $(ip route get "$probe" | head -1)"
 				return 1
 			}
 			broken 'exec sleep 300'

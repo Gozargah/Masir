@@ -104,13 +104,12 @@ func TestBeginShutdownBoundsCollectionWaitingForStateLock(t *testing.T) {
 func TestOnlyARestartHoldsTraffic(t *testing.T) {
 	for _, restart := range []bool{true, false} {
 		s := newTestServer(t)
+		on(t, s)
 		held := 0
 		s.HoldTrafficWith(func() {
 			held++
-			select {
-			case <-s.Stopped():
+			if !s.xray.Running() {
 				t.Error("traffic is held only after the tunnel went down")
-			default:
 			}
 		})
 		s.restart.Store(restart)

@@ -623,3 +623,25 @@ func TestTheNextDaemonAdoptsWhatThePreviousLeft(t *testing.T) {
 		}
 	})
 }
+
+func TestAdoptingTakesOverAServiceEditedInBetween(t *testing.T) {
+	b := &fakeBackend{services: []service{{ID: "wifi", Servers: []string{"8.8.8.8"}, Managed: true}, {ID: "ethernet", Managed: true}}}
+	m := testManager(t, b)
+	start(t, m)
+	m.Leave()
+	edited := []string{"9.9.9.9"}
+	b.services[0].Servers = edited
+	next := testManager(t, b)
+	next.dir = m.dir
+	next.Adopt()
+	start(t, next)
+	if !slices.Equal(b.services[0].Servers, captureDNS) || !slices.Equal(b.services[1].Servers, captureDNS) {
+		t.Fatal("the new tunnel leaves a service out", b.services)
+	}
+	if err := next.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(b.services[0].Servers, edited) || b.services[1].Servers != nil {
+		t.Fatal("the edit is lost", b.services)
+	}
+}

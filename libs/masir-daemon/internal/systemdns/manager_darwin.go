@@ -212,7 +212,8 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		return err
 	}
 	adopted := m.adoptable(servers)
-	m.adopt = false
+	m.adopt = adopted // for the first reconcile
+	defer func() { m.adopt = false }()
 	if !adopted {
 		if err := m.restore(); err != nil {
 			m.release()
@@ -359,6 +360,9 @@ func (m *Manager) reconcile(ctx context.Context) error {
 		pendingNew := false
 		for _, s := range services {
 			r, owned := m.records[s.ID]
+			if m.adopt && !matchesInstalled(s, r) {
+				owned = false // edited since the last tunnel, and this is a new one
+			}
 			if owned && !matchesInstalled(s, r) &&
 				!(matchesOriginal(s, r) && (r.Pending || !s.Managed)) {
 				// Do not fight another VPN, an administrator, or the user. In particular,

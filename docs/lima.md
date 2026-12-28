@@ -70,8 +70,9 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   steps are a `SKIP`, not a failure.
 - No packet to a probed address leaves past the tunnel while the service restarts into a
   new version or gets a new unit; a plain restart proves that the count sees them. With a
-  version that hangs, traffic waits and the network is back after 30 seconds. With one that
-  crashes it is back at once.
+  version that hangs, traffic waits, and leaves directly again after the 30 seconds. With
+  one that crashes it does within eight seconds. This needs `nft` and a `curl` with HTTP/2
+  in the guest, and is a `SKIP` without them.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.

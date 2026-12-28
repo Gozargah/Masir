@@ -184,6 +184,9 @@ restarts the service.
   them. A second one, `dns.lock`, belongs to the running daemon: the end of a hold restores
   the DNS only without such a daemon, so it can't undo what a new one has just set up. On Windows a WFP filter does this, only when the service's own binary runs the
   hold: during an offline desktop import lookups can still reach the local resolver.
+- A version from before the hold restores the system's DNS when it starts. After a
+  rollback to one, lookups can reach the local resolver until its tunnel runs; other
+  traffic is still held.
 - What the tunnel doesn't carry anyway isn't held either: the local network and other VPNs.
 - `masir daemon restart`, `enable` and a crash are not updates and hold nothing.
 - The version that is being replaced has to know the hold. The first update to a version

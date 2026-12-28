@@ -22,6 +22,8 @@ on:
       - 'libs/masir-daemon/hold.go'
       - 'libs/masir-daemon/internal/hold/*.go'
       - 'libs/masir-daemon/internal/systemdns/*.go'
+      - 'libs/masir-daemon/internal/xray/core.go'
+      - 'libs/masir-daemon/internal/xray/systemdns*.go'
 
 permissions:
   contents: read
