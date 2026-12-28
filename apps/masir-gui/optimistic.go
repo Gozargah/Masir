@@ -26,6 +26,8 @@ type opt[T any] struct {
 	v     T
 	until time.Time // zero while the call is in flight
 	gen   uint64    // ownership token of the latest set
+	// sending says a call for this value is out; choose sends a newer choice after it.
+	sending bool
 }
 
 func (o *opt[T]) set(v T) uint64 {
@@ -379,6 +381,41 @@ func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx con
 	})
 }
 
+// choose shows a setting's new value and saves it, one call at a time: a choice made while
+// an earlier one is on its way goes out when that one returns, so the daemon hears the
+// last choice last. An answer to an older choice is not the person's any more: it neither
+// settles the newer one nor takes it back.
+func choose[T comparable](a *app, o *opt[T], v T, failPrefix string, call func(ctx context.Context, v T) error) {
+	o.set(v)
+	if o.sending {
+		return
+	}
+	o.sending = true
+	sendChoice(a, o, failPrefix, call)
+}
+
+func sendChoice[T comparable](a *app, o *opt[T], failPrefix string, call func(ctx context.Context, v T) error) {
+	v, token := o.v, o.gen
+	a.async(func() {
+		ctx, cancel := rpc()
+		defer cancel()
+		err := call(ctx, v)
+		a.postUI(func() {
+			if o.gen != token && (err != nil || o.v != v) {
+				sendChoice(a, o, failPrefix, call)
+				return
+			}
+			o.sending = false
+			if err != nil {
+				o.revert()
+				a.fail(failPrefix, err)
+				return
+			}
+			o.done()
+		})
+	})
+}
+
 func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil) }
 
 // setFallbackThen changes the fallback and runs success on the UI completion
@@ -433,8 +470,7 @@ func (a *app) selectServerThen(s server, success func()) {
 }
 
 func (a *app) setRulesEnabled(on bool) {
-	a.pend.rulesEnabled.set(on)
-	a.mutate("Couldn't change the rules: ", a.pend.rulesEnabled.done, a.pend.rulesEnabled.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.rulesEnabled, on, "Couldn't change the rules: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{RulesEnabled: &on})
 		return err
 	})
@@ -479,48 +515,42 @@ func (a *app) removeRule(tag string) {
 }
 
 func (a *app) setAlwaysOnProxy(on bool) {
-	a.pend.alwaysOn.set(on)
-	a.mutate("Couldn't save the setting: ", a.pend.alwaysOn.done, a.pend.alwaysOn.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.alwaysOn, on, "Couldn't save the setting: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AlwaysOnProxy: &on})
 		return err
 	})
 }
 
 func (a *app) setAllowLAN(on bool) {
-	a.pend.allowLAN.set(on)
-	a.mutate("Couldn't save the setting: ", a.pend.allowLAN.done, a.pend.allowLAN.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.allowLAN, on, "Couldn't save the setting: ", func(ctx context.Context, on bool) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{AllowLan: &on})
 		return err
 	})
 }
 
 func (a *app) setDoH(url string) {
-	a.pend.doh.set(url)
-	a.mutate("Couldn't save the setting: ", a.pend.doh.done, a.pend.doh.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.doh, url, "Couldn't save the setting: ", func(ctx context.Context, url string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{DohDns: &url})
 		return err
 	})
 }
 
 func (a *app) setLogLevel(level string) {
-	a.pend.logLevel.set(level)
-	a.mutate("Couldn't save the setting: ", a.pend.logLevel.done, a.pend.logLevel.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.logLevel, level, "Couldn't save the setting: ", func(ctx context.Context, level string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{XrayLogLevel: &level})
 		return err
 	})
 }
 
 func (a *app) setGateway(gateway string) {
-	a.pend.gateway.set(gateway)
-	a.mutate("Couldn't save the setting: ", a.pend.gateway.done, a.pend.gateway.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.gateway, gateway, "Couldn't save the setting: ", func(ctx context.Context, gateway string) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{TunGateway: &gateway})
 		return err
 	})
 }
 
 func (a *app) setSubInterval(minutes uint32) {
-	a.pend.subInterval.set(minutes)
-	a.mutate("Couldn't save the setting: ", a.pend.subInterval.done, a.pend.subInterval.revert, func(ctx context.Context) error {
+	choose(a, &a.pend.subInterval, minutes, "Couldn't save the setting: ", func(ctx context.Context, minutes uint32) error {
 		_, err := a.d.UpdateSettings(ctx, &pb.UpdateSettingsRequest{SubIntervalMinutes: &minutes})
 		return err
 	})

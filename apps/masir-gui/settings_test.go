@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -529,6 +530,96 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	a3.loadGUISettings()
 	if !a3.disconnectOnQuitEnabled() {
 		t.Fatal("loaded disconnectOnQuit should be true")
+	}
+}
+
+// Quick changes of one setting go to the daemon one at a time, ending on the last of
+// them, and no answer to an earlier one shows in its place.
+func TestTheLastOfQuickSettingChangesWins(t *testing.T) {
+	step := func(a *app) func() bool { // runs one call and its answer
+		var queue []func()
+		a.async = func(fn func()) { queue = append(queue, fn) }
+		return func() bool {
+			if len(queue) == 0 {
+				return false
+			}
+			fn := queue[0]
+			queue = queue[1:]
+			fn()
+			return true
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		set   func(*app, bool)
+		shown func(*app) bool
+		call  string
+	}{
+		{"allow LAN", (*app).setAllowLAN, (*app).allowLAN, "lan "},
+		{"always on", (*app).setAlwaysOnProxy, (*app).alwaysOnProxy, "always on "},
+		{"rules", func(a *app, on bool) { a.setRulesEnabled(!on) }, func(a *app) bool { return !a.rulesOn() }, "rules enabled "},
+		{"DoH", func(a *app, on bool) { a.setDoH(map[bool]string{true: "https://b.test", false: "https://a.test"}[on]) },
+			func(a *app) bool { return a.dohURL() == "https://b.test" }, "doh "},
+		{"log level", func(a *app, on bool) { a.setLogLevel(map[bool]string{true: "debug", false: "error"}[on]) },
+			func(a *app) bool { return a.logLevel() == "debug" }, "log level "},
+		{"gateway", func(a *app, on bool) { a.setGateway(map[bool]string{true: "10.2.0.1/24", false: "10.1.0.1/24"}[on]) },
+			func(a *app) bool { return a.gateway() == "10.2.0.1/24" }, "gateway "},
+		{"interval", func(a *app, on bool) { a.setSubInterval(map[bool]uint32{true: 60, false: 30}[on]) },
+			func(a *app) bool { return a.subInterval() == 60 }, "interval "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			next := step(a)
+			calls := func() (n int) {
+				for _, c := range f.calls {
+					if strings.HasPrefix(c, tc.call) {
+						n++
+					}
+				}
+				return n
+			}
+			tc.set(a, false)
+			tc.set(a, true)
+			tc.set(a, false)
+			tc.set(a, true)
+			next() // the first one's answer
+			old := proto.Clone(f.status).(*pb.Status)
+			old.Revision++
+			a.applyStatus(old) // and a status from before the last
+			if !tc.shown(a) {
+				t.Fatal("an earlier answer replaced the last choice")
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 2 {
+				t.Fatalf("shown=%v, calls=%v, want the first and the last", tc.shown(a), f.calls)
+			}
+
+			// A failure of an earlier call is not the last choice's either.
+			tc.set(a, false)
+			tc.set(a, true)
+			f.failSettings = errFake
+			next()
+			f.failSettings = nil
+			if !tc.shown(a) || len(a.notices) != 0 {
+				t.Fatalf("shown=%v, notices=%v after an earlier call failed", tc.shown(a), a.notices)
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 3 {
+				t.Fatalf("shown=%v, calls=%v after the last one went through", tc.shown(a), f.calls)
+			}
+
+			// The last one's own failure goes back and says so.
+			tc.set(a, false)
+			f.failSettings = errFake
+			for next() {
+			}
+			if len(a.notices) != 1 {
+				t.Fatalf("notices=%v after the last call failed", a.notices)
+			}
+		})
 	}
 }
 
