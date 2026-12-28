@@ -857,7 +857,7 @@ func TestFastestForgetsAServerThatLeft(t *testing.T) {
 	r.answer(s, "c2", 20)
 	refresh(england)
 	changed := proto.Clone(germany).(*pb.SubscriptionConfig)
-	changed.ContentId = "v2"
+	changed.ContentId, changed.Latency = "v2", nil // the daemon keeps no number for new settings
 	refresh(england, changed)
 	if ms, ok := r.a.latency[serverKey{"s1", "c2"}]; ok {
 		t.Fatalf("the row shows %d ms, measured with other settings", ms)
