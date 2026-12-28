@@ -289,6 +289,7 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		op := coreanalytics.NewOperation(method, source)
 		ctx = context.WithValue(ctx, operationKey{}, op)
 		if !measuredRPCs[method] {
+			ctx = context.WithValue(ctx, unreportedKey{}, true)
 			resp, err := handler(ctx, req)
 			if err != nil && status.Code(err) != codes.Canceled {
 				s.diagnostic(ctx, "error", method, err)
@@ -370,6 +371,10 @@ func (s *Server) refreshSubscriptionCounts() {
 }
 
 type operationKey struct{}
+
+// unreportedKey marks a request whose operation sends no events of its own: it still
+// names the request in diagnostics, but nothing may call it a parent.
+type unreportedKey struct{}
 
 func operationProps(ctx context.Context, props map[string]any) map[string]any {
 	if props == nil {

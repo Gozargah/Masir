@@ -203,6 +203,10 @@ func TestCheckingForAnUpdateIsNotAnOperation(t *testing.T) {
 		if strings.HasPrefix(e.Event, "release_check_") && e.Properties["source"] != "gui" {
 			t.Errorf("%s lost its source: %v", e.Event, e.Properties["source"])
 		}
+		// CheckUpdate sends no operation events, so there is none to name as the parent.
+		if parent, _ := e.Properties["parent_operation_id"].(string); parent != "" {
+			t.Errorf("%s names a parent operation that was never reported: %s", e.Event, parent)
+		}
 	}
 	if len(counts) != 3 || counts["release_check_started"] != 1 || counts["release_check_finished"] != 1 || counts["update_checked"] != 1 {
 		t.Fatalf("events = %v", counts)

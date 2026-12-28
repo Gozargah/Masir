@@ -516,7 +516,11 @@ func (s *Server) checkRelease(ctx context.Context, ch store.UpdateChannel, force
 	parentID := ""
 	if parent, ok := ctx.Value(operationKey{}).(coreanalytics.Operation); ok {
 		op.Source = parent.Source
-		parentID = parent.ID
+		// A parent is one whose own events were sent. CheckUpdate's are not: the app
+		// calls it whenever its window opens.
+		if ctx.Value(unreportedKey{}) == nil {
+			parentID = parent.ID
+		}
 	}
 	s.track("release_check_started", op.Props(""))
 	notModified := false
