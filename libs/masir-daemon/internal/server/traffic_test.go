@@ -546,3 +546,36 @@ func TestRowsOfRemovedServersEndWithXray(t *testing.T) {
 		t.Fatalf("the removed server's total = %+v", got)
 	}
 }
+
+// A connection can outlive the rule that pinned its server. What it still sends belongs to
+// that server, and its row is forgotten once the connection ends.
+func TestAnUnpinnedServerKeepsCountingItsOpenConnections(t *testing.T) {
+	s := newTestServer(t)
+	const tag = "sub-s1-c1"
+	total := func(want uint64) {
+		t.Helper()
+		if got := s.serverTraffic("s1", "c1"); got != (xray.Traffic{Up: want, Down: 2 * want}) {
+			t.Fatalf("the server's total = %+v, want %d up and %d down", got, want, 2*want)
+		}
+	}
+	read := func(gen, up uint64, pins map[string]string) {
+		s.updateTraffic(map[string]xray.Traffic{tag: {Up: up, Down: 2 * up}}, gen, true, "", "", pins)
+	}
+	pins := map[string]string{tag: "s1/c1"}
+	read(1, 5, pins)
+	read(1, 12, nil) // no rule pins it now
+	total(12)
+
+	// Nothing may stay behind once the counters are gone, whichever way they go.
+	s.dropOutbounds([]string{tag})
+	if row, ok := s.cumulativeOutbound[tag]; ok || len(s.outboundServer) != 0 {
+		t.Fatalf("after it was forgotten: row %+v, servers %v", row, s.outboundServer)
+	}
+	total(12)
+	read(1, 3, pins)
+	s.updateTraffic(map[string]xray.Traffic{"proxy": {}}, 2, true, "", "", nil)
+	if len(s.outboundServer) != 0 {
+		t.Fatalf("after Xray restarted: servers %v", s.outboundServer)
+	}
+	total(15)
+}

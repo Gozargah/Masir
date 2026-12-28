@@ -148,12 +148,16 @@ func (s *Server) collectTrafficReading(ctx context.Context, activeSub, activeCfg
 // every status. Their bytes are in the totals per server already. Expects collectMu held,
 // since the next reading must not see a counter that starts over beside its old value.
 func (s *Server) forgetTraffic(raw map[string]xray.Traffic, gen uint64) {
-	forgotten := s.xray.ForgetCounters(gen, raw)
+	s.dropOutbounds(s.xray.ForgetCounters(gen, raw))
+}
+
+func (s *Server) dropOutbounds(tags []string) {
 	s.trafficMu.Lock()
 	defer s.trafficMu.Unlock()
-	for _, tag := range forgotten {
+	for _, tag := range tags {
 		delete(s.lastXrayOutbound, tag)
 		delete(s.cumulativeOutbound, tag)
+		delete(s.outboundServer, tag)
 	}
 }
 
@@ -176,7 +180,13 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 			_, runs := raw[tag]
 			return !runs && (strings.HasPrefix(tag, "masir-profile/") || strings.HasPrefix(tag, "sub-"))
 		})
+		maps.DeleteFunc(s.outboundServer, func(tag, _ string) bool {
+			_, runs := raw[tag]
+			return !runs
+		})
 	}
+	// A connection can outlive the rule that pinned its server, and still counts for it.
+	maps.Copy(s.outboundServer, tagToServer)
 
 	for tag, cur := range raw {
 		prev := s.lastXrayOutbound[tag]
@@ -209,7 +219,7 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 					serverKey = activeSub + "/" + activeCfg
 				}
 			} else {
-				serverKey = tagToServer[tag]
+				serverKey = s.outboundServer[tag]
 			}
 		}
 

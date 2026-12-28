@@ -109,6 +109,7 @@ type Server struct {
 	cumulativeOutbound map[string]xray.Traffic
 	cumulativeServer   map[string]xray.Traffic // key: "subID/configID"
 	lastXrayOutbound   map[string]xray.Traffic
+	outboundServer     map[string]string // the server a pinned outbound counts for, as in cumulativeServer
 }
 
 type running struct {
@@ -140,6 +141,7 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 		cumulativeOutbound: map[string]xray.Traffic{},
 		cumulativeServer:   map[string]xray.Traffic{},
 		lastXrayOutbound:   map[string]xray.Traffic{},
+		outboundServer:     map[string]string{},
 	}
 	xray.SetLogSink(s.Log)
 	return s
