@@ -21,6 +21,56 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// The daemon chooses, and changes it when the other one is what works.
+type ExitTransport int32
+
+const (
+	ExitTransport_EXIT_TRANSPORT_UNSPECIFIED ExitTransport = 0
+	ExitTransport_EXIT_TRANSPORT_HTTP3       ExitTransport = 1 // over UDP
+	ExitTransport_EXIT_TRANSPORT_HTTP2       ExitTransport = 2 // over TCP, as the server doesn't carry UDP. It can be slower
+)
+
+// Enum value maps for ExitTransport.
+var (
+	ExitTransport_name = map[int32]string{
+		0: "EXIT_TRANSPORT_UNSPECIFIED",
+		1: "EXIT_TRANSPORT_HTTP3",
+		2: "EXIT_TRANSPORT_HTTP2",
+	}
+	ExitTransport_value = map[string]int32{
+		"EXIT_TRANSPORT_UNSPECIFIED": 0,
+		"EXIT_TRANSPORT_HTTP3":       1,
+		"EXIT_TRANSPORT_HTTP2":       2,
+	}
+)
+
+func (x ExitTransport) Enum() *ExitTransport {
+	p := new(ExitTransport)
+	*p = x
+	return p
+}
+
+func (x ExitTransport) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ExitTransport) Descriptor() protoreflect.EnumDescriptor {
+	return file_masir_daemon_v1_daemon_proto_enumTypes[0].Descriptor()
+}
+
+func (ExitTransport) Type() protoreflect.EnumType {
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[0]
+}
+
+func (x ExitTransport) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ExitTransport.Descriptor instead.
+func (ExitTransport) EnumDescriptor() ([]byte, []int) {
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{0}
+}
+
 type ExitHopState int32
 
 const (
@@ -30,7 +80,7 @@ const (
 	ExitHopState_EXIT_HOP_STATE_IDLE        ExitHopState = 3 // on, and Xray isn't running or has no server
 	ExitHopState_EXIT_HOP_STATE_CHECKING    ExitHopState = 4 // running, and not checked since it last changed
 	ExitHopState_EXIT_HOP_STATE_UP          ExitHopState = 5
-	ExitHopState_EXIT_HOP_STATE_EXIT_DOWN   ExitHopState = 6 // the server answers and WARP doesn't, as when a server drops UDP
+	ExitHopState_EXIT_HOP_STATE_EXIT_DOWN   ExitHopState = 6 // the server answers and WARP behind it doesn't
 	ExitHopState_EXIT_HOP_STATE_SERVER_DOWN ExitHopState = 7 // the server itself doesn't answer
 	ExitHopState_EXIT_HOP_STATE_NO_DEVICE   ExitHopState = 8 // the saved device is missing or damaged; RenewExitDevice makes one
 )
@@ -72,11 +122,11 @@ func (x ExitHopState) String() string {
 }
 
 func (ExitHopState) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[0].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[1].Descriptor()
 }
 
 func (ExitHopState) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[0]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[1]
 }
 
 func (x ExitHopState) Number() protoreflect.EnumNumber {
@@ -85,7 +135,7 @@ func (x ExitHopState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExitHopState.Descriptor instead.
 func (ExitHopState) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{0}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{1}
 }
 
 // Where traffic that matches no rule goes.
@@ -122,11 +172,11 @@ func (x Fallback) String() string {
 }
 
 func (Fallback) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[1].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[2].Descriptor()
 }
 
 func (Fallback) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[1]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[2]
 }
 
 func (x Fallback) Number() protoreflect.EnumNumber {
@@ -135,7 +185,7 @@ func (x Fallback) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Fallback.Descriptor instead.
 func (Fallback) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{1}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{2}
 }
 
 // Where proxied traffic leaves for the internet, past the selected server.
@@ -172,11 +222,11 @@ func (x ExitHop) String() string {
 }
 
 func (ExitHop) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[2].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[3].Descriptor()
 }
 
 func (ExitHop) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[2]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[3]
 }
 
 func (x ExitHop) Number() protoreflect.EnumNumber {
@@ -185,7 +235,7 @@ func (x ExitHop) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ExitHop.Descriptor instead.
 func (ExitHop) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{2}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{3}
 }
 
 // A rule's target is one of:
@@ -229,11 +279,11 @@ func (x MissingServer) String() string {
 }
 
 func (MissingServer) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[3].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[4].Descriptor()
 }
 
 func (MissingServer) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[3]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[4]
 }
 
 func (x MissingServer) Number() protoreflect.EnumNumber {
@@ -242,7 +292,7 @@ func (x MissingServer) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use MissingServer.Descriptor instead.
 func (MissingServer) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{3}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{4}
 }
 
 type UpdateTarget int32
@@ -278,11 +328,11 @@ func (x UpdateTarget) String() string {
 }
 
 func (UpdateTarget) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[4].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[5].Descriptor()
 }
 
 func (UpdateTarget) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[4]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[5]
 }
 
 func (x UpdateTarget) Number() protoreflect.EnumNumber {
@@ -291,7 +341,7 @@ func (x UpdateTarget) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpdateTarget.Descriptor instead.
 func (UpdateTarget) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{4}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{5}
 }
 
 // Which releases masir update checks and installs look at.
@@ -328,11 +378,11 @@ func (x UpdateChannel) String() string {
 }
 
 func (UpdateChannel) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[5].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[6].Descriptor()
 }
 
 func (UpdateChannel) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[5]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[6]
 }
 
 func (x UpdateChannel) Number() protoreflect.EnumNumber {
@@ -341,7 +391,7 @@ func (x UpdateChannel) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpdateChannel.Descriptor instead.
 func (UpdateChannel) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{5}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{6}
 }
 
 type UpdateState int32
@@ -407,11 +457,11 @@ func (x UpdateState) String() string {
 }
 
 func (UpdateState) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[6].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[7].Descriptor()
 }
 
 func (UpdateState) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[6]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[7]
 }
 
 func (x UpdateState) Number() protoreflect.EnumNumber {
@@ -420,7 +470,7 @@ func (x UpdateState) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use UpdateState.Descriptor instead.
 func (UpdateState) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{6}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{7}
 }
 
 type GeoKind int32
@@ -456,11 +506,11 @@ func (x GeoKind) String() string {
 }
 
 func (GeoKind) Descriptor() protoreflect.EnumDescriptor {
-	return file_masir_daemon_v1_daemon_proto_enumTypes[7].Descriptor()
+	return file_masir_daemon_v1_daemon_proto_enumTypes[8].Descriptor()
 }
 
 func (GeoKind) Type() protoreflect.EnumType {
-	return &file_masir_daemon_v1_daemon_proto_enumTypes[7]
+	return &file_masir_daemon_v1_daemon_proto_enumTypes[8]
 }
 
 func (x GeoKind) Number() protoreflect.EnumNumber {
@@ -469,7 +519,7 @@ func (x GeoKind) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use GeoKind.Descriptor instead.
 func (GeoKind) EnumDescriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{7}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{8}
 }
 
 // Everything a UI needs to draw the daemon's state and decide what to offer,
@@ -813,8 +863,10 @@ type ExitHopStatus struct {
 	// there and not through the hop.
 	OtherExitRules uint32 `protobuf:"varint,6,opt,name=other_exit_rules,json=otherExitRules,proto3" json:"other_exit_rules,omitempty"`
 	CheckedAtMs    int64  `protobuf:"varint,7,opt,name=checked_at_ms,json=checkedAtMs,proto3" json:"checked_at_ms,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// How the hop reaches Cloudflare. Unspecified while none runs.
+	Transport     ExitTransport `protobuf:"varint,8,opt,name=transport,proto3,enum=masir.daemon.v1.ExitTransport" json:"transport,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *ExitHopStatus) Reset() {
@@ -894,6 +946,13 @@ func (x *ExitHopStatus) GetCheckedAtMs() int64 {
 		return x.CheckedAtMs
 	}
 	return 0
+}
+
+func (x *ExitHopStatus) GetTransport() ExitTransport {
+	if x != nil {
+		return x.Transport
+	}
+	return ExitTransport_EXIT_TRANSPORT_UNSPECIFIED
 }
 
 type GetStatusRequest struct {
@@ -8036,7 +8095,7 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\abundled\x18\x1d \x01(\bR\abundled\x12K\n" +
 	"\x10outbound_traffic\x18\x1e \x03(\v2 .masir.daemon.v1.OutboundTrafficR\x0foutboundTraffic\x12*\n" +
 	"\x11log_replay_marker\x18\x1f \x01(\bR\x0flogReplayMarker\x129\n" +
-	"\bexit_hop\x18  \x01(\v2\x1e.masir.daemon.v1.ExitHopStatusR\aexitHop\"\xf1\x01\n" +
+	"\bexit_hop\x18  \x01(\v2\x1e.masir.daemon.v1.ExitHopStatusR\aexitHop\"\xaf\x02\n" +
 	"\rExitHopStatus\x123\n" +
 	"\x05state\x18\x01 \x01(\x0e2\x1d.masir.daemon.v1.ExitHopStateR\x05state\x12\x14\n" +
 	"\x05error\x18\x02 \x01(\tR\x05error\x12\x0e\n" +
@@ -8045,7 +8104,8 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\n" +
 	"has_device\x18\x05 \x01(\bR\thasDevice\x12(\n" +
 	"\x10other_exit_rules\x18\x06 \x01(\rR\x0eotherExitRules\x12\"\n" +
-	"\rchecked_at_ms\x18\a \x01(\x03R\vcheckedAtMs\"\x12\n" +
+	"\rchecked_at_ms\x18\a \x01(\x03R\vcheckedAtMs\x12<\n" +
+	"\ttransport\x18\b \x01(\x0e2\x1e.masir.daemon.v1.ExitTransportR\ttransport\"\x12\n" +
 	"\x10GetStatusRequest\"D\n" +
 	"\x11GetStatusResponse\x12/\n" +
 	"\x06status\x18\x01 \x01(\v2\x17.masir.daemon.v1.StatusR\x06status\"\x14\n" +
@@ -8507,7 +8567,11 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x05image\x18\x01 \x01(\fR\x05image\"7\n" +
 	"\x18RemoveLocalConfigRequest\x12\x1b\n" +
 	"\tconfig_id\x18\x01 \x01(\tR\bconfigId\"\x1b\n" +
-	"\x19RemoveLocalConfigResponse*\x8f\x02\n" +
+	"\x19RemoveLocalConfigResponse*c\n" +
+	"\rExitTransport\x12\x1e\n" +
+	"\x1aEXIT_TRANSPORT_UNSPECIFIED\x10\x00\x12\x18\n" +
+	"\x14EXIT_TRANSPORT_HTTP3\x10\x01\x12\x18\n" +
+	"\x14EXIT_TRANSPORT_HTTP2\x10\x02*\x8f\x02\n" +
 	"\fExitHopState\x12\x1e\n" +
 	"\x1aEXIT_HOP_STATE_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12EXIT_HOP_STATE_OFF\x10\x01\x12\x1e\n" +
@@ -8635,343 +8699,345 @@ func file_masir_daemon_v1_daemon_proto_rawDescGZIP() []byte {
 	return file_masir_daemon_v1_daemon_proto_rawDescData
 }
 
-var file_masir_daemon_v1_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_masir_daemon_v1_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
 var file_masir_daemon_v1_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 136)
 var file_masir_daemon_v1_daemon_proto_goTypes = []any{
-	(ExitHopState)(0),                         // 0: masir.daemon.v1.ExitHopState
-	(Fallback)(0),                             // 1: masir.daemon.v1.Fallback
-	(ExitHop)(0),                              // 2: masir.daemon.v1.ExitHop
-	(MissingServer)(0),                        // 3: masir.daemon.v1.MissingServer
-	(UpdateTarget)(0),                         // 4: masir.daemon.v1.UpdateTarget
-	(UpdateChannel)(0),                        // 5: masir.daemon.v1.UpdateChannel
-	(UpdateState)(0),                          // 6: masir.daemon.v1.UpdateState
-	(GeoKind)(0),                              // 7: masir.daemon.v1.GeoKind
-	(*Status)(nil),                            // 8: masir.daemon.v1.Status
-	(*ExitHopStatus)(nil),                     // 9: masir.daemon.v1.ExitHopStatus
-	(*GetStatusRequest)(nil),                  // 10: masir.daemon.v1.GetStatusRequest
-	(*GetStatusResponse)(nil),                 // 11: masir.daemon.v1.GetStatusResponse
-	(*WatchStatusRequest)(nil),                // 12: masir.daemon.v1.WatchStatusRequest
-	(*WatchStatusResponse)(nil),               // 13: masir.daemon.v1.WatchStatusResponse
-	(*WatchTrafficRequest)(nil),               // 14: masir.daemon.v1.WatchTrafficRequest
-	(*WatchTrafficResponse)(nil),              // 15: masir.daemon.v1.WatchTrafficResponse
-	(*OutboundTraffic)(nil),                   // 16: masir.daemon.v1.OutboundTraffic
-	(*ServerTraffic)(nil),                     // 17: masir.daemon.v1.ServerTraffic
-	(*GetOutboundTrafficRequest)(nil),         // 18: masir.daemon.v1.GetOutboundTrafficRequest
-	(*GetOutboundTrafficResponse)(nil),        // 19: masir.daemon.v1.GetOutboundTrafficResponse
-	(*ShutdownRequest)(nil),                   // 20: masir.daemon.v1.ShutdownRequest
-	(*ShutdownResponse)(nil),                  // 21: masir.daemon.v1.ShutdownResponse
-	(*RestartRequest)(nil),                    // 22: masir.daemon.v1.RestartRequest
-	(*RestartResponse)(nil),                   // 23: masir.daemon.v1.RestartResponse
-	(*Settings)(nil),                          // 24: masir.daemon.v1.Settings
-	(*GetSettingsRequest)(nil),                // 25: masir.daemon.v1.GetSettingsRequest
-	(*GetSettingsResponse)(nil),               // 26: masir.daemon.v1.GetSettingsResponse
-	(*StringList)(nil),                        // 27: masir.daemon.v1.StringList
-	(*UpdateSettingsRequest)(nil),             // 28: masir.daemon.v1.UpdateSettingsRequest
-	(*UpdateSettingsResponse)(nil),            // 29: masir.daemon.v1.UpdateSettingsResponse
-	(*SetPowerRequest)(nil),                   // 30: masir.daemon.v1.SetPowerRequest
-	(*SetPowerResponse)(nil),                  // 31: masir.daemon.v1.SetPowerResponse
-	(*SetFallbackRequest)(nil),                // 32: masir.daemon.v1.SetFallbackRequest
-	(*SetFallbackResponse)(nil),               // 33: masir.daemon.v1.SetFallbackResponse
-	(*SetTunEnabledRequest)(nil),              // 34: masir.daemon.v1.SetTunEnabledRequest
-	(*SetTunEnabledResponse)(nil),             // 35: masir.daemon.v1.SetTunEnabledResponse
-	(*RenewExitDeviceRequest)(nil),            // 36: masir.daemon.v1.RenewExitDeviceRequest
-	(*RenewExitDeviceResponse)(nil),           // 37: masir.daemon.v1.RenewExitDeviceResponse
-	(*StreamLogsRequest)(nil),                 // 38: masir.daemon.v1.StreamLogsRequest
-	(*StreamLogsResponse)(nil),                // 39: masir.daemon.v1.StreamLogsResponse
-	(*CaptureEventRequest)(nil),               // 40: masir.daemon.v1.CaptureEventRequest
-	(*CaptureEventResponse)(nil),              // 41: masir.daemon.v1.CaptureEventResponse
-	(*LogEntry)(nil),                          // 42: masir.daemon.v1.LogEntry
-	(*GetXrayVersionRequest)(nil),             // 43: masir.daemon.v1.GetXrayVersionRequest
-	(*GetXrayVersionResponse)(nil),            // 44: masir.daemon.v1.GetXrayVersionResponse
-	(*GetXrayConfigRequest)(nil),              // 45: masir.daemon.v1.GetXrayConfigRequest
-	(*GetXrayConfigResponse)(nil),             // 46: masir.daemon.v1.GetXrayConfigResponse
-	(*TestLatencyRequest)(nil),                // 47: masir.daemon.v1.TestLatencyRequest
-	(*TestLatencyResponse)(nil),               // 48: masir.daemon.v1.TestLatencyResponse
-	(*CancelLatencyTestRequest)(nil),          // 49: masir.daemon.v1.CancelLatencyTestRequest
-	(*CancelLatencyTestResponse)(nil),         // 50: masir.daemon.v1.CancelLatencyTestResponse
-	(*RoutingRule)(nil),                       // 51: masir.daemon.v1.RoutingRule
-	(*RuleProblem)(nil),                       // 52: masir.daemon.v1.RuleProblem
-	(*CheckRulesRequest)(nil),                 // 53: masir.daemon.v1.CheckRulesRequest
-	(*CheckRulesResponse)(nil),                // 54: masir.daemon.v1.CheckRulesResponse
-	(*SetRuleEnabledRequest)(nil),             // 55: masir.daemon.v1.SetRuleEnabledRequest
-	(*SetRuleEnabledResponse)(nil),            // 56: masir.daemon.v1.SetRuleEnabledResponse
-	(*ListRoutingRulesRequest)(nil),           // 57: masir.daemon.v1.ListRoutingRulesRequest
-	(*ListRoutingRulesResponse)(nil),          // 58: masir.daemon.v1.ListRoutingRulesResponse
-	(*AddRoutingRequest)(nil),                 // 59: masir.daemon.v1.AddRoutingRequest
-	(*AddRoutingResponse)(nil),                // 60: masir.daemon.v1.AddRoutingResponse
-	(*RemoveRoutingRequest)(nil),              // 61: masir.daemon.v1.RemoveRoutingRequest
-	(*RemoveRoutingResponse)(nil),             // 62: masir.daemon.v1.RemoveRoutingResponse
-	(*AlterRoutingRequest)(nil),               // 63: masir.daemon.v1.AlterRoutingRequest
-	(*AlterRoutingResponse)(nil),              // 64: masir.daemon.v1.AlterRoutingResponse
-	(*MoveRoutingRequest)(nil),                // 65: masir.daemon.v1.MoveRoutingRequest
-	(*MoveRoutingResponse)(nil),               // 66: masir.daemon.v1.MoveRoutingResponse
-	(*TestRoutingRequest)(nil),                // 67: masir.daemon.v1.TestRoutingRequest
-	(*TestRoutingResponse)(nil),               // 68: masir.daemon.v1.TestRoutingResponse
-	(*TaggedConfig)(nil),                      // 69: masir.daemon.v1.TaggedConfig
-	(*ListInboundsRequest)(nil),               // 70: masir.daemon.v1.ListInboundsRequest
-	(*ListInboundsResponse)(nil),              // 71: masir.daemon.v1.ListInboundsResponse
-	(*ListOutboundsRequest)(nil),              // 72: masir.daemon.v1.ListOutboundsRequest
-	(*ListOutboundsResponse)(nil),             // 73: masir.daemon.v1.ListOutboundsResponse
-	(*AddInboundRequest)(nil),                 // 74: masir.daemon.v1.AddInboundRequest
-	(*AddInboundResponse)(nil),                // 75: masir.daemon.v1.AddInboundResponse
-	(*RemoveInboundRequest)(nil),              // 76: masir.daemon.v1.RemoveInboundRequest
-	(*RemoveInboundResponse)(nil),             // 77: masir.daemon.v1.RemoveInboundResponse
-	(*AlterInboundRequest)(nil),               // 78: masir.daemon.v1.AlterInboundRequest
-	(*AlterInboundResponse)(nil),              // 79: masir.daemon.v1.AlterInboundResponse
-	(*AddOutboundRequest)(nil),                // 80: masir.daemon.v1.AddOutboundRequest
-	(*AddOutboundResponse)(nil),               // 81: masir.daemon.v1.AddOutboundResponse
-	(*RemoveOutboundRequest)(nil),             // 82: masir.daemon.v1.RemoveOutboundRequest
-	(*RemoveOutboundResponse)(nil),            // 83: masir.daemon.v1.RemoveOutboundResponse
-	(*AlterOutboundRequest)(nil),              // 84: masir.daemon.v1.AlterOutboundRequest
-	(*AlterOutboundResponse)(nil),             // 85: masir.daemon.v1.AlterOutboundResponse
-	(*Subscription)(nil),                      // 86: masir.daemon.v1.Subscription
-	(*SkippedServer)(nil),                     // 87: masir.daemon.v1.SkippedServer
-	(*Usage)(nil),                             // 88: masir.daemon.v1.Usage
-	(*SubscriptionConfig)(nil),                // 89: masir.daemon.v1.SubscriptionConfig
-	(*LatencyResult)(nil),                     // 90: masir.daemon.v1.LatencyResult
-	(*ListSubscriptionsRequest)(nil),          // 91: masir.daemon.v1.ListSubscriptionsRequest
-	(*ListSubscriptionsResponse)(nil),         // 92: masir.daemon.v1.ListSubscriptionsResponse
-	(*GetSubscriptionRequest)(nil),            // 93: masir.daemon.v1.GetSubscriptionRequest
-	(*GetSubscriptionResponse)(nil),           // 94: masir.daemon.v1.GetSubscriptionResponse
-	(*AddSubscriptionRequest)(nil),            // 95: masir.daemon.v1.AddSubscriptionRequest
-	(*AddSubscriptionResponse)(nil),           // 96: masir.daemon.v1.AddSubscriptionResponse
-	(*AlterSubscriptionRequest)(nil),          // 97: masir.daemon.v1.AlterSubscriptionRequest
-	(*AlterSubscriptionResponse)(nil),         // 98: masir.daemon.v1.AlterSubscriptionResponse
-	(*RemoveSubscriptionRequest)(nil),         // 99: masir.daemon.v1.RemoveSubscriptionRequest
-	(*RemoveSubscriptionResponse)(nil),        // 100: masir.daemon.v1.RemoveSubscriptionResponse
-	(*UpdateSubscriptionRequest)(nil),         // 101: masir.daemon.v1.UpdateSubscriptionRequest
-	(*UpdateSubscriptionResponse)(nil),        // 102: masir.daemon.v1.UpdateSubscriptionResponse
-	(*TestSubscriptionLatencyRequest)(nil),    // 103: masir.daemon.v1.TestSubscriptionLatencyRequest
-	(*TestSubscriptionLatencyResponse)(nil),   // 104: masir.daemon.v1.TestSubscriptionLatencyResponse
-	(*SelectConfigRequest)(nil),               // 105: masir.daemon.v1.SelectConfigRequest
-	(*SelectConfigResponse)(nil),              // 106: masir.daemon.v1.SelectConfigResponse
-	(*GetActiveConfigRequest)(nil),            // 107: masir.daemon.v1.GetActiveConfigRequest
-	(*GetActiveConfigResponse)(nil),           // 108: masir.daemon.v1.GetActiveConfigResponse
-	(*ReleaseInfo)(nil),                       // 109: masir.daemon.v1.ReleaseInfo
-	(*UpdateJob)(nil),                         // 110: masir.daemon.v1.UpdateJob
-	(*CheckUpdateRequest)(nil),                // 111: masir.daemon.v1.CheckUpdateRequest
-	(*CheckUpdateResponse)(nil),               // 112: masir.daemon.v1.CheckUpdateResponse
-	(*IgnoreUpdateRequest)(nil),               // 113: masir.daemon.v1.IgnoreUpdateRequest
-	(*IgnoreUpdateResponse)(nil),              // 114: masir.daemon.v1.IgnoreUpdateResponse
-	(*StartUpdateRequest)(nil),                // 115: masir.daemon.v1.StartUpdateRequest
-	(*StartUpdateResponse)(nil),               // 116: masir.daemon.v1.StartUpdateResponse
-	(*PauseUpdateRequest)(nil),                // 117: masir.daemon.v1.PauseUpdateRequest
-	(*PauseUpdateResponse)(nil),               // 118: masir.daemon.v1.PauseUpdateResponse
-	(*ResumeUpdateRequest)(nil),               // 119: masir.daemon.v1.ResumeUpdateRequest
-	(*ResumeUpdateResponse)(nil),              // 120: masir.daemon.v1.ResumeUpdateResponse
-	(*StopUpdateRequest)(nil),                 // 121: masir.daemon.v1.StopUpdateRequest
-	(*StopUpdateResponse)(nil),                // 122: masir.daemon.v1.StopUpdateResponse
-	(*WatchUpdateRequest)(nil),                // 123: masir.daemon.v1.WatchUpdateRequest
-	(*WatchUpdateResponse)(nil),               // 124: masir.daemon.v1.WatchUpdateResponse
-	(*GeoCategory)(nil),                       // 125: masir.daemon.v1.GeoCategory
-	(*ListGeoCategoriesRequest)(nil),          // 126: masir.daemon.v1.ListGeoCategoriesRequest
-	(*ListGeoCategoriesResponse)(nil),         // 127: masir.daemon.v1.ListGeoCategoriesResponse
-	(*ImportDesktopUpdateRequest)(nil),        // 128: masir.daemon.v1.ImportDesktopUpdateRequest
-	(*ImportDesktopUpdateResponse)(nil),       // 129: masir.daemon.v1.ImportDesktopUpdateResponse
-	(*GetSubscriptionConfigJSONRequest)(nil),  // 130: masir.daemon.v1.GetSubscriptionConfigJSONRequest
-	(*GetSubscriptionConfigJSONResponse)(nil), // 131: masir.daemon.v1.GetSubscriptionConfigJSONResponse
-	(*ImportLocalConfigsRequest)(nil),         // 132: masir.daemon.v1.ImportLocalConfigsRequest
-	(*ImportLocalConfigsResponse)(nil),        // 133: masir.daemon.v1.ImportLocalConfigsResponse
-	(*DuplicateConfigRequest)(nil),            // 134: masir.daemon.v1.DuplicateConfigRequest
-	(*DuplicateConfigResponse)(nil),           // 135: masir.daemon.v1.DuplicateConfigResponse
-	(*AlterLocalConfigRequest)(nil),           // 136: masir.daemon.v1.AlterLocalConfigRequest
-	(*AlterLocalConfigResponse)(nil),          // 137: masir.daemon.v1.AlterLocalConfigResponse
-	(*GetConfigShareLinkRequest)(nil),         // 138: masir.daemon.v1.GetConfigShareLinkRequest
-	(*GetConfigShareLinkResponse)(nil),        // 139: masir.daemon.v1.GetConfigShareLinkResponse
-	(*GetSiteIconRequest)(nil),                // 140: masir.daemon.v1.GetSiteIconRequest
-	(*GetSiteIconResponse)(nil),               // 141: masir.daemon.v1.GetSiteIconResponse
-	(*RemoveLocalConfigRequest)(nil),          // 142: masir.daemon.v1.RemoveLocalConfigRequest
-	(*RemoveLocalConfigResponse)(nil),         // 143: masir.daemon.v1.RemoveLocalConfigResponse
+	(ExitTransport)(0),                        // 0: masir.daemon.v1.ExitTransport
+	(ExitHopState)(0),                         // 1: masir.daemon.v1.ExitHopState
+	(Fallback)(0),                             // 2: masir.daemon.v1.Fallback
+	(ExitHop)(0),                              // 3: masir.daemon.v1.ExitHop
+	(MissingServer)(0),                        // 4: masir.daemon.v1.MissingServer
+	(UpdateTarget)(0),                         // 5: masir.daemon.v1.UpdateTarget
+	(UpdateChannel)(0),                        // 6: masir.daemon.v1.UpdateChannel
+	(UpdateState)(0),                          // 7: masir.daemon.v1.UpdateState
+	(GeoKind)(0),                              // 8: masir.daemon.v1.GeoKind
+	(*Status)(nil),                            // 9: masir.daemon.v1.Status
+	(*ExitHopStatus)(nil),                     // 10: masir.daemon.v1.ExitHopStatus
+	(*GetStatusRequest)(nil),                  // 11: masir.daemon.v1.GetStatusRequest
+	(*GetStatusResponse)(nil),                 // 12: masir.daemon.v1.GetStatusResponse
+	(*WatchStatusRequest)(nil),                // 13: masir.daemon.v1.WatchStatusRequest
+	(*WatchStatusResponse)(nil),               // 14: masir.daemon.v1.WatchStatusResponse
+	(*WatchTrafficRequest)(nil),               // 15: masir.daemon.v1.WatchTrafficRequest
+	(*WatchTrafficResponse)(nil),              // 16: masir.daemon.v1.WatchTrafficResponse
+	(*OutboundTraffic)(nil),                   // 17: masir.daemon.v1.OutboundTraffic
+	(*ServerTraffic)(nil),                     // 18: masir.daemon.v1.ServerTraffic
+	(*GetOutboundTrafficRequest)(nil),         // 19: masir.daemon.v1.GetOutboundTrafficRequest
+	(*GetOutboundTrafficResponse)(nil),        // 20: masir.daemon.v1.GetOutboundTrafficResponse
+	(*ShutdownRequest)(nil),                   // 21: masir.daemon.v1.ShutdownRequest
+	(*ShutdownResponse)(nil),                  // 22: masir.daemon.v1.ShutdownResponse
+	(*RestartRequest)(nil),                    // 23: masir.daemon.v1.RestartRequest
+	(*RestartResponse)(nil),                   // 24: masir.daemon.v1.RestartResponse
+	(*Settings)(nil),                          // 25: masir.daemon.v1.Settings
+	(*GetSettingsRequest)(nil),                // 26: masir.daemon.v1.GetSettingsRequest
+	(*GetSettingsResponse)(nil),               // 27: masir.daemon.v1.GetSettingsResponse
+	(*StringList)(nil),                        // 28: masir.daemon.v1.StringList
+	(*UpdateSettingsRequest)(nil),             // 29: masir.daemon.v1.UpdateSettingsRequest
+	(*UpdateSettingsResponse)(nil),            // 30: masir.daemon.v1.UpdateSettingsResponse
+	(*SetPowerRequest)(nil),                   // 31: masir.daemon.v1.SetPowerRequest
+	(*SetPowerResponse)(nil),                  // 32: masir.daemon.v1.SetPowerResponse
+	(*SetFallbackRequest)(nil),                // 33: masir.daemon.v1.SetFallbackRequest
+	(*SetFallbackResponse)(nil),               // 34: masir.daemon.v1.SetFallbackResponse
+	(*SetTunEnabledRequest)(nil),              // 35: masir.daemon.v1.SetTunEnabledRequest
+	(*SetTunEnabledResponse)(nil),             // 36: masir.daemon.v1.SetTunEnabledResponse
+	(*RenewExitDeviceRequest)(nil),            // 37: masir.daemon.v1.RenewExitDeviceRequest
+	(*RenewExitDeviceResponse)(nil),           // 38: masir.daemon.v1.RenewExitDeviceResponse
+	(*StreamLogsRequest)(nil),                 // 39: masir.daemon.v1.StreamLogsRequest
+	(*StreamLogsResponse)(nil),                // 40: masir.daemon.v1.StreamLogsResponse
+	(*CaptureEventRequest)(nil),               // 41: masir.daemon.v1.CaptureEventRequest
+	(*CaptureEventResponse)(nil),              // 42: masir.daemon.v1.CaptureEventResponse
+	(*LogEntry)(nil),                          // 43: masir.daemon.v1.LogEntry
+	(*GetXrayVersionRequest)(nil),             // 44: masir.daemon.v1.GetXrayVersionRequest
+	(*GetXrayVersionResponse)(nil),            // 45: masir.daemon.v1.GetXrayVersionResponse
+	(*GetXrayConfigRequest)(nil),              // 46: masir.daemon.v1.GetXrayConfigRequest
+	(*GetXrayConfigResponse)(nil),             // 47: masir.daemon.v1.GetXrayConfigResponse
+	(*TestLatencyRequest)(nil),                // 48: masir.daemon.v1.TestLatencyRequest
+	(*TestLatencyResponse)(nil),               // 49: masir.daemon.v1.TestLatencyResponse
+	(*CancelLatencyTestRequest)(nil),          // 50: masir.daemon.v1.CancelLatencyTestRequest
+	(*CancelLatencyTestResponse)(nil),         // 51: masir.daemon.v1.CancelLatencyTestResponse
+	(*RoutingRule)(nil),                       // 52: masir.daemon.v1.RoutingRule
+	(*RuleProblem)(nil),                       // 53: masir.daemon.v1.RuleProblem
+	(*CheckRulesRequest)(nil),                 // 54: masir.daemon.v1.CheckRulesRequest
+	(*CheckRulesResponse)(nil),                // 55: masir.daemon.v1.CheckRulesResponse
+	(*SetRuleEnabledRequest)(nil),             // 56: masir.daemon.v1.SetRuleEnabledRequest
+	(*SetRuleEnabledResponse)(nil),            // 57: masir.daemon.v1.SetRuleEnabledResponse
+	(*ListRoutingRulesRequest)(nil),           // 58: masir.daemon.v1.ListRoutingRulesRequest
+	(*ListRoutingRulesResponse)(nil),          // 59: masir.daemon.v1.ListRoutingRulesResponse
+	(*AddRoutingRequest)(nil),                 // 60: masir.daemon.v1.AddRoutingRequest
+	(*AddRoutingResponse)(nil),                // 61: masir.daemon.v1.AddRoutingResponse
+	(*RemoveRoutingRequest)(nil),              // 62: masir.daemon.v1.RemoveRoutingRequest
+	(*RemoveRoutingResponse)(nil),             // 63: masir.daemon.v1.RemoveRoutingResponse
+	(*AlterRoutingRequest)(nil),               // 64: masir.daemon.v1.AlterRoutingRequest
+	(*AlterRoutingResponse)(nil),              // 65: masir.daemon.v1.AlterRoutingResponse
+	(*MoveRoutingRequest)(nil),                // 66: masir.daemon.v1.MoveRoutingRequest
+	(*MoveRoutingResponse)(nil),               // 67: masir.daemon.v1.MoveRoutingResponse
+	(*TestRoutingRequest)(nil),                // 68: masir.daemon.v1.TestRoutingRequest
+	(*TestRoutingResponse)(nil),               // 69: masir.daemon.v1.TestRoutingResponse
+	(*TaggedConfig)(nil),                      // 70: masir.daemon.v1.TaggedConfig
+	(*ListInboundsRequest)(nil),               // 71: masir.daemon.v1.ListInboundsRequest
+	(*ListInboundsResponse)(nil),              // 72: masir.daemon.v1.ListInboundsResponse
+	(*ListOutboundsRequest)(nil),              // 73: masir.daemon.v1.ListOutboundsRequest
+	(*ListOutboundsResponse)(nil),             // 74: masir.daemon.v1.ListOutboundsResponse
+	(*AddInboundRequest)(nil),                 // 75: masir.daemon.v1.AddInboundRequest
+	(*AddInboundResponse)(nil),                // 76: masir.daemon.v1.AddInboundResponse
+	(*RemoveInboundRequest)(nil),              // 77: masir.daemon.v1.RemoveInboundRequest
+	(*RemoveInboundResponse)(nil),             // 78: masir.daemon.v1.RemoveInboundResponse
+	(*AlterInboundRequest)(nil),               // 79: masir.daemon.v1.AlterInboundRequest
+	(*AlterInboundResponse)(nil),              // 80: masir.daemon.v1.AlterInboundResponse
+	(*AddOutboundRequest)(nil),                // 81: masir.daemon.v1.AddOutboundRequest
+	(*AddOutboundResponse)(nil),               // 82: masir.daemon.v1.AddOutboundResponse
+	(*RemoveOutboundRequest)(nil),             // 83: masir.daemon.v1.RemoveOutboundRequest
+	(*RemoveOutboundResponse)(nil),            // 84: masir.daemon.v1.RemoveOutboundResponse
+	(*AlterOutboundRequest)(nil),              // 85: masir.daemon.v1.AlterOutboundRequest
+	(*AlterOutboundResponse)(nil),             // 86: masir.daemon.v1.AlterOutboundResponse
+	(*Subscription)(nil),                      // 87: masir.daemon.v1.Subscription
+	(*SkippedServer)(nil),                     // 88: masir.daemon.v1.SkippedServer
+	(*Usage)(nil),                             // 89: masir.daemon.v1.Usage
+	(*SubscriptionConfig)(nil),                // 90: masir.daemon.v1.SubscriptionConfig
+	(*LatencyResult)(nil),                     // 91: masir.daemon.v1.LatencyResult
+	(*ListSubscriptionsRequest)(nil),          // 92: masir.daemon.v1.ListSubscriptionsRequest
+	(*ListSubscriptionsResponse)(nil),         // 93: masir.daemon.v1.ListSubscriptionsResponse
+	(*GetSubscriptionRequest)(nil),            // 94: masir.daemon.v1.GetSubscriptionRequest
+	(*GetSubscriptionResponse)(nil),           // 95: masir.daemon.v1.GetSubscriptionResponse
+	(*AddSubscriptionRequest)(nil),            // 96: masir.daemon.v1.AddSubscriptionRequest
+	(*AddSubscriptionResponse)(nil),           // 97: masir.daemon.v1.AddSubscriptionResponse
+	(*AlterSubscriptionRequest)(nil),          // 98: masir.daemon.v1.AlterSubscriptionRequest
+	(*AlterSubscriptionResponse)(nil),         // 99: masir.daemon.v1.AlterSubscriptionResponse
+	(*RemoveSubscriptionRequest)(nil),         // 100: masir.daemon.v1.RemoveSubscriptionRequest
+	(*RemoveSubscriptionResponse)(nil),        // 101: masir.daemon.v1.RemoveSubscriptionResponse
+	(*UpdateSubscriptionRequest)(nil),         // 102: masir.daemon.v1.UpdateSubscriptionRequest
+	(*UpdateSubscriptionResponse)(nil),        // 103: masir.daemon.v1.UpdateSubscriptionResponse
+	(*TestSubscriptionLatencyRequest)(nil),    // 104: masir.daemon.v1.TestSubscriptionLatencyRequest
+	(*TestSubscriptionLatencyResponse)(nil),   // 105: masir.daemon.v1.TestSubscriptionLatencyResponse
+	(*SelectConfigRequest)(nil),               // 106: masir.daemon.v1.SelectConfigRequest
+	(*SelectConfigResponse)(nil),              // 107: masir.daemon.v1.SelectConfigResponse
+	(*GetActiveConfigRequest)(nil),            // 108: masir.daemon.v1.GetActiveConfigRequest
+	(*GetActiveConfigResponse)(nil),           // 109: masir.daemon.v1.GetActiveConfigResponse
+	(*ReleaseInfo)(nil),                       // 110: masir.daemon.v1.ReleaseInfo
+	(*UpdateJob)(nil),                         // 111: masir.daemon.v1.UpdateJob
+	(*CheckUpdateRequest)(nil),                // 112: masir.daemon.v1.CheckUpdateRequest
+	(*CheckUpdateResponse)(nil),               // 113: masir.daemon.v1.CheckUpdateResponse
+	(*IgnoreUpdateRequest)(nil),               // 114: masir.daemon.v1.IgnoreUpdateRequest
+	(*IgnoreUpdateResponse)(nil),              // 115: masir.daemon.v1.IgnoreUpdateResponse
+	(*StartUpdateRequest)(nil),                // 116: masir.daemon.v1.StartUpdateRequest
+	(*StartUpdateResponse)(nil),               // 117: masir.daemon.v1.StartUpdateResponse
+	(*PauseUpdateRequest)(nil),                // 118: masir.daemon.v1.PauseUpdateRequest
+	(*PauseUpdateResponse)(nil),               // 119: masir.daemon.v1.PauseUpdateResponse
+	(*ResumeUpdateRequest)(nil),               // 120: masir.daemon.v1.ResumeUpdateRequest
+	(*ResumeUpdateResponse)(nil),              // 121: masir.daemon.v1.ResumeUpdateResponse
+	(*StopUpdateRequest)(nil),                 // 122: masir.daemon.v1.StopUpdateRequest
+	(*StopUpdateResponse)(nil),                // 123: masir.daemon.v1.StopUpdateResponse
+	(*WatchUpdateRequest)(nil),                // 124: masir.daemon.v1.WatchUpdateRequest
+	(*WatchUpdateResponse)(nil),               // 125: masir.daemon.v1.WatchUpdateResponse
+	(*GeoCategory)(nil),                       // 126: masir.daemon.v1.GeoCategory
+	(*ListGeoCategoriesRequest)(nil),          // 127: masir.daemon.v1.ListGeoCategoriesRequest
+	(*ListGeoCategoriesResponse)(nil),         // 128: masir.daemon.v1.ListGeoCategoriesResponse
+	(*ImportDesktopUpdateRequest)(nil),        // 129: masir.daemon.v1.ImportDesktopUpdateRequest
+	(*ImportDesktopUpdateResponse)(nil),       // 130: masir.daemon.v1.ImportDesktopUpdateResponse
+	(*GetSubscriptionConfigJSONRequest)(nil),  // 131: masir.daemon.v1.GetSubscriptionConfigJSONRequest
+	(*GetSubscriptionConfigJSONResponse)(nil), // 132: masir.daemon.v1.GetSubscriptionConfigJSONResponse
+	(*ImportLocalConfigsRequest)(nil),         // 133: masir.daemon.v1.ImportLocalConfigsRequest
+	(*ImportLocalConfigsResponse)(nil),        // 134: masir.daemon.v1.ImportLocalConfigsResponse
+	(*DuplicateConfigRequest)(nil),            // 135: masir.daemon.v1.DuplicateConfigRequest
+	(*DuplicateConfigResponse)(nil),           // 136: masir.daemon.v1.DuplicateConfigResponse
+	(*AlterLocalConfigRequest)(nil),           // 137: masir.daemon.v1.AlterLocalConfigRequest
+	(*AlterLocalConfigResponse)(nil),          // 138: masir.daemon.v1.AlterLocalConfigResponse
+	(*GetConfigShareLinkRequest)(nil),         // 139: masir.daemon.v1.GetConfigShareLinkRequest
+	(*GetConfigShareLinkResponse)(nil),        // 140: masir.daemon.v1.GetConfigShareLinkResponse
+	(*GetSiteIconRequest)(nil),                // 141: masir.daemon.v1.GetSiteIconRequest
+	(*GetSiteIconResponse)(nil),               // 142: masir.daemon.v1.GetSiteIconResponse
+	(*RemoveLocalConfigRequest)(nil),          // 143: masir.daemon.v1.RemoveLocalConfigRequest
+	(*RemoveLocalConfigResponse)(nil),         // 144: masir.daemon.v1.RemoveLocalConfigResponse
 }
 var file_masir_daemon_v1_daemon_proto_depIdxs = []int32{
-	24,  // 0: masir.daemon.v1.Status.settings:type_name -> masir.daemon.v1.Settings
-	109, // 1: masir.daemon.v1.Status.latest_release:type_name -> masir.daemon.v1.ReleaseInfo
-	52,  // 2: masir.daemon.v1.Status.rule_problems:type_name -> masir.daemon.v1.RuleProblem
-	16,  // 3: masir.daemon.v1.Status.outbound_traffic:type_name -> masir.daemon.v1.OutboundTraffic
-	9,   // 4: masir.daemon.v1.Status.exit_hop:type_name -> masir.daemon.v1.ExitHopStatus
-	0,   // 5: masir.daemon.v1.ExitHopStatus.state:type_name -> masir.daemon.v1.ExitHopState
-	8,   // 6: masir.daemon.v1.GetStatusResponse.status:type_name -> masir.daemon.v1.Status
-	8,   // 7: masir.daemon.v1.WatchStatusResponse.status:type_name -> masir.daemon.v1.Status
-	16,  // 8: masir.daemon.v1.GetOutboundTrafficResponse.outbounds:type_name -> masir.daemon.v1.OutboundTraffic
-	17,  // 9: masir.daemon.v1.GetOutboundTrafficResponse.servers:type_name -> masir.daemon.v1.ServerTraffic
-	1,   // 10: masir.daemon.v1.Settings.fallback:type_name -> masir.daemon.v1.Fallback
-	5,   // 11: masir.daemon.v1.Settings.update_channel:type_name -> masir.daemon.v1.UpdateChannel
-	2,   // 12: masir.daemon.v1.Settings.exit_hop:type_name -> masir.daemon.v1.ExitHop
-	24,  // 13: masir.daemon.v1.GetSettingsResponse.settings:type_name -> masir.daemon.v1.Settings
-	24,  // 14: masir.daemon.v1.GetSettingsResponse.defaults:type_name -> masir.daemon.v1.Settings
-	27,  // 15: masir.daemon.v1.UpdateSettingsRequest.dns_servers:type_name -> masir.daemon.v1.StringList
-	27,  // 16: masir.daemon.v1.UpdateSettingsRequest.tun_dns:type_name -> masir.daemon.v1.StringList
-	5,   // 17: masir.daemon.v1.UpdateSettingsRequest.update_channel:type_name -> masir.daemon.v1.UpdateChannel
-	2,   // 18: masir.daemon.v1.UpdateSettingsRequest.exit_hop:type_name -> masir.daemon.v1.ExitHop
-	24,  // 19: masir.daemon.v1.UpdateSettingsResponse.settings:type_name -> masir.daemon.v1.Settings
-	1,   // 20: masir.daemon.v1.SetFallbackRequest.fallback:type_name -> masir.daemon.v1.Fallback
-	42,  // 21: masir.daemon.v1.StreamLogsResponse.entry:type_name -> masir.daemon.v1.LogEntry
-	3,   // 22: masir.daemon.v1.RoutingRule.when_missing:type_name -> masir.daemon.v1.MissingServer
-	52,  // 23: masir.daemon.v1.CheckRulesResponse.problems:type_name -> masir.daemon.v1.RuleProblem
-	51,  // 24: masir.daemon.v1.ListRoutingRulesResponse.rules:type_name -> masir.daemon.v1.RoutingRule
-	3,   // 25: masir.daemon.v1.AddRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
-	3,   // 26: masir.daemon.v1.AlterRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
-	69,  // 27: masir.daemon.v1.ListInboundsResponse.inbounds:type_name -> masir.daemon.v1.TaggedConfig
-	69,  // 28: masir.daemon.v1.ListOutboundsResponse.outbounds:type_name -> masir.daemon.v1.TaggedConfig
-	88,  // 29: masir.daemon.v1.Subscription.usage:type_name -> masir.daemon.v1.Usage
-	89,  // 30: masir.daemon.v1.Subscription.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	87,  // 31: masir.daemon.v1.Subscription.skipped:type_name -> masir.daemon.v1.SkippedServer
-	90,  // 32: masir.daemon.v1.SubscriptionConfig.latency:type_name -> masir.daemon.v1.LatencyResult
-	86,  // 33: masir.daemon.v1.ListSubscriptionsResponse.subscriptions:type_name -> masir.daemon.v1.Subscription
-	86,  // 34: masir.daemon.v1.GetSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	89,  // 35: masir.daemon.v1.GetSubscriptionResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	86,  // 36: masir.daemon.v1.AddSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	86,  // 37: masir.daemon.v1.AlterSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	86,  // 38: masir.daemon.v1.UpdateSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	90,  // 39: masir.daemon.v1.TestSubscriptionLatencyResponse.result:type_name -> masir.daemon.v1.LatencyResult
-	89,  // 40: masir.daemon.v1.GetActiveConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
-	5,   // 41: masir.daemon.v1.ReleaseInfo.channel:type_name -> masir.daemon.v1.UpdateChannel
-	4,   // 42: masir.daemon.v1.UpdateJob.target:type_name -> masir.daemon.v1.UpdateTarget
-	6,   // 43: masir.daemon.v1.UpdateJob.state:type_name -> masir.daemon.v1.UpdateState
-	52,  // 44: masir.daemon.v1.UpdateJob.blocked_rules:type_name -> masir.daemon.v1.RuleProblem
-	5,   // 45: masir.daemon.v1.CheckUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	109, // 46: masir.daemon.v1.CheckUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
-	5,   // 47: masir.daemon.v1.IgnoreUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	109, // 48: masir.daemon.v1.IgnoreUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
-	4,   // 49: masir.daemon.v1.StartUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	5,   // 50: masir.daemon.v1.StartUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	110, // 51: masir.daemon.v1.StartUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
-	4,   // 52: masir.daemon.v1.PauseUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	110, // 53: masir.daemon.v1.PauseUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
-	4,   // 54: masir.daemon.v1.ResumeUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	110, // 55: masir.daemon.v1.ResumeUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
-	4,   // 56: masir.daemon.v1.StopUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	110, // 57: masir.daemon.v1.StopUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
-	4,   // 58: masir.daemon.v1.WatchUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	110, // 59: masir.daemon.v1.WatchUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
-	7,   // 60: masir.daemon.v1.ListGeoCategoriesRequest.kind:type_name -> masir.daemon.v1.GeoKind
-	125, // 61: masir.daemon.v1.ListGeoCategoriesResponse.categories:type_name -> masir.daemon.v1.GeoCategory
-	89,  // 62: masir.daemon.v1.ImportLocalConfigsResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	89,  // 63: masir.daemon.v1.DuplicateConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
-	89,  // 64: masir.daemon.v1.AlterLocalConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
-	43,  // 65: masir.daemon.v1.DaemonService.GetXrayVersion:input_type -> masir.daemon.v1.GetXrayVersionRequest
-	45,  // 66: masir.daemon.v1.DaemonService.GetXrayConfig:input_type -> masir.daemon.v1.GetXrayConfigRequest
-	10,  // 67: masir.daemon.v1.DaemonService.GetStatus:input_type -> masir.daemon.v1.GetStatusRequest
-	12,  // 68: masir.daemon.v1.DaemonService.WatchStatus:input_type -> masir.daemon.v1.WatchStatusRequest
-	20,  // 69: masir.daemon.v1.DaemonService.Shutdown:input_type -> masir.daemon.v1.ShutdownRequest
-	22,  // 70: masir.daemon.v1.DaemonService.Restart:input_type -> masir.daemon.v1.RestartRequest
-	38,  // 71: masir.daemon.v1.DaemonService.StreamLogs:input_type -> masir.daemon.v1.StreamLogsRequest
-	14,  // 72: masir.daemon.v1.DaemonService.WatchTraffic:input_type -> masir.daemon.v1.WatchTrafficRequest
-	18,  // 73: masir.daemon.v1.DaemonService.GetOutboundTraffic:input_type -> masir.daemon.v1.GetOutboundTrafficRequest
-	40,  // 74: masir.daemon.v1.DaemonService.CaptureEvent:input_type -> masir.daemon.v1.CaptureEventRequest
-	47,  // 75: masir.daemon.v1.DaemonService.TestLatency:input_type -> masir.daemon.v1.TestLatencyRequest
-	49,  // 76: masir.daemon.v1.DaemonService.CancelLatencyTest:input_type -> masir.daemon.v1.CancelLatencyTestRequest
-	25,  // 77: masir.daemon.v1.DaemonService.GetSettings:input_type -> masir.daemon.v1.GetSettingsRequest
-	28,  // 78: masir.daemon.v1.DaemonService.UpdateSettings:input_type -> masir.daemon.v1.UpdateSettingsRequest
-	30,  // 79: masir.daemon.v1.DaemonService.SetPower:input_type -> masir.daemon.v1.SetPowerRequest
-	32,  // 80: masir.daemon.v1.DaemonService.SetFallback:input_type -> masir.daemon.v1.SetFallbackRequest
-	34,  // 81: masir.daemon.v1.DaemonService.SetTunEnabled:input_type -> masir.daemon.v1.SetTunEnabledRequest
-	36,  // 82: masir.daemon.v1.DaemonService.RenewExitDevice:input_type -> masir.daemon.v1.RenewExitDeviceRequest
-	57,  // 83: masir.daemon.v1.DaemonService.ListRoutingRules:input_type -> masir.daemon.v1.ListRoutingRulesRequest
-	59,  // 84: masir.daemon.v1.DaemonService.AddRouting:input_type -> masir.daemon.v1.AddRoutingRequest
-	61,  // 85: masir.daemon.v1.DaemonService.RemoveRouting:input_type -> masir.daemon.v1.RemoveRoutingRequest
-	63,  // 86: masir.daemon.v1.DaemonService.AlterRouting:input_type -> masir.daemon.v1.AlterRoutingRequest
-	65,  // 87: masir.daemon.v1.DaemonService.MoveRouting:input_type -> masir.daemon.v1.MoveRoutingRequest
-	67,  // 88: masir.daemon.v1.DaemonService.TestRouting:input_type -> masir.daemon.v1.TestRoutingRequest
-	53,  // 89: masir.daemon.v1.DaemonService.CheckRules:input_type -> masir.daemon.v1.CheckRulesRequest
-	55,  // 90: masir.daemon.v1.DaemonService.SetRuleEnabled:input_type -> masir.daemon.v1.SetRuleEnabledRequest
-	70,  // 91: masir.daemon.v1.DaemonService.ListInbounds:input_type -> masir.daemon.v1.ListInboundsRequest
-	74,  // 92: masir.daemon.v1.DaemonService.AddInbound:input_type -> masir.daemon.v1.AddInboundRequest
-	76,  // 93: masir.daemon.v1.DaemonService.RemoveInbound:input_type -> masir.daemon.v1.RemoveInboundRequest
-	78,  // 94: masir.daemon.v1.DaemonService.AlterInbound:input_type -> masir.daemon.v1.AlterInboundRequest
-	72,  // 95: masir.daemon.v1.DaemonService.ListOutbounds:input_type -> masir.daemon.v1.ListOutboundsRequest
-	80,  // 96: masir.daemon.v1.DaemonService.AddOutbound:input_type -> masir.daemon.v1.AddOutboundRequest
-	82,  // 97: masir.daemon.v1.DaemonService.RemoveOutbound:input_type -> masir.daemon.v1.RemoveOutboundRequest
-	84,  // 98: masir.daemon.v1.DaemonService.AlterOutbound:input_type -> masir.daemon.v1.AlterOutboundRequest
-	91,  // 99: masir.daemon.v1.DaemonService.ListSubscriptions:input_type -> masir.daemon.v1.ListSubscriptionsRequest
-	93,  // 100: masir.daemon.v1.DaemonService.GetSubscription:input_type -> masir.daemon.v1.GetSubscriptionRequest
-	130, // 101: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:input_type -> masir.daemon.v1.GetSubscriptionConfigJSONRequest
-	95,  // 102: masir.daemon.v1.DaemonService.AddSubscription:input_type -> masir.daemon.v1.AddSubscriptionRequest
-	97,  // 103: masir.daemon.v1.DaemonService.AlterSubscription:input_type -> masir.daemon.v1.AlterSubscriptionRequest
-	99,  // 104: masir.daemon.v1.DaemonService.RemoveSubscription:input_type -> masir.daemon.v1.RemoveSubscriptionRequest
-	101, // 105: masir.daemon.v1.DaemonService.UpdateSubscription:input_type -> masir.daemon.v1.UpdateSubscriptionRequest
-	132, // 106: masir.daemon.v1.DaemonService.ImportLocalConfigs:input_type -> masir.daemon.v1.ImportLocalConfigsRequest
-	134, // 107: masir.daemon.v1.DaemonService.DuplicateConfig:input_type -> masir.daemon.v1.DuplicateConfigRequest
-	136, // 108: masir.daemon.v1.DaemonService.AlterLocalConfig:input_type -> masir.daemon.v1.AlterLocalConfigRequest
-	142, // 109: masir.daemon.v1.DaemonService.RemoveLocalConfig:input_type -> masir.daemon.v1.RemoveLocalConfigRequest
-	138, // 110: masir.daemon.v1.DaemonService.GetConfigShareLink:input_type -> masir.daemon.v1.GetConfigShareLinkRequest
-	140, // 111: masir.daemon.v1.DaemonService.GetSiteIcon:input_type -> masir.daemon.v1.GetSiteIconRequest
-	103, // 112: masir.daemon.v1.DaemonService.TestSubscriptionLatency:input_type -> masir.daemon.v1.TestSubscriptionLatencyRequest
-	105, // 113: masir.daemon.v1.DaemonService.SelectConfig:input_type -> masir.daemon.v1.SelectConfigRequest
-	107, // 114: masir.daemon.v1.DaemonService.GetActiveConfig:input_type -> masir.daemon.v1.GetActiveConfigRequest
-	111, // 115: masir.daemon.v1.DaemonService.CheckUpdate:input_type -> masir.daemon.v1.CheckUpdateRequest
-	113, // 116: masir.daemon.v1.DaemonService.IgnoreUpdate:input_type -> masir.daemon.v1.IgnoreUpdateRequest
-	128, // 117: masir.daemon.v1.DaemonService.ImportDesktopUpdate:input_type -> masir.daemon.v1.ImportDesktopUpdateRequest
-	115, // 118: masir.daemon.v1.DaemonService.StartUpdate:input_type -> masir.daemon.v1.StartUpdateRequest
-	117, // 119: masir.daemon.v1.DaemonService.PauseUpdate:input_type -> masir.daemon.v1.PauseUpdateRequest
-	119, // 120: masir.daemon.v1.DaemonService.ResumeUpdate:input_type -> masir.daemon.v1.ResumeUpdateRequest
-	121, // 121: masir.daemon.v1.DaemonService.StopUpdate:input_type -> masir.daemon.v1.StopUpdateRequest
-	123, // 122: masir.daemon.v1.DaemonService.WatchUpdate:input_type -> masir.daemon.v1.WatchUpdateRequest
-	126, // 123: masir.daemon.v1.DaemonService.ListGeoCategories:input_type -> masir.daemon.v1.ListGeoCategoriesRequest
-	44,  // 124: masir.daemon.v1.DaemonService.GetXrayVersion:output_type -> masir.daemon.v1.GetXrayVersionResponse
-	46,  // 125: masir.daemon.v1.DaemonService.GetXrayConfig:output_type -> masir.daemon.v1.GetXrayConfigResponse
-	11,  // 126: masir.daemon.v1.DaemonService.GetStatus:output_type -> masir.daemon.v1.GetStatusResponse
-	13,  // 127: masir.daemon.v1.DaemonService.WatchStatus:output_type -> masir.daemon.v1.WatchStatusResponse
-	21,  // 128: masir.daemon.v1.DaemonService.Shutdown:output_type -> masir.daemon.v1.ShutdownResponse
-	23,  // 129: masir.daemon.v1.DaemonService.Restart:output_type -> masir.daemon.v1.RestartResponse
-	39,  // 130: masir.daemon.v1.DaemonService.StreamLogs:output_type -> masir.daemon.v1.StreamLogsResponse
-	15,  // 131: masir.daemon.v1.DaemonService.WatchTraffic:output_type -> masir.daemon.v1.WatchTrafficResponse
-	19,  // 132: masir.daemon.v1.DaemonService.GetOutboundTraffic:output_type -> masir.daemon.v1.GetOutboundTrafficResponse
-	41,  // 133: masir.daemon.v1.DaemonService.CaptureEvent:output_type -> masir.daemon.v1.CaptureEventResponse
-	48,  // 134: masir.daemon.v1.DaemonService.TestLatency:output_type -> masir.daemon.v1.TestLatencyResponse
-	50,  // 135: masir.daemon.v1.DaemonService.CancelLatencyTest:output_type -> masir.daemon.v1.CancelLatencyTestResponse
-	26,  // 136: masir.daemon.v1.DaemonService.GetSettings:output_type -> masir.daemon.v1.GetSettingsResponse
-	29,  // 137: masir.daemon.v1.DaemonService.UpdateSettings:output_type -> masir.daemon.v1.UpdateSettingsResponse
-	31,  // 138: masir.daemon.v1.DaemonService.SetPower:output_type -> masir.daemon.v1.SetPowerResponse
-	33,  // 139: masir.daemon.v1.DaemonService.SetFallback:output_type -> masir.daemon.v1.SetFallbackResponse
-	35,  // 140: masir.daemon.v1.DaemonService.SetTunEnabled:output_type -> masir.daemon.v1.SetTunEnabledResponse
-	37,  // 141: masir.daemon.v1.DaemonService.RenewExitDevice:output_type -> masir.daemon.v1.RenewExitDeviceResponse
-	58,  // 142: masir.daemon.v1.DaemonService.ListRoutingRules:output_type -> masir.daemon.v1.ListRoutingRulesResponse
-	60,  // 143: masir.daemon.v1.DaemonService.AddRouting:output_type -> masir.daemon.v1.AddRoutingResponse
-	62,  // 144: masir.daemon.v1.DaemonService.RemoveRouting:output_type -> masir.daemon.v1.RemoveRoutingResponse
-	64,  // 145: masir.daemon.v1.DaemonService.AlterRouting:output_type -> masir.daemon.v1.AlterRoutingResponse
-	66,  // 146: masir.daemon.v1.DaemonService.MoveRouting:output_type -> masir.daemon.v1.MoveRoutingResponse
-	68,  // 147: masir.daemon.v1.DaemonService.TestRouting:output_type -> masir.daemon.v1.TestRoutingResponse
-	54,  // 148: masir.daemon.v1.DaemonService.CheckRules:output_type -> masir.daemon.v1.CheckRulesResponse
-	56,  // 149: masir.daemon.v1.DaemonService.SetRuleEnabled:output_type -> masir.daemon.v1.SetRuleEnabledResponse
-	71,  // 150: masir.daemon.v1.DaemonService.ListInbounds:output_type -> masir.daemon.v1.ListInboundsResponse
-	75,  // 151: masir.daemon.v1.DaemonService.AddInbound:output_type -> masir.daemon.v1.AddInboundResponse
-	77,  // 152: masir.daemon.v1.DaemonService.RemoveInbound:output_type -> masir.daemon.v1.RemoveInboundResponse
-	79,  // 153: masir.daemon.v1.DaemonService.AlterInbound:output_type -> masir.daemon.v1.AlterInboundResponse
-	73,  // 154: masir.daemon.v1.DaemonService.ListOutbounds:output_type -> masir.daemon.v1.ListOutboundsResponse
-	81,  // 155: masir.daemon.v1.DaemonService.AddOutbound:output_type -> masir.daemon.v1.AddOutboundResponse
-	83,  // 156: masir.daemon.v1.DaemonService.RemoveOutbound:output_type -> masir.daemon.v1.RemoveOutboundResponse
-	85,  // 157: masir.daemon.v1.DaemonService.AlterOutbound:output_type -> masir.daemon.v1.AlterOutboundResponse
-	92,  // 158: masir.daemon.v1.DaemonService.ListSubscriptions:output_type -> masir.daemon.v1.ListSubscriptionsResponse
-	94,  // 159: masir.daemon.v1.DaemonService.GetSubscription:output_type -> masir.daemon.v1.GetSubscriptionResponse
-	131, // 160: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:output_type -> masir.daemon.v1.GetSubscriptionConfigJSONResponse
-	96,  // 161: masir.daemon.v1.DaemonService.AddSubscription:output_type -> masir.daemon.v1.AddSubscriptionResponse
-	98,  // 162: masir.daemon.v1.DaemonService.AlterSubscription:output_type -> masir.daemon.v1.AlterSubscriptionResponse
-	100, // 163: masir.daemon.v1.DaemonService.RemoveSubscription:output_type -> masir.daemon.v1.RemoveSubscriptionResponse
-	102, // 164: masir.daemon.v1.DaemonService.UpdateSubscription:output_type -> masir.daemon.v1.UpdateSubscriptionResponse
-	133, // 165: masir.daemon.v1.DaemonService.ImportLocalConfigs:output_type -> masir.daemon.v1.ImportLocalConfigsResponse
-	135, // 166: masir.daemon.v1.DaemonService.DuplicateConfig:output_type -> masir.daemon.v1.DuplicateConfigResponse
-	137, // 167: masir.daemon.v1.DaemonService.AlterLocalConfig:output_type -> masir.daemon.v1.AlterLocalConfigResponse
-	143, // 168: masir.daemon.v1.DaemonService.RemoveLocalConfig:output_type -> masir.daemon.v1.RemoveLocalConfigResponse
-	139, // 169: masir.daemon.v1.DaemonService.GetConfigShareLink:output_type -> masir.daemon.v1.GetConfigShareLinkResponse
-	141, // 170: masir.daemon.v1.DaemonService.GetSiteIcon:output_type -> masir.daemon.v1.GetSiteIconResponse
-	104, // 171: masir.daemon.v1.DaemonService.TestSubscriptionLatency:output_type -> masir.daemon.v1.TestSubscriptionLatencyResponse
-	106, // 172: masir.daemon.v1.DaemonService.SelectConfig:output_type -> masir.daemon.v1.SelectConfigResponse
-	108, // 173: masir.daemon.v1.DaemonService.GetActiveConfig:output_type -> masir.daemon.v1.GetActiveConfigResponse
-	112, // 174: masir.daemon.v1.DaemonService.CheckUpdate:output_type -> masir.daemon.v1.CheckUpdateResponse
-	114, // 175: masir.daemon.v1.DaemonService.IgnoreUpdate:output_type -> masir.daemon.v1.IgnoreUpdateResponse
-	129, // 176: masir.daemon.v1.DaemonService.ImportDesktopUpdate:output_type -> masir.daemon.v1.ImportDesktopUpdateResponse
-	116, // 177: masir.daemon.v1.DaemonService.StartUpdate:output_type -> masir.daemon.v1.StartUpdateResponse
-	118, // 178: masir.daemon.v1.DaemonService.PauseUpdate:output_type -> masir.daemon.v1.PauseUpdateResponse
-	120, // 179: masir.daemon.v1.DaemonService.ResumeUpdate:output_type -> masir.daemon.v1.ResumeUpdateResponse
-	122, // 180: masir.daemon.v1.DaemonService.StopUpdate:output_type -> masir.daemon.v1.StopUpdateResponse
-	124, // 181: masir.daemon.v1.DaemonService.WatchUpdate:output_type -> masir.daemon.v1.WatchUpdateResponse
-	127, // 182: masir.daemon.v1.DaemonService.ListGeoCategories:output_type -> masir.daemon.v1.ListGeoCategoriesResponse
-	124, // [124:183] is the sub-list for method output_type
-	65,  // [65:124] is the sub-list for method input_type
-	65,  // [65:65] is the sub-list for extension type_name
-	65,  // [65:65] is the sub-list for extension extendee
-	0,   // [0:65] is the sub-list for field type_name
+	25,  // 0: masir.daemon.v1.Status.settings:type_name -> masir.daemon.v1.Settings
+	110, // 1: masir.daemon.v1.Status.latest_release:type_name -> masir.daemon.v1.ReleaseInfo
+	53,  // 2: masir.daemon.v1.Status.rule_problems:type_name -> masir.daemon.v1.RuleProblem
+	17,  // 3: masir.daemon.v1.Status.outbound_traffic:type_name -> masir.daemon.v1.OutboundTraffic
+	10,  // 4: masir.daemon.v1.Status.exit_hop:type_name -> masir.daemon.v1.ExitHopStatus
+	1,   // 5: masir.daemon.v1.ExitHopStatus.state:type_name -> masir.daemon.v1.ExitHopState
+	0,   // 6: masir.daemon.v1.ExitHopStatus.transport:type_name -> masir.daemon.v1.ExitTransport
+	9,   // 7: masir.daemon.v1.GetStatusResponse.status:type_name -> masir.daemon.v1.Status
+	9,   // 8: masir.daemon.v1.WatchStatusResponse.status:type_name -> masir.daemon.v1.Status
+	17,  // 9: masir.daemon.v1.GetOutboundTrafficResponse.outbounds:type_name -> masir.daemon.v1.OutboundTraffic
+	18,  // 10: masir.daemon.v1.GetOutboundTrafficResponse.servers:type_name -> masir.daemon.v1.ServerTraffic
+	2,   // 11: masir.daemon.v1.Settings.fallback:type_name -> masir.daemon.v1.Fallback
+	6,   // 12: masir.daemon.v1.Settings.update_channel:type_name -> masir.daemon.v1.UpdateChannel
+	3,   // 13: masir.daemon.v1.Settings.exit_hop:type_name -> masir.daemon.v1.ExitHop
+	25,  // 14: masir.daemon.v1.GetSettingsResponse.settings:type_name -> masir.daemon.v1.Settings
+	25,  // 15: masir.daemon.v1.GetSettingsResponse.defaults:type_name -> masir.daemon.v1.Settings
+	28,  // 16: masir.daemon.v1.UpdateSettingsRequest.dns_servers:type_name -> masir.daemon.v1.StringList
+	28,  // 17: masir.daemon.v1.UpdateSettingsRequest.tun_dns:type_name -> masir.daemon.v1.StringList
+	6,   // 18: masir.daemon.v1.UpdateSettingsRequest.update_channel:type_name -> masir.daemon.v1.UpdateChannel
+	3,   // 19: masir.daemon.v1.UpdateSettingsRequest.exit_hop:type_name -> masir.daemon.v1.ExitHop
+	25,  // 20: masir.daemon.v1.UpdateSettingsResponse.settings:type_name -> masir.daemon.v1.Settings
+	2,   // 21: masir.daemon.v1.SetFallbackRequest.fallback:type_name -> masir.daemon.v1.Fallback
+	43,  // 22: masir.daemon.v1.StreamLogsResponse.entry:type_name -> masir.daemon.v1.LogEntry
+	4,   // 23: masir.daemon.v1.RoutingRule.when_missing:type_name -> masir.daemon.v1.MissingServer
+	53,  // 24: masir.daemon.v1.CheckRulesResponse.problems:type_name -> masir.daemon.v1.RuleProblem
+	52,  // 25: masir.daemon.v1.ListRoutingRulesResponse.rules:type_name -> masir.daemon.v1.RoutingRule
+	4,   // 26: masir.daemon.v1.AddRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
+	4,   // 27: masir.daemon.v1.AlterRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
+	70,  // 28: masir.daemon.v1.ListInboundsResponse.inbounds:type_name -> masir.daemon.v1.TaggedConfig
+	70,  // 29: masir.daemon.v1.ListOutboundsResponse.outbounds:type_name -> masir.daemon.v1.TaggedConfig
+	89,  // 30: masir.daemon.v1.Subscription.usage:type_name -> masir.daemon.v1.Usage
+	90,  // 31: masir.daemon.v1.Subscription.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	88,  // 32: masir.daemon.v1.Subscription.skipped:type_name -> masir.daemon.v1.SkippedServer
+	91,  // 33: masir.daemon.v1.SubscriptionConfig.latency:type_name -> masir.daemon.v1.LatencyResult
+	87,  // 34: masir.daemon.v1.ListSubscriptionsResponse.subscriptions:type_name -> masir.daemon.v1.Subscription
+	87,  // 35: masir.daemon.v1.GetSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	90,  // 36: masir.daemon.v1.GetSubscriptionResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	87,  // 37: masir.daemon.v1.AddSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	87,  // 38: masir.daemon.v1.AlterSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	87,  // 39: masir.daemon.v1.UpdateSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	91,  // 40: masir.daemon.v1.TestSubscriptionLatencyResponse.result:type_name -> masir.daemon.v1.LatencyResult
+	90,  // 41: masir.daemon.v1.GetActiveConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	6,   // 42: masir.daemon.v1.ReleaseInfo.channel:type_name -> masir.daemon.v1.UpdateChannel
+	5,   // 43: masir.daemon.v1.UpdateJob.target:type_name -> masir.daemon.v1.UpdateTarget
+	7,   // 44: masir.daemon.v1.UpdateJob.state:type_name -> masir.daemon.v1.UpdateState
+	53,  // 45: masir.daemon.v1.UpdateJob.blocked_rules:type_name -> masir.daemon.v1.RuleProblem
+	6,   // 46: masir.daemon.v1.CheckUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
+	110, // 47: masir.daemon.v1.CheckUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
+	6,   // 48: masir.daemon.v1.IgnoreUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
+	110, // 49: masir.daemon.v1.IgnoreUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
+	5,   // 50: masir.daemon.v1.StartUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
+	6,   // 51: masir.daemon.v1.StartUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
+	111, // 52: masir.daemon.v1.StartUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	5,   // 53: masir.daemon.v1.PauseUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
+	111, // 54: masir.daemon.v1.PauseUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	5,   // 55: masir.daemon.v1.ResumeUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
+	111, // 56: masir.daemon.v1.ResumeUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	5,   // 57: masir.daemon.v1.StopUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
+	111, // 58: masir.daemon.v1.StopUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	5,   // 59: masir.daemon.v1.WatchUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
+	111, // 60: masir.daemon.v1.WatchUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	8,   // 61: masir.daemon.v1.ListGeoCategoriesRequest.kind:type_name -> masir.daemon.v1.GeoKind
+	126, // 62: masir.daemon.v1.ListGeoCategoriesResponse.categories:type_name -> masir.daemon.v1.GeoCategory
+	90,  // 63: masir.daemon.v1.ImportLocalConfigsResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	90,  // 64: masir.daemon.v1.DuplicateConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	90,  // 65: masir.daemon.v1.AlterLocalConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	44,  // 66: masir.daemon.v1.DaemonService.GetXrayVersion:input_type -> masir.daemon.v1.GetXrayVersionRequest
+	46,  // 67: masir.daemon.v1.DaemonService.GetXrayConfig:input_type -> masir.daemon.v1.GetXrayConfigRequest
+	11,  // 68: masir.daemon.v1.DaemonService.GetStatus:input_type -> masir.daemon.v1.GetStatusRequest
+	13,  // 69: masir.daemon.v1.DaemonService.WatchStatus:input_type -> masir.daemon.v1.WatchStatusRequest
+	21,  // 70: masir.daemon.v1.DaemonService.Shutdown:input_type -> masir.daemon.v1.ShutdownRequest
+	23,  // 71: masir.daemon.v1.DaemonService.Restart:input_type -> masir.daemon.v1.RestartRequest
+	39,  // 72: masir.daemon.v1.DaemonService.StreamLogs:input_type -> masir.daemon.v1.StreamLogsRequest
+	15,  // 73: masir.daemon.v1.DaemonService.WatchTraffic:input_type -> masir.daemon.v1.WatchTrafficRequest
+	19,  // 74: masir.daemon.v1.DaemonService.GetOutboundTraffic:input_type -> masir.daemon.v1.GetOutboundTrafficRequest
+	41,  // 75: masir.daemon.v1.DaemonService.CaptureEvent:input_type -> masir.daemon.v1.CaptureEventRequest
+	48,  // 76: masir.daemon.v1.DaemonService.TestLatency:input_type -> masir.daemon.v1.TestLatencyRequest
+	50,  // 77: masir.daemon.v1.DaemonService.CancelLatencyTest:input_type -> masir.daemon.v1.CancelLatencyTestRequest
+	26,  // 78: masir.daemon.v1.DaemonService.GetSettings:input_type -> masir.daemon.v1.GetSettingsRequest
+	29,  // 79: masir.daemon.v1.DaemonService.UpdateSettings:input_type -> masir.daemon.v1.UpdateSettingsRequest
+	31,  // 80: masir.daemon.v1.DaemonService.SetPower:input_type -> masir.daemon.v1.SetPowerRequest
+	33,  // 81: masir.daemon.v1.DaemonService.SetFallback:input_type -> masir.daemon.v1.SetFallbackRequest
+	35,  // 82: masir.daemon.v1.DaemonService.SetTunEnabled:input_type -> masir.daemon.v1.SetTunEnabledRequest
+	37,  // 83: masir.daemon.v1.DaemonService.RenewExitDevice:input_type -> masir.daemon.v1.RenewExitDeviceRequest
+	58,  // 84: masir.daemon.v1.DaemonService.ListRoutingRules:input_type -> masir.daemon.v1.ListRoutingRulesRequest
+	60,  // 85: masir.daemon.v1.DaemonService.AddRouting:input_type -> masir.daemon.v1.AddRoutingRequest
+	62,  // 86: masir.daemon.v1.DaemonService.RemoveRouting:input_type -> masir.daemon.v1.RemoveRoutingRequest
+	64,  // 87: masir.daemon.v1.DaemonService.AlterRouting:input_type -> masir.daemon.v1.AlterRoutingRequest
+	66,  // 88: masir.daemon.v1.DaemonService.MoveRouting:input_type -> masir.daemon.v1.MoveRoutingRequest
+	68,  // 89: masir.daemon.v1.DaemonService.TestRouting:input_type -> masir.daemon.v1.TestRoutingRequest
+	54,  // 90: masir.daemon.v1.DaemonService.CheckRules:input_type -> masir.daemon.v1.CheckRulesRequest
+	56,  // 91: masir.daemon.v1.DaemonService.SetRuleEnabled:input_type -> masir.daemon.v1.SetRuleEnabledRequest
+	71,  // 92: masir.daemon.v1.DaemonService.ListInbounds:input_type -> masir.daemon.v1.ListInboundsRequest
+	75,  // 93: masir.daemon.v1.DaemonService.AddInbound:input_type -> masir.daemon.v1.AddInboundRequest
+	77,  // 94: masir.daemon.v1.DaemonService.RemoveInbound:input_type -> masir.daemon.v1.RemoveInboundRequest
+	79,  // 95: masir.daemon.v1.DaemonService.AlterInbound:input_type -> masir.daemon.v1.AlterInboundRequest
+	73,  // 96: masir.daemon.v1.DaemonService.ListOutbounds:input_type -> masir.daemon.v1.ListOutboundsRequest
+	81,  // 97: masir.daemon.v1.DaemonService.AddOutbound:input_type -> masir.daemon.v1.AddOutboundRequest
+	83,  // 98: masir.daemon.v1.DaemonService.RemoveOutbound:input_type -> masir.daemon.v1.RemoveOutboundRequest
+	85,  // 99: masir.daemon.v1.DaemonService.AlterOutbound:input_type -> masir.daemon.v1.AlterOutboundRequest
+	92,  // 100: masir.daemon.v1.DaemonService.ListSubscriptions:input_type -> masir.daemon.v1.ListSubscriptionsRequest
+	94,  // 101: masir.daemon.v1.DaemonService.GetSubscription:input_type -> masir.daemon.v1.GetSubscriptionRequest
+	131, // 102: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:input_type -> masir.daemon.v1.GetSubscriptionConfigJSONRequest
+	96,  // 103: masir.daemon.v1.DaemonService.AddSubscription:input_type -> masir.daemon.v1.AddSubscriptionRequest
+	98,  // 104: masir.daemon.v1.DaemonService.AlterSubscription:input_type -> masir.daemon.v1.AlterSubscriptionRequest
+	100, // 105: masir.daemon.v1.DaemonService.RemoveSubscription:input_type -> masir.daemon.v1.RemoveSubscriptionRequest
+	102, // 106: masir.daemon.v1.DaemonService.UpdateSubscription:input_type -> masir.daemon.v1.UpdateSubscriptionRequest
+	133, // 107: masir.daemon.v1.DaemonService.ImportLocalConfigs:input_type -> masir.daemon.v1.ImportLocalConfigsRequest
+	135, // 108: masir.daemon.v1.DaemonService.DuplicateConfig:input_type -> masir.daemon.v1.DuplicateConfigRequest
+	137, // 109: masir.daemon.v1.DaemonService.AlterLocalConfig:input_type -> masir.daemon.v1.AlterLocalConfigRequest
+	143, // 110: masir.daemon.v1.DaemonService.RemoveLocalConfig:input_type -> masir.daemon.v1.RemoveLocalConfigRequest
+	139, // 111: masir.daemon.v1.DaemonService.GetConfigShareLink:input_type -> masir.daemon.v1.GetConfigShareLinkRequest
+	141, // 112: masir.daemon.v1.DaemonService.GetSiteIcon:input_type -> masir.daemon.v1.GetSiteIconRequest
+	104, // 113: masir.daemon.v1.DaemonService.TestSubscriptionLatency:input_type -> masir.daemon.v1.TestSubscriptionLatencyRequest
+	106, // 114: masir.daemon.v1.DaemonService.SelectConfig:input_type -> masir.daemon.v1.SelectConfigRequest
+	108, // 115: masir.daemon.v1.DaemonService.GetActiveConfig:input_type -> masir.daemon.v1.GetActiveConfigRequest
+	112, // 116: masir.daemon.v1.DaemonService.CheckUpdate:input_type -> masir.daemon.v1.CheckUpdateRequest
+	114, // 117: masir.daemon.v1.DaemonService.IgnoreUpdate:input_type -> masir.daemon.v1.IgnoreUpdateRequest
+	129, // 118: masir.daemon.v1.DaemonService.ImportDesktopUpdate:input_type -> masir.daemon.v1.ImportDesktopUpdateRequest
+	116, // 119: masir.daemon.v1.DaemonService.StartUpdate:input_type -> masir.daemon.v1.StartUpdateRequest
+	118, // 120: masir.daemon.v1.DaemonService.PauseUpdate:input_type -> masir.daemon.v1.PauseUpdateRequest
+	120, // 121: masir.daemon.v1.DaemonService.ResumeUpdate:input_type -> masir.daemon.v1.ResumeUpdateRequest
+	122, // 122: masir.daemon.v1.DaemonService.StopUpdate:input_type -> masir.daemon.v1.StopUpdateRequest
+	124, // 123: masir.daemon.v1.DaemonService.WatchUpdate:input_type -> masir.daemon.v1.WatchUpdateRequest
+	127, // 124: masir.daemon.v1.DaemonService.ListGeoCategories:input_type -> masir.daemon.v1.ListGeoCategoriesRequest
+	45,  // 125: masir.daemon.v1.DaemonService.GetXrayVersion:output_type -> masir.daemon.v1.GetXrayVersionResponse
+	47,  // 126: masir.daemon.v1.DaemonService.GetXrayConfig:output_type -> masir.daemon.v1.GetXrayConfigResponse
+	12,  // 127: masir.daemon.v1.DaemonService.GetStatus:output_type -> masir.daemon.v1.GetStatusResponse
+	14,  // 128: masir.daemon.v1.DaemonService.WatchStatus:output_type -> masir.daemon.v1.WatchStatusResponse
+	22,  // 129: masir.daemon.v1.DaemonService.Shutdown:output_type -> masir.daemon.v1.ShutdownResponse
+	24,  // 130: masir.daemon.v1.DaemonService.Restart:output_type -> masir.daemon.v1.RestartResponse
+	40,  // 131: masir.daemon.v1.DaemonService.StreamLogs:output_type -> masir.daemon.v1.StreamLogsResponse
+	16,  // 132: masir.daemon.v1.DaemonService.WatchTraffic:output_type -> masir.daemon.v1.WatchTrafficResponse
+	20,  // 133: masir.daemon.v1.DaemonService.GetOutboundTraffic:output_type -> masir.daemon.v1.GetOutboundTrafficResponse
+	42,  // 134: masir.daemon.v1.DaemonService.CaptureEvent:output_type -> masir.daemon.v1.CaptureEventResponse
+	49,  // 135: masir.daemon.v1.DaemonService.TestLatency:output_type -> masir.daemon.v1.TestLatencyResponse
+	51,  // 136: masir.daemon.v1.DaemonService.CancelLatencyTest:output_type -> masir.daemon.v1.CancelLatencyTestResponse
+	27,  // 137: masir.daemon.v1.DaemonService.GetSettings:output_type -> masir.daemon.v1.GetSettingsResponse
+	30,  // 138: masir.daemon.v1.DaemonService.UpdateSettings:output_type -> masir.daemon.v1.UpdateSettingsResponse
+	32,  // 139: masir.daemon.v1.DaemonService.SetPower:output_type -> masir.daemon.v1.SetPowerResponse
+	34,  // 140: masir.daemon.v1.DaemonService.SetFallback:output_type -> masir.daemon.v1.SetFallbackResponse
+	36,  // 141: masir.daemon.v1.DaemonService.SetTunEnabled:output_type -> masir.daemon.v1.SetTunEnabledResponse
+	38,  // 142: masir.daemon.v1.DaemonService.RenewExitDevice:output_type -> masir.daemon.v1.RenewExitDeviceResponse
+	59,  // 143: masir.daemon.v1.DaemonService.ListRoutingRules:output_type -> masir.daemon.v1.ListRoutingRulesResponse
+	61,  // 144: masir.daemon.v1.DaemonService.AddRouting:output_type -> masir.daemon.v1.AddRoutingResponse
+	63,  // 145: masir.daemon.v1.DaemonService.RemoveRouting:output_type -> masir.daemon.v1.RemoveRoutingResponse
+	65,  // 146: masir.daemon.v1.DaemonService.AlterRouting:output_type -> masir.daemon.v1.AlterRoutingResponse
+	67,  // 147: masir.daemon.v1.DaemonService.MoveRouting:output_type -> masir.daemon.v1.MoveRoutingResponse
+	69,  // 148: masir.daemon.v1.DaemonService.TestRouting:output_type -> masir.daemon.v1.TestRoutingResponse
+	55,  // 149: masir.daemon.v1.DaemonService.CheckRules:output_type -> masir.daemon.v1.CheckRulesResponse
+	57,  // 150: masir.daemon.v1.DaemonService.SetRuleEnabled:output_type -> masir.daemon.v1.SetRuleEnabledResponse
+	72,  // 151: masir.daemon.v1.DaemonService.ListInbounds:output_type -> masir.daemon.v1.ListInboundsResponse
+	76,  // 152: masir.daemon.v1.DaemonService.AddInbound:output_type -> masir.daemon.v1.AddInboundResponse
+	78,  // 153: masir.daemon.v1.DaemonService.RemoveInbound:output_type -> masir.daemon.v1.RemoveInboundResponse
+	80,  // 154: masir.daemon.v1.DaemonService.AlterInbound:output_type -> masir.daemon.v1.AlterInboundResponse
+	74,  // 155: masir.daemon.v1.DaemonService.ListOutbounds:output_type -> masir.daemon.v1.ListOutboundsResponse
+	82,  // 156: masir.daemon.v1.DaemonService.AddOutbound:output_type -> masir.daemon.v1.AddOutboundResponse
+	84,  // 157: masir.daemon.v1.DaemonService.RemoveOutbound:output_type -> masir.daemon.v1.RemoveOutboundResponse
+	86,  // 158: masir.daemon.v1.DaemonService.AlterOutbound:output_type -> masir.daemon.v1.AlterOutboundResponse
+	93,  // 159: masir.daemon.v1.DaemonService.ListSubscriptions:output_type -> masir.daemon.v1.ListSubscriptionsResponse
+	95,  // 160: masir.daemon.v1.DaemonService.GetSubscription:output_type -> masir.daemon.v1.GetSubscriptionResponse
+	132, // 161: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:output_type -> masir.daemon.v1.GetSubscriptionConfigJSONResponse
+	97,  // 162: masir.daemon.v1.DaemonService.AddSubscription:output_type -> masir.daemon.v1.AddSubscriptionResponse
+	99,  // 163: masir.daemon.v1.DaemonService.AlterSubscription:output_type -> masir.daemon.v1.AlterSubscriptionResponse
+	101, // 164: masir.daemon.v1.DaemonService.RemoveSubscription:output_type -> masir.daemon.v1.RemoveSubscriptionResponse
+	103, // 165: masir.daemon.v1.DaemonService.UpdateSubscription:output_type -> masir.daemon.v1.UpdateSubscriptionResponse
+	134, // 166: masir.daemon.v1.DaemonService.ImportLocalConfigs:output_type -> masir.daemon.v1.ImportLocalConfigsResponse
+	136, // 167: masir.daemon.v1.DaemonService.DuplicateConfig:output_type -> masir.daemon.v1.DuplicateConfigResponse
+	138, // 168: masir.daemon.v1.DaemonService.AlterLocalConfig:output_type -> masir.daemon.v1.AlterLocalConfigResponse
+	144, // 169: masir.daemon.v1.DaemonService.RemoveLocalConfig:output_type -> masir.daemon.v1.RemoveLocalConfigResponse
+	140, // 170: masir.daemon.v1.DaemonService.GetConfigShareLink:output_type -> masir.daemon.v1.GetConfigShareLinkResponse
+	142, // 171: masir.daemon.v1.DaemonService.GetSiteIcon:output_type -> masir.daemon.v1.GetSiteIconResponse
+	105, // 172: masir.daemon.v1.DaemonService.TestSubscriptionLatency:output_type -> masir.daemon.v1.TestSubscriptionLatencyResponse
+	107, // 173: masir.daemon.v1.DaemonService.SelectConfig:output_type -> masir.daemon.v1.SelectConfigResponse
+	109, // 174: masir.daemon.v1.DaemonService.GetActiveConfig:output_type -> masir.daemon.v1.GetActiveConfigResponse
+	113, // 175: masir.daemon.v1.DaemonService.CheckUpdate:output_type -> masir.daemon.v1.CheckUpdateResponse
+	115, // 176: masir.daemon.v1.DaemonService.IgnoreUpdate:output_type -> masir.daemon.v1.IgnoreUpdateResponse
+	130, // 177: masir.daemon.v1.DaemonService.ImportDesktopUpdate:output_type -> masir.daemon.v1.ImportDesktopUpdateResponse
+	117, // 178: masir.daemon.v1.DaemonService.StartUpdate:output_type -> masir.daemon.v1.StartUpdateResponse
+	119, // 179: masir.daemon.v1.DaemonService.PauseUpdate:output_type -> masir.daemon.v1.PauseUpdateResponse
+	121, // 180: masir.daemon.v1.DaemonService.ResumeUpdate:output_type -> masir.daemon.v1.ResumeUpdateResponse
+	123, // 181: masir.daemon.v1.DaemonService.StopUpdate:output_type -> masir.daemon.v1.StopUpdateResponse
+	125, // 182: masir.daemon.v1.DaemonService.WatchUpdate:output_type -> masir.daemon.v1.WatchUpdateResponse
+	128, // 183: masir.daemon.v1.DaemonService.ListGeoCategories:output_type -> masir.daemon.v1.ListGeoCategoriesResponse
+	125, // [125:184] is the sub-list for method output_type
+	66,  // [66:125] is the sub-list for method input_type
+	66,  // [66:66] is the sub-list for extension type_name
+	66,  // [66:66] is the sub-list for extension extendee
+	0,   // [0:66] is the sub-list for field type_name
 }
 
 func init() { file_masir_daemon_v1_daemon_proto_init() }
@@ -8988,7 +9054,7 @@ func file_masir_daemon_v1_daemon_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_masir_daemon_v1_daemon_proto_rawDesc), len(file_masir_daemon_v1_daemon_proto_rawDesc)),
-			NumEnums:      8,
+			NumEnums:      9,
 			NumMessages:   136,
 			NumExtensions: 0,
 			NumServices:   1,

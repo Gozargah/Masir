@@ -193,6 +193,15 @@ message ExitHopStatus {
   // there and not through the hop.
   uint32 other_exit_rules = 6;
   int64 checked_at_ms = 7;
+  // How the hop reaches Cloudflare. Unspecified while none runs.
+  ExitTransport transport = 8;
+}
+
+// The daemon chooses, and changes it when the other one is what works.
+enum ExitTransport {
+  EXIT_TRANSPORT_UNSPECIFIED = 0;
+  EXIT_TRANSPORT_HTTP3 = 1; // over UDP
+  EXIT_TRANSPORT_HTTP2 = 2; // over TCP, as the server doesn't carry UDP. It can be slower
 }
 
 enum ExitHopState {
@@ -202,7 +211,7 @@ enum ExitHopState {
   EXIT_HOP_STATE_IDLE = 3;        // on, and Xray isn't running or has no server
   EXIT_HOP_STATE_CHECKING = 4;    // running, and not checked since it last changed
   EXIT_HOP_STATE_UP = 5;
-  EXIT_HOP_STATE_EXIT_DOWN = 6;   // the server answers and WARP doesn't, as when a server drops UDP
+  EXIT_HOP_STATE_EXIT_DOWN = 6;   // the server answers and WARP behind it doesn't
   EXIT_HOP_STATE_SERVER_DOWN = 7; // the server itself doesn't answer
   EXIT_HOP_STATE_NO_DEVICE = 8;   // the saved device is missing or damaged; RenewExitDevice makes one
 }

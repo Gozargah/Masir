@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"slices"
 	"strings"
@@ -28,6 +29,9 @@ const (
 	// ExitServerPrefix starts the outbound the exit hop dials through when a profile is
 	// selected. The rest names the profile's revision, so that a new one is a new path.
 	ExitServerPrefix = ExitServerTag + "/"
+	// exitTrialTag is a second exit hop, next to the one that runs, to find out whether it
+	// would work. No rule leads to it.
+	exitTrialTag = "masir-exit-trial"
 )
 
 // DialExit opens a connection that leaves through the exit hop, or fails. No rule applies.
@@ -76,6 +80,51 @@ func (c *Core) ResetExit(ctx context.Context) error {
 	return nil
 }
 
+// ErrBusy means a trial is under way.
+var ErrBusy = errors.New("another exit hop is being tried")
+
+// TryExit runs use with a dialer that leaves through hop, an outbound nothing else goes
+// through, and removes hop when use returns. The exit hop that runs, and everything that goes
+// through it, is left alone: WARP lets one device have two tunnels.
+func (c *Core) TryExit(ctx context.Context, hop json.RawMessage, use func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) error) error {
+	c.mu.Lock()
+	inst := c.inst
+	if inst == nil {
+		c.mu.Unlock()
+		return ErrNotRunning
+	}
+	if inst.Outbound.GetHandler(exitTrialTag) != nil {
+		c.mu.Unlock()
+		return ErrBusy
+	}
+	var tagged map[string]json.RawMessage
+	err := json.Unmarshal(hop, &tagged)
+	if err == nil {
+		tagged["tag"], _ = json.Marshal(exitTrialTag)
+		hop, _ = json.Marshal(tagged)
+		err = c.addOutbound(ctx, item{Tag: exitTrialTag, JSON: hop})
+	}
+	c.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.inst == inst {
+			inst.cutOutbound(ctx, exitTrialTag)
+		}
+	}()
+	return use(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		if c.inst != inst {
+			return nil, ErrNotRunning
+		}
+		return c.dialTagLocked(ctx, exitTrialTag, network, addr)
+	})
+}
+
 // HasSelection reports whether Xray runs with a selected server.
 func (c *Core) HasSelection() bool { return Selected{Core: c}.Running() }
 
@@ -91,8 +140,8 @@ func (p *Profile) hasOutbound(tag string) bool {
 	return slices.ContainsFunc(p.outbounds, func(o item) bool { return o.Tag == tag })
 }
 
-// exitDialer is the outbound the exit hop connects through, or "" without an exit hop.
-func (p *Profile) exitDialer() string {
+// ExitDialer is the outbound the exit hop connects through, or "" without an exit hop.
+func (p *Profile) ExitDialer() string {
 	i := slices.IndexFunc(p.outbounds, func(o item) bool { return o.Tag == ExitTag })
 	if i < 0 {
 		return ""
@@ -111,7 +160,7 @@ func (p *Profile) exitDialer() string {
 // ExitPath names the exit hop with the outbound it goes through, and changes when either
 // does. It is "" without a hop that lets traffic out. It holds keys: compare it, never show it.
 func (p *Profile) ExitPath() string {
-	dialer := p.exitDialer()
+	dialer := p.ExitDialer()
 	if dialer == "" {
 		return ""
 	}
@@ -123,8 +172,8 @@ func (p *Profile) ExitPath() string {
 //
 // The hop holds one long connection through the server it was built on, and a handler that
 // is drained keeps such a connection for as long as it lasts. So a new server means a new
-// hop, and it can't share the old one's life: two would use the same keys, and the provider
-// answers whichever spoke last.
+// hop, and the old one goes at once: it would keep connections on a server that the person
+// has left.
 type exitChange struct {
 	remove bool // the old hop goes, with its connections
 	// starting means proxied traffic may no longer leave from the server. That includes the
@@ -140,7 +189,7 @@ func planExit(old, next *Profile) exitChange {
 		return exitChange{starting: has}
 	}
 	same := has && bytes.Equal(was.JSON, will.JSON) &&
-		bytes.Equal(before[old.exitDialer()].JSON, after[next.exitDialer()].JSON)
+		bytes.Equal(before[old.ExitDialer()].JSON, after[next.ExitDialer()].JSON)
 	return exitChange{remove: !same}
 }
 
@@ -149,12 +198,13 @@ func selectedOutbound(tag string) bool {
 	return tag == ProxyTag || strings.HasPrefix(tag, "masir-profile/") && strings.Contains(tag, "/active-")
 }
 
-// Close closes the exit hop before the rest. Xray closes its outbounds under a lock that a
-// WireGuard outbound needs to find the server it dials through. One that is just connecting
-// would wait for that lock, and Close for it, for ever.
+// Close closes the exit hop before the rest. Xray closes its outbounds under the lock that
+// looking one up takes, and a hop that is still sending may be waiting for its server's.
 func (i *instance) Close() error {
-	if h := i.Outbound.GetHandler(ExitTag); h != nil {
-		_ = h.Close()
+	for _, tag := range []string{ExitTag, exitTrialTag} {
+		if h := i.Outbound.GetHandler(tag); h != nil {
+			_ = h.Close()
+		}
 	}
 	return i.Instance.Close()
 }

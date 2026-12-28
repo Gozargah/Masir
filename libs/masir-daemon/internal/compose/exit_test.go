@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,10 +59,13 @@ func TestExitHopTakesEverythingProxied(t *testing.T) {
 	for name, tc := range map[string]struct {
 		in        Input
 		dialer    string // prefix of what the hop dials through; "" when it is blocked
+		alpn      string // h3 when empty
 		exitRules int
 	}{
 		"server":        {in: Input{Active: json.RawMessage(activeOut)}, dialer: "proxy"},
 		"profile":       {in: Input{ActiveProfile: poolProfile(node)}, dialer: xray.ExitServerPrefix, exitRules: 1},
+		"over HTTP/2":   {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: "proxy", alpn: "h2"},
+		"HTTP proxy":    {in: Input{Active: json.RawMessage(webOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: "proxy", alpn: "h2"},
 		"no device":     {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{}}},
 		"no selection":  {in: Input{}},
 		"rules only":    {in: Input{Active: json.RawMessage(activeOut), State: store.State{Settings: store.Settings{Fallback: store.FallbackDirect}}}, dialer: "proxy"},
@@ -104,6 +108,11 @@ func TestExitHopTakesEverythingProxied(t *testing.T) {
 				}
 				if s := hop["settings"].(map[string]any); hop["protocol"] != "masque" || s["address"] != warptest.Endpoint {
 					t.Errorf("hop = %v; it must go to WARP's address", hop)
+				}
+				want := cmp.Or(tc.alpn, "h3")
+				tls := hop["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)
+				if alpn := tls["alpn"].([]any); !slices.Equal(alpn, []any{want}) {
+					t.Errorf("alpn = %v, want only %s: Xray chooses by it", alpn, want)
 				}
 			}
 			// The other direction, server behind WARP, would leave the server as the exit.
@@ -187,34 +196,39 @@ func TestExitHopAndPinnedRules(t *testing.T) {
 	}
 }
 
-func TestExitHopRefusesServersItCantUse(t *testing.T) {
-	const web = `{"tag":"node","protocol":"http","settings":{"address":"proxy.example.com","port":8080}}`
+// webOut is a plain HTTP proxy, which carries TCP and nothing else.
+const webOut = `{"tag":"node","protocol":"http","settings":{"address":"proxy.example.com","port":8080}}`
+
+func TestExitServer(t *testing.T) {
 	const free = `{"tag":"node","protocol":"freedom"}`
 	for name, tc := range map[string]struct {
 		in   Input
-		want string
+		udp  bool
+		fits bool
 	}{
-		"http":                   {Input{Active: json.RawMessage(web)}, "UDP"},
-		"no server":              {Input{Active: json.RawMessage(free)}, "no proxy server"},
-		"profile of http":        {Input{ActiveProfile: poolProfile(web, free)}, "UDP"},
-		"profile without server": {Input{ActiveProfile: poolProfile(free)}, "no proxy server"},
+		"server":                 {Input{Active: json.RawMessage(activeOut)}, true, true},
+		"http":                   {Input{Active: json.RawMessage(webOut)}, false, true},
+		"no server":              {Input{Active: json.RawMessage(free)}, false, false},
+		"profile of http":        {Input{ActiveProfile: poolProfile(webOut, free)}, false, true},
+		"profile without server": {Input{ActiveProfile: poolProfile(free)}, false, false},
+		// One server that can is enough: the provider's router may pick it.
+		"mixed profile": {Input{ActiveProfile: poolProfile(webOut, strings.Replace(activeOut, "{", `{"tag":"node-b",`, 1))}, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
+			udp, err := ExitServer(tc.in.Active, tc.in.ActiveProfile)
+			if udp != tc.udp || (err == nil) != tc.fits {
+				t.Fatalf("carries UDP: %v, %v", udp, err)
+			}
 			in := tc.in
-			in.State, in.Exit = testState(t), &Exit{Device: testDevice()}
-			if _, err := Build(in); !errors.Is(err, ErrExitServer) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Build = %v, want a refusal that says %q", err, tc.want)
+			in.State, in.Exit = testState(t), &Exit{Device: testDevice(), Over: warp.HTTP2}
+			if _, err := Build(in); (err == nil) != tc.fits || err != nil && !errors.Is(err, ErrExitServer) {
+				t.Fatalf("Build = %v", err)
 			}
 			in.Exit = nil
 			if _, err := Build(in); err != nil {
 				t.Fatalf("without the exit hop: %v", err)
 			}
 		})
-	}
-	// One server that can is enough: the provider's router finds it.
-	if _, err := Build(Input{State: testState(t), Exit: &Exit{Device: testDevice()},
-		ActiveProfile: poolProfile(web, strings.Replace(activeOut, "{", `{"tag":"node-b",`, 1))}); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -273,7 +287,6 @@ func (e exitEngine) held() net.Conn {
 		e.t.Fatal(err)
 	}
 	e.t.Cleanup(func() { _ = conn.Close() })
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	const request = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
 	if _, err := io.WriteString(conn, request); err != nil {
 		e.t.Fatal(err)
@@ -284,12 +297,25 @@ func (e exitEngine) held() net.Conn {
 	return conn
 }
 
+// ends reports whether conn is closed within the time. Xray's connections ignore deadlines.
+func ends(conn net.Conn, within time.Duration) bool {
+	done := make(chan error, 1)
+	go func() {
+		_, err := conn.Read(make([]byte, 1))
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err != nil
+	case <-time.After(within):
+		return false
+	}
+}
+
 func wantCut(t *testing.T, what string, conn net.Conn) {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	_, err := conn.Read(make([]byte, 1))
-	if timeout, ok := errors.AsType[net.Error](err); err == nil || ok && timeout.Timeout() {
-		t.Fatalf("%s is still open (%v)", what, err)
+	if !ends(conn, 3*time.Second) {
+		t.Fatalf("%s is still open", what)
 	}
 }
 
@@ -333,7 +359,20 @@ func TestExitHopLive(t *testing.T) {
 	if got := e.from(e.DialExitServer, 5*time.Second); got != warptest.ServerIP {
 		t.Fatalf("the server itself looks down: %q", got)
 	}
+
+	// The same server and device over HTTP/2 is another path, and the old one ends.
+	hop.Exit = &Exit{Device: &peer.Device, Over: warp.HTTP2}
+	e.use(hop)
+	e.wantFrom("over HTTP/2", warptest.ExitIP)
+	if second.Streams() == 0 {
+		t.Fatal("nothing went over HTTP/2")
+	}
+	open = e.held()
 	second.DropUDP(false)
+	hop.Exit = &Exit{Device: &peer.Device}
+	e.use(hop)
+	wantCut(t, "a connection over HTTP/2", open)
+	e.wantFrom("back over HTTP/3", warptest.ExitIP)
 
 	lost := hop
 	lost.Exit = &Exit{}
@@ -371,6 +410,35 @@ func TestExitHopLiveProfile(t *testing.T) {
 	e.wantFrom("behind a profile", warptest.ExitIP)
 	if first.Packets() == 0 || second.Packets() != 0 {
 		t.Fatalf("packets: %d and %d; a direct rule should fall to the profile's first server", first.Packets(), second.Packets())
+	}
+
+	// Trying the other transport goes through the profile too, and leaves the hop alone.
+	open = e.held()
+	out, _ := build(t, in)
+	p, err := xray.ParseProfile(out.Config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial, err := peer.Device.Outbound(xray.ExitTag, p.ExitDialer(), warp.HTTP2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.TryExit(context.Background(), trial, func(dial func(context.Context, string, string) (net.Conn, error)) error {
+		if got := e.from(dial, 10*time.Second); got != warptest.ExitIP {
+			return fmt.Errorf("a site sees %q through the trial", got)
+		}
+		if err := e.TryExit(context.Background(), trial, nil); !errors.Is(err, xray.ErrBusy) {
+			return fmt.Errorf("a second trial: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if first.Streams() == 0 {
+		t.Fatal("the trial didn't go through the profile's server")
+	}
+	if ends(open, 300*time.Millisecond) {
+		t.Fatal("the trial ended a connection of the hop")
 	}
 
 	// A new revision of the profile, now without that rule and with a health check.

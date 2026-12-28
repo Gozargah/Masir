@@ -14,6 +14,7 @@ import (
 // Exit turns the exit hop on. Proxied traffic then leaves through it or not at all.
 type Exit struct {
 	Device *warp.Device // nil when the device can't be read: nothing leaves until it can
+	Over   warp.Transport
 }
 
 // ErrExitServer means the selected server can't carry the exit hop.
@@ -41,24 +42,24 @@ func exitOutbounds(in Input, server profileTarget) (outbounds []any, rule obj, e
 		outbounds = append(outbounds, obj{"tag": dialer, "protocol": "loopback", "settings": obj{"inboundTag": xray.ExitServerTag}})
 		rule = obj{"ruleTag": xray.ExitServerTag, "inboundTag": []string{xray.ExitServerTag}, "outboundTag": server.tag}
 	}
-	if err := CanCarryExit(in.Active, in.ActiveProfile); err != nil {
+	if _, err := ExitServer(in.Active, in.ActiveProfile); err != nil {
 		return nil, nil, err
 	}
 	if in.Exit.Device == nil {
 		return append(outbounds, blocked), rule, nil
 	}
-	hop, err := in.Exit.Device.Outbound(xray.ExitTag, dialer, warp.HTTP3)
+	hop, err := in.Exit.Device.Outbound(xray.ExitTag, dialer, in.Exit.Over)
 	if err != nil {
 		return nil, nil, err
 	}
 	return append(outbounds, hop), rule, nil
 }
 
-// CanCarryExit refuses what can never carry the hop's UDP packets, so that the person hears
-// it once instead of from every connection. Many servers drop UDP by their own settings.
-// Only the health check can tell those.
-func CanCarryExit(active json.RawMessage, profile *subs.OutboundProfile) error {
-	servers, http := []json.RawMessage{active}, false
+// ExitServer refuses a selection the hop can't go through, and reports whether that one may
+// carry UDP. An HTTP proxy never does. Many other servers drop it by their own settings, which
+// only trying shows.
+func ExitServer(active json.RawMessage, profile *subs.OutboundProfile) (udp bool, err error) {
+	servers, web := []json.RawMessage{active}, false
 	if profile != nil {
 		servers = profile.Outbounds
 	}
@@ -72,15 +73,15 @@ func CanCarryExit(active json.RawMessage, profile *subs.OutboundProfile) error {
 		switch strings.ToLower(o.Protocol) {
 		case "", "freedom", "direct", "blackhole", "block", "dns", "loopback":
 		case "http":
-			http = true
+			web = true
 		default:
-			return nil
+			return true, nil
 		}
 	}
-	if http {
-		return fmt.Errorf("%w: it is an HTTP proxy, which can't carry the UDP that WARP needs", ErrExitServer)
+	if !web {
+		return false, fmt.Errorf("%w: its config has no proxy server in it", ErrExitServer)
 	}
-	return fmt.Errorf("%w: its config has no proxy server in it", ErrExitServer)
+	return false, nil
 }
 
 // isActive reports whether c is the selected server.

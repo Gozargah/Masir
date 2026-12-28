@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,8 +85,9 @@ func newExitTest(t *testing.T, prepare func(dir string, peer *warptest.Peer)) *e
 	s := newTestServer(t)
 	s.exitService = exitService{
 		api: warptest.API, trace: warptest.Site, registerTimeout: 3 * time.Second,
-		exitTimeout: 1500 * time.Millisecond, serverTimeout: 1500 * time.Millisecond,
+		exitTimeout: 1500 * time.Millisecond, serverTimeout: 1500 * time.Millisecond, otherAfter: 300 * time.Millisecond,
 		recheckDown: 100 * time.Millisecond, recheckUp: 100 * time.Millisecond,
+		retryHTTP3: time.Hour, retryHTTP3Max: time.Hour,
 	}
 	settings := s.state.Settings
 	settings.RulesEnabled = true
@@ -163,8 +165,8 @@ func TestExitHopNeedsAServerAndPower(t *testing.T) {
 		t.Fatalf("a refused change was saved: %v", got.ExitHop)
 	}
 
-	e.selectServer(json.RawMessage(`{"protocol":"http","settings":{"address":"127.0.0.1","port":1}}`))
-	wantRefusal(t, e.setHop(on), codes.FailedPrecondition, "HTTP proxy")
+	e.selectServer(json.RawMessage(`{"protocol":"freedom"}`))
+	wantRefusal(t, e.setHop(on), codes.FailedPrecondition, "no proxy server")
 }
 
 // The registration service answers only behind the server, so a device proves which way the
@@ -188,6 +190,7 @@ func TestExitHopRegistersOnceThroughTheServer(t *testing.T) {
 	if n := e.api.made(); n != 1 {
 		t.Fatalf("registered %d devices, want 1", n)
 	}
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
 	first, err := warp.Load(e.dir)
 	if err != nil || first.ID != "device-1" {
 		t.Fatalf("saved %q, %v", first.ID, err)
@@ -293,15 +296,15 @@ func TestExitHopStatusTellsTheExitFromTheServer(t *testing.T) {
 		t.Fatalf("up: %v", st)
 	}
 
-	e.server.DropUDP(true)
+	e.server.DropWARP(true)
 	st = e.wantState(pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN)
-	if !strings.Contains(st.Error, "UDP") || st.Ip != "" {
-		t.Fatalf("without UDP: %v", st)
+	if !strings.Contains(st.Error, "WARP behind it doesn't") || st.Ip != "" {
+		t.Fatalf("without WARP: %v", st)
 	}
 	if e.status().LastError != "" {
 		t.Fatal("a hop that is down isn't a config that failed")
 	}
-	e.server.DropUDP(false)
+	e.server.DropWARP(false)
 	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
 
 	e.server.Stop()
@@ -319,7 +322,8 @@ func TestExitHopStatusTellsTheExitFromTheServer(t *testing.T) {
 // Without a usable device the hop stays on and lets nothing out, and nothing registers
 // another one behind the person's back.
 func TestExitHopWithoutItsDevice(t *testing.T) {
-	for name, content := range map[string]string{"missing": "", "damaged": `{"privateKey":"secr`} {
+	for name, content := range map[string]string{"missing": "", "damaged": `{"privateKey":"secr`,
+		"WireGuard": `{"id":"device","token":"secret","privateKey":"` + strings.Repeat("A", 43) + `=","endpoint":"192.0.2.1:2408","addresses":["172.16.0.2/32"]}`} {
 		t.Run(name, func(t *testing.T) {
 			e := newExitTest(t, func(dir string, peer *warptest.Peer) {
 				st, err := store.Load(dir)
@@ -413,5 +417,167 @@ func TestExitHopIsLeftAloneByOlderVersions(t *testing.T) {
 	}
 	if st, err := store.Load(e.dir); err != nil || st.Settings.ExitHop != store.ExitHopNone {
 		t.Fatalf("settings from before the hop read as %q, %v", st.Settings.ExitHop, err)
+	}
+}
+
+// wantTransport waits until the hop works over want.
+func (e *exitTest) wantTransport(want pb.ExitTransport) {
+	e.t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		st := e.status().ExitHop
+		if st.State == pb.ExitHopState_EXIT_HOP_STATE_UP && st.Transport == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			e.t.Fatalf("exit hop is %v over %v (%s), want %v", st.State, st.Transport, st.Error, want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// staysOn fails if the hop changes its transport in the next checks.
+func (e *exitTest) staysOn(want pb.ExitTransport, during time.Duration) {
+	e.t.Helper()
+	for end := time.Now().Add(during); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		if st := e.status().ExitHop; st.Transport != want {
+			e.t.Fatalf("the hop went to %v (%v)", st.Transport, st.State)
+		}
+	}
+}
+
+// watchLeaks requests the trace page the way proxied traffic goes, all the time, and fails
+// the test if any answer shows the server's own address.
+func (e *exitTest) watchLeaks() (answered func() int64) {
+	var seen atomic.Int64
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for ctx.Err() == nil {
+				t, err := e.askTrace(ctx, xray.Selected{Core: e.xray}.Dial, 200*time.Millisecond)
+				if err != nil {
+					time.Sleep(time.Millisecond)
+					continue
+				}
+				seen.Add(1)
+				if t.ip != warptest.ExitIP {
+					e.t.Errorf("a request left from %s", t.ip)
+					return
+				}
+			}
+		})
+	}
+	e.t.Cleanup(func() { cancel(); wg.Wait() })
+	return seen.Load
+}
+
+// Every server here starts before masir is on: see warptest.NewPeer.
+func TestExitHopChoosesItsTransport(t *testing.T) {
+	const http3, http2 = pb.ExitTransport_EXIT_TRANSPORT_HTTP3, pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+	turnOn := func(t *testing.T, e *exitTest) {
+		t.Helper()
+		on(t, e.Server)
+		if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("a server with UDP", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		e.selectServer(e.server.Outbound)
+		turnOn(t, e)
+		e.wantTransport(http3)
+		e.staysOn(http3, time.Second)
+		if n := e.server.Streams(); n != 0 {
+			t.Errorf("tried HTTP/2 %d times although HTTP/3 works", n)
+		}
+	})
+
+	t.Run("an HTTP proxy", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		web := warptest.NewHTTPServer(t, e.peer)
+		e.selectServer(web.Outbound)
+		turnOn(t, e)
+		e.wantTransport(http2)
+		if web.Packets() != 0 {
+			t.Error("tried UDP through an HTTP proxy")
+		}
+	})
+
+	t.Run("a server without UDP", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		second := warptest.NewServer(t, e.peer)
+		e.server.DropUDP(true)
+		e.selectServer(e.server.Outbound)
+		turnOn(t, e)
+		e.watchLeaks()
+		e.wantTransport(http2)
+		e.staysOn(http2, time.Second)
+
+		// The other server is a new question, and the answer about this one is kept.
+		e.selectServer(second.Outbound)
+		e.wantTransport(http3)
+		before := e.server.Packets()
+		e.selectServer(e.server.Outbound)
+		e.wantTransport(http2)
+		if n := e.server.Packets(); n != before {
+			t.Errorf("tried UDP again (%d datagrams) on a server known to drop it", n-before)
+		}
+	})
+
+	t.Run("UDP that stops and comes back", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		e.exitService.retryHTTP3 = 500 * time.Millisecond
+		e.selectServer(e.server.Outbound)
+		turnOn(t, e)
+		answered := e.watchLeaks()
+		e.wantTransport(http3)
+		e.server.DropUDP(true)
+		e.wantTransport(http2)
+		// Trying HTTP/3 in vain doesn't touch the hop that works.
+		streams := e.server.Streams()
+		e.staysOn(http2, 2*time.Second)
+		if n := e.server.Streams(); n != streams {
+			t.Errorf("the hop connected %d more times while HTTP/3 was tried", n-streams)
+		}
+		e.server.DropUDP(false)
+		e.wantTransport(http3)
+		if answered() == 0 {
+			t.Error("nothing got through all this time")
+		}
+	})
+
+	t.Run("a server that is down", func(t *testing.T) {
+		e := newExitTest(t, savedDevice)
+		e.selectServer(e.server.Outbound)
+		turnOn(t, e)
+		e.wantTransport(http3)
+		e.server.Stop()
+		e.wantState(pb.ExitHopState_EXIT_HOP_STATE_SERVER_DOWN)
+		e.staysOn(http3, 3*time.Second)
+	})
+}
+
+// Each time HTTP/3 turns out not to last, it waits longer for its next chance.
+func TestExitRouteBacksOff(t *testing.T) {
+	svc := cloudflareExit
+	now := time.Unix(1_700_000_000, 0)
+	r := exitRoute{udp: true, over: warp.HTTP3}
+	for i, want := range []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, 80 * time.Minute, 160 * time.Minute, 320 * time.Minute, 6 * time.Hour, 6 * time.Hour} {
+		r.move(warp.HTTP2, now, svc)
+		if r.wait != want || !r.retry.Equal(now.Add(want)) {
+			t.Fatalf("fall %d: waits %v, want %v", i+1, r.wait, want)
+		}
+		now = r.retry
+		r.move(warp.HTTP3, now, svc)
+		now = now.Add(time.Minute)
+	}
+	now = now.Add(7 * time.Hour)
+	if r.move(warp.HTTP2, now, svc); r.wait != svc.retryHTTP3 {
+		t.Fatalf("after it lasted: waits %v", r.wait)
+	}
+	if r.postpone(now, svc); r.wait != 2*svc.retryHTTP3 {
+		t.Fatalf("after a try in vain: waits %v", r.wait)
 	}
 }

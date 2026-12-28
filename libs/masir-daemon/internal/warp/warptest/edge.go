@@ -190,8 +190,13 @@ func (p *Peer) carry(ctx context.Context, receive func() ([]byte, error), send f
 	if err != nil {
 		return
 	}
-	defer dev.Close()
+	sent := make(chan struct{})
+	defer func() {
+		_ = dev.Close()
+		<-sent // the response ends with the handler
+	}()
 	go func() {
+		defer close(sent)
 		packet, size := make([]byte, mtu), []int{0}
 		for {
 			if _, err := dev.Read([][]byte{packet}, size, 0); err != nil {

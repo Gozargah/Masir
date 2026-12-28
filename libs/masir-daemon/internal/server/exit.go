@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -28,19 +31,25 @@ type exitService struct {
 	// came through WARP.
 	trace           string
 	registerTimeout time.Duration
-	exitTimeout     time.Duration // lets WireGuard repeat a lost handshake, which it does after 5 s
+	exitTimeout     time.Duration // as long as Xray tries to reach WARP
+	otherAfter      time.Duration // how long one transport has before the other is tried too
 	serverTimeout   time.Duration
 	recheckDown     time.Duration
 	recheckUp       time.Duration
+	retryHTTP3      time.Duration // how long HTTP/2 stays before HTTP/3 gets another chance
+	retryHTTP3Max   time.Duration
 }
 
 var cloudflareExit = exitService{
 	trace:           "https://www.cloudflare.com/cdn-cgi/trace",
 	registerTimeout: 30 * time.Second,
 	exitTimeout:     10 * time.Second,
+	otherAfter:      4 * time.Second,
 	serverTimeout:   8 * time.Second,
 	recheckDown:     15 * time.Second,
 	recheckUp:       2 * time.Minute,
+	retryHTTP3:      10 * time.Minute,
+	retryHTTP3Max:   6 * time.Hour,
 }
 
 // exitHop is what the daemon knows about the exit hop. Guarded by Server.mu.
@@ -48,11 +57,14 @@ type exitHop struct {
 	device      *warp.Device // nil when none can be used; deviceErr says why
 	deviceErr   error
 	registering bool
-	registerErr string // why the last registration failed, until the setting changes
+	registerErr string                // why the last registration failed, until the setting changes
+	routes      map[string]*exitRoute // by server; see exitRouteLocked
 
 	// path is the hop that runs, with the server it is behind; empty when none runs. What
 	// follows is about that path, and is dropped with it.
 	path        string
+	dialer      string // the outbound it goes through
+	route       *exitRoute
 	health      pb.ExitHopState
 	healthErr   string
 	ip, country string
@@ -69,6 +81,62 @@ func (h *exitHop) reset(path string) {
 	h.ip, h.country, h.checkedAt = "", "", time.Time{}
 }
 
+// exitRoute is how WARP is reached through one server. HTTP/3 is the better one, and whether
+// a server carries the UDP it needs shows only in use. So the hop starts with HTTP/3, and
+// moves to the other transport only when its own doesn't work and the other was just seen
+// to. What was found is remembered per server for as long as the daemon runs.
+type exitRoute struct {
+	udp  bool // false for a server that never carries UDP, which has only HTTP/2
+	over warp.Transport
+	// While over HTTP/2, HTTP/3 is tried again at retry. Moving ends connections, so each time
+	// it turns out not to last, wait doubles.
+	retry time.Time
+	wait  time.Duration
+	since time.Time // when it last moved to HTTP/3
+}
+
+func (r *exitRoute) move(to warp.Transport, now time.Time, svc exitService) {
+	r.over = to
+	if to == warp.HTTP3 {
+		r.since = now
+		return
+	}
+	if !r.since.IsZero() && now.Sub(r.since) > r.wait {
+		r.wait = 0 // it did last
+	}
+	r.postpone(now, svc)
+}
+
+// postpone puts off the next try of HTTP/3.
+func (r *exitRoute) postpone(now time.Time, svc exitService) {
+	r.wait = min(max(2*r.wait, svc.retryHTTP3), svc.retryHTTP3Max)
+	r.retry = now.Add(r.wait)
+}
+
+// exitRouteLocked is the route through the selected server. A server whose config changes is
+// another server. Expects s.mu held.
+func (s *Server) exitRouteLocked(active subs.Active) *exitRoute {
+	id := sha256.New()
+	if active.Profile != nil {
+		_ = json.NewEncoder(id).Encode(active.Profile)
+	} else {
+		_, _ = id.Write(active.Outbound)
+	}
+	key := string(id.Sum(nil))
+	if r := s.exit.routes[key]; r != nil {
+		return r
+	}
+	r := &exitRoute{over: warp.HTTP2}
+	if r.udp, _ = compose.ExitServer(active.Outbound, active.Profile); r.udp {
+		r.over = warp.HTTP3
+	}
+	if s.exit.routes == nil {
+		s.exit.routes = map[string]*exitRoute{}
+	}
+	s.exit.routes[key] = r
+	return r
+}
+
 // loadExitDeviceLocked reads the saved device. Expects s.mu held.
 func (s *Server) loadExitDeviceLocked() *warp.Device {
 	d, err := warp.Load(s.dir)
@@ -81,11 +149,11 @@ func (s *Server) loadExitDeviceLocked() *warp.Device {
 
 // exitLocked is the hop st asks for. A device that can't be read still makes a hop, one
 // that lets nothing out: the person asked not to be seen leaving from the server.
-func (s *Server) exitLocked(st store.State) *compose.Exit {
+func (s *Server) exitLocked(st store.State, active subs.Active) *compose.Exit {
 	if st.Settings.ExitHop != store.ExitHopWARP {
 		return nil
 	}
-	return &compose.Exit{Device: s.loadExitDeviceLocked()}
+	return &compose.Exit{Device: s.loadExitDeviceLocked(), Over: s.exitRouteLocked(active).over}
 }
 
 // exitServerLocked refuses the hop without a selected server that can carry it.
@@ -97,7 +165,8 @@ func (s *Server) exitServerLocked() error {
 	if len(active.Outbound) == 0 && active.Profile == nil {
 		return status.Error(codes.FailedPrecondition, "select a server before turning the exit hop on")
 	}
-	return exitRefusal(compose.CanCarryExit(active.Outbound, active.Profile))
+	_, err = compose.ExitServer(active.Outbound, active.Profile)
+	return exitRefusal(err)
 }
 
 func exitRefusal(err error) error {
@@ -250,13 +319,18 @@ func (s *Server) hideExitKey(config []byte) []byte {
 	return bytes.ReplaceAll(config, []byte(s.exit.device.PrivateKey), []byte("hidden, see "+warp.File))
 }
 
-// exitAppliedLocked notes the hop that runs after an apply, and has it checked. Expects
-// s.mu held.
-func (s *Server) exitAppliedLocked(path string) {
+// exitAppliedLocked notes the hop in what runs after an apply, and has it checked. p is nil
+// when nothing runs. Expects s.mu held.
+func (s *Server) exitAppliedLocked(p *xray.Profile, active subs.Active) {
+	path := ""
+	if p != nil {
+		path = p.ExitPath()
+	}
 	if path != s.exit.path {
 		s.exit.reset(path)
 	}
 	if path != "" {
+		s.exit.dialer, s.exit.route = p.ExitDialer(), s.exitRouteLocked(active)
 		select {
 		case s.exitKick <- struct{}{}:
 		default:
@@ -282,6 +356,10 @@ func (s *Server) exitStatusLocked() *pb.ExitHopStatus {
 	default:
 		st.State, st.Error, st.Ip, st.Country = h.health, h.healthErr, h.ip, h.country
 		st.CheckedAtMs = unixMilli(h.checkedAt)
+		st.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP3
+		if h.route.over == warp.HTTP2 {
+			st.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+		}
 	}
 	if on {
 		for _, rr := range s.resolved {
@@ -296,7 +374,7 @@ func (s *Server) exitStatusLocked() *pb.ExitHopStatus {
 }
 
 // watchExit keeps asking whether the hop works, until ctx is done. Nothing else would show
-// it: the server's own latency test passes on a server that drops WARP's packets.
+// it: the server's own latency test passes on a server that WARP can't be reached from.
 func (s *Server) watchExit(ctx context.Context) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
@@ -317,25 +395,31 @@ func (s *Server) watchExit(ctx context.Context) {
 	}
 }
 
+// exitRun is the hop a check is about.
+type exitRun struct {
+	path, dialer string
+	device       *warp.Device
+	route        exitRoute
+	was          pb.ExitHopState
+}
+
 // checkExit asks once and says when to ask again; zero means when something changes.
 func (s *Server) checkExit(ctx context.Context) time.Duration {
 	ctx, stop := s.stoppingContext(ctx)
 	defer stop()
 	s.mu.Lock()
-	path, was := s.exit.path, s.exit.health
-	if path == "" {
+	if s.exit.path == "" {
 		s.mu.Unlock()
 		return 0
 	}
+	run := exitRun{path: s.exit.path, dialer: s.exit.dialer, device: s.exit.device, route: *s.exit.route, was: s.exit.health}
 	s.exit.cancelCheck = stop
 	s.mu.Unlock()
 
-	seen, err := s.askTrace(ctx, s.xray.DialExit, s.exitService.exitTimeout)
-	if err != nil && ctx.Err() == nil && was != pb.ExitHopState_EXIT_HOP_STATE_CHECKING {
-		// Its connection may have died with the network it was made on.
-		if resetErr := s.xray.ResetExit(ctx); resetErr == nil {
-			seen, err = s.askTrace(ctx, s.xray.DialExit, s.exitService.exitTimeout)
-		}
+	seen, otherWorks, err := s.askExit(ctx, run)
+	if otherWorks {
+		s.moveExit(ctx, run)
+		return s.exitService.recheckDown
 	}
 	state, failure := pb.ExitHopState_EXIT_HOP_STATE_UP, ""
 	switch {
@@ -344,17 +428,28 @@ func (s *Server) checkExit(ctx context.Context) time.Duration {
 	case err != nil:
 		state, failure = pb.ExitHopState_EXIT_HOP_STATE_SERVER_DOWN, "the selected server doesn't answer"
 		if _, err := s.askTrace(ctx, s.xray.DialExitServer, s.exitService.serverTimeout); err == nil {
-			state = pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN
-			failure = "the server answers, but WARP behind it doesn't. The server may block UDP, which WARP needs"
+			state, failure = pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, "the server answers, but WARP behind it doesn't"
 		}
 	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if ctx.Err() != nil || s.exit.path != path {
+	if !s.settleExit(ctx, run, state, failure, seen) {
 		return s.exitService.recheckDown // about a path that is gone; the new one has asked for its own check
 	}
-	s.exit.cancelCheck = nil
+	if state != pb.ExitHopState_EXIT_HOP_STATE_UP {
+		return s.exitService.recheckDown
+	}
+	if r := run.route; r.udp && r.over == warp.HTTP2 && !time.Now().Before(r.retry) {
+		s.retryHTTP3(ctx, run)
+	}
+	return s.exitService.recheckUp
+}
+
+// settleExit records what a check found, unless the path changed under it.
+func (s *Server) settleExit(ctx context.Context, run exitRun, state pb.ExitHopState, failure string, seen trace) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || s.exit.path != run.path {
+		return false
+	}
 	changed := s.exit.health != state || s.exit.healthErr != failure
 	if state != pb.ExitHopState_EXIT_HOP_STATE_UP {
 		seen = trace{}
@@ -362,10 +457,10 @@ func (s *Server) checkExit(ctx context.Context) time.Duration {
 	changed = changed || s.exit.ip != seen.ip || s.exit.country != seen.country
 	s.exit.health, s.exit.healthErr, s.exit.ip, s.exit.country = state, failure, seen.ip, seen.country
 	s.exit.checkedAt = time.Now()
-	if state != was {
+	if state != run.was {
 		// The log can be copied into a report, so it never says the address.
 		if state == pb.ExitHopState_EXIT_HOP_STATE_UP {
-			s.Log("info", "exit hop: traffic leaves through WARP")
+			s.Log("info", "exit hop: traffic leaves through WARP, over "+run.route.over.String())
 		} else {
 			s.Log("warn", "exit hop: "+failure+". Proxied traffic is blocked")
 		}
@@ -373,10 +468,143 @@ func (s *Server) checkExit(ctx context.Context) time.Duration {
 	if changed {
 		s.changes.notify()
 	}
-	if state == pb.ExitHopState_EXIT_HOP_STATE_UP {
-		return s.exitService.recheckUp
+	return true
+}
+
+// askExit asks through the hop. If it gets no answer for a while, it also asks through a
+// second hop over the other transport. otherWorks means that only that one answered.
+func (s *Server) askExit(ctx context.Context, run exitRun) (seen trace, otherWorks bool, err error) {
+	ask := func(ctx context.Context) (trace, error) {
+		return s.askTrace(ctx, s.xray.DialExit, s.exitService.exitTimeout)
 	}
-	return s.exitService.recheckDown
+	if run.was == pb.ExitHopState_EXIT_HOP_STATE_UP {
+		if seen, err = ask(ctx); err == nil || ctx.Err() != nil {
+			return seen, false, err
+		}
+	}
+	if run.was != pb.ExitHopState_EXIT_HOP_STATE_CHECKING {
+		// Its connection may have died with the network it was made on, which says nothing
+		// about the transport.
+		if err := s.xray.ResetExit(ctx); err != nil {
+			return trace{}, false, err
+		}
+	}
+	if !run.route.udp {
+		seen, err = ask(ctx)
+		return seen, false, err
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	type answer struct {
+		seen trace
+		err  error
+	}
+	hop := make(chan answer, 1)
+	go func() {
+		seen, err := ask(ctx)
+		hop <- answer{seen, err}
+	}()
+	var other chan error // nil until the other transport is tried
+	defer func() {
+		cancel()
+		if other != nil {
+			<-other // closed once its hop is gone
+		}
+	}()
+	try := func() {
+		if other != nil {
+			return
+		}
+		done := make(chan error, 1)
+		other = done
+		go func() {
+			defer close(done)
+			done <- s.tryExit(ctx, run, run.route.over.Other())
+		}()
+	}
+	wait := time.NewTimer(s.exitService.otherAfter)
+	defer wait.Stop()
+	tried := false
+	for {
+		var trial <-chan error
+		if !tried {
+			trial = other
+		}
+		select {
+		case a := <-hop:
+			if a.err == nil {
+				return a.seen, false, nil
+			}
+			err, hop = a.err, nil
+			if tried || ctx.Err() != nil {
+				return trace{}, false, err
+			}
+			try()
+		case <-wait.C:
+			try()
+		case failed := <-trial:
+			tried = true
+			if failed == nil && ctx.Err() == nil {
+				return trace{}, true, nil
+			}
+			if hop == nil {
+				return trace{}, false, err
+			}
+		}
+	}
+}
+
+// tryExit reports whether a hop over the given transport would work, next to the one that runs.
+func (s *Server) tryExit(ctx context.Context, run exitRun, over warp.Transport) error {
+	if run.device == nil {
+		return warp.ErrNoDevice
+	}
+	hop, err := run.device.Outbound(xray.ExitTag, run.dialer, over)
+	if err != nil {
+		return err
+	}
+	return s.xray.TryExit(ctx, hop, func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) error {
+		seen, err := s.askTrace(ctx, dial, s.exitService.exitTimeout)
+		if err == nil && !seen.warp {
+			err = errors.New("not through WARP")
+		}
+		return err
+	})
+}
+
+// moveExit brings the hop up over the other transport. It is an apply like any other: the
+// hop that runs is gone before the new one is there, and nothing leaves in between.
+func (s *Server) moveExit(ctx context.Context, run exitRun) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil || s.exit.path != run.path {
+		return
+	}
+	s.exit.cancelCheck = nil // the apply ends the check of the old path, and this is that check
+	route := s.exit.route
+	before := *route
+	route.move(run.route.over.Other(), time.Now(), s.exitService)
+	if route.over == warp.HTTP2 {
+		s.Log("info", "exit hop: this server doesn't carry the UDP that HTTP/3 needs. Going on over HTTP/2")
+	} else {
+		s.Log("info", "exit hop: HTTP/3 works through this server. Going on over it")
+	}
+	if err := s.reconcileLocked(ctx); err != nil {
+		*route = before // what runs is what ran, or nothing; the failure is in the status and is retried
+	}
+}
+
+// retryHTTP3 moves the hop back to HTTP/3 if that works by now.
+func (s *Server) retryHTTP3(ctx context.Context, run exitRun) {
+	if s.tryExit(ctx, run, warp.HTTP3) == nil {
+		s.moveExit(ctx, run)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() == nil && s.exit.path == run.path {
+		s.exit.route.postpone(time.Now(), s.exitService)
+	}
 }
 
 type trace struct {
