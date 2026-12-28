@@ -91,6 +91,7 @@ func TestDamagedDevice(t *testing.T) {
 		"cut short":    `{"id":"device-id","token":"secret-tok`,
 		"no identity":  change(func(d *Device) { d.Token = "" }),
 		"bad key":      change(func(d *Device) { d.PrivateKey = "secret-key" }),
+		"key and junk": change(func(d *Device) { d.PrivateKey += "!" }),
 		"bad endpoint": change(func(d *Device) { d.EndpointKey = d.PrivateKey }),
 		"a name":       change(func(d *Device) { d.Endpoint = "engage.example.com" }),
 		"no address":   change(func(d *Device) { d.Addresses = nil }),

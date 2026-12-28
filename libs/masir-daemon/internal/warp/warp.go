@@ -104,7 +104,7 @@ func (d Device) validate() error {
 		// of ours, but nothing changes a device unless the person asks for it.
 		return errors.New("it is a WireGuard device, which Masir doesn't use any more")
 	}
-	if !validPrivateKey(key) {
+	if err != nil || !validPrivateKey(key) { // Xray decodes it as strictly
 		return errors.New("its private key is not an ECDSA key")
 	}
 	if key, err := base64.StdEncoding.DecodeString(d.EndpointKey); err != nil || !validPublicKey(key) {
