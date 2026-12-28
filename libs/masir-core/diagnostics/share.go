@@ -15,7 +15,8 @@ var ownTag = regexp.MustCompile(`^(?:` + ownTags + `)$`)
 // unquoted are the messages that name a server without quoting it, which Redact can't tell
 // from the sentence: what comes before the name, the name, and what comes after. A name can
 // hold anything, so it is taken to reach as far as it can. That may cost a cause in the
-// middle, but never leaves a part of a name.
+// middle, but never leaves a part of a name. A pattern that begins with plain text costs a
+// line almost nothing, and at debug level there are many lines.
 //
 // Most are Xray's, which names an outbound by its tag: the one the person gave it, or the
 // provider, whose tags are often the names of its servers. TestNoXrayMessageShowsATag, in
@@ -26,14 +27,17 @@ var unquoted = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)(detour \[)(` + ownTags + `|.+)(\] for \[)`),
 	regexp.MustCompile(`(?s)(fallback to \[)(` + ownTags + `|.+)(\], due to )`),
 	regexp.MustCompile(`(?s)(the outbound )(.+)( is (?:alive|dead):)`),
-	regexp.MustCompile(`(?s)((?:proxy/tun|reverse): outbound )(` + ownTags + `|.+)( (?:does not |is not |is closing))`),
+	regexp.MustCompile(`(?s)(proxy/tun: outbound )(` + ownTags + `|.+)( does not )`),
+	regexp.MustCompile(`(?s)(reverse: outbound )(` + ownTags + `|.+)( is (?:not|closing))`),
 	regexp.MustCompile(`(?s)(app/router: balancer )(.+)( not found)`),
 	regexp.MustCompile(`(?s)(no outbound matches subjectSelector )(.+)()`),
 	regexp.MustCompile(`(?s)(app/observatory/burst: checking )(.+)()`),
 	regexp.MustCompile(`(?s)(error ping \S+ with )(.+)(: )`),
-	regexp.MustCompile(`(?s)(handler not found: |failed to get handler: |failed to close handler |failed to stop listening on )(?:(` + ownTags + `|.+)(` + cause + `)|.+)`),
+	regexp.MustCompile(`(?s)(handler not found: )(` + ownTags + `$|.+)()`),
+	regexp.MustCompile(`(?s)(failed to (?:get handler: |close handler |stop listening on ))(?:(` + ownTags + `|.+)(` + cause + `)|.+)`),
 	// The names of Xray's counters.
-	regexp.MustCompile(`(?s)((?:outbound|inbound|user)>>>(?:masir-flow/)?)(` + ownTags + `|.+)(>>>(?:traffic|online))`),
+	regexp.MustCompile(`(?s)(bound>>>(?:masir-flow/)?)(` + ownTags + `|.+)(>>>traffic)`),
+	regexp.MustCompile(`(?s)(user>>>)(.+)(>>>(?:traffic|online))`),
 	// For a message that none of these is about: what "tag" or "tags" announces, and any tag
 	// from a provider's profile, which Masir puts behind a prefix. In quotes Redact takes it.
 	regexp.MustCompile(`(?s)([Tt]ags?\b[^:\[>"\n]*(?:: |\[))(` + ownTags + `|.+?)(\]?)$`),
