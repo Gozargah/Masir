@@ -200,6 +200,47 @@ func TestCheckUpdateReleaseFailureIsNotDaemonUnavailable(t *testing.T) {
 	}
 }
 
+// A laptop that starts before its Wi-Fi is up must hear about a release within the hour,
+// not the next day.
+func TestAFailedAutomaticCheckIsRetriedOnTheNextTick(t *testing.T) {
+	s, _ := geoServer(t, []string{"ir"}, []string{"google"})
+	s.upd = &updates{}
+	checks := make(chan struct{}, 100)
+	calls := 0
+	old := latestRelease
+	latestRelease = func(context.Context, update.Clients, string, string, bool) (*update.Release, string, bool, error) {
+		calls++
+		checks <- struct{}{}
+		if calls == 1 {
+			return nil, "", false, errors.New("no network")
+		}
+		return &update.Release{Tag: "v9.9.9", Published: time.Now()}, "v9.9.9", false, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.maintainUpdatesEvery(ctx, 0, 10*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-done
+		latestRelease = old
+	}()
+	for i := range 2 {
+		select {
+		case <-checks:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d checks, want a second one after the failure", i)
+		}
+	}
+	select {
+	case <-checks:
+		t.Fatal("checked again although the last answer is fresh")
+	case <-time.After(200 * time.Millisecond): // about twenty ticks
+	}
+}
+
 func TestCLIAndGeoUpdateTasksCannotRunTogether(t *testing.T) {
 	s := newTestServer(t)
 	s.upd = &updates{}

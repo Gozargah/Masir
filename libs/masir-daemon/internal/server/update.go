@@ -722,14 +722,17 @@ func (s *Server) WatchUpdate(req *pb.WatchUpdateRequest, stream grpc.ServerStrea
 
 // maintainUpdates checks for new releases daily, and keeps geo data present and fresh.
 func (s *Server) maintainUpdates(ctx context.Context) {
+	s.maintainUpdatesEvery(ctx, time.Minute, time.Hour)
+}
+
+func (s *Server) maintainUpdatesEvery(ctx context.Context, first, every time.Duration) {
 	select { // let Xray come up first, so a filtered network can use the proxy
 	case <-ctx.Done():
 		return
-	case <-time.After(time.Minute):
+	case <-time.After(first):
 	}
-	t := time.NewTicker(time.Hour)
+	t := time.NewTicker(every)
 	defer t.Stop()
-	lastAttempt := map[store.UpdateChannel]time.Time{}
 	for {
 		ch := s.savedUpdateChannel()
 		stale := true
@@ -738,8 +741,7 @@ func (s *Server) maintainUpdates(ctx context.Context) {
 			stale = time.Since(time.UnixMilli(rc.release.CheckedAtMs)) >= checkEvery
 		}
 		s.mu.Unlock()
-		if last := lastAttempt[ch]; stale && (last.IsZero() || time.Since(last) >= checkEvery) {
-			lastAttempt[ch] = time.Now()
+		if stale { // a check that failed leaves it stale, so the next tick asks again
 			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 			if info, _, err := s.checkRelease(cctx, ch, true, 0); err != nil {
 				s.diagnostic(cctx, "warn", "Automatic update check", err)
