@@ -63,6 +63,9 @@ service DaemonService {
   rpc AlterSubscription(AlterSubscriptionRequest) returns (AlterSubscriptionResponse);
   rpc RemoveSubscription(RemoveSubscriptionRequest) returns (RemoveSubscriptionResponse);
   rpc UpdateSubscription(UpdateSubscriptionRequest) returns (UpdateSubscriptionResponse);
+  // Changes only the order subscriptions are listed in: ids, the selection and what runs
+  // stay as they are.
+  rpc MoveSubscriptions(MoveSubscriptionsRequest) returns (MoveSubscriptionsResponse);
   // The user's own servers. They live in one subscription marked local, which has no URL
   // and is never refreshed, so everything that names a server by its subscription and
   // config IDs (selection, rules, latency tests) works on them unchanged.
@@ -523,7 +526,18 @@ message ListSubscriptionsResponse {
   // Whether this daemon can import, duplicate and edit the user's own servers, and give
   // a server's share link.
   bool supports_local_configs = 4;
+  // Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
+  // servers among them, in the order the user gave them.
+  bool supports_moving_subscriptions = 5;
 }
+
+// Puts the subscriptions in ids, as a block in the order given, before the one with
+// before_id, or at the end when it is empty. The neighbour is named, not a position, because
+// a position goes stale when something is added or removed in between.
+// NOT_FOUND when an id or before_id is no longer there, and INVALID_ARGUMENT when ids is
+// empty, repeats an id or contains before_id; nothing is moved then.
+message MoveSubscriptionsRequest { repeated string ids = 1; string before_id = 2; }
+message MoveSubscriptionsResponse {}
 
 message GetSubscriptionRequest { string id = 1; }
 message GetSubscriptionResponse {
