@@ -365,7 +365,7 @@ func rootCmd() *cobra.Command {
 
 	targetFlags := []flagSpec{
 		{names: []string{"outbound", "o"}, help: "proxy, direct, block, a proxy id, or outbound:<tag>"},
-		{names: []string{"via"}, help: "pin to a proxy id"},
+		{names: []string{"via"}, help: "pin to a proxy, by its id or name"},
 		{names: []string{"if-missing"}, help: "when a pinned proxy leaves its subscription: block (default) or proxy, the active one"},
 	}
 	rulesAdd := leaf("add", "Add a rule (a wizard in a terminal, or flags)", cmdRulesAdd, cobra.NoArgs,

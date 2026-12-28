@@ -161,7 +161,7 @@ Each rule sends its traffic to one of:
 - `proxy`: the active server
 - `direct`: straight out, skipping the proxy
 - `block`: dropped
-- a specific server, from any subscription (`--via <server id>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
+- a specific server, from any subscription (`--via <server id or name>`). If the server later leaves its subscription, the rule blocks its traffic; `--if-missing proxy` uses the active server instead. Rules pinned before this choice existed keep using the active server
 - a custom Xray outbound (`outbound:<tag>`)
 
 ```sh

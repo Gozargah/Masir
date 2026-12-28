@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
@@ -52,5 +53,39 @@ func TestRulesRemove(t *testing.T) {
 				t.Fatalf("asked %d times and removed %v, want %d and %v", asked, f.removed, tc.asked, tc.removed)
 			}
 		})
+	}
+}
+
+func TestPinningARuleToAServer(t *testing.T) {
+	all := []subNodes{{sub: &pb.Subscription{Id: "s1", Name: "Work"},
+		configs: []*pb.SubscriptionConfig{{Id: "aaa", Name: "Frankfurt"}, {Id: "bbb", Name: "My proxy 1"}, {Id: "ccc", Name: "My proxy 2"}}}}
+	for _, tc := range []struct {
+		flag, value, want string // want is the target, or "" when it is refused
+	}{
+		{"via", "aaa", "config:s1/aaa"},
+		{"via", "s1/bbb", "config:s1/bbb"},
+		{"via", "frankfurt", "config:s1/aaa"},
+		{"via", "direct", "direct"},
+		{"via", "nope", ""},
+		{"outbound", "aaa", "config:s1/aaa"},
+		{"outbound", "nope", ""},
+		{"outbound", "prox", ""}, // a typing mistake, not the servers with it in their names
+		{"outbound", "Frankfurt", ""},
+	} {
+		got, _, err := targetFromFlags(args{flags: map[string][]string{tc.flag: {tc.value}}}, all)
+		if tc.want != "" {
+			if err != nil || got != tc.want {
+				t.Errorf("--%s %s = %q, %v, want %q", tc.flag, tc.value, got, err, tc.want)
+			}
+			continue
+		}
+		var ue *userError
+		if !errors.As(err, &ue) || !slices.Equal(ue.advice.cmds, []string{"masir server list"}) {
+			t.Errorf("--%s %s = %q, %v, want it refused, pointing to the list with the ids", tc.flag, tc.value, got, err)
+		}
+	}
+	// Two servers with the name: the ids to choose from, not one of them.
+	if got, _, err := targetFromFlags(args{flags: map[string][]string{"via": {"my proxy"}}}, all); err == nil || !strings.Contains(err.Error(), "s1/ccc") {
+		t.Errorf("a name two servers share = %q, %v", got, err)
 	}
 }

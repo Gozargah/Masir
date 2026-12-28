@@ -333,7 +333,8 @@ func pickTarget(all []subNodes, current string) (string, error) {
 }
 
 // targetFromFlags reads -o/--outbound and --via: proxy, direct, block, outbound:<tag>,
-// or a proxy id, which pins the rule to that config.
+// or a proxy, which pins the rule to that config. --via takes its id or name; -o only the id,
+// so that a mistyped "proxy" can't pin the rule to a server with a name like it.
 func targetFromFlags(a args, all []subNodes) (string, bool, error) {
 	return targetFromFlagsLazy(a, func() ([]subNodes, error) { return all, nil })
 }
@@ -353,9 +354,16 @@ func targetFromFlagsLazy(a args, getNodes func() ([]subNodes, error)) (string, b
 	if err != nil {
 		return "", false, err
 	}
+	if a.has("via") {
+		s, cfg, err := resolveNode(all, v)
+		if err != nil {
+			return "", false, err
+		}
+		return "config:" + nodeKey(s.sub.Id, cfg.Id), true, nil
+	}
 	s, cfg, ok := findNode(all, v)
 	if !ok {
-		return "", false, advised(fmt.Sprintf("There is no proxy with id %q.", v), "See the list:", "masir use")
+		return "", false, advised(fmt.Sprintf("There is no proxy with id %q.", v), "See the list:", "masir server list")
 	}
 	return "config:" + nodeKey(s.sub.Id, cfg.Id), true, nil
 }
