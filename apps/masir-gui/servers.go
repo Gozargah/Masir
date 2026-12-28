@@ -193,6 +193,9 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 		return
 	}
 	sort.Strings(subIDs)
+	if !quiet {
+		a.latencyTests += len(subIDs)
+	}
 	// The subscriptions share the daemon's slots, so one can wait while another's servers
 	// are measured: a result from any of them shows that the test is moving.
 	ctx, cancel := context.WithCancel(parent)
@@ -260,6 +263,9 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 				err = context.DeadlineExceeded // not a cancellation, which is what gRPC saw
 			}
 			a.post(func() { // whatever didn't answer is no longer being measured
+				if !quiet {
+					defer a.latencyTestEnded() // also for a search that is over
+				}
 				if pick.over() {
 					return
 				}
@@ -278,7 +284,7 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 						key := serverKey{id, cfg}
 						var late *pb.LatencyResult
 						if a.latencyGen[key] == generation[key] {
-							if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
+							if result := saved[cfg]; a.newerLatency(key, result.GetTestedAtMs()) {
 								a.recordLatency(key, result)
 								if result.GetTestedAtMs() >= startedAt {
 									late = result // else it is from an earlier test

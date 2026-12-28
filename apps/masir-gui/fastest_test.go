@@ -895,6 +895,107 @@ func TestFastestCountsOnlyItsOwnSavedAnswers(t *testing.T) {
 	}
 }
 
+// A search is a test the person started: its first answers wait for its end however long the
+// person is away, and what it measured expires after it like the results of any other test.
+func TestFastestAndTheLatencyExpiry(t *testing.T) {
+	used, other := serverKey{"s1", "c1"}, serverKey{"s1", "c2"}
+	for _, tc := range []struct {
+		name string
+		end  func(r *fastestRig, s *steppedStream)
+		want []string
+	}{
+		{"it selects", func(r *fastestRig, s *steppedStream) { r.answer(s, "c1", 90) }, []string{"s1/c2"}},
+		{"stopped", func(r *fastestRig, _ *steppedStream) { r.a.stopFastest() }, nil},
+		{"given up", func(r *fastestRig, s *steppedStream) {
+			r.a.releaseFastest()
+			r.answer(s, "c1", 90)
+			s.end <- io.EOF
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFastestRig(t, ukServers())
+			c := newAwayClock(t)
+			c.now = time.Now()
+			r.a.useFastest()
+			s := r.stream("s1")
+			r.answer(s, "c2", 20)
+			r.a.leaveLatency() // the window lost focus; the search goes on
+			c.now = c.now.Add(2 * latencyKeep)
+			c.fire()
+			for len(r.posts) > 0 {
+				(<-r.posts)()
+			}
+			if r.a.latency[other] != 20 || r.a.fastest == nil {
+				t.Fatalf("a running search lost an answer: %v", r.a.latency)
+			}
+			tc.end(r, s)
+			r.idle()
+			r.wantSelections(tc.want...)
+			if r.a.latencyTests != 0 {
+				t.Fatalf("%d tests still count as running", r.a.latencyTests)
+			}
+			c.now = c.now.Add(latencyKeep)
+			c.fire()
+			r.idle()
+			_, one := r.a.latency[used]
+			_, two := r.a.latency[other]
+			if one || two {
+				t.Fatalf("results never expired: %v", r.a.latency)
+			}
+		})
+	}
+}
+
+// Closing the panel ends a search, and its results have the usual time from then on.
+func TestFastestResultsExpireAfterThePanelClosed(t *testing.T) {
+	r := newFastestRig(t, ukServers())
+	c := newAwayClock(t)
+	c.now = time.Now()
+	r.a.useFastest()
+	r.answer(r.stream("s1"), "c2", 20)
+	(&shell{a: r.a}).stop()
+	r.idle()
+	if r.a.fastest != nil || r.a.latency[serverKey{"s1", "c2"}] != 20 {
+		t.Fatalf("fastest = %v, latency = %v", r.a.fastest, r.a.latency)
+	}
+	c.now = c.now.Add(latencyKeep)
+	c.fire()
+	r.idle()
+	if len(r.a.latency) != 0 {
+		t.Fatalf("results never expired: %v", r.a.latency)
+	}
+	r.wantSelections()
+}
+
+// A server that left and returned stays without a number that had expired before.
+func TestLatencyOfAReturningServerStaysExpired(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	c := newAwayClock(t)
+	key := serverKey{"s1", "c2"}
+	server := f.configs["s1"][1]
+	server.Latency = &pb.LatencyResult{LatencyMs: 80, TestedAtMs: c.now.UnixMilli()}
+	a.refreshLists()
+	if a.latency[key] != 80 {
+		t.Fatalf("latency = %v", a.latency)
+	}
+	a.expireLatency(c.now)
+	f.configs["s1"] = f.configs["s1"][:1]
+	a.refreshLists()
+	f.configs["s1"] = append(f.configs["s1"][:1:1], server)
+	a.refreshLists()
+	if ms, ok := a.latency[key]; ok {
+		t.Fatalf("%d ms came back", ms)
+	}
+	server = proto.Clone(server).(*pb.SubscriptionConfig)
+	server.Latency.TestedAtMs++
+	f.configs["s1"] = append(f.configs["s1"][:1:1], server)
+	a.refreshLists()
+	if a.latency[key] != 80 {
+		t.Fatal("a newer result didn't show")
+	}
+}
+
 // The button is the last thing in the list, once, and beside no latency test.
 func TestFastestAreaEndsTheServerList(t *testing.T) {
 	f := multiSubDaemon()
