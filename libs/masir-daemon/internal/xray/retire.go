@@ -64,10 +64,7 @@ func (c *Core) reapRetired() bool {
 		}
 		c.inst.removeOutbound(tag)
 		delete(c.retired, tag)
-		if c.spent == nil {
-			c.spent = make(map[string]time.Time)
-		}
-		c.spent[tag] = time.Time{}
+		c.markSpent(tag)
 		reaped = true
 	}
 	if nextCheck > 0 {
@@ -83,6 +80,14 @@ func (c *Core) reapRetired() bool {
 		})
 	}
 	return reaped
+}
+
+// markSpent leaves the counters of a removed profile outbound to ForgetCounters.
+func (c *Core) markSpent(tag string) {
+	if c.spent == nil {
+		c.spent = make(map[string]time.Time)
+	}
+	c.spent[tag] = time.Time{}
 }
 
 // ForgetCounters unregisters the counters of outbounds that are gone, and returns the tags

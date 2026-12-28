@@ -333,10 +333,14 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 			if _, keep := nextOut[o.Tag]; selectedOutbound(o.Tag) || !keep && isProfileOutbound(o.Tag) {
 				c.inst.cutOutbound(ctx, o.Tag)
 				delete(oldOut, o.Tag)
+				if isProfileOutbound(o.Tag) {
+					c.markSpent(o.Tag) // until it is added again
+				}
 			}
 		}
 		for tag := range c.retired {
 			c.inst.cutOutbound(ctx, tag)
+			c.markSpent(tag)
 		}
 		c.retired = nil
 		c.inst.cutDrained()
