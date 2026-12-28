@@ -272,6 +272,17 @@ func TestMoveRules(t *testing.T) {
 	if moved, err := st.MoveRules([]string{"a"}, "c"); moved || err != nil {
 		t.Fatalf("move in place: %v %v", moved, err)
 	}
+	// Such a file can also have a rule with no name: to go before it reads as to go last.
+	st.Rules = []Rule{{Tag: "a"}, {Tag: ""}, {Tag: "b"}}
+	was = slices.Clone(st.Rules)
+	for _, tag := range []string{"a", "b"} {
+		if moved, err := st.MoveRules([]string{tag}, ""); moved || !errors.Is(err, ErrInvalid) || !reflect.DeepEqual(st.Rules, was) {
+			t.Fatalf("%s before a rule with no name: %v %v %+v", tag, moved, err, st.Rules)
+		}
+	}
+	if moved, err := st.MoveRules([]string{"b"}, "a"); !moved || err != nil || !reflect.DeepEqual(st.Rules, []Rule{{Tag: "b"}, {Tag: "a"}, {Tag: ""}}) {
+		t.Fatalf("move beside a rule with no name: %v %v %+v", moved, err, st.Rules)
+	}
 }
 
 func TestSubIntervalBounds(t *testing.T) {

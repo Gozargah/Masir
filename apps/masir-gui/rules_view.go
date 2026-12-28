@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -117,10 +116,20 @@ func (a *app) rulesPanelRows(p palette) {
 	// rememberListScroll read its indices against Visible().
 	a.ruleItems = items
 	a.rulesList.Key = func(i int) any {
-		if i < 0 || i >= len(items) {
+		if i == len(items) {
+			return rulesHintKey
+		}
+		if i < 0 || i > len(items) {
 			return nil
 		}
 		return ruleItemKey(items[i])
+	}
+	// The hint after the last rule is a row of the list, and no rule: it stays where it is.
+	a.rulesList.Group = func(i int) (first, end int) {
+		if i >= len(items) {
+			return 0, 0
+		}
+		return 0, len(items)
 	}
 	a.rulesList.Label = func(i int) string {
 		if i < 0 || i >= len(items) {
@@ -142,10 +151,7 @@ func (a *app) rulesPanelRows(p palette) {
 	}
 	height := a.ruleListH
 	if height <= 0 {
-		height = maxRulesListHeight
-	}
-	if count > 0 {
-		a.rulesHint(p)
+		height = maxMainListHeight
 	}
 	if len(items) == 0 {
 		msg := "No rules configured."
@@ -171,11 +177,15 @@ func (a *app) rulesPanelRows(p palette) {
 		a.lastRuleTop = target
 		a.lastRuleEnd = target
 	}
-	list := containListScroll(indexedList(&a.rulesList, len(items), func(i int) {
-		a.ruleRow(p, items[i], count)
+	list := containListScroll(indexedList(&a.rulesList, len(items)+1, func(i int) {
+		if i == len(items) {
+			a.rulesHintRow(p)
+			return
+		}
+		a.ruleRow(p, items[i])
 	})).Style(style.Padding(0, tw(1.5), tw(1), tw(1)), style.Gap(tw(1.5)), style.NoShrink(true))
 	if a.ruleQuery == "" {
-		list.Style(style.MaxHeight(maxRulesListHeight))
+		list.Style(style.MaxHeight(maxMainListHeight))
 		ui.Watch(list.Size().Get, func(v, _ ui.Size) {
 			if v.Height > 0 {
 				a.ruleListH = v.Height
@@ -242,18 +252,17 @@ func (a *app) cachedRuleListItems() []ruleListItem {
 	return items
 }
 
-// The rules list is as much lower as the hint takes, so the panel is as tall with the rules
-// open as with the servers.
 const (
-	rulesHintHeight    float32 = 24
-	maxRulesListHeight         = maxMainListHeight - rulesHintHeight
-	ruleDigitWidth     float32 = 7.5
+	rulesHintHeight float32 = 24
+	rulesHintKey            = "rules-hint"
+	rulesHint               = "Rules apply top to bottom. The first match wins."
 )
 
-// rulesHint says what the numbers mean, above the list.
-func (a *app) rulesHint(p palette) {
-	ui.Row().Key("rules-hint").Style(style.Height(rulesHintHeight), style.Padding(tw(1), tw(3), 0, tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		label("Checked top to bottom. The first match wins.", sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
+// rulesHintRow says what the order means. It is the last row of the list, after the rules, and
+// scrolls with them.
+func (a *app) rulesHintRow(p palette) {
+	ui.Row().Key(rulesHintKey).Style(style.Height(rulesHintHeight), style.Padding(0, tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+		label(rulesHint, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
 	})
 }
 
@@ -266,9 +275,9 @@ func (a *app) swipeFor(tag string) *swipe {
 	return s
 }
 
-// ruleRow is a rule of the list, which holds total of them: the row itself, which a
-// two-finger swipe left slides over the buttons behind it. The list opens its menu.
-func (a *app) ruleRow(p palette, it ruleListItem, total int) {
+// ruleRow is a rule of the list: the row itself, which a two-finger swipe left slides over
+// the buttons behind it. The list opens its menu.
+func (a *app) ruleRow(p palette, it ruleListItem) {
 	r := it.rule
 	c := ui.Current()
 	sw := a.swipeFor(r.RuleTag)
@@ -324,7 +333,7 @@ func (a *app) ruleRow(p palette, it ruleListItem, total int) {
 			return took
 		})
 		row.Children(func() {
-			a.ruleContent(p, it, total)
+			a.ruleContent(p, it)
 		})
 		row.OnClick(func() {
 			defer a.refreshUI()
@@ -337,13 +346,10 @@ func (a *app) ruleRow(p palette, it ruleListItem, total int) {
 	})
 }
 
-// ruleContent is what a rule's row shows: its place, the tile, the title, and where it goes.
-func (a *app) ruleContent(p palette, it ruleListItem, total int) {
+// ruleContent is what a rule's row shows: the tile, the title, and where it goes.
+func (a *app) ruleContent(p palette, it ruleListItem) {
 	r := it.rule
 	info := a.metaFor(r).info
-	// As wide in every row as the last number, so the tiles line up.
-	label(strconv.Itoa(it.place), sizeCaption, 18, 500, p.muted).Label(fmt.Sprintf("Rule %d", it.place)).Style(style.FontFeatures("tnum"), style.TextAlign(style.End), style.SingleLine(true), style.NoShrink(true),
-		style.Width(float32(len(strconv.Itoa(total)))*ruleDigitWidth), style.MarginEnd(tw(1.5)))
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
 		iconTile(p, func() {
 			// Only the tile follows the icon cache.

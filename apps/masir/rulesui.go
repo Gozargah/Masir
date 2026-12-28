@@ -254,6 +254,9 @@ func cmdRulesMove(a args) error {
 	if errors.Is(err, errRulesChanged) {
 		return advised("The rules changed meanwhile, so nothing was moved.", "See them as they are now:", "masir rules list")
 	}
+	if errors.Is(err, errRulePlaceUnknown) {
+		return advised(fmt.Sprintf("The rules changed meanwhile, so %q may be in another place.", tag), "See them as they are now:", "masir rules list")
+	}
 	if err != nil {
 		return err
 	}

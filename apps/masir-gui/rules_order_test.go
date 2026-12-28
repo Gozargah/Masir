@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,8 +35,22 @@ func (d *ruleOrderDaemon) MoveRules(_ context.Context, r *pb.MoveRulesRequest, _
 	if d.refuse != nil {
 		return nil, d.refuse
 	}
-	d.rules = arrange(d.rules, orderMove{r.RuleTags, r.BeforeRuleTag}.apply(ruleTags(d.rules)), (*pb.RoutingRule).GetRuleTag)
+	order := ruleTags(d.rules)
+	for _, tag := range append(slices.Clone(r.RuleTags), r.BeforeRuleTag) {
+		if tag != "" && !slices.Contains(order, tag) {
+			return nil, status.Errorf(codes.NotFound, "move rules: %q: not found", tag)
+		}
+	}
+	d.rules = arrange(d.rules, orderMove{r.RuleTags, r.BeforeRuleTag}.apply(order), (*pb.RoutingRule).GetRuleTag)
 	return &pb.MoveRulesResponse{}, nil
+}
+
+func (d *ruleOrderDaemon) RemoveRouting(_ context.Context, r *pb.RemoveRoutingRequest, _ ...grpc.CallOption) (*pb.RemoveRoutingResponse, error) {
+	if d.failRemove != nil {
+		return nil, d.failRemove
+	}
+	d.rules = slices.DeleteFunc(slices.Clone(d.rules), func(rule *pb.RoutingRule) bool { return rule.RuleTag == r.RuleTag })
+	return &pb.RemoveRoutingResponse{}, nil
 }
 
 // orderedRules has a rule of every kind, the kinds mixed, and shows them.
@@ -65,8 +78,8 @@ func orderedRules(t *testing.T, rules ...*pb.RoutingRule) (*app, *ruleOrderDaemo
 
 func shownRules(a *app) string { return strings.Join(ruleTags(a.rules.rules), " ") }
 
-// numbered are the numbers and titles of the rows on screen, from top to bottom.
-func numbered(t *testing.T, a *app, tt *ui.Tester) []string {
+// listed are the rules on screen, from top to bottom.
+func listed(t *testing.T, a *app, tt *ui.Tester) []string {
 	t.Helper()
 	var out []string
 	var last float32
@@ -76,38 +89,39 @@ func numbered(t *testing.T, a *app, tt *ui.Tester) []string {
 		if !ok {
 			t.Fatalf("%s isn't shown: %q", title, tt.Texts())
 		}
-		n, ok := tt.Find(fmt.Sprintf("Rule %d", it.place))
-		if !ok || abs32(n.Center().Y-row.Center().Y) > 1 || n.X+n.W > row.X {
-			t.Fatalf("%s has no number %d before it: %v, %v", title, it.place, n, row)
-		}
 		if row.Y <= last {
 			t.Fatalf("%s is above the rule before it", title)
 		}
 		last = row.Y
-		out = append(out, fmt.Sprintf("%d %s", it.place, it.rule.RuleTag))
+		out = append(out, it.rule.RuleTag)
 	}
 	return out
 }
 
-func TestRulesAreOneNumberedListInTheOrderTheyAreChecked(t *testing.T) {
+func TestRulesAreOneListInTheOrderTheyAreChecked(t *testing.T) {
 	a, _, tt := orderedRules(t)
-	if want := []string{"1 ports", "2 bank", "3 music", "4 iran", "5 shop"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
-		t.Fatalf("rows = %q", numbered(t, a, tt))
+	if want := []string{"ports", "bank", "music", "iran", "shop"}; !reflect.DeepEqual(listed(t, a, tt), want) {
+		t.Fatalf("rows = %q", listed(t, a, tt))
 	}
-	if !tt.HasText("Checked top to bottom. The first match wins.") {
-		t.Fatalf("nothing says what the numbers mean: %q", tt.Texts())
+	// What the order means is said once, after the last rule, and no row has a number.
+	hint, ok := tt.Find(rulesHint)
+	if last, _ := tt.Find(ltr("shop.test")); !ok || hint.Y < last.Y+last.H {
+		t.Fatalf("the hint is at %v, the last rule at %v: %q", hint, last, tt.Texts())
+	}
+	if slices.Contains(tt.Texts(), "1") {
+		t.Fatalf("a row has a number: %q", tt.Texts())
 	}
 	// A country's addresses are told from its websites without a section title.
 	if !tt.HasText("· IPs") {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
 
-	// A search leaves the numbers, and offers no drag.
+	// A search keeps the order, and offers no drag.
 	a.ruleQuery = "test"
 	a.refreshUI()
 	tt.Advance(time.Second)
-	if want := []string{"2 bank", "5 shop"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
-		t.Fatalf("under a search the rows = %q", numbered(t, a, tt))
+	if want := []string{"bank", "shop"}; !reflect.DeepEqual(listed(t, a, tt), want) {
+		t.Fatalf("under a search the rows = %q", listed(t, a, tt))
 	}
 	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
 	if shownRules(a) != "ports bank music iran shop" {
@@ -120,8 +134,8 @@ func TestDraggingARule(t *testing.T) {
 	a.toggleFavourite(serverKey{"s1", "c2"})
 	active, _ := a.activeKey()
 	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
-	if want := []string{"1 ports", "2 shop", "3 bank", "4 music", "5 iran"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
-		t.Fatalf("rows = %q", numbered(t, a, tt))
+	if want := []string{"ports", "shop", "bank", "music", "iran"}; !reflect.DeepEqual(listed(t, a, tt), want) {
+		t.Fatalf("rows = %q", listed(t, a, tt))
 	}
 	// A rule that is off moves like any other, here to the end.
 	dragOnto(t, tt, ltr("Spotify"), ltr("Iran"), true)
@@ -173,8 +187,52 @@ func TestDraggingBesideARuleBeingRemoved(t *testing.T) {
 	if m := a.ruleOrder.pending; len(m) != 1 || m[0].ids[0] != "shop" || m[0].before != "bank" || len(d.moves) != 0 {
 		t.Fatalf("pending = %+v", m)
 	}
-	if want := []string{"1 shop", "2 bank", "3 music", "4 iran"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
-		t.Fatalf("rows = %q", numbered(t, a, tt))
+	if want := []string{"shop", "bank", "music", "iran"}; !reflect.DeepEqual(listed(t, a, tt), want) {
+		t.Fatalf("rows = %q", listed(t, a, tt))
+	}
+}
+
+// Moves of a rule that is then removed, or to a place before it, wait for the daemon while it
+// goes. The others are still made, whichever of the two the daemon gets first.
+func TestRemovingARuleThatMovesName(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		removedFirst bool
+		refused      error
+		order        string
+		moves        []string
+	}{
+		{"after the move", false, nil, "shop music iran ports", []string{"shop>bank", "ports>"}},
+		{"before the move", true, nil, "shop music iran ports", []string{"shop>bank", "shop>music", "ports>"}},
+		{"refused", true, errFake, "shop bank music iran ports", []string{"shop>bank", "ports>"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d, _ := orderedRules(t)
+			d.failRemove = tc.refused
+			var calls []func()
+			a.async = func(fn func()) { calls = append(calls, fn) }
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"}) // on its way
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"bank"}, ""})
+			a.moveOrder(&a.ruleOrder, orderMove{[]string{"ports"}, "bank"})
+			a.removeRule("bank")
+			if len(calls) != 2 {
+				t.Fatalf("%d calls", len(calls))
+			}
+			if tc.removedFirst {
+				calls[0], calls[1] = calls[1], calls[0]
+			}
+			for len(calls) > 0 {
+				fn := calls[0]
+				calls = calls[1:]
+				fn()
+			}
+			if !reflect.DeepEqual(d.moves, tc.moves) || shownRules(a) != tc.order || strings.Join(ruleTags(d.rules), " ") != tc.order {
+				t.Fatalf("moves %q, shown %s, the daemon has %q", d.moves, shownRules(a), ruleTags(d.rules))
+			}
+			if want := tc.refused != nil; (len(a.notices) != 0) != want || a.ruleOrder.sending || len(a.ruleOrder.pending) != 0 {
+				t.Fatalf("notices %q, order %+v", a.notices, a.ruleOrder.pending)
+			}
+		})
 	}
 }
 
@@ -211,8 +269,8 @@ func TestOlderDaemonListsRulesWithoutMoves(t *testing.T) {
 		t.Fatalf("movable %v, moves %q, notices %q", a.movableRules, d.moves, a.notices)
 	}
 	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
-	if want := []string{"1 ports", "2 bank", "3 music", "4 iran", "5 shop"}; len(d.moves) != 1 || !reflect.DeepEqual(numbered(t, a, tt), want) {
-		t.Fatalf("moves %q, rows %q", d.moves, numbered(t, a, tt))
+	if want := []string{"ports", "bank", "music", "iran", "shop"}; len(d.moves) != 1 || !reflect.DeepEqual(listed(t, a, tt), want) {
+		t.Fatalf("moves %q, rows %q", d.moves, listed(t, a, tt))
 	}
 }
 
@@ -306,5 +364,23 @@ func TestOldFoldedRuleSectionsAreIgnored(t *testing.T) {
 	a.flushGUISettings()
 	if saved, _ := os.ReadFile(a.guiSettingsFile); strings.Contains(string(saved), "collapsed_rule_sections") {
 		t.Fatalf("saved again: %s", saved)
+	}
+}
+
+// The hint is a row of the list and no rule: it can't be dragged, and a rule dropped below
+// it is the last one.
+func TestTheHintAfterTheRulesIsNoRule(t *testing.T) {
+	a, d, tt := orderedRules(t)
+	dragOnto(t, tt, rulesHint, ltr("bank.test"), false)
+	if len(d.moves) != 0 || shownRules(a) != "ports bank music iran shop" {
+		t.Fatalf("dragging the hint: moves %q, order %s", d.moves, shownRules(a))
+	}
+	dragOnto(t, tt, ltr("bank.test"), rulesHint, true)
+	if want := []string{"bank>"}; !reflect.DeepEqual(d.moves, want) || shownRules(a) != "ports music iran shop bank" {
+		t.Fatalf("a rule dropped below the hint: moves %q, order %s", d.moves, shownRules(a))
+	}
+	hint, _ := tt.Find(rulesHint)
+	if last, ok := tt.Find(ltr("bank.test")); !ok || hint.Y < last.Y+last.H {
+		t.Fatalf("the hint is at %v, the last rule at %v", hint, last)
 	}
 }

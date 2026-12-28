@@ -468,6 +468,7 @@ func (a *app) removeRule(tag string) {
 	a.rulePendingRev++
 	o := perRule(a.pend.ruleRemoved, tag)
 	o.set(true)
+	a.ruleOrder.removing(tag)
 	delete(a.swipes, tag)
 	a.mutate("Couldn't remove that rule: ", func() {
 		o.done()

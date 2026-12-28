@@ -361,6 +361,8 @@ func TestSnapshots(t *testing.T) {
 		{"rules-dark", true, rulesSnapshot(nil)},
 		{"rules-light", false, rulesSnapshot(nil)},
 		{"rules-search", true, rulesSnapshot(func(a *app, tt *ui.Tester) { a.ruleQuery = "ir"; a.refreshUI() })},
+		{"rules-end-dark", true, rulesSnapshot(endOfRulesSnapshot)},
+		{"rules-end-light", false, rulesSnapshot(endOfRulesSnapshot)},
 		{"rules-drag-dark", true, rulesSnapshot(dragRuleSnapshot)},
 		{"rules-drag-light", false, rulesSnapshot(dragRuleSnapshot)},
 		{"settings-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("Settings") }},
@@ -805,6 +807,12 @@ func rulesSnapshot(then func(a *app, tt *ui.Tester)) func(a *app, tt *ui.Tester)
 			then(a, tt)
 		}
 	}
+}
+
+// endOfRulesSnapshot scrolls the rules to their end, where the hint about the order is.
+func endOfRulesSnapshot(a *app, tt *ui.Tester) {
+	tt.Scroll(ui.Point{X: panelWidth / 2, Y: 400}, 0, 2000)
+	tt.Advance(time.Second)
 }
 
 func dragRuleSnapshot(a *app, tt *ui.Tester) {

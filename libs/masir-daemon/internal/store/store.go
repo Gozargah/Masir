@@ -170,6 +170,10 @@ func (s *State) MoveRules(tags []string, before string) (bool, error) {
 	for i, r := range s.Rules {
 		now[i], named[r.Tag] = r.Tag, r
 	}
+	if before == "" && s.ruleIndex("") >= 0 {
+		// Only a file edited by hand can have one. The move may be meant to go before it.
+		return false, fmt.Errorf("move rules: a rule has no name: %w", ErrInvalid)
+	}
 	next, err := order.Move(now, tags, before)
 	if err != nil {
 		return false, fmt.Errorf("move rules: %w", err)
