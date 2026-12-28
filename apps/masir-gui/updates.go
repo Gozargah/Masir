@@ -1146,6 +1146,10 @@ func (a *app) applyJob(job *pb.UpdateJob) {
 			return // a finished job from an earlier update is not ours to show
 		}
 	}
+	if a.updates.state.job.GetState() == pb.UpdateState_UPDATE_STATE_PAUSED && job.GetState() != pb.UpdateState_UPDATE_STATE_PAUSED {
+		// It goes on, whoever resumed it: masir may have been turned on or off meanwhile.
+		a.updates.state.tunWasOn = a.tunnelToRestore()
+	}
 	a.updates.state.job = job
 	if updateActive(job.GetState()) {
 		a.updates.state.installGen++

@@ -217,6 +217,70 @@ func TestInstallExpectsTheTunnelAsThePersonLeftIt(t *testing.T) {
 	}
 }
 
+// resumeDaemon can refuse a resume, as the daemon does when something else resumed first.
+type resumeDaemon struct {
+	*fakeDaemon
+	err error
+}
+
+func (f *resumeDaemon) ResumeUpdate(ctx context.Context, r *pb.ResumeUpdateRequest, _ ...grpc.CallOption) (*pb.ResumeUpdateResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.fakeDaemon.ResumeUpdate(ctx, r)
+}
+
+// `masir update resume` continues a paused update without the button, and the switch works
+// until the daemon says that the update goes on.
+func TestAResumedUpdateExpectsTheTunnelAsItIsThen(t *testing.T) {
+	old := daemonWaitTimeout
+	daemonWaitTimeout = time.Millisecond
+	t.Cleanup(func() { daemonWaitTimeout = old })
+	job := func(state pb.UpdateState) *pb.UpdateJob {
+		return &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: state, Version: "0.2.0"}
+	}
+	for name, resume := range map[string]func(a *app, f *resumeDaemon){
+		"from the command line": func(a *app, _ *resumeDaemon) {
+			a.setPower(false)
+		},
+		"turned off right after Resume": func(a *app, _ *resumeDaemon) {
+			release := held(a)
+			a.resumeUpdate()
+			a.setPower(false)
+			release()
+		},
+		"resumed twice": func(a *app, f *resumeDaemon) {
+			f.err = errFake
+			release := held(a)
+			a.resumeUpdate()
+			a.setPower(false)
+			release()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := connectedApp()
+			d := &resumeDaemon{fakeDaemon: f}
+			a.d = d
+			f.status.TunRunning = true
+			a.applyStatus(f.status)
+			a.updates.state.tunWasOn = true
+			a.updates.state.watchCancel = func() {}
+			a.applyJob(job(pb.UpdateState_UPDATE_STATE_PAUSED))
+			f.updateJob = job(pb.UpdateState_UPDATE_STATE_DOWNLOADING)
+
+			resume(a, d)
+			a.async = func(fn func()) { fn() }
+			a.applyJob(f.updateJob) // the watch says so too
+			a.applyJob(job(pb.UpdateState_UPDATE_STATE_RESTARTING))
+			f.status = &pb.Status{Version: "0.2.0"} // back, and off as they left it
+			a.daemonWatchEnded()
+			if a.updates.state.phase == updateFailed {
+				t.Fatalf("the update waited for a tunnel that was turned off: %s", a.updates.state.err)
+			}
+		})
+	}
+}
+
 func TestConnectionIndicatorOutcomes(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, tc := range []struct {
