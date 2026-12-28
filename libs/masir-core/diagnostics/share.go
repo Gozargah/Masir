@@ -15,10 +15,19 @@ var ownTag = regexp.MustCompile(`^(?:` + ownTags + `)$`)
 var unquoted = []*regexp.Regexp{
 	regexp.MustCompile(`(?s)(pinned config )(.+)(: )`),
 	regexp.MustCompile(`(?s)(bound config with tag )(` + ownTags + `|.+)( > )`),
+	// What Xray logs about an outbound names it by its tag: the one the person gave it, or
+	// the provider, whose tags are often the names of its servers.
+	regexp.MustCompile(`(?s)(taking detour \[)(` + ownTags + `|.+)(\] for \[)`),
+	regexp.MustCompile(`(?s)(fallback to \[)(` + ownTags + `|.+)(\], due to )`),
+	regexp.MustCompile(`(?s)(non existing outTag: )(.+)()`),
+	regexp.MustCompile(`(?s)(the outbound )(.+)( is (?:alive|dead):)`),
+	regexp.MustCompile(`(?s)(no outbound matches subjectSelector )(.+)()`),
+	regexp.MustCompile(`(?s)(app/observatory/burst: checking )(.+)()`),
+	regexp.MustCompile(`(?s)(error ping \S+ with )(.+)(: )`),
 }
 
 // RedactToShare is Redact for text that is made to leave the device: it also takes out the
-// names that errors, from this daemon or an older one, hold without quotes.
+// names that messages, from this daemon or an older one, hold without quotes.
 func RedactToShare(detail string) string {
 	for _, re := range unquoted {
 		detail = re.ReplaceAllStringFunc(detail, func(m string) string {

@@ -59,6 +59,66 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+// Every message of the daemon, or of the Xray it runs, that holds a name without quotes. The
+// name has what the messages themselves use: spaces, colons, brackets and arrows.
+func TestRedactTakesOutUnquotedNames(t *testing.T) {
+	const name = "Ali: Home VPS (2 configs) > x"
+	const profile = "masir-profile/active-0a1b/" + name
+	for in, want := range map[string]string{
+		"proxy set to " + name:                             "proxy set to <name>",
+		"server duplicated: " + name:                       "server duplicated: <name>",
+		"server changed: " + name:                          "server changed: <name>",
+		"server deleted: " + name:                          "server deleted: <name>",
+		"outbound added: " + name:                          "outbound added: <name>",
+		"outbound altered: " + name:                        "outbound altered: <name>",
+		"outbound removed: " + name:                        "outbound removed: <name>",
+		"subscription altered: " + name:                    "subscription altered: <name>",
+		"subscription added: " + name + " (12 configs)":    "subscription added: <name> (12 configs)",
+		"subscription " + name + " refreshed (1 configs)":  "subscription <name> refreshed (1 configs)",
+		"subscription added: Home\nVPS (0 configs)":        "subscription added: <name> (0 configs)",
+		"subscription " + name + ": provider returned 403": "subscription <name>: provider returned 403",
+		"subscription added: " + name + ": i/o timeout":    "subscription added: <name>",
+		"subscription removed: 0123456789abcdef":           "subscription removed: <name>",
+		`active config "Ali \"Home\" is no longer in" is no longer in ` + name + "; it keeps running":                     "active config <str> is no longer in <name>; it keeps running",
+		`active config "` + name + `" updated from subscription`:                                                          "active config <str> updated from subscription",
+		`active config "` + name + `" changed upstream; switched to its new settings`:                                     "active config <str> changed upstream; switched to its new settings",
+		"Apply configuration: compose: pinned config " + name + ": bad outbound":                                          "Apply configuration: compose: pinned config <name>: bad outbound",
+		"apply config: compose: pinned config " + name + ": bad outbound":                                                 "apply config: compose: pinned config <name>: bad outbound",
+		"SetPower: xray config: infra/conf: failed to build outbound config with tag " + name + " > infra/conf: bad port": "SetPower: xray config: infra/conf: failed to build outbound config with tag <name> > infra/conf: bad port",
+
+		// Xray names servers by their tags, which a provider's profile brings along.
+		"[7] app/dispatcher: taking detour [" + name + "] for [tcp:www.example.com:443]":                                                               "[7] app/dispatcher: taking detour [<name>] for [tcp:<domain>:443]",
+		"[7] app/dispatcher: Hit route rule: [ads] so taking detour [" + profile + "] for [tcp:198.51.100.7:1]":                                        "[7] app/dispatcher: Hit route rule: [ads] so taking detour [<name>] for [tcp:<ip>:1]",
+		"[7] app/dispatcher: Hit route rule: [ads] so taking detour [direct] for [udp:198.51.100.7:53]":                                                "[7] app/dispatcher: Hit route rule: [ads] so taking detour [direct] for [udp:<ip>:53]",
+		"[7] app/dispatcher: non existing outTag: " + name:                                                                                             "[7] app/dispatcher: non existing outTag: <name>",
+		"app/router: fallback to [" + profile + "], due to empty tag returned":                                                                         "app/router: fallback to [<name>], due to empty tag returned",
+		"app/router: fallback to [proxy], due to empty tag returned":                                                                                   "app/router: fallback to [proxy], due to empty tag returned",
+		"app/observatory: the outbound " + profile + " is alive:0.12":                                                                                  "app/observatory: the outbound <name> is alive:0.12",
+		"app/observatory: the outbound " + profile + " is dead: GET request failed:EOF":                                                                "app/observatory: the outbound <name> is dead: GET request failed:EOF",
+		"app/observatory: no outbound matches subjectSelector [" + profile + "]":                                                                       "app/observatory: no outbound matches subjectSelector <name>",
+		"app/observatory/burst: checking " + profile:                                                                                                   "app/observatory/burst: checking <name>",
+		"app/observatory/burst: error ping https://probe.example/204 with " + profile + `: Get "https://probe.example/204": context deadline exceeded`: "app/observatory/burst: error ping <redacted> with <name>: context deadline exceeded",
+	} {
+		if got := Redact(in); got != want {
+			t.Errorf("Redact(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+// What names nothing stays as it is: it is what the log is read for.
+func TestRedactKeepsTheRest(t *testing.T) {
+	for _, msg := range []string{
+		"xray started (tun)", "imported 3 server(s)", "settings updated", "tun enabled: true", "fallback set to proxy",
+		"config applied after earlier failure", "rule added: ads", "rules disabled for the geo update: ads, video",
+		"started without 1 rule(s) the geo data can't build: ads", "update started: geo data", "refreshing geo data",
+		"analytics delivery: 2 failed sends, 0 dropped queued events", "app/observatory/burst: network is down",
+	} {
+		if got := Redact(msg); got != msg {
+			t.Errorf("Redact(%q) = %q", msg, got)
+		}
+	}
+}
+
 // A sequence in the middle of a secret must not split it into parts redaction misses.
 func TestRedactSeesThroughEscapes(t *testing.T) {
 	for _, in := range []string{

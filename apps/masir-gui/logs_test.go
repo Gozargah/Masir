@@ -372,6 +372,7 @@ func TestLogsHoldNoSecrets(t *testing.T) {
 		entry(2, "warn", "\x1b[31mdial tcp 198.51.100.7:443\x1b[0m and [2001:db8::7]:443\x07, pass\x1b[1mword=hunter2"),
 		entry(3, "error", "open /Users/someone/.config/masir/x: denied for someone@mail.example"),
 		entry(4, "info", "proxy set to Home VPS"),
+		entry(4, "info", "subscription Home VPS refreshed (3 configs)"),
 	)
 	if err := tt.Click("Copy Log"); err != nil {
 		t.Fatal(err)

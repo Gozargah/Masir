@@ -76,13 +76,29 @@ func Clean(msg string) string {
 	}, msg)
 }
 
-// named are the daemon's messages that end with the name of a server or a subscription.
-// It isn't quoted there, so general redaction can't tell it from the sentence.
-var named = regexp.MustCompile(`(?s)^(proxy set to|server (?:duplicated|changed|deleted):|subscription altered:) .+$`)
+// named are the daemon's messages about a server or a subscription: what comes before its
+// name, the name, and what comes after. It isn't quoted there, so general redaction can't
+// tell it from the sentence. A name can hold anything these messages do, so each pattern
+// is about the whole message, and takes the name to reach as far as it can. The last one
+// goes with an error, and is for a daemon older than its diagnostics.
+var named = []*regexp.Regexp{
+	regexp.MustCompile(`(?s)^(proxy set to |server (?:duplicated|changed|deleted): |outbound (?:added|altered|removed): |subscription (?:altered|removed): )(.+)()$`),
+	regexp.MustCompile(`(?s)^(subscription added: )(.+?)((?: \(\d+ configs\))?)$`),
+	regexp.MustCompile(`(?s)^(subscription )(.+)( refreshed \(\d+ configs\))$`),
+	regexp.MustCompile(`(?s)^(active config "(?:\\.|[^"\\])*" is no longer in )(.+)(; it keeps running)$`),
+	regexp.MustCompile(`(?s)^(subscription )(.+)(: )`),
+}
 
 // Redact is Clean without what could identify a person or their servers: links, addresses,
 // credentials, paths, quoted text and the names people give their servers. Cleaning comes
 // first, or an escape sequence inside a secret would hide it.
 func Redact(msg string) string {
-	return diagnostics.Redact(named.ReplaceAllString(Clean(msg), "$1 <name>"))
+	msg = Clean(msg)
+	for _, re := range named {
+		if re.MatchString(msg) {
+			msg = re.ReplaceAllString(msg, "${1}<name>${3}")
+			break
+		}
+	}
+	return diagnostics.RedactToShare(msg)
 }
