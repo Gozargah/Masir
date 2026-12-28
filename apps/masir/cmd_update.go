@@ -138,7 +138,9 @@ func cmdUpdate(a args) error {
 
 // printUpdateCheck renders `update --check --json`. Release tags start with a v and versions
 // don't, so it is dropped: a script can compare the two. The channel is the one the daemon
-// answered for, and empty when the daemon is too old to say.
+// answered for, and empty when the daemon is too old to say. current is the daemon's
+// version, which is what a release is compared with; cli is this command's own, which is
+// older when a standalone copy was left behind by an update of the service.
 func printUpdateCheck(rel *pb.ReleaseInfo) error {
 	channel := ""
 	switch rel.GetChannel() {
@@ -152,7 +154,8 @@ func printUpdateCheck(rel *pb.ReleaseInfo) error {
 		Latest    string `json:"latest"`
 		Available bool   `json:"available"`
 		Channel   string `json:"channel"`
-	}{strings.TrimPrefix(rel.GetCurrentVersion(), "v"), strings.TrimPrefix(rel.GetLatestVersion(), "v"), rel.GetAvailable(), channel})
+		CLI       string `json:"cli"`
+	}{strings.TrimPrefix(rel.GetCurrentVersion(), "v"), strings.TrimPrefix(rel.GetLatestVersion(), "v"), rel.GetAvailable(), channel, strings.TrimPrefix(version, "v")})
 }
 
 // githubRefusal says why GitHub didn't give an answer to a check it received, or "" when

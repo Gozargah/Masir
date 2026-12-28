@@ -100,15 +100,19 @@ func TestUpdateCheckJSON(t *testing.T) {
 		want    string // on stdout, or in the error
 	}{
 		{"newer", []string{"--check"}, &pb.ReleaseInfo{CurrentVersion: "0.1.11", LatestVersion: "v0.2.0", Available: true, Channel: stable}, nil, 0,
-			`{"current":"0.1.11","latest":"0.2.0","available":true,"channel":"stable"}`},
+			`{"current":"0.1.11","latest":"0.2.0","available":true,"channel":"stable","cli":"0.1.11"}`},
+		// The service was updated and this copy wasn't: nothing is available, and it is still old.
 		{"current", []string{"--check", "--channel", "beta"}, &pb.ReleaseInfo{CurrentVersion: "0.2.0", LatestVersion: "v0.2.0", Channel: beta}, nil, 0,
-			`{"current":"0.2.0","latest":"0.2.0","available":false,"channel":"beta"}`},
+			`{"current":"0.2.0","latest":"0.2.0","available":false,"channel":"beta","cli":"0.1.11"}`},
 		{"daemon without channels", []string{"--check"}, &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true}, nil, 0,
-			`{"current":"0.1.0","latest":"0.2.0","available":true,"channel":""}`},
+			`{"current":"0.1.0","latest":"0.2.0","available":true,"channel":"","cli":"0.1.11"}`},
 		{"no answer", []string{"--check"}, nil, errors.New("GitHub answered 403"), 1, "GitHub refused the request (403)"},
 		{"not a check", nil, nil, nil, 1, "--check"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			old := version
+			version = "0.1.11"
+			t.Cleanup(func() { version = old })
 			f := &releaseDaemon{release: tc.release, err: tc.err}
 			out, diagnostic, code := runJSONCommand(t, f, append([]string{"update", "--json"}, tc.argv...)...)
 			if code != tc.code {
