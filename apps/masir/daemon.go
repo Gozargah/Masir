@@ -43,6 +43,7 @@ var (
 	installBinaryFn          = installBinary
 	installServiceFn         = installService
 	waitServiceReadyFn       = waitServiceReady
+	reconcileServiceUnitFn   = reconcileServiceUnit
 	canElevateSilentlyFn     = canElevateSilently
 	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir

@@ -883,12 +883,16 @@ func friendlyUpdateError(raw string) (string, advice) {
 // the rights to write there), then its definition — a release that changes the unit
 // must apply it, not leave it for the next reinstall.
 func syncServiceBinary(job *pb.UpdateJob) error {
-	if job.StagedDir == "" || !service.Installed() {
+	if job.StagedDir == "" || !serviceIsInstalled() {
 		return nil
 	}
 	err := syncServiceCopy(job)
-	if rerr := reconcileServiceUnit(); rerr != nil {
-		ui.Warn("The service definition wasn't updated: " + message(rerr))
+	if rerr := reconcileServiceUnitFn(); rerr != nil {
+		why := "."
+		if !errors.Is(rerr, errReported) { // sudo, or what it ran, said why
+			why = ": " + message(rerr)
+		}
+		ui.Warn("The service definition wasn't updated" + why)
 		ui.Info("Run `masir daemon enable` once to apply it.")
 	}
 	return err
@@ -896,7 +900,7 @@ func syncServiceBinary(job *pb.UpdateJob) error {
 
 // syncServiceCopy is the binary half: the service's own copy of masir.
 func syncServiceCopy(job *pb.UpdateJob) error {
-	dst := service.BinaryPath()
+	dst := serviceBinaryPath()
 	if _, err := os.Stat(dst); err != nil {
 		return nil
 	}
