@@ -996,6 +996,34 @@ func TestFastestOutcomeExpiresWithTheResults(t *testing.T) {
 	}
 }
 
+// Only a test nobody asked for can keep a search waiting while results expire, as when the
+// computer sleeps through it. An answer that is gone from the rows selects nothing.
+func TestFastestIgnoresAnExpiredAnswer(t *testing.T) {
+	f := ukServers()
+	f.status.Settings.Power = true
+	r := newFastestRig(t, f)
+	c := newAwayClock(t)
+	c.now = time.Now()
+	r.a.refreshActiveLatency(context.Background())
+	quiet := r.stream("s1")
+	r.a.useFastest()
+	r.until("the search's own test", func() bool { return r.opened() == 2 })
+	own := r.stream("s1")
+	r.answer(own, "c2", 20)
+	own.end <- io.EOF
+	r.until("its end", func() bool { return r.a.latencyTests == 0 })
+	r.a.leaveLatency()
+	c.now = c.now.Add(8 * time.Hour)
+	r.a.returnLatency()
+	if _, ok := r.a.latency[serverKey{"s1", "c2"}]; ok {
+		t.Fatal("the result didn't expire")
+	}
+	r.answer(quiet, "c1", 90)
+	quiet.end <- io.EOF
+	r.idle()
+	r.wantSelections()
+}
+
 // A server that left and returned stays without a number that had expired before.
 func TestLatencyOfAReturningServerStaysExpired(t *testing.T) {
 	f := ukServers()

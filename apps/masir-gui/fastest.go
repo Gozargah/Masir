@@ -211,6 +211,9 @@ func (a *app) finishFastest(p *fastestPick) {
 		if !listed || a.latencyGen[r.key] != r.gen { // a refresh removed or replaced it
 			continue
 		}
+		if _, shown := a.latency[r.key]; !shown { // it expired
+			continue
+		}
 		if bestMs < 0 || r.ms < bestMs {
 			best, bestMs = s, r.ms
 		}
