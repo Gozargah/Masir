@@ -1,0 +1,310 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+)
+
+// ruleOrderDaemon moves rules next to a neighbour, as the daemon does since MoveRules.
+type ruleOrderDaemon struct {
+	*fakeDaemon
+	refuse error
+	moves  []string // "tags>before"
+}
+
+func (d *ruleOrderDaemon) ListRoutingRules(context.Context, *pb.ListRoutingRulesRequest, ...grpc.CallOption) (*pb.ListRoutingRulesResponse, error) {
+	return &pb.ListRoutingRulesResponse{Rules: slices.Clone(d.rules), SupportsMovingRules: true}, nil
+}
+
+func (d *ruleOrderDaemon) MoveRules(_ context.Context, r *pb.MoveRulesRequest, _ ...grpc.CallOption) (*pb.MoveRulesResponse, error) {
+	d.moves = append(d.moves, strings.Join(r.RuleTags, ",")+">"+r.BeforeRuleTag)
+	if d.refuse != nil {
+		return nil, d.refuse
+	}
+	d.rules = arrange(d.rules, orderMove{r.RuleTags, r.BeforeRuleTag}.apply(ruleTags(d.rules)), (*pb.RoutingRule).GetRuleTag)
+	return &pb.MoveRulesResponse{}, nil
+}
+
+// orderedRules has a rule of every kind, the kinds mixed, and shows them.
+func orderedRules(t *testing.T, rules ...*pb.RoutingRule) (*app, *ruleOrderDaemon, *ui.Tester) {
+	t.Helper()
+	f := ukServers()
+	f.rules = rules
+	if len(rules) == 0 {
+		f.rules = []*pb.RoutingRule{
+			{RuleTag: "ports", RuleJson: `{"port":["25"]}`, Target: "block"},
+			{RuleTag: "bank", RuleJson: `{"domain":["full:bank.test"]}`, Target: "direct"},
+			{RuleTag: "music", RuleJson: `{"process":["/Applications/Spotify.app/"]}`, Target: "proxy", Disabled: true},
+			{RuleTag: "iran", RuleJson: `{"ip":["geoip:ir"]}`, Target: "direct"},
+			{RuleTag: "shop", RuleJson: `{"domain":["full:shop.test"]}`, Target: "proxy"},
+		}
+	}
+	d := &ruleOrderDaemon{fakeDaemon: f}
+	a := newTestApp(f)
+	a.d = d
+	a.refreshLists()
+	tt := tester(a)
+	click(t, tt, "RULES")
+	return a, d, tt
+}
+
+func shownRules(a *app) string { return strings.Join(ruleTags(a.rules.rules), " ") }
+
+// numbered are the numbers and titles of the rows on screen, from top to bottom.
+func numbered(t *testing.T, a *app, tt *ui.Tester) []string {
+	t.Helper()
+	var out []string
+	var last float32
+	for _, it := range a.ruleItems {
+		title := ltr(a.metaFor(it.rule).info.title)
+		row, ok := tt.Find(title)
+		if !ok {
+			t.Fatalf("%s isn't shown: %q", title, tt.Texts())
+		}
+		n, ok := tt.Find(fmt.Sprintf("Rule %d", it.place))
+		if !ok || abs32(n.Center().Y-row.Center().Y) > 1 || n.X+n.W > row.X {
+			t.Fatalf("%s has no number %d before it: %v, %v", title, it.place, n, row)
+		}
+		if row.Y <= last {
+			t.Fatalf("%s is above the rule before it", title)
+		}
+		last = row.Y
+		out = append(out, fmt.Sprintf("%d %s", it.place, it.rule.RuleTag))
+	}
+	return out
+}
+
+func TestRulesAreOneNumberedListInTheOrderTheyAreChecked(t *testing.T) {
+	a, _, tt := orderedRules(t)
+	if want := []string{"1 ports", "2 bank", "3 music", "4 iran", "5 shop"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
+		t.Fatalf("rows = %q", numbered(t, a, tt))
+	}
+	if !tt.HasText("Checked top to bottom. The first match wins.") {
+		t.Fatalf("nothing says what the numbers mean: %q", tt.Texts())
+	}
+	// A country's addresses are told from its websites without a section title.
+	if !tt.HasText("· IPs") {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+
+	// A search leaves the numbers, and offers no drag.
+	a.ruleQuery = "test"
+	a.refreshUI()
+	tt.Advance(time.Second)
+	if want := []string{"2 bank", "5 shop"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
+		t.Fatalf("under a search the rows = %q", numbered(t, a, tt))
+	}
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if shownRules(a) != "ports bank music iran shop" {
+		t.Fatalf("a drag under a search gave %s", shownRules(a))
+	}
+}
+
+func TestDraggingARule(t *testing.T) {
+	a, d, tt := orderedRules(t)
+	a.toggleFavourite(serverKey{"s1", "c2"})
+	active, _ := a.activeKey()
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if want := []string{"1 ports", "2 shop", "3 bank", "4 music", "5 iran"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
+		t.Fatalf("rows = %q", numbered(t, a, tt))
+	}
+	// A rule that is off moves like any other, here to the end.
+	dragOnto(t, tt, ltr("Spotify"), ltr("Iran"), true)
+	if want := []string{"shop>bank", "music>"}; !reflect.DeepEqual(d.moves, want) || shownRules(a) != "ports shop bank iran music" {
+		t.Fatalf("moves = %q, order %s", d.moves, shownRules(a))
+	}
+	dragOnto(t, tt, ltr("bank.test"), ltr("shop.test"), true) // where it is
+	if len(d.moves) != 2 || a.path != mainPath || a.menu.open || len(a.notices) != 0 {
+		t.Fatalf("moves %q, page %s, menu %v, notices %q", d.moves, a.path, a.menu.open, a.notices)
+	}
+	if now, _ := a.activeKey(); now != active || !a.isFavourite(serverKey{"s1", "c2"}) || !a.ruleByTag("music").Disabled {
+		t.Fatal("the move changed the selection, a favourite or a rule")
+	}
+}
+
+// The menu of a row has what it had, and no moves.
+func TestARuleKeepsItsMenu(t *testing.T) {
+	a, _, tt := orderedRules(t)
+	at := rectOf(t, tt, ltr("bank.test")).Center()
+	tt.RightClickAt(at)
+	tt.Advance(time.Second)
+	if !a.menu.open || a.menu.tag != "bank" || abs32(a.menu.x-at.X) > 1 || abs32(a.menu.y-at.Y) > 1 {
+		t.Fatalf("menu = %+v, pressed at %v", a.menu, at)
+	}
+	rectOf(t, tt, "Edit Rule")
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "Move") {
+			t.Fatalf("the menu moves rules: %q", text)
+		}
+	}
+	click(t, tt, "Disable Rule")
+	if !a.ruleList()[1].Disabled {
+		t.Fatal("the menu acted on another rule")
+	}
+	click(t, tt, ltr("shop.test"))
+	if a.path != ruleDetailsPath || a.ruleReview.original != "shop" {
+		t.Fatalf("a click opened %q on %s", a.ruleReview.original, a.path)
+	}
+}
+
+// A rule being removed is off the list but still in the order.
+func TestDraggingBesideARuleBeingRemoved(t *testing.T) {
+	a, d, tt := orderedRules(t)
+	held(a)
+	a.removeRule("ports")
+	a.refreshUI()
+	tt.Advance(time.Second)
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if m := a.ruleOrder.pending; len(m) != 1 || m[0].ids[0] != "shop" || m[0].before != "bank" || len(d.moves) != 0 {
+		t.Fatalf("pending = %+v", m)
+	}
+	if want := []string{"1 shop", "2 bank", "3 music", "4 iran"}; !reflect.DeepEqual(numbered(t, a, tt), want) {
+		t.Fatalf("rows = %q", numbered(t, a, tt))
+	}
+}
+
+func TestRefusedRuleMoveGoesBackAndReloads(t *testing.T) {
+	a, d, tt := orderedRules(t)
+	release := held(a)
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if shownRules(a) != "ports shop bank music iran" || len(d.moves) != 0 {
+		t.Fatalf("before the daemon answered: %s, sent %q", shownRules(a), d.moves)
+	}
+	// Another client removed the rule it was to go before.
+	d.refuse = status.Error(codes.NotFound, `move rules: "bank" to move before: not found`)
+	d.rules = slices.Delete(slices.Clone(d.rules), 1, 2)
+	release()
+	tt.Advance(time.Second)
+	if shownRules(a) != "ports music iran shop" || !reflect.DeepEqual(a.notices, []string{"Couldn't move the rule. The list has changed. Try again."}) {
+		t.Fatalf("order = %s, notices %q", shownRules(a), a.notices)
+	}
+}
+
+// An older daemon knows only positions, which the app doesn't trust with where traffic goes.
+func TestOlderDaemonListsRulesWithoutMoves(t *testing.T) {
+	a, d, tt := orderedRules(t)
+	d.refuse = status.Error(codes.Unimplemented, "unknown method MoveRules")
+	a.d = d.fakeDaemon // what it lists from now on
+	send := a.ruleOrder.send
+	a.ruleOrder.send = func(ctx context.Context, m orderMove) error {
+		a.d = d
+		defer func() { a.d = d.fakeDaemon }()
+		return send(ctx, m)
+	}
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if a.movableRules || len(d.moves) != 1 || len(a.notices) != 0 {
+		t.Fatalf("movable %v, moves %q, notices %q", a.movableRules, d.moves, a.notices)
+	}
+	dragOnto(t, tt, ltr("shop.test"), ltr("bank.test"), false)
+	if want := []string{"1 ports", "2 bank", "3 music", "4 iran", "5 shop"}; len(d.moves) != 1 || !reflect.DeepEqual(numbered(t, a, tt), want) {
+		t.Fatalf("moves %q, rows %q", d.moves, numbered(t, a, tt))
+	}
+}
+
+// A rule added, renamed or removed here shows before the list is fetched again. A move made
+// meanwhile knows of it.
+func TestRuleEditsKeepTheOrderOfAMove(t *testing.T) {
+	o := orderedList{daemon: []string{"a", "b", "c"}, pending: []orderMove{{[]string{"c"}, "a"}}}
+	o.edited("", "new")
+	o.edited("", "new") // a refresh brought it first
+	if got := strings.Join(o.order(), " "); got != "new c a b" {
+		t.Fatalf("after adding a rule: %s", got)
+	}
+	o.edited("c", "sea")
+	o.edited("a", "ay")
+	if got := strings.Join(o.order(), " "); got != "new sea ay b" {
+		t.Fatalf("after renaming the rule moved and its neighbour: %s", got)
+	}
+	o.edited("b", "")
+	o.edited("gone", "")
+	if got := strings.Join(o.order(), " "); got != "new sea ay" {
+		t.Fatalf("after removing a rule: %s", got)
+	}
+}
+
+// Thousands of rules make the rows on screen and no more, their JSON is parsed once, and a
+// drag parses and builds nothing.
+func TestManyRulesStayCheap(t *testing.T) {
+	const n = 3000
+	a, d, tt := orderedRules(t, manyRules(n)...)
+	if first, last := a.rulesList.Visible(); first != 0 || last > 20 {
+		t.Fatalf("rows %d to %d are made", first, last)
+	}
+	if n := len(tt.Texts()); n > 200 {
+		t.Fatalf("%d texts are made", n)
+	}
+	metas, list := reflect.ValueOf(a.rulesMetas).Pointer(), a.rulesList.list
+	from, to := rectOf(t, tt, ltr("site4.test")).Center(), rectOf(t, tt, ltr("site0.test"))
+	drop := ui.Point{X: from.X, Y: to.Y + 2}
+	tt.Press(from, 0)
+	for i := range 20 {
+		tt.MoveTo(ui.Point{X: from.X, Y: from.Y - float32(i)})
+		tt.Frame()
+	}
+	tt.MoveTo(drop)
+	if a.rulesList.list != list {
+		t.Fatal("the drag built the list anew")
+	}
+	tt.Release(drop)
+	tt.Advance(time.Second)
+	if !reflect.DeepEqual(d.moves, []string{"r4>r0"}) || a.rules.rules[0].RuleTag != "r4" || len(a.rules.rules) != n {
+		t.Fatalf("moves = %q", d.moves)
+	}
+	if reflect.ValueOf(a.rulesMetas).Pointer() != metas {
+		t.Fatal("the move parsed the rules again")
+	}
+}
+
+// A drop far down the list doesn't send the list back to its top.
+func TestAMoveKeepsTheScroll(t *testing.T) {
+	a, d, tt := orderedRules(t, manyRules(200)...)
+	a.rulesList.ScrollTo(100, s.Start)
+	tt.Advance(time.Second)
+	first, _ := a.rulesList.Visible()
+	title := func(i int) string { return ltr(a.metaFor(a.rules.rules[i]).info.title) }
+	dragOnto(t, tt, title(first+4), title(first+2), false)
+	if len(d.moves) != 1 {
+		t.Fatalf("moves = %q", d.moves)
+	}
+	if now, _ := a.rulesList.Visible(); now < first-1 || now > first+1 {
+		t.Fatalf("the list went from row %d to %d", first, now)
+	}
+}
+
+// Settings saved when the rules were in sections that fold still load.
+func TestOldFoldedRuleSectionsAreIgnored(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	old := `{"collapsed_subscriptions":["s1"],"collapsed_rule_sections":["Applications","Domains"],"rule_scroll_key":"h:Domains","rule_scroll_row":2,"favourite_servers":["s1/c2"]}`
+	if err := os.WriteFile(a.guiSettingsFile, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.loadGUISettings()
+	if !a.collapsedSubs["s1"] || len(a.favourites) != 1 {
+		t.Fatalf("the rest of the settings: %v %v", a.collapsedSubs, a.favourites)
+	}
+	tt := tester(a)
+	click(t, tt, "RULES")
+	for _, title := range []string{"google +1", "bank.test", "Spotify"} {
+		rectOf(t, tt, ltr(title))
+	}
+	a.flushGUISettings()
+	if saved, _ := os.ReadFile(a.guiSettingsFile); strings.Contains(string(saved), "collapsed_rule_sections") {
+		t.Fatalf("saved again: %s", saved)
+	}
+}

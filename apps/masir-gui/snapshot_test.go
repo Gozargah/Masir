@@ -358,7 +358,11 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()
 			tt.Advance(50 * time.Millisecond)
 		}},
-		{"rules-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("RULES") }},
+		{"rules-dark", true, rulesSnapshot(nil)},
+		{"rules-light", false, rulesSnapshot(nil)},
+		{"rules-search", true, rulesSnapshot(func(a *app, tt *ui.Tester) { a.ruleQuery = "ir"; a.refreshUI() })},
+		{"rules-drag-dark", true, rulesSnapshot(dragRuleSnapshot)},
+		{"rules-drag-light", false, rulesSnapshot(dragRuleSnapshot)},
 		{"settings-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("Settings") }},
 		{"settings-middle", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
@@ -774,6 +778,40 @@ func subscriptionOrderSnapshot(a *app, tt *ui.Tester) {
 	to, _ := tt.Find("Open " + subs[1].Name)
 	tt.Press(from.Center(), 0)
 	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// rulesSnapshot is a list of rules of every kind, long enough for numbers of two digits and
+// to scroll, then what then does to it.
+func rulesSnapshot(then func(a *app, tt *ui.Tester)) func(a *app, tt *ui.Tester) {
+	return func(a *app, tt *ui.Tester) {
+		a.rules.rules = []*pb.RoutingRule{
+			{RuleTag: "ads", RuleJson: `{"domain":["geosite:category-ads-all"]}`, Target: "block"},
+			{RuleTag: "bank", RuleJson: `{"domain":["full:bank.test"]}`, Target: "direct"},
+			{RuleTag: "music", RuleJson: `{"process":["/Applications/Spotify.app/"]}`, Target: "proxy", Disabled: true},
+			{RuleTag: "ir-sites", RuleJson: `{"domain":["geosite:category-ir"]}`, Target: "direct"},
+			{RuleTag: "ir-ips", RuleJson: `{"ip":["geoip:ir"]}`, Target: "direct"},
+			{RuleTag: "video", RuleJson: `{"domain":["domain:a-very-long-name-of-a-video-site.example","domain:b.test"]}`, Target: "config:s1/c2"},
+			{RuleTag: "mail", RuleJson: `{"port":["25"],"network":"tcp"}`, Target: "block"},
+		}
+		a.rules.rules = append(a.rules.rules, manyRules(8)...)
+		a.movableRules = true
+		a.ruleOrder.fetched(ruleTags(a.rules.rules))
+		a.indexRules()
+		a.refreshUI()
+		_ = tt.Click("RULES")
+		tt.Advance(time.Second)
+		if then != nil {
+			then(a, tt)
+		}
+	}
+}
+
+func dragRuleSnapshot(a *app, tt *ui.Tester) {
+	from, _ := tt.Find(ltr("Iran"))
+	to, _ := tt.Find(ltr("bank.test"))
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y - 2})
 	tt.Frame()
 }
 

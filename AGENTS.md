@@ -214,7 +214,8 @@ subscriptions while smoke-testing unless that is the change under test.
   `mygo_patched` code for it, and the stock MyGo of the headless tests lets the row follow
   the pointer sideways: its own test is in the patch (`ui/masir_reorder_lock_test.go`), and
   by hand a drag in a `make gui-dev` window shows it. A row's child must not take
-  `OnPointer`, which stops a drag that starts there.
+  `OnPointer`, which stops a drag that starts there; its context menu goes in
+  `listState.Menu`. A list under a search offers no drag: what is between two rows isn't shown.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

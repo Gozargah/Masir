@@ -350,7 +350,6 @@ type guiSettings struct {
 	ConnectOnLaunch        *bool                    `json:"connect_on_launch,omitempty"`
 	UpdateChannel          string                   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string                 `json:"collapsed_subscriptions,omitempty"`
-	CollapsedRuleSections  []string                 `json:"collapsed_rule_sections,omitempty"`
 	FavouriteServers       []string                 `json:"favourite_servers,omitempty"`
 	FavouriteConfigs       map[string]favouriteMeta `json:"favourite_configs,omitempty"`
 	ServerScrollKey        string                   `json:"server_scroll_key,omitempty"`
@@ -377,13 +376,6 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(collapsed)
-	var collapsedRules []string
-	for title, c := range a.collapsedRules {
-		if c {
-			collapsedRules = append(collapsedRules, title)
-		}
-	}
-	sort.Strings(collapsedRules)
 	favourites := make([]string, 0, len(a.favourites))
 	var favouriteConfigs map[string]favouriteMeta
 	for id, on := range a.favourites {
@@ -408,7 +400,6 @@ func (a *app) currentGUISettings() guiSettings {
 		ConnectOnLaunch:        &connect,
 		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
-		CollapsedRuleSections:  collapsedRules,
 		FavouriteServers:       favourites,
 		FavouriteConfigs:       favouriteConfigs,
 		ServerScrollKey:        a.serverScrollKey,
@@ -469,14 +460,6 @@ func (a *app) loadGUISettings() {
 		}
 		for _, id := range s.CollapsedSubscriptions {
 			a.collapsedSubs[id] = true
-		}
-	}
-	if len(s.CollapsedRuleSections) > 0 {
-		if a.collapsedRules == nil {
-			a.collapsedRules = make(map[string]bool)
-		}
-		for _, title := range s.CollapsedRuleSections {
-			a.collapsedRules[title] = true
 		}
 	}
 	a.favourites = map[string]bool{}

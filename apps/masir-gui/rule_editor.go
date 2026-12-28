@@ -333,11 +333,13 @@ func (a *app) saveRule() {
 				// AddRouting's completion was waiting on the UI queue.
 				if a.ruleByTag(name) == nil {
 					a.rules.rules = append([]*pb.RoutingRule{updated}, a.rules.rules...)
+					a.ruleOrder.edited("", name)
 				}
 			} else {
 				for i, r := range a.rules.rules {
 					if r.RuleTag == original {
 						a.rules.rules[i] = updated
+						a.ruleOrder.edited(original, name)
 						break
 					}
 				}
@@ -387,6 +389,7 @@ func (a *app) deleteSelectedRule() {
 			for i, r := range a.rules.rules {
 				if r.RuleTag == tag {
 					a.rules.rules = append(a.rules.rules[:i], a.rules.rules[i+1:]...)
+					a.ruleOrder.edited(tag, "")
 					break
 				}
 			}

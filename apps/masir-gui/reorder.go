@@ -103,6 +103,38 @@ func (o *orderedList) order() []string {
 	return order
 }
 
+// edited keeps the order with a change to the list that shows before it is fetched again:
+// was is now called now. An item that wasn't there is first, and one that is gone has no
+// name now. Without this, a move shown meanwhile would put what it doesn't know last.
+func (o *orderedList) edited(was, now string) {
+	order := slices.Clone(o.daemon)
+	at := slices.Index(order, was)
+	switch {
+	case was == "" && !slices.Contains(order, now):
+		order = slices.Insert(order, 0, now)
+	case at >= 0 && now == "":
+		order = slices.Delete(order, at, at+1)
+	case at >= 0:
+		order[at] = now
+	}
+	o.daemon = order
+	if was == "" || now == "" {
+		return
+	}
+	for i, m := range o.pending {
+		m.ids = slices.Clone(m.ids)
+		for j, id := range m.ids {
+			if id == was {
+				m.ids[j] = now
+			}
+		}
+		if m.before == was {
+			m.before = now
+		}
+		o.pending[i] = m
+	}
+}
+
 // dragOrder is what a listState's Reorder calls: rows of the list, which shows the items
 // listed, were dropped before the row to. listed may lack items of the order, as one that is
 // being removed, so rows are not places in the order.
