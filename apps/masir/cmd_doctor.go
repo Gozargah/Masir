@@ -56,7 +56,7 @@ func gatherDoctorEnv() doctor.Env {
 		Client:  doctor.CLI,
 		Version: version,
 		Daemon:  runningDaemon,
-		Timeout: rpcTimeout,
+		Timeout: statusTimeout,
 	})
 }
 

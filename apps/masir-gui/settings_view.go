@@ -636,13 +636,35 @@ func (a *app) systemSectionBody(p palette) {
 				a.betaUpdatesOn(), a.setBetaUpdates)
 			cardDivider(p)
 			ui.Column().Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
-				thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
-					defer a.refreshUI()
-					a.restoreDefaults()
-				})
-				label("Keeps your servers, power state, privacy choice and update channel.", sizeCaption, 14, 400, p.muted)
+				ui.DynamicOn(binding(a, func() bool { return a.restoreAsked }), func(asked bool) { a.restoreDefaultsControl(p, asked) })
 			})
 		})
+	})
+}
+
+// restoreDefaultsControl asks before it overwrites the settings: there is no way back. The
+// button that keeps them stands where the first click was, and nothing above it moves.
+func (a *app) restoreDefaultsControl(p palette, asked bool) {
+	if !asked {
+		thinButton("reset-settings", "Restore Defaults", false, false, false, p).OnClick(func() {
+			defer a.refreshUI()
+			a.restoreAsked, a.restoreAt = true, ui.Current().Now()
+		})
+		label("Keeps your servers, power state, privacy choice and update channel.", sizeCaption, 14, 400, p.muted)
+		return
+	}
+	thinButton("keep-settings", "Keep Settings", false, false, false, p).OnClick(func() {
+		defer a.refreshUI()
+		a.restoreAsked = false
+	})
+	label("Restore all settings? Your servers, power state, privacy choice and update channel stay.", sizeCaption, 14, 500, p.errorC)
+	thinButton("confirm-reset-settings", "Restore", false, false, false, p).Style(style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC), style.Hover(style.Background(p.errorBorder))).OnClick(func() {
+		if !confirmReady(a.restoreAt) {
+			return
+		}
+		defer a.refreshUI()
+		a.restoreAsked = false
+		a.restoreDefaults()
 	})
 }
 

@@ -77,6 +77,16 @@ func (a *app) pageHeader(p palette, title string, actions ...func()) {
 	})
 }
 
+// confirmGuard is how long a confirmation takes no click after it appears. It often comes
+// up under the pointer, where the second half of a double-click would accept it.
+const confirmGuard = 400 * time.Millisecond
+
+// confirmReady reports whether a confirmation shown since then may be accepted. Call it
+// from the click: the window's clock is what it reads.
+func confirmReady(since time.Time) bool {
+	return ui.Current().Now().Sub(since) >= confirmGuard
+}
+
 // button is the button of the design: primary is the blue one, full width.
 func button(key, text string, primary, disabled, loading bool, p palette, cornerRadius ...float32) ui.Element {
 	radius := tw(2)

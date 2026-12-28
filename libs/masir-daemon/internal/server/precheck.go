@@ -16,8 +16,8 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// checkWithNewVersion asks a newly downloaded masir whether it can build every enabled
-// rule with the geo data on disk, before the update replaces anything. A new version that
+// checkWithNewVersion asks a newly downloaded masir whether it can build every rule in
+// effect with the geo data on disk, before the update replaces anything. A new version that
 // can't would start without those rules, or not at all, and the proxy would be down or
 // open where the rules said otherwise, so the update is refused and what runs is left as
 // it is. The new version answers with its own rules code and its own Xray, which is the
@@ -28,7 +28,7 @@ func (s *Server) checkWithNewVersion(ctx context.Context, bin string) error {
 
 func (s *Server) checkWithNewVersionAndGeo(ctx context.Context, bin, assets string) error {
 	req := rulecheck.Request{AssetDir: assets}
-	for _, r := range s.rulesNextStartWillLoad() {
+	for _, r := range rulesInEffect(s.stateNextStartWillLoad()) {
 		if !r.Disabled {
 			req.Rules = append(req.Rules, rulecheck.Rule{Tag: r.Tag, Match: r.Match})
 		}
@@ -50,14 +50,14 @@ func (s *Server) checkWithNewVersionAndGeo(ctx context.Context, bin, assets stri
 	return nil
 }
 
-// rulesNextStartWillLoad is what the new version will read when it starts: the saved
-// rules, which are the daemon's own unless someone edited the file by hand while it ran
+// stateNextStartWillLoad is what the new version will read when it starts: the saved
+// state, which is the daemon's own unless someone edited the file by hand while it ran
 // (the daemon doesn't re-read it). Checking the saved file means a hand edit can't slip
 // past the check and surface only after the restart. The daemon's own copy is the
 // fallback if the file can't be read.
-func (s *Server) rulesNextStartWillLoad() []store.Rule {
+func (s *Server) stateNextStartWillLoad() store.State {
 	s.mu.Lock()
-	dir, mine := s.dir, s.state.Rules
+	dir, mine := s.dir, s.state
 	s.mu.Unlock()
 	if dir == "" {
 		return mine
@@ -66,7 +66,7 @@ func (s *Server) rulesNextStartWillLoad() []store.Rule {
 	if err != nil {
 		return mine
 	}
-	return saved.Rules
+	return saved
 }
 
 // askBinary runs `bin daemon check` with req on stdin and reads the rules it reports.

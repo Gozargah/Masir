@@ -38,13 +38,10 @@ func cmdStatus(a args) error {
 		fmt.Printf("\n%s %s\n%s\n\n", ui.Bold("Masir Daemon"), ui.Red("○ Inactive (not running)"), ui.Tree([][2]string{{"", ui.Dim(hint)}}))
 		return nil
 	}
-	ctx, cancel := rpc()
-	defer cancel()
-	res, err := c.GetStatus(ctx, &pb.GetStatusRequest{})
+	st, err := promptStatus(c)
 	if err != nil {
 		return err
 	}
-	st := res.Status
 	check := a.boolean("check", true)
 
 	if a.boolean("json", false) {

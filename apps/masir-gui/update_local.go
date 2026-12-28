@@ -83,7 +83,7 @@ func (a *app) startBundledDaemonUpdate() {
 	a.updates.state.bundleSync = true
 	a.updates.state.phase = updateAuthorizing
 	a.updates.state.err = ""
-	a.updates.state.tunWasOn = a.status.GetTunRunning()
+	a.updates.state.tunWasOn = a.tunnelToRestore()
 	version := a.version
 	running := a.status.GetVersion()
 	unitPending := a.updates.state.unitPending

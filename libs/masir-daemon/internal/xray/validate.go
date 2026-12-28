@@ -1,14 +1,17 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"regexp"
 	"strings"
 
+	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/router"
 	routingsession "github.com/xtls/xray-core/app/router/session"
 	"github.com/xtls/xray-core/common"
@@ -16,6 +19,8 @@ import (
 	"github.com/xtls/xray-core/common/reflect"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/wireguard"
+	"github.com/xtls/xray-core/transport/internet/splithttp"
 )
 
 var (
@@ -87,10 +92,91 @@ func (c *Core) TestRoute(ctx context.Context, q RouteQuery) (RouteResult, error)
 	return RouteResult{RuleTag: tag, OutboundTag: res.GetOutboundTag(), Matched: true}, nil
 }
 
-// ValidateOutbound reports whether Xray can build raw as an outbound.
+// ValidateOutbound reports whether Xray can build raw as an outbound and run it.
 func ValidateOutbound(raw json.RawMessage) error {
-	_, err := buildOutbound(raw)
-	return err
+	built, err := buildOutbound(raw)
+	if err != nil {
+		return err
+	}
+	return checkOutbound(built)
+}
+
+// CheckOutbounds validates the outbounds that Apply(p) would add. A saved server was
+// validated by the version that saved it, which may have accepted what this one doesn't.
+func (c *Core) CheckOutbounds(p *Profile) error {
+	c.mu.RLock()
+	var runs map[string]item
+	if c.cur != nil {
+		runs = byTag(c.cur.outbounds)
+	}
+	c.mu.RUnlock()
+	for _, o := range p.outbounds {
+		// Building one logs Xray's warnings about it, which must not repeat at every change.
+		if have, ok := runs[o.Tag]; ok && bytes.Equal(have.JSON, o.JSON) {
+			continue
+		}
+		if err := ValidateOutbound(o.JSON); err != nil {
+			return fmt.Errorf("outbound %q: %w", o.Tag, err)
+		}
+	}
+	return nil
+}
+
+// checkOutbound refuses what Xray builds and then can't use. The XHTTP dialer panics on
+// the first connection, in a goroutine of Xray's that nothing can recover, so it must
+// never get there.
+func checkOutbound(built *core.OutboundHandlerConfig) error {
+	settings, err := built.ProxySettings.GetInstance()
+	if err != nil {
+		return err
+	}
+	if wg, ok := settings.(*wireguard.DeviceConfig); ok {
+		// Nothing beyond what Xray asks for at start: a stricter check would refuse a
+		// server that works.
+		if len(wg.Peers) == 0 {
+			return errors.New("WireGuard has no peers")
+		}
+		for _, peer := range wg.Peers {
+			if peer.PublicKey == "" {
+				return errors.New("a WireGuard peer has no publicKey")
+			}
+			if peer.Endpoint == "" {
+				return errors.New("a WireGuard peer has no endpoint")
+			}
+		}
+		for _, address := range wg.Endpoint {
+			if _, err := netip.ParseAddr(address); err == nil {
+				continue
+			}
+			if _, err := netip.ParsePrefix(address); err != nil {
+				return fmt.Errorf("WireGuard address %q isn't an IP address or prefix", address)
+			}
+		}
+	}
+	if built.SenderSettings == nil {
+		return nil
+	}
+	sender, err := built.SenderSettings.GetInstance()
+	if err != nil {
+		return err
+	}
+	cfg, ok := sender.(*proxyman.SenderConfig)
+	if !ok || cfg.StreamSettings.GetEffectiveProtocol() != "xhttp" {
+		return nil
+	}
+	transport, err := cfg.StreamSettings.GetEffectiveTransportSettings()
+	if err != nil {
+		return err
+	}
+	if xhttp, ok := transport.(*splithttp.Config); ok && xhttp.DownloadSettings != nil {
+		if xhttp.DownloadSettings.Address == nil {
+			return errors.New("XHTTP downloadSettings has no address")
+		}
+		if xhttp.DownloadSettings.GetEffectiveProtocol() != "xhttp" {
+			return errors.New("XHTTP downloadSettings uses another transport than XHTTP")
+		}
+	}
+	return nil
 }
 
 // DescribeOutbound renders what Xray builds from raw, so two outbounds that are written
@@ -161,7 +247,8 @@ func buildInbound(raw json.RawMessage) (*core.InboundHandlerConfig, error) {
 	return ic.Build()
 }
 
-func buildOutbound(raw json.RawMessage) (*core.OutboundHandlerConfig, error) {
+func buildOutbound(raw json.RawMessage) (_ *core.OutboundHandlerConfig, err error) {
+	defer recoverXray(&err) // a null in a list of peers or noises is dereferenced
 	var oc conf.OutboundDetourConfig
 	if err := json.Unmarshal(raw, &oc); err != nil {
 		return nil, err

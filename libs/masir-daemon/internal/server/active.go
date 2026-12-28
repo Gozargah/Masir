@@ -18,16 +18,26 @@ func (s *Server) SelectConfig(ctx context.Context, req *pb.SelectConfigRequest) 
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	prev, err := s.subs.Active()
-	if err != nil {
-		return nil, toStatus(err)
-	}
+	prev, damaged := s.subs.Active()
 	next := c.Active(req.SubscriptionId)
 	s.collectTrafficLocked(ctx)
-	if err := s.subs.SetActive(next); err != nil {
+	if damaged != nil {
+		// Nothing can be applied until a selection can be read again, so choosing a
+		// server is how a person repairs this.
+		if err := s.subs.ReplaceDamagedActive(next); err != nil {
+			return nil, toStatus(errors.Join(damaged, err))
+		}
+		s.Log("warn", "the saved selection couldn't be read and was kept as active.json.bad: "+damaged.Error())
+	} else if err := s.subs.SetActive(next); err != nil {
 		return nil, toStatus(err)
 	}
 	if err := s.applyLockedWithCollection(ctx, s.state, true, false); err != nil {
+		if damaged != nil {
+			// There is no selection to go back to, and going back to none would send the
+			// proxy's traffic out directly. The new one stays, and the retry loop applies it.
+			s.recordApplyFailureLocked(ctx, "Apply selection", err)
+			return nil, err
+		}
 		if rerr := s.subs.SetActive(prev); rerr != nil {
 			// The new selection is still on disk while the old one runs. Report
 			// the divergence and let the retry loop reconcile to the saved state.

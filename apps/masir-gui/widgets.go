@@ -151,10 +151,15 @@ const (
 // and stretches under the pointer. It reports the new value when clicked.
 func nativeSwitch(key, name string, on bool, size switchSize, disabled, loading bool, p palette, set func(bool), source ...func() bool) ui.Element {
 	value := ui.NewSignal(on)
-	if len(source) > 0 {
-		ui.Watch(source[0], func(v, _ bool) { value.Set(v) })
+	if len(source) == 0 {
+		return nativeSwitchOn(value, key, name, size, disabled, loading, p, set)
 	}
-	return nativeSwitchOn(value, key, name, size, disabled, loading, p, set)
+	ui.Watch(source[0], func(v, _ bool) { value.Set(v) })
+	return nativeSwitchOn(value, key, name, size, disabled, loading, p, func(next bool) {
+		set(next)
+		// A refused choice goes back. The source never changed, so the watch won't say so.
+		value.Set(source[0]())
+	})
 }
 
 // switchMotion moves the knob, and its track's colour with it: quick to leave, so the

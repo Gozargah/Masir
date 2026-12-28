@@ -91,6 +91,14 @@ func recentLogs(rows []*pb.LogEntry, n int) []*pb.LogEntry {
 	return rows
 }
 
+// logTime is an entry's time of day, with the date when that isn't today.
+func logTime(t, now time.Time) string {
+	if t.Format(time.DateOnly) != now.Format(time.DateOnly) {
+		return t.Format(time.DateTime)
+	}
+	return t.Format(time.TimeOnly)
+}
+
 // cmdLogs never starts a daemon. The daemon's history is merged with the user
 // logs before switching to live output; newer daemons mark the replay boundary,
 // while older daemons use an EOF-delimited history stream.
@@ -139,7 +147,7 @@ func cmdLogs(a args) error {
 				Message string `json:"message"`
 			}{t.Format(time.RFC3339), e.Level, e.Message})
 		}
-		prefix := ui.Dim(t.Format("15:04:05")) + " " + levelText(e.Level) + " "
+		prefix := ui.Dim(logTime(t, time.Now())) + " " + levelText(e.Level) + " "
 		for _, line := range strings.Split(daemonlog.Clean(e.Message), "\n") {
 			if _, err := fmt.Printf("%s%s\n", prefix, ui.Visual(line)); err != nil {
 				return err
