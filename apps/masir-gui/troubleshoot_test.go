@@ -396,6 +396,24 @@ func TestTroubleshootingReportHoldsNoSecrets(t *testing.T) {
 	}
 }
 
+// "No problems found" means less when the connection wasn't checked, so the report says it.
+func TestTroubleshootingReportSaysWhenMasirIsOff(t *testing.T) {
+	const off = "Masir is off, so its connection wasn't checked."
+	for name, results := range map[string]map[string]doctor.Result{"healthy": offResults, "broken": brokenResults} {
+		for _, on := range []bool{false, true} {
+			a := newTestApp(ukServers())
+			if on {
+				connect(a)
+			}
+			useChecks(t, fakeChecks(results)...)
+			openChecks(t, a)
+			if report := a.checks.report(a.version); strings.Contains(report, off) == on {
+				t.Errorf("%s, on %v:\n%s", name, on, report)
+			}
+		}
+	}
+}
+
 // The verdict and both buttons stay in place, however much there is to read between them.
 func TestTroubleshootingLayout(t *testing.T) {
 	for name, results := range map[string]map[string]doctor.Result{"healthy": nil, "off": offResults, "broken": brokenResults} {

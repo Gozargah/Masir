@@ -146,14 +146,20 @@ func (st *checkState) verdict() (title, hint string) {
 	default:
 		title, hint = "No problems found", "Masir and this device's network look fine."
 	}
-	if st.env.StatusError == "" && st.env.DaemonRunning && !st.env.Power && !st.env.AlwaysOnProxy {
-		off := "Masir is off, so its connection wasn't checked."
+	if st.off() {
 		if problems+warnings == 0 {
-			return title, off + " Turn it on and check again."
+			return title, checkedOff + " Turn it on and check again."
 		}
-		return title, hint + " " + off
+		return title, hint + " " + checkedOff
 	}
 	return title, hint
+}
+
+// checkedOff is what a run can't tell while Masir is off.
+const checkedOff = "Masir is off, so its connection wasn't checked."
+
+func (st *checkState) off() bool {
+	return st.env.StatusError == "" && st.env.DaemonRunning && !st.env.Power && !st.env.AlwaysOnProxy
 }
 
 func plural(n int, what string) string {
@@ -176,6 +182,9 @@ func (st *checkState) report(version string) string {
 	}
 	title, _ := st.verdict()
 	fmt.Fprintf(&b, "Masir troubleshooting report: %s\n", title)
+	if st.off() {
+		b.WriteString(checkedOff + "\n")
+	}
 	fmt.Fprintf(&b, "%s · %s/%s\n", st.at.UTC().Format("2006-01-02 15:04 UTC"), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "App %s · background service %s · Xray %s\n\n", versionLabel(version), known(st.env.DaemonVersion), known(st.env.XrayVersion))
 	for i, c := range st.checks {
