@@ -2,20 +2,18 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/daemonlog"
 	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -93,66 +91,6 @@ func recentLogs(rows []*pb.LogEntry, n int) []*pb.LogEntry {
 	return rows
 }
 
-// daemonKey identifies a daemon occurrence across file reads and stream replay.
-// The file reader prefixes the component, while the stream already omits it.
-// Messages are hashed so retained deduplication state stays small.
-func daemonKey(e *pb.LogEntry) string {
-	msg := strings.TrimPrefix(e.Message, "[daemon] ")
-	sum := sha256.Sum256([]byte(msg))
-	return fmt.Sprintf("%d\x00%s\x00%x", e.TimestampMs, e.Level, sum[:16])
-}
-
-const daemonHistoryWindow = 1000
-
-// daemonWindow remembers the most recent shown daemon occurrences. Counts keep
-// duplicate messages with the same timestamp distinct while replaying history.
-type daemonWindow struct {
-	limit  int
-	counts map[string]int
-	ring   []string
-	next   int
-}
-
-func newDaemonWindow(limit int) *daemonWindow {
-	return &daemonWindow{limit: limit, counts: map[string]int{}, ring: make([]string, 0, limit)}
-}
-
-func (w *daemonWindow) count(key string) int { return w.counts[key] }
-
-func (w *daemonWindow) add(key string) {
-	if len(w.ring) < w.limit {
-		w.ring = append(w.ring, key)
-	} else {
-		old := w.ring[w.next]
-		if w.counts[old] <= 1 {
-			delete(w.counts, old)
-		} else {
-			w.counts[old]--
-		}
-		w.ring[w.next] = key
-		w.next = (w.next + 1) % w.limit
-	}
-	w.counts[key]++
-}
-
-// rpcPrefix is what gRPC puts before an error's own words.
-var rpcPrefix = regexp.MustCompile(`rpc error: code = \w+ desc = `)
-
-// cleanLogMessage keeps one record on prefixed lines and keeps terminal control
-// sequences out of its detail.
-func cleanLogMessage(msg string) string {
-	msg = rpcPrefix.ReplaceAllString(ui.StripANSI(msg), "")
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n':
-			return r
-		case r == '\t' || unicode.IsControl(r):
-			return ' '
-		}
-		return r
-	}, msg)
-}
-
 // cmdLogs never starts a daemon. The daemon's history is merged with the user
 // logs before switching to live output; newer daemons mark the replay boundary,
 // while older daemons use an EOF-delimited history stream.
@@ -202,7 +140,7 @@ func cmdLogs(a args) error {
 			}{t.Format(time.RFC3339), e.Level, e.Message})
 		}
 		prefix := ui.Dim(t.Format("15:04:05")) + " " + levelText(e.Level) + " "
-		for _, line := range strings.Split(cleanLogMessage(e.Message), "\n") {
+		for _, line := range strings.Split(daemonlog.Clean(e.Message), "\n") {
 			if _, err := fmt.Printf("%s%s\n", prefix, ui.Visual(line)); err != nil {
 				return err
 			}
@@ -229,7 +167,7 @@ func cmdLogs(a args) error {
 	gen := 0
 	attached, replaying, live := false, false, false
 	var daemonHistory []*pb.LogEntry
-	shown := newDaemonWindow(daemonHistoryWindow)
+	shown := daemonlog.NewWindow(daemonlog.History)
 	replaySeen := map[string]int{}
 	var streamCancel context.CancelFunc = func() {}
 	var legacyPending map[string]int
@@ -250,7 +188,7 @@ func cmdLogs(a args) error {
 
 	processHistory := func(fresh []*pb.LogEntry, initial bool) error {
 		for _, e := range fresh {
-			shown.add(daemonKey(e))
+			shown.Add(daemonlog.Key(e))
 		}
 		if initial && !live {
 			entries := append(readLocal(), fresh...)
@@ -335,9 +273,9 @@ func cmdLogs(a args) error {
 			seen := map[string]int{}
 			var fresh []*pb.LogEntry
 			for _, e := range snapshot {
-				k := daemonKey(e)
+				k := daemonlog.Key(e)
 				seen[k]++
-				if seen[k] > shown.count(k) {
+				if seen[k] > shown.Count(k) {
 					fresh = append(fresh, e)
 				}
 			}
@@ -354,7 +292,7 @@ func cmdLogs(a args) error {
 			if len(snapshot) > 0 {
 				legacyPending = make(map[string]int, len(snapshot))
 				for _, e := range snapshot {
-					legacyPending[daemonKey(e)]++
+					legacyPending[daemonlog.Key(e)]++
 				}
 			}
 			attached, replaying = true, false
@@ -386,7 +324,7 @@ func cmdLogs(a args) error {
 			dl := clientLog{path: filepath.Join(dir, "masir-daemon.log")}
 			if rows, err := dl.read(); err == nil {
 				for _, e := range rows {
-					shown.add(daemonKey(e))
+					shown.Add(daemonlog.Key(e))
 					initial = append(initial, e)
 				}
 			}
@@ -458,7 +396,7 @@ func cmdLogs(a args) error {
 				continue
 			}
 			if legacyPending != nil {
-				k := daemonKey(r.entry)
+				k := daemonlog.Key(r.entry)
 				if legacyPending[k] > 0 {
 					legacyPending[k]--
 					if legacyPending[k] == 0 {
@@ -477,16 +415,16 @@ func cmdLogs(a args) error {
 				continue
 			}
 			if replaying {
-				k := daemonKey(r.entry)
+				k := daemonlog.Key(r.entry)
 				replaySeen[k]++
-				if replaySeen[k] <= shown.count(k) {
+				if replaySeen[k] <= shown.Count(k) {
 					continue
 				}
 				daemonHistory = append(daemonHistory, r.entry)
 				continue
 			}
-			k := daemonKey(r.entry)
-			shown.add(k)
+			k := daemonlog.Key(r.entry)
+			shown.Add(k)
 			if err := printEntry(r.entry); err != nil {
 				return err
 			}

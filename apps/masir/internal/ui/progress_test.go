@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-var ansi = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+var ansiColor = regexp.MustCompile(`\x1b\[[0-9;]*m`)
 
-func plain(s string) string { return ansi.ReplaceAllString(s, "") }
+func plain(s string) string { return ansiColor.ReplaceAllString(s, "") }
 
 func TestProgressBar(t *testing.T) {
 	for _, tc := range []struct {

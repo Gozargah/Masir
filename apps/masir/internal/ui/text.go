@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Gozargah/Masir/libs/masir-core/ansi"
 	"github.com/orochaa/go-clack/core"
 	"golang.org/x/term"
 )
@@ -130,25 +131,7 @@ func Width(s string) int {
 }
 
 // StripANSI removes ANSI escape sequences from s in a single pass.
-func StripANSI(s string) string {
-	if !strings.ContainsRune(s, 0x1b) {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	start := 0
-	for i := 0; i < len(s); {
-		if s[i] != 0x1b {
-			i++
-			continue
-		}
-		b.WriteString(s[start:i])
-		i = skipEscape(s, i)
-		start = i
-	}
-	b.WriteString(s[start:])
-	return b.String()
-}
+func StripANSI(s string) string { return ansi.Strip(s) }
 
 // Truncate cuts s to w columns, ending with "…" when it had to cut. Escapes are kept
 // and colors reset, so a cut never leaks color into what follows.
@@ -239,16 +222,7 @@ func termHeight() int {
 	return h
 }
 
-func skipEscape(s string, i int) int {
-	j := i + 1
-	if j < len(s) && s[j] == '[' {
-		j++
-		for j < len(s) && (s[j] < 0x40 || s[j] > 0x7e) {
-			j++
-		}
-	}
-	return min(j+1, len(s))
-}
+func skipEscape(s string, i int) int { return ansi.Skip(s, i) }
 
 func runeWidth(r rune) int {
 	switch {

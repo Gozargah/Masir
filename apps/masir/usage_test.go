@@ -141,9 +141,3 @@ type releaseFailure struct{ msg, reason string }
 
 func (e releaseFailure) Error() string            { return e.msg }
 func (e releaseFailure) DiagnosticReason() string { return e.reason }
-
-func TestLogsDropTheRPCPrefix(t *testing.T) {
-	if got := cleanLogMessage("SetFallback: rpc error: code = FailedPrecondition desc = select a config"); got != "SetFallback: select a config" {
-		t.Errorf("got %q", got)
-	}
-}
