@@ -112,6 +112,44 @@ func TestAddAndList(t *testing.T) {
 	}
 }
 
+// The selection is saved beside the other settings, not in the subscriptions' folder, and
+// its copy holds the chosen servers' credentials too.
+func TestStartRemovesWhatACrashedSaveOfTheSelectionLeft(t *testing.T) {
+	m := newTestManager(t, nil)
+	dir := filepath.Dir(m.activePath)
+	leftovers := []string{".active.json-0123456789ab", ".active.json-42"}
+	keep := []string{
+		"active.json",
+		"active.json.bad",
+		".settings.json-0123456789ab", // another writer's, which may be at work
+		".active.json-0123456789abc",
+		"subscriptions",
+	}
+	for _, name := range append(slices.Clone(leftovers), keep...) {
+		if name == "subscriptions" {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := NewManager(m.dir, m.activePath, nil); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	slices.Sort(keep)
+	if !slices.Equal(got, keep) {
+		t.Fatalf("after a start:\n got %q\nwant %q", got, keep)
+	}
+}
+
 func TestStartRemovesOnlyWhatACrashedSaveLeft(t *testing.T) {
 	m := newTestManager(t, nil)
 	const id = "0123456789abcdef"
