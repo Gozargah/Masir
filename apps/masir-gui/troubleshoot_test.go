@@ -396,6 +396,22 @@ func TestTroubleshootingReportHoldsNoSecrets(t *testing.T) {
 	}
 }
 
+// The daemon's last error can name a server without quoting it.
+func TestTroubleshootingReportHoldsNoServerNames(t *testing.T) {
+	for lastError, want := range map[string]string{
+		"compose: pinned config Home: my VPS (2): invalid character 'x' in literal":                                        "Cause: compose: pinned config <name>: invalid character <str> in literal\n",
+		"xray config: infra/conf: failed to build outbound config with tag Home VPS > infra/conf: unknown config id: nope": "Cause: xray config: infra/conf: failed to build outbound config with tag <name> > infra/conf: unknown config id: nope\n",
+	} {
+		a := newTestApp(ukServers())
+		connect(a)
+		useChecks(t, fakeChecks(map[string]doctor.Result{"daemon-error": {State: doctor.Fail, Detail: "Masir couldn't connect.", Cause: lastError}})...)
+		openChecks(t, a)
+		if report := a.checks.report(a.version); !strings.Contains(report, want) || strings.Contains(report, "VPS") {
+			t.Errorf("no %q in the report:\n%s", want, report)
+		}
+	}
+}
+
 // The advice is useless without the file or the host it is about, and those are the app's
 // own words. The same names inside something private don't shield it.
 func TestTroubleshootingReportKeepsTheNamesTheChecksWrote(t *testing.T) {

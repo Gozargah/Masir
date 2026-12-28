@@ -206,7 +206,7 @@ func (st *checkState) report(version string) string {
 }
 
 func redactLine(s string) string {
-	return strings.Join(strings.Fields(diagnostics.Redact(s)), " ")
+	return strings.Join(strings.Fields(diagnostics.RedactToShare(s)), " ")
 }
 
 var ownName = func() *regexp.Regexp {
