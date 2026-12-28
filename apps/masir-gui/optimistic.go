@@ -362,6 +362,12 @@ func (a *app) ruleList() []*pb.RoutingRule {
 // It fetches no lists: the daemon announces every change with a status of a new revision,
 // and applyStatus fetches them for that.
 func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx context.Context) error) {
+	a.mutateThen(failPrefix, settle, revert, nil, call)
+}
+
+// mutateThen is mutate for a change made outside the panel: failed also hears of a refusal,
+// to report it where the change was made.
+func (a *app) mutateThen(failPrefix string, settle, revert func(), failed func(title string, err error), call func(ctx context.Context) error) {
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
@@ -372,6 +378,9 @@ func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx con
 					revert()
 				}
 				a.fail(failPrefix, err)
+				if failed != nil {
+					failed(strings.TrimSuffix(failPrefix, ": "), err)
+				}
 				return
 			}
 			if settle != nil {
@@ -416,12 +425,12 @@ func sendChoice[T comparable](a *app, o *opt[T], failPrefix string, call func(ct
 	})
 }
 
-func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil) }
+func (a *app) setFallback(f pb.Fallback) { a.setFallbackThen(f, nil, nil) }
 
 // setFallbackThen changes the fallback and runs success on the UI completion
 // path only if this request still owns the pending choice when the daemon
 // accepts it.
-func (a *app) setFallbackThen(f pb.Fallback, success func()) {
+func (a *app) setFallbackThen(f pb.Fallback, success func(), failed func(title string, err error)) {
 	token := a.pend.fallback.set(f)
 	a.syncTrayMenu()
 	revert := func() {
@@ -434,17 +443,17 @@ func (a *app) setFallbackThen(f pb.Fallback, success func()) {
 			success()
 		}
 	}
-	a.mutate("Couldn't change the mode: ", settle, revert, func(ctx context.Context) error {
+	a.mutateThen("Couldn't change the mode: ", settle, revert, failed, func(ctx context.Context) error {
 		_, err := a.d.SetFallback(ctx, &pb.SetFallbackRequest{Fallback: f})
 		return err
 	})
 }
 
-func (a *app) selectServer(s server) { a.selectServerThen(s, nil) }
+func (a *app) selectServer(s server) { a.selectServerThen(s, nil, nil) }
 
 // selectServerThen selects a server and runs success on the UI completion path
 // only if this request still owns the pending choice when the daemon accepts it.
-func (a *app) selectServerThen(s server, success func()) {
+func (a *app) selectServerThen(s server, success func(), failed func(title string, err error)) {
 	if a.open == sectionServers {
 		a.onSectionClosed(sectionServers)
 		a.open = sectionNone
@@ -463,7 +472,7 @@ func (a *app) selectServerThen(s server, success func()) {
 			success()
 		}
 	}
-	a.mutate("Couldn't select that server: ", settle, revert, func(ctx context.Context) error {
+	a.mutateThen("Couldn't select that server: ", settle, revert, failed, func(ctx context.Context) error {
 		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
 		return err
 	})

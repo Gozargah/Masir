@@ -140,15 +140,16 @@ type app struct {
 	subscriptionList       listState
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
-	busy                   string          // what a running action is called, e.g. "Connecting…"
-	powerSending           bool            // a power call is out; a newer choice follows it
-	powerRPC               sync.Mutex      // held while a power change is on its way to the daemon
-	powerClosed            atomic.Bool     // the app is quitting: only its own Off may still be sent
-	powerDone              func()          // what the latest power choice runs once accepted
-	powerSlow              bool            // the latest power choice is taking long enough to say so
-	query                  string          // search in the server list
-	collapsedSubs          map[string]bool // subscription group IDs collapsed in server lists
-	collapsedRules         map[string]bool // rule section titles collapsed in rules panel
+	busy                   string                        // what a running action is called, e.g. "Connecting…"
+	powerSending           bool                          // a power call is out; a newer choice follows it
+	powerRPC               sync.Mutex                    // held while a power change is on its way to the daemon
+	powerClosed            atomic.Bool                   // the app is quitting: only its own Off may still be sent
+	powerDone              func()                        // what the latest power choice runs once accepted
+	powerFailed            func(title string, err error) // and what it runs once refused
+	powerSlow              bool                          // the latest power choice is taking long enough to say so
+	query                  string                        // search in the server list
+	collapsedSubs          map[string]bool               // subscription group IDs collapsed in server lists
+	collapsedRules         map[string]bool               // rule section titles collapsed in rules panel
 	ruleQuery              string
 	notices                []string // toasts waiting for the next frame
 	noticeByID             map[string]*notice

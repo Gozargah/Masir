@@ -81,6 +81,17 @@ func (s *shell) trayFeedback(body string) {
 	}
 }
 
+// trayFailed reports a tray action that was refused. The menu can't show why, and the
+// notice waits for a panel that may not open for hours, so the system shows it too.
+func (s *shell) trayFailed(title string, err error) {
+	if kind, _, ok := elevationKindOf(err); ok && kind == elevationCancelled {
+		return // they closed the password prompt themselves
+	}
+	if s.a.isPanelHidden() {
+		showTrayNotification(title)
+	}
+}
+
 // trayFooter is the status at the bottom of the tray menu: the connection
 // state and its tone for the status dot, the local proxy endpoint and the
 // app version.

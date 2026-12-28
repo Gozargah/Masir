@@ -572,24 +572,40 @@ func TestTrayWindowsFeedbackOnlyOnAcceptedActions(t *testing.T) {
 		it.Click(it, nil)
 	}
 
-	f.failFallback = errors.New("denied")
-	click("routing-direct")
-	if len(got) != 0 {
-		t.Fatalf("rejected fallback showed success feedback: %q", got)
+	// A refused action says so, once, and never that it worked.
+	a.panelHidden = func() bool { return true }
+	refused := func(id, want string) {
+		t.Helper()
+		got = nil
+		click(id)
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("rejected %s showed %q, want [%s]", id, got, want)
+		}
+		if !hasNotice(a, want+". Try again in a moment.") {
+			t.Fatalf("rejected %s left no notice for the panel: %v", id, a.notices)
+		}
+		got = nil
 	}
+	f.failFallback = errors.New("denied")
+	refused("routing-direct", "Couldn't change the mode")
 	f.failFallback = nil
 
 	f.failPow = errors.New("denied")
-	click("tray-connect")
-	if len(got) != 0 {
-		t.Fatalf("rejected power toggle showed success feedback: %q", got)
-	}
+	refused("tray-connect", "Couldn't connect")
 	f.failPow = nil
 
 	f.failSelect = errors.New("denied")
-	click("favourite:" + favouriteID(serverKey{"s1", "c2"}))
+	refused("favourite:"+favouriteID(serverKey{"s1", "c2"}), "Couldn't select that server")
+	refused("tray-active-server", "Couldn't select that server")
+
+	// An open panel shows its own notice, and a password prompt they closed is no news.
+	a.panelHidden = func() bool { return false }
+	click("tray-active-server")
+	a.panelHidden = func() bool { return true }
+	f.failSelect = &elevationError{kind: elevationCancelled, msg: "permission wasn't granted"}
+	click("tray-active-server")
 	if len(got) != 0 {
-		t.Fatalf("rejected server selection showed success feedback: %q", got)
+		t.Fatalf("notified %q, want nothing", got)
 	}
 	f.failSelect = nil
 
@@ -625,8 +641,8 @@ func TestTrayFallbackStaleFailureKeepsNewerChoice(t *testing.T) {
 	t.Cleanup(func() { a.async = oldAsync })
 
 	s := &shell{a: a}
-	s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil)
-	s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil)
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, nil, nil)
+	s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, nil, nil)
 	if len(queued) != 2 {
 		t.Fatalf("queued RPCs = %d, want 2", len(queued))
 	}

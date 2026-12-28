@@ -119,7 +119,7 @@ func (s *shell) connectMenuItem() *mygo.MenuItem {
 				} else {
 					s.trayFeedback("Disconnected")
 				}
-			})
+			}, s.trayFailed)
 			s.sync()
 			s.refreshOpenTrayMenu()
 		},
@@ -159,7 +159,7 @@ func (s *shell) activeServerMenuItem(displayed map[serverKey]bool) *mygo.MenuIte
 			return
 		}
 		title, _ := serverMenuLabel(srv)
-		s.a.selectServerThen(srv, func() { s.trayFeedback("Selected " + title) })
+		s.a.selectServerThen(srv, func() { s.trayFeedback("Selected " + title) }, s.trayFailed)
 		s.sync()
 		s.refreshOpenTrayMenu()
 	}
@@ -223,7 +223,7 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, func() {
 				s.trayFeedback("Routing fallback: Tunnel")
-			})
+			}, s.trayFailed)
 			s.sync()
 			s.refreshOpenTrayMenu()
 		},
@@ -235,7 +235,7 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, func() {
 				s.trayFeedback("Routing fallback: Direct")
-			})
+			}, s.trayFailed)
 			s.sync()
 			s.refreshOpenTrayMenu()
 		},
@@ -307,7 +307,7 @@ func (s *shell) favouriteMenuItems(limit int) []*mygo.MenuItem {
 					target = current
 				}
 				title, _ := serverMenuLabel(target)
-				s.a.selectServerThen(target, func() { s.trayFeedback("Selected " + title) })
+				s.a.selectServerThen(target, func() { s.trayFeedback("Selected " + title) }, s.trayFailed)
 				s.sync()
 				s.refreshOpenTrayMenu()
 			},

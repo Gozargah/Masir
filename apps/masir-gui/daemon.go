@@ -20,7 +20,7 @@ const powerGrace = 500 * time.Millisecond
 // powerSlowAfter schedules that; tests replace it.
 var powerSlowAfter = func(d time.Duration, fn func()) { time.AfterFunc(d, fn) }
 
-func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
+func (a *app) setPower(on bool) { a.setPowerThen(on, nil, nil) }
 
 // setPowerThen changes the connection state and runs success on the UI
 // completion path only if this request still owns the pending choice when the
@@ -28,7 +28,7 @@ func (a *app) setPower(on bool) { a.setPowerThen(on, nil) }
 //
 // The switch never waits for the daemon. A choice made while an earlier one is still
 // being applied replaces it, and goes out when the earlier call returns.
-func (a *app) setPowerThen(on bool, success func()) {
+func (a *app) setPowerThen(on bool, success func(), failed func(title string, err error)) {
 	// A manual choice, including the tray and the switch, ends any pending launch
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
@@ -61,7 +61,7 @@ func (a *app) setPowerThen(on bool, success func()) {
 			}
 		})
 	})
-	a.powerDone = success
+	a.powerDone, a.powerFailed = success, failed
 	a.syncTrayMenu()
 	if !a.powerSending {
 		a.powerSending = true
@@ -94,8 +94,8 @@ func (a *app) sendPower() {
 				a.sendPower()
 				return
 			}
-			success := a.powerDone
-			a.busy, a.powerSending, a.powerDone = "", false, nil
+			success, failed := a.powerDone, a.powerFailed
+			a.busy, a.powerSending, a.powerDone, a.powerFailed = "", false, nil, nil
 			if err != nil {
 				a.pend.power.revert()
 			} else {
@@ -111,6 +111,9 @@ func (a *app) sendPower() {
 					title = "Couldn't disconnect"
 				}
 				a.fail(title, err)
+				if failed != nil {
+					failed(title, err)
+				}
 			}
 		})
 	})
