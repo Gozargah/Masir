@@ -21,12 +21,14 @@ type serverPickerKey struct {
 	folds     uint64
 	active    serverKey
 	hasActive bool
+	fastest   bool // the list ends with the fastest-server area
 }
 
 func (a *app) serverPickerKey() serverPickerKey {
 	a.uiRevision.Get()
 	a.uiSubs.Get()
 	a.uiStatus.Get()
+	a.uiLatency.Get() // a search for the fastest server starts and ends with it
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	a.mainServerFolds.update(query)
 	foldRev := a.serverFoldRev
@@ -34,14 +36,12 @@ func (a *app) serverPickerKey() serverPickerKey {
 		foldRev = a.mainServerFolds.rev
 	}
 	active, ok := a.activeKey()
-	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok}
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, fastest: a.showsFastest()}
 }
 
 func (a *app) serverPicker(p palette) {
 	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
 		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-			a.fastestProgress(p)
-			a.fastestButton(p, allServers, "Use the fastest server", iconMD, variantSubtle, 13)
 			// Only the busy state changes this button. Results bump uiLatency
 			// once per node; rebuilding on each would drop its tooltip and
 			// restart its hover while the test is running.
@@ -73,6 +73,10 @@ func (a *app) serverPickerRows(p palette) {
 	active, _ := a.activeKey()
 	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
 	a.serverItems = items
+	rows := len(items)
+	if a.showsFastest() {
+		rows++
+	}
 
 	height := a.serverListH
 	if height <= 0 {
@@ -111,7 +115,11 @@ func (a *app) serverPickerRows(p palette) {
 		a.serverScrollRestored = true
 		a.lastServerTop = target
 	}
-	list := containListScroll(indexedList(&a.serversList, len(items), func(i int) {
+	list := containListScroll(indexedList(&a.serversList, rows, func(i int) {
+		if a.isFastestArea(i) {
+			a.fastestArea(p)
+			return
+		}
 		it := a.serverItems[i]
 		if it.group != nil {
 			g := it.group
@@ -120,7 +128,7 @@ func (a *app) serverPickerRows(p palette) {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
 			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
-				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails, true)
+				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Server group "+g.name, func() { folds.toggle(a, g.id) }, openDetails)
 			})
 			return
 		}
@@ -364,10 +372,7 @@ func (f *serverSearchFolds) toggle(a *app, id string) {
 	f.rev++
 }
 
-// groupHeader is the row over a group's servers. selects says that choosing a server here
-// connects through it, so the group can offer its fastest one; a rule's destination
-// picker shows the same groups for another purpose.
-func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func(), selects bool) {
+func (a *app) groupHeader(p palette, id, title string, countServers int, collapsed bool, headerLabel string, toggle, openDetails func()) {
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Padding(tw(0.75), tw(4), tw(0.75), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
@@ -381,15 +386,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 			if countServers == 1 {
 				n = "1 node"
 			}
-			drawCount := func() {
-				ui.Text(func() string {
-					a.uiLatency.Get()
-					if selects && a.fastest != nil && a.fastest.scope == id {
-						return a.fastest.progress()
-					}
-					return n
-				}).Style(style.FontSize(sizeCaption), style.FixedLineHeight(18), style.TextColor(p.muted), style.FontFeatures("tnum"))
-			}
+			drawCount := func() { label(n, sizeCaption, 18, 400, p.muted) }
 			if toggle == nil {
 				ui.Row().Style(style.Height(18), style.PaddingStart(tw(1)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip)).Children(drawTitle)
 				drawCount()
@@ -419,12 +416,19 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					toggle()
 				})
 			}
-			if selects && countServers > 1 {
-				a.fastestButton(p, id, "Use the fastest server in "+title, iconXS, variantGhost, 10)
-			}
 			iconButton("group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10).OnClick(func() {
 				defer a.refreshUI()
-				if targets := a.groupServers(id); len(targets) > 0 {
+				var targets []server
+				if id == favouritesGroupID {
+					targets = a.favouriteServers()
+				} else {
+					for _, s := range a.subscriptions.servers {
+						if s.key.sub == id || (id == "custom" && s.key.sub == "") {
+							targets = append(targets, s)
+						}
+					}
+				}
+				if len(targets) > 0 {
 					a.testServers(targets...)
 				}
 			})

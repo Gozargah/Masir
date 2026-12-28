@@ -127,6 +127,8 @@ type app struct {
 	latencyGen map[serverKey]uint64
 	// fastest is the search for the fastest server that is running, or nil.
 	fastest *fastestPick
+	// fastestNote is how the last search ended without switching, shown where it ran.
+	fastestNote fastestNote
 
 	// What the person is doing.
 	path                   pagePath
@@ -368,6 +370,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 	// rulesPanelRows binds the rules list's key and labels to the items of the
 	// list it is about to build.
 	a.serversList.Key = func(i int) any {
+		if a.isFastestArea(i) {
+			return fastestAreaKey
+		}
 		if i < 0 || i >= len(a.serverItems) {
 			return nil
 		}
@@ -377,6 +382,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		return i >= 0 && i < len(a.serverItems) && a.serverItems[i].group != nil
 	}
 	a.serversList.Label = func(i int) string {
+		if a.isFastestArea(i) {
+			return "Fastest server"
+		}
 		if i < 0 || i >= len(a.serverItems) {
 			return ""
 		}

@@ -6,16 +6,22 @@ import (
 	"io"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
+
+const fastestLabel = "Use the Fastest Server"
 
 // steppedDaemon answers latency tests one result at a time, as the test sends them.
 type steppedDaemon struct {
@@ -177,7 +183,9 @@ func (r *fastestRig) wantNotices(want ...string) {
 func TestFastestTestsEveryServerAndSelectsTheWinner(t *testing.T) {
 	r := newFastestRig(t, multiSubDaemon())
 	tt := tester(r.a)
-	if err := tt.Click("Use the fastest server"); err != nil {
+	r.a.serversList.ScrollToEnd()
+	tt.Advance(time.Second)
+	if err := tt.Click(fastestLabel); err != nil {
 		t.Fatal(err)
 	}
 	for sub, ids := range map[string][]string{"s1": {"c1", "c2"}, "s2": {"c3", "c4"}, "s3": {"c5", "c6"}} {
@@ -218,17 +226,17 @@ func TestFastestTestsEveryServerAndSelectsTheWinner(t *testing.T) {
 func TestFastestShowsProgressAndStops(t *testing.T) {
 	r := newFastestRig(t, ukServers())
 	tt := tester(r.a)
-	if err := tt.Click("Use the fastest server"); err != nil {
+	if err := tt.Click(fastestLabel); err != nil {
 		t.Fatal(err)
 	}
 	old := r.stream("s1")
 	tt.Frame()
-	if !tt.HasText("0/2") || len(r.a.testing) != 2 {
+	if !tt.HasText("Tested 0 of 2") || len(r.a.testing) != 2 {
 		t.Fatalf("no progress: testing = %v, texts = %v", r.a.testing, tt.Texts())
 	}
 	r.answer(old, "c2", 42)
 	tt.Frame()
-	if !tt.HasText("1/2") {
+	if !tt.HasText("Tested 1 of 2") {
 		t.Fatalf("progress did not advance: %v", tt.Texts())
 	}
 	if err := tt.Click("Stop testing"); err != nil {
@@ -238,13 +246,13 @@ func TestFastestShowsProgressAndStops(t *testing.T) {
 		t.Fatalf("still testing %v, stream: %v", r.a.testing, old.ctx.Err())
 	}
 	tt.Frame()
-	if tt.HasText("1/2") {
+	if tt.HasText("Tested 1 of 2") {
 		t.Fatal("the progress stayed after Stop")
 	}
 
 	// A new search before the old stream has wound down tests every server again, and
 	// the old stream's end can't take a row from it.
-	if err := tt.Click("Use the fastest server"); err != nil {
+	if err := tt.Click(fastestLabel); err != nil {
 		t.Fatal(err)
 	}
 	r.until("the second test", func() bool { return r.opened() == 2 })
@@ -260,7 +268,7 @@ func TestFastestShowsProgressAndStops(t *testing.T) {
 
 func TestFastestChoosesAmongTheServersThatAnswered(t *testing.T) {
 	r := newFastestRig(t, multiSubDaemon())
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	r.answer(r.stream("s1"), "c1", 0)
 	r.answer(r.stream("s1"), "c2", 120)
 	r.answer(r.stream("s2"), "c3", 0)
@@ -271,46 +279,134 @@ func TestFastestChoosesAmongTheServersThatAnswered(t *testing.T) {
 	r.wantNotices()
 }
 
-func TestFastestSaysWhenNoServerResponded(t *testing.T) {
-	r := newFastestRig(t, ukServers())
-	r.a.useFastest(allServers)
-	r.answer(r.stream("s1"), "c1", 0)
-	r.answer(r.stream("s1"), "c2", 0)
-	r.idle()
-	r.wantSelections()
-	r.wantNotices("No server responded")
-	if r.a.open != sectionServers {
-		t.Fatal("the list closed though nothing was selected")
+// How a search ended without switching shows where it ran, not in a toast over it.
+func TestFastestSaysInItsAreaWhyNothingChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		end  func(r *fastestRig, s *steppedStream)
+		want string
+	}{
+		{"no server answered", func(r *fastestRig, s *steppedStream) {
+			r.answer(s, "c1", 0)
+			r.answer(s, "c2", 0)
+		}, "No server responded"},
+		{"the daemon refused", func(r *fastestRig, s *steppedStream) {
+			s.end <- errors.New("the daemon could not test it")
+		}, "Couldn't test the servers. Try again in a moment."},
+		{"the fastest is in use", func(r *fastestRig, s *steppedStream) {
+			r.answer(s, "c1", 30)
+			r.answer(s, "c2", 60)
+		}, "The fastest server is already selected"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFastestRig(t, ukServers())
+			tt := tester(r.a)
+			tt.UseScreenReader()
+			if err := tt.Click(fastestLabel); err != nil {
+				t.Fatal(err)
+			}
+			tc.end(r, r.stream("s1"))
+			r.idle()
+			tt.Frame()
+			r.wantSelections()
+			r.wantNotices()
+			if !tt.HasText(tc.want) || !tt.HasText(fastestLabel) || r.a.open != sectionServers {
+				t.Fatalf("texts = %v, open = %v", tt.Texts(), r.a.open)
+			}
+			tt.Advance(time.Second) // a screen reader gets the tree at its own pace
+			if said := tt.Announcements(); !slices.Contains(said, tc.want) {
+				t.Fatalf("announced %q", said)
+			}
+			// The next search starts with a clean line.
+			if err := tt.Click(fastestLabel); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if tt.HasText(tc.want) {
+				t.Fatal("the last search's outcome stayed over the new one")
+			}
+			r.a.stopFastest()
+			r.idle()
+		})
 	}
+}
 
-	// A test that couldn't run says so instead of blaming the servers, and says it once.
-	r = newFastestRig(t, multiSubDaemon())
-	r.a.useFastest(allServers)
+// The outcome doesn't wait in the area for another day.
+func TestFastestOutcomeGoesWithTheList(t *testing.T) {
+	for name, do := range map[string]func(*app){
+		"the list closed":     func(a *app) { a.toggle(sectionServers) },
+		"another page opened": func(a *app) { a.openPage(settingsPath) },
+		"the power changed":   func(a *app) { a.async = func(func()) {}; a.setPower(true) },
+		"a server was chosen elsewhere": func(a *app) {
+			st := proto.Clone(a.status).(*pb.Status)
+			st.ActiveConfigId = "c2"
+			a.applyStatus(st)
+		},
+		"another test started": func(a *app) { a.async = func(func()) {}; a.testServers() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			a.open = sectionServers
+			a.fastestNote = fastestNote{title: "No server responded", problem: true, active: a.chosenServer()}
+			a.applyStatus(statusWithTraffic(a, 7))
+			if a.fastestNote.title == "" {
+				t.Fatal("a status update took it away")
+			}
+			do(a)
+			if a.fastestNote != (fastestNote{}) {
+				t.Fatalf("still says %q", a.fastestNote.text())
+			}
+		})
+	}
+}
+
+// A reason that takes more than a line is not cut off by the end of the list.
+func TestFastestShowsAllOfALongReason(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	r := newFastestRig(t, f)
+	tt := tester(r.a)
+	r.a.serversList.ScrollToEnd()
+	tt.Advance(time.Second)
+	if err := tt.Click(fastestLabel); err != nil {
+		t.Fatal(err)
+	}
+	r.stream("s1").end <- status.Error(codes.PermissionDenied, "refused")
+	r.idle()
+	tt.Advance(time.Second)
+	text, ok := tt.Find("Couldn't test the servers. Permission denied. Check your access and try again.")
+	list := r.a.serversList.list.Bounds()
+	if !ok || text.H < 2*fastestLineHeight || text.Y+text.H > list.Y+list.H {
+		t.Fatalf("reason at %v (%v) in the list at %v", text, ok, list)
+	}
+}
+
+// Without the area on screen a toast says it, once for all the subscriptions.
+func TestFastestTellsAPersonWhoScrolledAway(t *testing.T) {
+	f := multiSubDaemon()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...)
+	r := newFastestRig(t, f)
+	tt := tester(r.a)
+	r.a.useFastest()
+	tt.Frame()
 	for _, sub := range []string{"s1", "s2", "s3"} {
 		r.stream(sub).end <- errors.New("the daemon could not test it")
 	}
 	r.idle()
 	r.wantSelections()
-	if len(r.a.notices) != 1 || r.a.noticeByID[r.a.notices[0]].title != "Couldn't complete the latency test" {
+	if len(r.a.notices) != 1 || r.a.noticeByID[r.a.notices[0]].title != "Couldn't test the servers" {
 		t.Fatalf("notices = %q", r.a.notices)
 	}
-}
-
-func TestFastestKeepsAServerThatIsAlreadySelected(t *testing.T) {
-	r := newFastestRig(t, ukServers())
-	r.a.useFastest(allServers)
-	r.answer(r.stream("s1"), "c1", 30)
-	r.answer(r.stream("s1"), "c2", 60)
-	r.idle()
-	r.wantSelections()
-	r.wantNotices("The fastest server is already selected")
+	if r.a.fastestNote != (fastestNote{}) {
+		t.Fatal("said twice")
+	}
 }
 
 func TestFastestWaitsForTestsAlreadyRunning(t *testing.T) {
 	r := newFastestRig(t, ukServers())
 	r.a.testServers(server{key: serverKey{"s1", "c2"}})
 	running := r.stream("s1")
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	r.until("the search's own test", func() bool { return r.opened() == 2 })
 	own := r.stream("s1")
 	if !slices.Equal(own.ids, []string{"c1"}) {
@@ -327,7 +423,7 @@ func TestFastestWaitsForTestsAlreadyRunning(t *testing.T) {
 	r = newFastestRig(t, ukServers())
 	r.a.testServers(server{key: serverKey{"s1", "c2"}})
 	running = r.stream("s1")
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	r.a.stopFastest()
 	if running.ctx.Err() != nil || len(r.a.testing) != 1 || !r.a.testing[serverKey{"s1", "c2"}] {
 		t.Fatalf("testing = %v, stream: %v", r.a.testing, running.ctx.Err())
@@ -369,7 +465,7 @@ func TestFastestNeverSwitchesUnderThePerson(t *testing.T) {
 			f := multiSubDaemon()
 			f.status.Settings.Power = tc.on
 			r := newFastestRig(t, f)
-			r.a.useFastest(allServers)
+			r.a.useFastest()
 			r.answer(r.stream("s2"), "c4", 10)
 			for _, sub := range []string{"s1", "s2", "s3"} {
 				r.stream(sub)
@@ -387,7 +483,7 @@ func TestFastestNeverSwitchesUnderThePerson(t *testing.T) {
 
 func TestFastestGivesWayToAnotherTest(t *testing.T) {
 	r := newFastestRig(t, multiSubDaemon())
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	s1, s2, s3 := r.stream("s1"), r.stream("s2"), r.stream("s3")
 	r.a.testServers(server{key: serverKey{"s1", "c1"}}) // being tested: nothing starts
 	if r.a.fastest == nil {
@@ -423,7 +519,7 @@ func TestFastestOutlivesBackgroundUpdates(t *testing.T) {
 	f := ukServers()
 	f.status.Settings.Power = true
 	r := newFastestRig(t, f)
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	s := r.stream("s1")
 	r.answer(s, "c1", 90)
 	r.a.refreshActiveLatency(context.Background())
@@ -443,7 +539,7 @@ func TestFastestOutlivesBackgroundUpdates(t *testing.T) {
 func TestFastestSkipsAServerARefreshTookAway(t *testing.T) {
 	f := multiSubDaemon()
 	r := newFastestRig(t, f)
-	r.a.useFastest(allServers)
+	r.a.useFastest()
 	r.answer(r.stream("s2"), "c3", 10)
 	r.answer(r.stream("s2"), "c4", 30)
 	r.answer(r.stream("s1"), "c1", 90)
@@ -456,75 +552,212 @@ func TestFastestSkipsAServerARefreshTookAway(t *testing.T) {
 	r.wantSelections("s1/c2")
 }
 
-func TestFastestWithinAGroup(t *testing.T) {
+// The button is the last thing in the list, once, and beside no latency test.
+func TestFastestAreaEndsTheServerList(t *testing.T) {
 	f := multiSubDaemon()
-	f.subs[2].Configs = f.subs[2].Configs[:1]
-	f.configs["s3"] = f.subs[2].Configs
-	r := newFastestRig(t, f)
-	r.a.favourites = map[string]bool{"s1/c2": true, "s3/c5": true}
-	r.a.favouritesRev++
-	r.a.refreshUI()
-	tt := tester(r.a)
-	if _, ok := tt.Find("Use the fastest server in US Fast"); ok {
-		t.Fatal("a group of one server offers its fastest")
-	}
-	if err := tt.Click("Use the fastest server in Favourites"); err != nil {
-		t.Fatal(err)
-	}
-	s1, s3 := r.stream("s1"), r.stream("s3")
-	if r.opened() != 2 || !slices.Equal(s1.ids, []string{"c2"}) || !slices.Equal(s3.ids, []string{"c5"}) {
-		t.Fatalf("tested %v and %v in %d streams", s1.ids, s3.ids, r.opened())
-	}
-	r.answer(s1, "c2", 50)
-
-	// Another group's search takes over from this one.
-	if err := tt.Click("Use the fastest server in Germany VPN"); err != nil {
-		t.Fatal(err)
-	}
-	s2 := r.stream("s2")
-	r.answer(s2, "c3", 70)
-	r.answer(s2, "c4", 60)
-	r.idle()
-	r.wantSelections("s2/c4")
-}
-
-func TestFastestInSubscriptionDetails(t *testing.T) {
-	r := newFastestRig(t, ukServers())
-	r.a.openSubscription("s1")
-	tt := tester(r.a)
-	if err := tt.Click("Use the fastest server in marzban"); err != nil {
-		t.Fatal(err)
-	}
-	s := r.stream("s1")
-	r.answer(s, "c1", 80)
-	tt.Frame()
-	if !tt.HasText("1/2") {
-		t.Fatalf("no progress in the header: %v", tt.Texts())
-	}
-	r.answer(s, "c2", 20)
-	r.idle()
-	r.wantSelections("s1/c2")
-	if len(r.a.notices) != 1 || r.a.noticeByID[r.a.notices[0]].kind != "success" {
-		t.Fatalf("notices = %q", r.a.notices)
-	}
-	if r.a.path != subscriptionDetailsPath {
-		t.Fatal("the page closed")
-	}
-}
-
-// A rule's destination picker shows the same groups, but choosing there pins a rule.
-func TestRuleDestinationsOfferNoFastestServer(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.newRule()
-	a.rulePage.expanded = "destination"
+	a := newTestApp(f)
+	a.favourites = map[string]bool{"s1/c2": true, "s3/c5": true}
+	a.favouritesRev++
+	a.open = sectionServers
 	a.refreshUI()
 	tt := tester(a)
-	tt.Advance(time.Second)
-	if _, ok := tt.Find("Test all marzban configs"); !ok {
-		t.Fatal("the destination picker isn't open")
+	check := func(when string) {
+		t.Helper()
+		a.serversList.ScrollToEnd()
+		tt.Frame()
+		tt.Advance(time.Second)
+		button, ok := tt.Find(fastestLabel)
+		if !ok {
+			t.Fatalf("%s: no button: %v", when, tt.Texts())
+		}
+		var buttons, lists int
+		for _, n := range tt.AccessAll() {
+			if strings.Contains(strings.ToLower(n.Name), "use the fastest") {
+				buttons++
+			}
+			if n.Name == "Fastest server" {
+				lists++
+			}
+		}
+		if buttons != 1 || lists != 1 {
+			t.Fatalf("%s: %d buttons in %d rows", when, buttons, lists)
+		}
+		last := a.serverItems[len(a.serverItems)-1]
+		name := "Test all US Fast configs"
+		if last.group == nil {
+			name = "Use " + last.srv.cfg.GetName()
+		}
+		if above, ok := tt.Find(name); !ok || above.Y+above.H > button.Y {
+			t.Fatalf("%s: the button at %v isn't under the last row at %v", when, button, above)
+		}
+		seen := map[any]bool{}
+		for i := range len(a.serverItems) + 1 {
+			key := a.serversList.Key(i)
+			if key == nil || seen[key] {
+				t.Fatalf("%s: row %d has the key %v", when, i, key)
+			}
+			seen[key] = true
+		}
+		if a.serversList.Header(len(a.serverItems)) {
+			t.Fatalf("%s: the area is a section header", when)
+		}
 	}
-	if _, ok := tt.Find("Use the fastest server in marzban"); ok {
-		t.Fatal("the destination picker can switch the connection")
+	check("open groups")
+	a.toggleGroupCollapse("s3")
+	a.refreshUI()
+	check("last group folded")
+	for _, id := range []string{favouritesGroupID, "s1", "s2"} {
+		a.toggleGroupCollapse(id)
+	}
+	a.refreshUI()
+	check("every group folded")
+}
+
+// It fills the list's width, and nothing under or over it moves as a search starts.
+func TestFastestAreaKeepsItsSize(t *testing.T) {
+	r := newFastestRig(t, ukServers())
+	tt := tester(r.a)
+	tt.Advance(time.Second)
+	area := func() (ui.Rect, float32) {
+		t.Helper()
+		row, ok := tt.AccessNamed("Fastest server")
+		if !ok {
+			t.Fatal("no area")
+		}
+		return row.Bounds, r.a.mainHeight
+	}
+	idle, panel := area()
+	button, _ := tt.Find(fastestLabel)
+	list := r.a.serversList.list.Bounds()
+	if abs32(idle.H-fastestAreaHeight) > 0.5 {
+		t.Fatalf("the area is %v high, want %v", idle.H, fastestAreaHeight)
+	}
+	if left, right := button.X-list.X, list.X+list.W-button.X-button.W; abs32(left-fastestAreaPad) > 0.5 || abs32(right-fastestAreaPad) > 0.5 {
+		t.Fatalf("the button leaves %v and %v beside it in the list, want %v", left, right, fastestAreaPad)
+	}
+	if err := tt.Click(fastestLabel); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if running, h := area(); running != idle || h != panel {
+		t.Fatalf("running: area %v, panel %v; idle: area %v, panel %v", running, h, idle, panel)
+	}
+	r.answer(r.stream("s1"), "c1", 0)
+	r.answer(r.stream("s1"), "c2", 0)
+	r.idle()
+	tt.Advance(time.Second)
+	if ended, h := area(); ended != idle || h != panel {
+		t.Fatalf("ended: area %v, panel %v; idle: area %v, panel %v", ended, h, idle, panel)
+	}
+}
+
+func TestFastestAreaNeedsAChoiceOfServers(t *testing.T) {
+	for n := range 3 {
+		f := ukServers()
+		f.configs["s1"] = f.configs["s1"][:n]
+		a := newTestApp(f)
+		a.open = sectionServers
+		a.refreshUI()
+		tt := tester(a)
+		if _, ok := tt.Find(fastestLabel); ok != (n > 1) {
+			t.Fatalf("with %d servers the button shows: %v", n, ok)
+		}
+	}
+}
+
+// A filtered list is the servers the person asked for, so it doesn't end with a button for
+// all the others too. A search under way keeps its progress and its Stop.
+func TestFastestAreaUnderAFilter(t *testing.T) {
+	r := newFastestRig(t, ukServers())
+	tt := tester(r.a)
+	filter := func(q string) {
+		r.a.query = q
+		r.a.refreshUI()
+		tt.Frame()
+		tt.Frame()
+	}
+	filter("Germany")
+	if _, ok := tt.Find(fastestLabel); ok {
+		t.Fatal("the filtered list offers every server's fastest")
+	}
+	filter("")
+	if err := tt.Click(fastestLabel); err != nil {
+		t.Fatal(err)
+	}
+	r.stream("s1")
+	filter("Germany")
+	if !tt.HasText("Tested 0 of 2") {
+		t.Fatalf("the progress went: %v", tt.Texts())
+	}
+	if err := tt.Click("Stop testing"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if _, ok := tt.Find(fastestLabel); ok || r.a.fastest != nil {
+		t.Fatal("the area stayed under the filter")
+	}
+	r.idle()
+	r.wantSelections()
+}
+
+func TestFastestByKeyboard(t *testing.T) {
+	f := ukServers()
+	f.configs["s1"] = append(f.configs["s1"], manyConfigs(40)...) // the list has to scroll to it
+	r := newFastestRig(t, f)
+	tt := tester(r.a)
+	for range 300 {
+		if tt.Focused(fastestLabel) {
+			break
+		}
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+	}
+	if !tt.Focused(fastestLabel) {
+		t.Fatal("Tab doesn't reach the button")
+	}
+	tt.KeyPress(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if r.a.fastest == nil || !tt.Focused("Stop testing") {
+		t.Fatalf("running: %v; Stop has the focus: %v", r.a.fastest != nil, tt.Focused("Stop testing"))
+	}
+	r.stream("s1")
+	tt.KeyPress(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+	if r.a.fastest != nil || !tt.Focused(fastestLabel) {
+		t.Fatalf("running: %v; the button has the focus: %v", r.a.fastest != nil, tt.Focused(fastestLabel))
+	}
+	r.idle()
+}
+
+// Other places that show servers and their latency tests don't switch the connection.
+func TestFastestIsOnlyInTheServerList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		open func(*app)
+		test string
+	}{
+		"subscription page": {func(a *app) { a.openSubscription("s1") }, "Test all marzban configs"},
+		"rule destination": {func(a *app) {
+			a.newRule()
+			a.rulePage.expanded = "destination"
+			a.refreshUI()
+		}, "Test all marzban configs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			tc.open(a)
+			tt := tester(a)
+			tt.Advance(time.Second)
+			if _, ok := tt.Find(tc.test); !ok {
+				t.Fatal("the page isn't open")
+			}
+			for _, n := range tt.AccessAll() {
+				if strings.Contains(strings.ToLower(n.Name), "fastest") {
+					t.Fatalf("it has %q", n.Name)
+				}
+			}
+		})
 	}
 }
 
@@ -538,7 +771,9 @@ func TestFastestStaysCheapOnALongList(t *testing.T) {
 	tt := tester(r.a)
 	tt.Resize(float32(panelWidth), 800)
 	tt.Advance(500 * time.Millisecond)
-	if err := tt.Click("Use the fastest server"); err != nil {
+	r.a.serversList.ScrollToEnd()
+	tt.Advance(500 * time.Millisecond)
+	if err := tt.Click(fastestLabel); err != nil {
 		t.Fatal(err)
 	}
 	s := r.stream("s1")
@@ -555,7 +790,7 @@ func TestFastestStaysCheapOnALongList(t *testing.T) {
 	if made := tt.Stats().Made - before.Made; made != 0 || r.a.serversList.list != list {
 		t.Fatalf("20 results made %d nodes", made)
 	}
-	if !tt.HasText("20/2000") {
+	if !tt.HasText("Tested 20 of 2000") {
 		t.Fatalf("progress is missing: %v", tt.Texts())
 	}
 	for i, c := range f.configs["s1"] {

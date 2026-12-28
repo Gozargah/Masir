@@ -195,7 +195,7 @@ func (a *app) ruleDestinationRows(p palette) {
 				// No details opener here: the picker cannot leave a rule edit
 				// for the subscription, so the main server picker carries the
 				// failed-refresh warning.
-				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil, false)
+				a.groupHeader(p, g.id, g.name, len(g.servers), folds.collapsed(a, g.id), "Target server group "+g.name, func() { folds.toggle(a, g.id) }, nil)
 			})
 			return
 		}

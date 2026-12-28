@@ -175,7 +175,11 @@ func (a *app) naturalHeight(key string) float32 {
 	switch key {
 	case "servers":
 		rows := float32(len(a.filteredServers()))
-		return 46 + min(maxMainListHeight, rows*42+8)
+		h := rows*42 + 8
+		if a.showsFastest() {
+			h += fastestAreaHeight
+		}
+		return 46 + min(maxMainListHeight, h)
 	default:
 		rows := float32(len(a.rules.rules))
 		return 46 + min(maxMainListHeight, rows*44+60)

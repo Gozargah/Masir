@@ -690,41 +690,39 @@ func TestSnapshots(t *testing.T) {
 			a.favouritesRev++
 			a.open = sectionServers
 		}
-		for name, scope := range map[string]string{"all": allServers, "group": "s1"} {
+		for name, do := range map[string]func(a *app, tt *ui.Tester){
+			"idle": func(*app, *ui.Tester) {},
+			"running": func(a *app, _ *ui.Tester) {
+				k := serverKey{"s1", "c1"}
+				a.testing[k] = true
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{k: true}, total: 2}
+			},
+			"none": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "No server responded", problem: true}
+			},
+			"refused": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "Couldn't test the servers", hint: "Try again in a moment.", problem: true}
+			},
+			"filtered": func(a *app, _ *ui.Tester) { a.query = "Germany" },
+			"long": func(a *app, tt *ui.Tester) {
+				a.d.(*fakeDaemon).configs["s1"] = append(ukServers().configs["s1"], manyConfigs(30)...)
+				a.refreshLists()
+				a.refreshUI()
+				tt.Frame()
+				tt.Advance(time.Second)
+				a.serversList.ScrollToEnd()
+			},
+		} {
 			shots = append(shots, struct {
 				name string
 				dark bool
 				do   func(*app, *ui.Tester)
-			}{"servers-fastest-" + name + "-" + themeName, dark, func(a *app, _ *ui.Tester) {
+			}{"servers-fastest-" + name + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
 				list(a)
-				k := serverKey{"s1", "c1"}
-				a.testing[k] = true
-				a.fastest = &fastestPick{scope: scope, waiting: map[serverKey]bool{k: true}, total: 2}
+				do(a, tt)
 				a.refreshUI()
 			}})
 		}
-		shots = append(shots, struct {
-			name string
-			dark bool
-			do   func(*app, *ui.Tester)
-		}{"servers-list-" + themeName, dark, func(a *app, _ *ui.Tester) {
-			list(a)
-			a.refreshUI()
-		}}, struct {
-			name string
-			dark bool
-			do   func(*app, *ui.Tester)
-		}{"servers-fastest-none-" + themeName, dark, func(a *app, _ *ui.Tester) {
-			list(a)
-			a.notifyWarning("No server responded")
-			a.refreshUI()
-		}}, struct {
-			name string
-			dark bool
-			do   func(*app, *ui.Tester)
-		}{"subscription-fastest-" + themeName, dark, func(a *app, _ *ui.Tester) {
-			a.openSubscription("s1")
-		}})
 	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())

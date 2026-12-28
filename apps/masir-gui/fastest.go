@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -11,24 +12,22 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// Use the fastest server: `masir use --fastest` in the app. It tests a group of servers
-// with the probe the rows use, so the rows show it as a test, and then selects the one
-// that answered fastest as a click on its row would.
+// Use the fastest server: `masir use --fastest` in the app. It tests every server with the
+// probe the rows use, so the rows show it as a test, and then selects the one that answered
+// fastest as a click on its row would.
+//
+// With many servers that takes a while, so it stays out of the way of the controls people
+// use all the time: its button, progress and outcome are one area at the end of the list.
 //
 // It acts on the person's behalf a while after they asked, so anything they do about the
 // connection in the meantime ends it: selecting a server, changing the power, starting a
 // test, or leaving the list it runs in.
-
-// allServers is the scope of a search through every server. A smaller search has its
-// group's id, which is never empty.
-const allServers = ""
 
 // probeLimit ends a test that stopped getting anywhere.
 const probeLimit = 2 * time.Minute
 
 // fastestPick is one search. Only the main thread reads or changes it.
 type fastestPick struct {
-	scope  string
 	cancel context.CancelFunc
 	ended  bool // selected, given up or stopped: what its probes still say is dropped
 
@@ -64,36 +63,34 @@ func (p *fastestPick) probeContext(parent context.Context) (context.Context, con
 }
 
 func (p *fastestPick) progress() string {
-	return fmt.Sprintf("%d/%d", p.total-len(p.waiting), p.total)
+	return fmt.Sprintf("Tested %d of %d", p.total-len(p.waiting), p.total)
 }
 
-// groupServers are a group's servers, whatever the search field leaves on screen.
-func (a *app) groupServers(id string) []server {
-	switch id {
-	case allServers:
-		return a.subscriptions.servers
-	case favouritesGroupID:
-		return a.favouriteServers()
-	}
-	var out []server
-	for _, s := range a.subscriptions.servers {
-		if s.key.sub == id || (id == "custom" && s.key.sub == "") {
-			out = append(out, s)
-		}
-	}
-	return out
+// fastestNote says why a search changed nothing, and what can be done about it. problem
+// marks a failure, rather than having nothing to change.
+type fastestNote struct {
+	title, hint string
+	problem     bool
+	active      serverKey // the server in use then; the note goes when another is chosen
 }
 
-// useFastest tests a group's servers and selects the fastest. Servers under test already
+func (n fastestNote) text() string {
+	if n.hint == "" {
+		return n.title
+	}
+	return n.title + ". " + n.hint
+}
+
+// useFastest tests every server and selects the fastest. Servers under test already
 // are waited for, not tested twice.
-func (a *app) useFastest(scope string) {
+func (a *app) useFastest() {
 	a.stopFastest()
-	targets := a.groupServers(scope)
+	targets := a.subscriptions.servers
 	if len(targets) == 0 {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &fastestPick{scope: scope, cancel: cancel, waiting: make(map[serverKey]bool, len(targets)), power: a.chosenPower(), active: a.chosenServer()}
+	p := &fastestPick{cancel: cancel, waiting: make(map[serverKey]bool, len(targets)), power: a.chosenPower(), active: a.chosenServer()}
 	for _, s := range targets {
 		p.waiting[s.key] = !a.testing[s.key]
 	}
@@ -106,6 +103,7 @@ func (a *app) useFastest(scope string) {
 // stopFastest ends the search and its probes, and changes nothing. The rows stop at once,
 // so a new test can have them before the old streams have wound down.
 func (a *app) stopFastest() {
+	a.clearFastestNote()
 	p := a.fastest
 	if p == nil {
 		return
@@ -123,8 +121,16 @@ func (a *app) stopFastest() {
 
 // releaseFastest gives up on selecting but lets the probes finish, as a plain test.
 func (a *app) releaseFastest() {
+	a.clearFastestNote()
 	if a.fastest != nil {
 		a.fastest = nil
+		bump(a.uiLatency)
+	}
+}
+
+func (a *app) clearFastestNote() {
+	if a.fastestNote != (fastestNote{}) {
+		a.fastestNote = fastestNote{}
 		bump(a.uiLatency)
 	}
 }
@@ -148,6 +154,9 @@ func (a *app) chosenServer() serverKey {
 // checkFastest stops the search when the daemon reports a choice made elsewhere, as in the
 // command line.
 func (a *app) checkFastest() {
+	if a.fastestNote.active != a.chosenServer() {
+		a.clearFastestNote()
+	}
 	if p := a.fastest; p != nil && (a.chosenPower() != p.power || a.chosenServer() != p.active) {
 		a.stopFastest()
 	}
@@ -192,52 +201,122 @@ func (a *app) finishFastest(p *fastestPick) {
 		}
 	}
 	switch active, ok := a.activeKey(); {
+	case bestMs < 0 && p.err != nil && isConnectionDrop(p.err):
+		a.fail("Couldn't test the servers: ", p.err) // the one notice every action shares
 	case bestMs < 0 && p.err != nil:
-		a.fail("Couldn't complete the latency test: ", p.err)
+		const action = "Couldn't test the servers"
+		recordFailure(action, p.err.Error())
+		a.noteFastest(fastestNote{title: action, hint: inlineHint(p.err, "try again in a moment"), problem: true})
 	case bestMs < 0:
-		a.notifyWarning("No server responded")
+		a.noteFastest(fastestNote{title: "No server responded", problem: true})
 	case ok && active == best.key:
-		a.notify("The fastest server is already selected")
+		a.noteFastest(fastestNote{title: "The fastest server is already selected"})
 	default:
-		a.selectServerFor("fastest", best, func() {
-			// The main page shows the server it chose. A subscription's own page only
-			// marks its row, which can be anywhere in the list.
-			if a.path != mainPath {
-				title, _ := serverMenuLabel(best)
-				a.notifySuccess("Selected " + title)
-			}
-		})
+		a.selectServerFor("fastest", best, nil)
 	}
 }
 
-// fastestButton starts a group's search and, while it runs, stops it. The one for every
-// server stops any search: its group's own button can be scrolled out of sight.
-func (a *app) fastestButton(p palette, scope, title string, size iconSize, variant iconVariant, glyph float32) {
-	// Only starting and ending change the button, so results keep its tooltip.
-	ui.DynamicOn(func() bool {
-		a.uiLatency.Get()
-		return a.fastest != nil && (scope == allServers || a.fastest.scope == scope)
-	}, func(running bool) {
-		key := "fastest-" + scope
-		if running {
-			iconButton(key, iconX, "Stop testing", p, size, variant, glyph).OnClick(a.stopFastest)
-			return
+// noteFastest tells how the search ended in the area it ran in. A person who scrolled or
+// filtered the area out of sight gets a toast, as nothing else would tell them.
+func (a *app) noteFastest(n fastestNote) {
+	_, last := a.serversList.Visible()
+	switch {
+	case a.showsFastest() && a.isFastestArea(last-1):
+		n.active = a.chosenServer()
+		a.fastestNote = n
+		bump(a.uiLatency)
+		if n.hint != "" {
+			a.serversList.ScrollToEnd() // a long reason takes another line
 		}
-		iconButton(key, iconTrophy, title, p, size, variant, glyph).OnClick(func() { a.useFastest(scope) })
+	case n.hint != "":
+		a.actionError(n.title, n.hint)
+	case n.problem:
+		a.notifyWarning(n.title)
+	default:
+		a.notify(n.title)
+	}
+}
+
+// ---- the area at the end of the server list ----
+
+const (
+	fastestAreaKey = "fastest-server" // server and group keys start with "s:", "f:" or "g:"
+
+	fastestSlotHeight float32 = 36 // the button's, which the progress takes over
+	fastestLineHeight float32 = 15
+	// fastestAreaHeight is the area while idle or running: the divider, the button, the
+	// line under it and the padding around them.
+	fastestAreaHeight         = 1 + 2*fastestAreaPad + fastestSlotHeight + fastestAreaGap + fastestLineHeight
+	fastestAreaPad    float32 = 8
+	fastestAreaGap    float32 = 6
+)
+
+// showsFastest says whether the list ends with the area. One server has no rival. A search
+// field with text in it asks for certain servers, and a button for all of them under those
+// would read as choosing among them; a search that is running keeps its way to stop.
+func (a *app) showsFastest() bool {
+	return len(a.subscriptions.servers) > 1 && (strings.TrimSpace(a.query) == "" || a.fastest != nil)
+}
+
+// isFastestArea tells the area from the headers and servers by its row in the list: it is
+// the one after them, and never one of a.serverItems.
+func (a *app) isFastestArea(row int) bool { return row == len(a.serverItems) }
+
+// fastestArea is the button that starts a search, or the progress and Stop of the one that
+// is running, and a line that says what to expect or how the last one ended.
+func (a *app) fastestArea(p palette) {
+	c := ui.Current()
+	// The margins undo the list's padding, as the group headers' do.
+	ui.Column().Style(style.Margin(0, -tw(1.5), 0, -tw(1)), style.NoShrink(true)).Children(func() {
+		ui.Box().Style(style.Height(1), style.Background(p.borderSubtle), style.NoShrink(true))
+		ui.Column().Style(style.Padding(fastestAreaPad), style.Gap(fastestAreaGap), style.NoShrink(true)).Children(func() {
+			// Only starting and ending change the slot; results update the text in it.
+			var control ui.Element
+			byKeyboard := false
+			ui.DynamicOn(func() bool {
+				a.uiLatency.Get()
+				byKeyboard = ui.Untrack(control.FocusVisible) // before the control goes
+				return a.fastest != nil
+			}, func(running bool) {
+				if running {
+					control = a.fastestProgress(p)
+				} else {
+					control = button("fastest-start", "Use the Fastest Server", false, false, false, p).Style(style.Width(style.Fill)).OnClick(a.useFastest)
+				}
+				// The keyboard stays in the area when one control replaces the other.
+				if byKeyboard {
+					control.AutoFocus()
+				}
+			})
+			note := func() fastestNote { a.uiLatency.Get(); return a.fastestNote }
+			// Said once, as it comes: not again whenever the area scrolls back into view.
+			ui.Watch(note, func(n, _ fastestNote) { c.Announce(n.text()) })
+			ui.DynamicOn(note, func(n fastestNote) {
+				text, color := "Tests every server, so it can take a while", p.muted
+				if n.title != "" {
+					text = n.text()
+				}
+				if n.problem {
+					color = p.errorC
+				}
+				label(text, sizeCaption, fastestLineHeight, 400, color).Style(style.TextAlign(style.Center))
+			})
+		})
 	})
 }
 
-// fastestProgress counts the servers a search has heard about, beside the button that
-// stops it.
-func (a *app) fastestProgress(p palette) {
-	running := func() bool { a.uiLatency.Get(); return a.fastest != nil }
-	ui.Show(running, func() {
+// fastestProgress counts the servers heard about, and returns the button that stops.
+func (a *app) fastestProgress(p palette) (stop ui.Element) {
+	ui.Row().Key("fastest-progress").Style(style.Height(fastestSlotHeight), style.Padding(0, tw(1.5), 0, tw(3)), style.Gap(tw(2)), style.Radius(tw(2)), style.Background(p.cardHover), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Spinner().Style(style.Width(14), style.Height(14), style.NoShrink(true))
 		ui.Text(func() string {
 			a.uiLatency.Get()
 			if a.fastest == nil {
 				return ""
 			}
 			return a.fastest.progress()
-		}).Style(style.FontSize(sizeCaption), style.FixedLineHeight(14), style.TextColor(p.muted), style.FontFeatures("tnum"), style.NoShrink(true))
+		}).Style(style.FontSize(sizeBody), style.FixedLineHeight(18), style.FontWeight(500), style.TextColor(p.text), style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+		stop = thinButton("fastest-stop", "Stop", false, false, false, p).Label("Stop testing").OnClick(a.stopFastest)
 	})
+	return stop
 }
