@@ -432,6 +432,7 @@ type serverRenameState struct {
 	key       serverKey
 	name, err string
 	busy      bool
+	session   *int // this opening of the page, which an answer has to match
 }
 
 func (a *app) openServerRename(key serverKey) {
@@ -439,7 +440,7 @@ func (a *app) openServerRename(key serverKey) {
 	if !ok {
 		return
 	}
-	a.serverRename = serverRenameState{key: key, name: s.cfg.GetName()}
+	a.serverRename = serverRenameState{key: key, name: s.cfg.GetName(), session: new(int)}
 	a.openPage(renameServerPath)
 }
 
@@ -449,7 +450,7 @@ func (a *app) renameServer() {
 	if name == "" || st.busy {
 		return
 	}
-	key, nav := st.key, a.navRev
+	key, session, nav := st.key, st.session, a.navRev
 	st.busy, st.err = true, ""
 	a.async(func() {
 		_, err := callRPC(func(ctx context.Context) (*pb.AlterLocalConfigResponse, error) {
@@ -457,7 +458,7 @@ func (a *app) renameServer() {
 		})
 		a.postUI(func() {
 			a.refreshLists()
-			if a.serverRename.key == key {
+			if a.serverRename.session == session {
 				a.serverRename.busy = false
 			}
 			if a.navRev != nav || a.path != renameServerPath {
