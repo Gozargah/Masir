@@ -43,7 +43,7 @@ func serverCommands() *cobra.Command {
 	for _, c := range []*cobra.Command{share, duplicate, rename, edit, remove} {
 		c.ValidArgsFunction = completeNodes
 	}
-	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, remove)
+	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, serverMoveCommand(), remove)
 	server.Aliases = []string{"servers"}
 	return server
 }

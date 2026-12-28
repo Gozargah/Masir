@@ -52,18 +52,7 @@ func subPlace(all []subNodes, s subNodes, where, other string) (string, error) {
 	if other != "" && where != "before" {
 		return "", fail("%q takes no other subscription; did you mean \"before\"?", where)
 	}
-	at := slices.IndexFunc(all, func(o subNodes) bool { return o.sub.Id == s.sub.Id })
-	next := at // the one it is to go before, by its place now
-	switch where {
-	case "first", "top":
-		next = 0
-	case "last", "bottom":
-		next = len(all)
-	case "up":
-		next = max(at-1, 0)
-	case "down":
-		next = at + 2
-	case "before":
+	if where == "before" {
 		if other == "" {
 			return "", fail("name the subscription to go before: masir sub move %s before <other>", quoteArg(s.sub.Name))
 		}
@@ -75,14 +64,36 @@ func subPlace(all []subNodes, s subNodes, where, other string) (string, error) {
 			return "", fail("a subscription can't go before itself")
 		}
 		return o.sub.Id, nil
+	}
+	ids := make([]string, len(all))
+	for i, o := range all {
+		ids[i] = o.sub.Id
+	}
+	return namedPlace(ids, s.sub.Id, where)
+}
+
+// namedPlace returns the one of ids that id goes before for the place where, or "" for the
+// end.
+func namedPlace(ids []string, id, where string) (string, error) {
+	at := slices.Index(ids, id)
+	next := at // the one it is to go before, by its place now
+	switch where {
+	case "first", "top":
+		next = 0
+	case "last", "bottom":
+		next = len(ids)
+	case "up":
+		next = max(at-1, 0)
+	case "down":
+		next = at + 2
 	default:
 		return "", fail("a place is first, last, up, down, or before <other>")
 	}
 	if next == at {
 		next++ // it is first already, and stays before the one after it
 	}
-	if next >= len(all) {
+	if next >= len(ids) {
 		return "", nil
 	}
-	return all[next].sub.Id, nil
+	return ids[next], nil
 }
