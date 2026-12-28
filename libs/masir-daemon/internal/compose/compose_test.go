@@ -1112,7 +1112,7 @@ func TestPinnedProfilesRespectGlobalSettings(t *testing.T) {
 }
 
 func TestNestedSubscriptionDialerReferencesAreScoped(t *testing.T) {
-	cs, err := subs.Parse([]byte(`{"remarks":"Download","outbounds":[{"tag":"node","protocol":"freedom","streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"tcp","sockopt":{"dialerProxy":"download-helper"}}},"sockopt":{"dialerProxy":"upload-helper"}}},{"tag":"download-helper","protocol":"freedom"},{"tag":"upload-helper","protocol":"freedom"}]}`))
+	cs, err := subs.Parse([]byte(`{"remarks":"Download","outbounds":[{"tag":"node","protocol":"freedom","streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"address":"b.example.com","port":443,"network":"xhttp","sockopt":{"dialerProxy":"download-helper"}}},"sockopt":{"dialerProxy":"upload-helper"}}},{"tag":"download-helper","protocol":"freedom"},{"tag":"upload-helper","protocol":"freedom"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -214,12 +214,26 @@ func (c *Core) Settle() {
 	}
 }
 
-func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
+func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
+	defer recoverXray(&err)
 	raw, err := p.bootstrap()
 	if err != nil {
 		return err
 	}
 	inst := c.takeStandby(raw)
+	defer func() {
+		// Half started, it can hold the ports the previous profile needs back.
+		if r := recover(); r != nil {
+			switch {
+			case inst == nil:
+			case c.inst == inst:
+				_ = c.stopLocked()
+			default:
+				_ = inst.Close()
+			}
+			panic(r)
+		}
+	}()
 	var cfg *core.Config
 	if inst == nil {
 		if cfg, err = loadConfig(bytes.NewReader(raw)); err != nil {
@@ -283,7 +297,8 @@ func (c *Core) stopLocked() error {
 
 // applyLiveLocked order: sync inbounds, add/replace outbounds, swap rules, then drop outbounds nothing needs.
 // The fallback goes last: retargeting its balancer is atomic, so the mode changes all at once.
-func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
+func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err error) {
+	defer recoverXray(&err)
 	table, err := next.replacementRouting(old)
 	if err != nil {
 		return err

@@ -3,6 +3,8 @@ package xray
 import (
 	"context"
 	"fmt"
+	"log"
+	"runtime/debug"
 	"slices"
 
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -78,7 +80,18 @@ func newInstance(cfg *core.Config) (*instance, error) {
 	return i, nil
 }
 
-func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns.Config) error {
+// recoverXray turns a panic of Xray's into err. Xray panics on some values it could refuse,
+// and one bad server must not take the daemon down with it. Defer it directly.
+func recoverXray(err *error) {
+	if r := recover(); r != nil {
+		log.Printf("xray panicked: %v\n%s", r, debug.Stack())
+		*err = fmt.Errorf("xray panicked: %v", r)
+	}
+}
+
+// A panic becomes an error here, so that newInstance closes what was already built.
+func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns.Config) (err error) {
+	defer recoverXray(&err)
 	dispatch, ok := i.Dispatcher.(*dispatcher.DefaultDispatcher)
 	if !ok {
 		return fmt.Errorf("unexpected Xray dispatcher %T", i.Dispatcher)

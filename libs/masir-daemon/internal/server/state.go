@@ -248,6 +248,11 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 	if err != nil {
 		return nil, out, status.Error(codes.Internal, "compose: "+err.Error())
 	}
+	if runs { // turning masir off must work whatever is selected
+		if err := s.xray.CheckOutbounds(p); err != nil {
+			return nil, out, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	return p, out, nil
 }
 

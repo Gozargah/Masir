@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -578,4 +579,83 @@ func TestRoutingDistinguishesUserRuleFromDefault(t *testing.T) {
 			t.Fatalf("%s: %v, %v", domain, r, err)
 		}
 	}
+}
+
+// A server saved by a version that accepted it isn't validated again when it is read, and
+// this one makes Xray panic on the first connection. Selecting it must fail and keep the
+// one that runs; a daemon that finds it selected must start.
+func TestASavedServerThatXrayCannotRunIsRefused(t *testing.T) {
+	s := newTestServer(t)
+	subID, cfgs := addSub(t, s, "Main", "Other")
+	ctx := context.Background()
+	selectConfig := func(s *Server, name string) error {
+		_, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: subID, ConfigId: cfgs[name]})
+		return err
+	}
+	if err := selectConfig(s, "Main"); err != nil {
+		t.Fatal(err)
+	}
+	on(t, s)
+
+	file := filepath.Join(s.dir, "subscriptions", subID+".json")
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved subs.Subscription
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range saved.Configs {
+		if c.Name == "Other" {
+			saved.Configs[i].Outbound = json.RawMessage(`{"protocol":"vless","settings":{"address":"127.0.0.1","port":9,"id":"b831381d-6324-4d53-ad4f-8cda48b30811","encryption":"none"},"streamSettings":{"network":"xhttp","xhttpSettings":{"mode":"packet-up","downloadSettings":{"network":"xhttp"}}}}`)
+		}
+	}
+	if raw, err = json.Marshal(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.subs, err = subs.NewManager(filepath.Join(s.dir, "subscriptions"), filepath.Join(s.dir, "active.json"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := selectConfig(s, "Other"); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("selecting the bad server = %v, want FailedPrecondition", err)
+	}
+	if a, err := s.subs.Active(); err != nil || a.ConfigID != cfgs["Main"] {
+		t.Fatalf("selection = %+v, %v; want Main", a, err)
+	}
+	if st := statusOf(t, s); !st.ProxyRunning || st.LastError != "" {
+		t.Fatalf("the previous server stopped: %+v", st)
+	}
+
+	// The same server already selected, as an older daemon leaves it.
+	bad, err := s.subs.Config(subID, cfgs["Other"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.subs.SetActive(bad.Active(subID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(s.dir, s.state); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.xray.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next := New(xray.New(""), identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
+	boot(ctx, t, next, s.dir)
+	if st := statusOf(t, next); st.ProxyRunning || !strings.Contains(st.LastError, "downloadSettings") {
+		t.Fatalf("status after boot = %+v, want the reason", st)
+	}
+	if _, err := next.SetPower(ctx, &pb.SetPowerRequest{On: false}); err != nil {
+		t.Fatalf("turning masir off: %v", err)
+	}
+	if err := selectConfig(next, "Main"); err != nil {
+		t.Fatal(err)
+	}
+	on(t, next)
 }
