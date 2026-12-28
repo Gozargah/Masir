@@ -281,6 +281,32 @@ func TestAResumedUpdateExpectsTheTunnelAsItIsThen(t *testing.T) {
 	}
 }
 
+// Connect counts from the click too, or nobody checks that the tunnel they just asked for
+// comes back.
+func TestInstallExpectsATunnelThatIsBeingTurnedOn(t *testing.T) {
+	t.Run("resume", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		a.updates.state.phase = updatePaused
+		a.setPower(true) // the status still says nothing runs
+		a.resumeUpdate()
+		if !a.updates.state.tunWasOn {
+			t.Fatal("the resumed update doesn't expect the tunnel that was turned on")
+		}
+	})
+	t.Run("install", func(t *testing.T) {
+		a, _, _ := packageApp(t, blockPackageDeb)
+		a.startUpdate()
+		if a.updates.state.phase != updateReady {
+			t.Fatalf("phase %v, want ready", a.updates.state.phase)
+		}
+		a.setPower(true)
+		a.confirmInstall()
+		if !a.updates.state.tunWasOn {
+			t.Fatal("the install doesn't expect the tunnel that was turned on")
+		}
+	})
+}
+
 func TestConnectionIndicatorOutcomes(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, tc := range []struct {

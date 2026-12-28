@@ -912,10 +912,10 @@ func (a *app) updateBlocksPower() bool {
 }
 
 // tunnelToRestore reports whether the tunnel must be back after an install that starts
-// now. A disconnect counts from the click: the daemon's status can be a moment behind.
+// now. The switch counts from the click: the daemon's status can be a moment behind.
 func (a *app) tunnelToRestore() bool {
-	if on, ok := a.pend.power.get(); ok && !on {
-		return false
+	if on, ok := a.pend.power.get(); ok {
+		return on // Connect always turns the tunnel on with it
 	}
 	return a.status.GetTunRunning()
 }
