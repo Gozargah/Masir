@@ -125,6 +125,8 @@ type app struct {
 	// latencyGen advances when config content rotates, so delayed probe results
 	// from the previous content cannot be recorded under the same key.
 	latencyGen map[serverKey]uint64
+	// fastest is the search for the fastest server that is running, or nil.
+	fastest *fastestPick
 
 	// What the person is doing.
 	path                   pagePath
@@ -455,6 +457,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	}
 	a.pend.caughtUp()
 	a.pend.caughtUpUpdateChannel(st)
+	a.checkFastest()
 	if !wasReachable {
 		a.analyticsRetries = 0
 		a.analyticsRetryAt = time.Time{}

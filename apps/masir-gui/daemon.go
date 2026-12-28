@@ -51,6 +51,7 @@ func (a *app) setPowerThen(on bool, success func()) {
 	}
 	a.connection.checked = false
 	a.connection.generation++
+	a.stopFastest() // it was looking for the connection as it stood
 	a.busy = map[bool]string{true: "Connecting…", false: "Disconnecting…"}[on]
 	token := a.pend.power.set(on)
 	a.powerSlow = false
@@ -193,6 +194,7 @@ func (a *app) power(on bool) error {
 // going away. Hiding the window in the tray is not a quit, and an update's relaunch is
 // not one either: the app comes back, so neither turns masir off.
 func (a *app) disconnectOnQuit() {
+	a.stopFastest() // nothing may be selected behind a quit
 	if !a.disconnectQuit {
 		return
 	}

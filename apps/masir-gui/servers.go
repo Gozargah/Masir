@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -146,10 +147,19 @@ func (a *app) testServers(only ...server) {
 	if len(targets) == 0 {
 		targets = a.subscriptions.servers
 	}
+	if slices.ContainsFunc(targets, func(s server) bool { return !a.testing[s.key] }) {
+		a.releaseFastest() // the person has moved on to a test of their own
+	}
 	a.probeServers(context.Background(), false, targets)
 }
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
+	a.probeFor(nil, parent, quiet, targets)
+}
+
+// probeFor measures targets, skipping the ones being measured already. pick is the
+// search for the fastest server that asked for it, or nil for a plain test.
+func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
 	generation := make(map[serverKey]uint64, len(targets))
 	started := false
@@ -173,7 +183,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 	for _, id := range subIDs {
 		cfgs := bySub[id]
 		a.async(func() {
-			ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
+			ctx, cancel := pick.probeContext(parent)
 			defer cancel()
 			stream, err := a.d.TestSubscriptionLatency(ctx, &pb.TestSubscriptionLatencyRequest{SubscriptionId: id, ConfigIds: cfgs})
 			done := map[string]bool{}
@@ -188,14 +198,21 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
 					a.post(func() {
+						if pick.over() {
+							return
+						}
+						result := res.Result
 						if a.latencyGen[k] == generation[k] {
-							a.recordLatency(k, res.Result)
+							a.recordLatency(k, result)
+						} else {
+							result = nil // it measured settings the server no longer has
 						}
 						delete(a.testing, k)
 						bump(a.uiLatency)
 						if active, ok := a.activeProbeTarget(); ok && active == k && res.Result.GetError() == "" {
 							a.loadSiteIcons() // the connection works
 						}
+						a.settleFastest(k, result)
 					})
 				}
 				if len(done) < len(cfgs) {
@@ -203,18 +220,33 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				}
 			}
 			a.post(func() { // whatever didn't answer is no longer being measured
+				if pick.over() {
+					return
+				}
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				// A search reports once, for all its subscriptions. One the person
+				// left for a test of their own reports as that test does.
+				reported := pick != nil && a.fastest == pick
+				if reported && pick.err == nil {
+					pick.err = err
+				}
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
+						var late *pb.LatencyResult
 						if a.latencyGen[key] == generation[key] {
 							if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
 								a.recordLatency(key, result)
+								late = result
 							}
 						}
 						delete(a.testing, key)
+						a.settleFastest(key, late)
 					}
 				}
-				if !quiet && err != nil && !errors.Is(err, io.EOF) {
+				if !quiet && !reported && err != nil {
 					a.fail("Couldn't complete the latency test: ", err)
 				}
 				bump(a.uiLatency)

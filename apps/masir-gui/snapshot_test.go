@@ -680,6 +680,52 @@ func TestSnapshots(t *testing.T) {
 			}})
 		}
 	}
+	for _, dark := range []bool{true, false} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		list := func(a *app) {
+			a.favourites = map[string]bool{"s1/c1": true, "s1/c2": true}
+			a.favouritesRev++
+			a.open = sectionServers
+		}
+		for name, scope := range map[string]string{"all": allServers, "group": "s1"} {
+			shots = append(shots, struct {
+				name string
+				dark bool
+				do   func(*app, *ui.Tester)
+			}{"servers-fastest-" + name + "-" + themeName, dark, func(a *app, _ *ui.Tester) {
+				list(a)
+				k := serverKey{"s1", "c1"}
+				a.testing[k] = true
+				a.fastest = &fastestPick{scope: scope, waiting: map[serverKey]bool{k: true}, total: 2}
+				a.refreshUI()
+			}})
+		}
+		shots = append(shots, struct {
+			name string
+			dark bool
+			do   func(*app, *ui.Tester)
+		}{"servers-list-" + themeName, dark, func(a *app, _ *ui.Tester) {
+			list(a)
+			a.refreshUI()
+		}}, struct {
+			name string
+			dark bool
+			do   func(*app, *ui.Tester)
+		}{"servers-fastest-none-" + themeName, dark, func(a *app, _ *ui.Tester) {
+			list(a)
+			a.notifyWarning("No server responded")
+			a.refreshUI()
+		}}, struct {
+			name string
+			dark bool
+			do   func(*app, *ui.Tester)
+		}{"subscription-fastest-" + themeName, dark, func(a *app, _ *ui.Tester) {
+			a.openSubscription("s1")
+		}})
+	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10

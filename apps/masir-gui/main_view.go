@@ -328,6 +328,7 @@ func (a *app) onSectionClosed(s section) {
 	a.rememberListScroll(s)
 	switch s {
 	case sectionServers:
+		a.stopFastest()
 		a.serverScrollRestored = false
 		a.lastServerTop = -1
 		a.lastServerQuery = ""

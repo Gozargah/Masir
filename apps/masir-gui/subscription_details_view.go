@@ -63,7 +63,7 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			ui.Column().Label("Subscription server group").Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				configs, notes := s.GetConfigs(), importNotes(s)
 				servers := max(1, len(configs))
-				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
+				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil, true)
 				cardDivider(p)
 				a.subscriptionNodes.Key = func(i int) any {
 					if len(configs) == 0 {

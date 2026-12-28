@@ -124,6 +124,7 @@ func (a *app) installRouter() {
 // when it opens again.
 func (a *app) resetRouter() {
 	a.navRev++
+	a.stopFastest()
 	if a.router.Path() == string(mainPath) && !a.router.CanGoBack() && !a.router.CanGoForward() {
 		return
 	}
@@ -154,6 +155,7 @@ func (a *app) syncPage() {
 		return
 	}
 	a.navRev++
+	a.stopFastest()
 	a.closeMenu()
 	a.fromHeight = a.windowHeight()
 	if a.path == mainPath && a.starPromptShown {
