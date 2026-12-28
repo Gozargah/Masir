@@ -245,7 +245,7 @@ masir settings reset mixedPort
 | `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
-| `masir update [--check]` | Install the latest masir release |
+| `masir update [--check [--json]]` | Install the latest masir release |
 | `masir update geo [--disable-broken-rules]` | Refresh geosite.dat and geoip.dat, unless that would break a rule |
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
 | `masir traffic [--json]` | Download and upload through masir, live |

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -44,7 +45,14 @@ func cmdUpdate(a args) error {
 	if err != nil {
 		return err
 	}
-	sp := ui.Spin("Checking for updates")
+	asJSON := a.boolean("json", false)
+	if asJSON && !a.boolean("check", false) {
+		return fail("--json prints what --check finds; it can't be used to install an update")
+	}
+	var sp *ui.Spinner // it draws on stdout, which is the document's in JSON mode
+	if !asJSON {
+		sp = ui.Spin("Checking for updates")
+	}
 	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.CheckUpdateResponse, error) {
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
@@ -52,10 +60,16 @@ func cmdUpdate(a args) error {
 		if why := githubRefusal(err); why != "" {
 			err = &userError{headline: why, cause: err}
 		}
+		if asJSON {
+			return err
+		}
 		failWith(sp, "Couldn't check for updates: ", err)
 		return errReported
 	}
 	rel := res.Release
+	if asJSON {
+		return printUpdateCheck(rel)
+	}
 	force := a.boolean("force", false)
 	warnOldDaemonChannel := func() {
 		if ch != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED && rel.GetChannel() != ch {
@@ -120,6 +134,25 @@ func cmdUpdate(a args) error {
 		return err
 	}
 	return watchUpdate(pb.UpdateTarget_UPDATE_TARGET_MASIR)
+}
+
+// printUpdateCheck renders `update --check --json`. Release tags start with a v and versions
+// don't, so it is dropped: a script can compare the two. The channel is the one the daemon
+// answered for, and empty when the daemon is too old to say.
+func printUpdateCheck(rel *pb.ReleaseInfo) error {
+	channel := ""
+	switch rel.GetChannel() {
+	case pb.UpdateChannel_UPDATE_CHANNEL_STABLE:
+		channel = "stable"
+	case pb.UpdateChannel_UPDATE_CHANNEL_BETA:
+		channel = "beta"
+	}
+	return json.NewEncoder(os.Stdout).Encode(struct {
+		Current   string `json:"current"`
+		Latest    string `json:"latest"`
+		Available bool   `json:"available"`
+		Channel   string `json:"channel"`
+	}{strings.TrimPrefix(rel.GetCurrentVersion(), "v"), strings.TrimPrefix(rel.GetLatestVersion(), "v"), rel.GetAvailable(), channel})
 }
 
 // githubRefusal says why GitHub didn't give an answer to a check it received, or "" when

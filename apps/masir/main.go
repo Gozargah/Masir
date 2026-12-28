@@ -514,6 +514,7 @@ func rootCmd() *cobra.Command {
 	updateCmd.RunE = runE(cmdUpdate)
 	addFlags(updateCmd, []flagSpec{
 		{names: []string{"check"}, bool: true, help: "only report whether a newer version exists"},
+		{names: []string{"json"}, bool: true, help: "with --check: one JSON object"},
 		{names: []string{"yes", "y"}, bool: true, help: "install without asking"},
 		{names: []string{"force"}, bool: true, help: "install even if not newer, or over a development build"},
 		{names: []string{"channel"}, help: "check or install from stable or beta for this run only"},
