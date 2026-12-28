@@ -379,7 +379,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		return nil, err
 	}
 	if newURL != "" {
-		m.configsChanged(ctx, s, true)
+		m.configsChanged(context.WithoutCancel(ctx), s, true)
 	}
 	return s, nil
 }
@@ -451,6 +451,9 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	fetchCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	f, configs, ferr := m.download(fetchCtx, cur.URL)
 	cancel()
+	if err := ctx.Err(); err != nil && ferr != nil {
+		return nil, err // the caller gave up; that says nothing about the provider
+	}
 
 	m.mu.Lock()
 	s, err := m.load(id) // re-read: it may have changed or gone while we fetched
@@ -485,7 +488,8 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 	if err != nil {
 		return nil, fmt.Errorf("couldn't save the updated subscription: %w", err)
 	}
-	m.configsChanged(ctx, s, notify)
+	// The new servers are saved, so what runs must follow even if the caller has just left.
+	m.configsChanged(context.WithoutCancel(ctx), s, notify)
 	return s, nil
 }
 

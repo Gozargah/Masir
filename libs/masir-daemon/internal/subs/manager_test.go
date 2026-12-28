@@ -175,7 +175,7 @@ func TestUpdateKeepsLatencyAndSurvivesFailure(t *testing.T) {
 	}
 }
 
-func TestRefreshApplyUsesCallerContext(t *testing.T) {
+func TestRefreshApplyOutlivesTheFetch(t *testing.T) {
 	for _, background := range []bool{false, true} {
 		t.Run(fmt.Sprintf("background=%v", background), func(t *testing.T) {
 			p := newProvider(t, trojanWS)
@@ -204,11 +204,52 @@ func TestRefreshApplyUsesCallerContext(t *testing.T) {
 			if err := applyCtx.Err(); err != nil {
 				t.Fatalf("apply context already canceled: %v", err)
 			}
+			// A person's Ctrl-C must not stop the apply of servers already saved. The
+			// daemon stopping does end a background one.
 			cancel()
-			if !errors.Is(applyCtx.Err(), context.Canceled) {
-				t.Fatal("apply context did not preserve caller cancellation")
+			if canceled := applyCtx.Err() != nil; canceled != background {
+				t.Fatalf("apply canceled with its caller = %v, want %v", canceled, background)
 			}
 		})
+	}
+}
+
+func TestCancelledRefreshIsNotAProviderFailure(t *testing.T) {
+	var hang atomic.Bool
+	started := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hang.Load() {
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(srv.Close)
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), srv.URL, "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(m.path(s.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hang.Store(true)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-started
+		cancel()
+	}()
+	if _, err := m.Update(ctx, s.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("update = %v, want the caller's cancellation", err)
+	}
+	after, err := os.ReadFile(m.path(s.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("a cancelled refresh changed the subscription:\n%s", after)
 	}
 }
 
