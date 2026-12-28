@@ -266,6 +266,30 @@ func TestHeaderChecksConnectionWithoutExtraStatusLine(t *testing.T) {
 	}
 }
 
+// Without a connection the status is only a status: nothing would show what a check found.
+func TestStatusTakesAClickOnlyWhileConnected(t *testing.T) {
+	click := func(a *app) {
+		tt := tester(a)
+		box, ok := tt.Find("Test connection")
+		if !ok {
+			t.Fatal("no status")
+		}
+		tt.ClickAt(box.Center())
+	}
+	a := newTestApp(ukServers())
+	held(a)
+	click(a)
+	if a.connection.testing {
+		t.Fatal("a click on Disconnected started a check nobody sees")
+	}
+	_, a = connectedApp()
+	held(a)
+	click(a)
+	if !a.connection.testing {
+		t.Fatal("a click on Connected started no check")
+	}
+}
+
 func TestConnectionResultIsDiscardedAfterDisconnect(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)

@@ -181,7 +181,18 @@ func (a *app) headerStatus(p palette) {
 			on = a.switchOn()
 		}
 		detail, _ := a.connectionMessage()
-		status := ui.ButtonBase().Key("test-connection").Label("Test connection").Tooltip(detail+"\nClick to check connection").Style(style.Cursor(style.CursorPointer), style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0)).Disabled(!a.reachable || a.busy != "")
+		status := ui.ButtonBase().Key("test-connection").Label("Test connection").Style(style.Align(style.Start), style.Gap(tw(2)), style.Grow(1), style.Basis(0), style.MinWidth(0))
+		// A check says something about a connection. Without one, its result shows nowhere.
+		canTest := a.connected() && a.reachable && a.busy == ""
+		if canTest {
+			status.Tooltip(detail + "\nClick to check connection").Style(style.Cursor(style.CursorPointer))
+		} else {
+			status.Tooltip(detail).Disabled(true)
+			if a.busy == "" && !pulse {
+				// "Disconnected" is the state, not a control waiting for something.
+				status.Style(style.Disabled(style.Opacity(1)))
+			}
+		}
 		status.Children(func() {
 			dot := ui.Box().Style(style.Width(tw(2.5)), style.Height(tw(2.5))).Style(style.Radius(tw(1.25)), style.NoShrink(true)).Style(style.Margin(tw(1.5), 0, 0))
 			statusDot(dot, color, connecting, on, p)
@@ -213,7 +224,7 @@ func (a *app) headerStatus(p palette) {
 		})
 		status.OnClick(func() {
 			defer a.refreshUI()
-			if a.reachable && a.busy == "" {
+			if canTest {
 				a.testConnection()
 			}
 		})
