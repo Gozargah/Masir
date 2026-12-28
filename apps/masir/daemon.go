@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -39,6 +40,9 @@ var (
 
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
+	installBinaryFn          = installBinary
+	installServiceFn         = installService
+	waitServiceReadyFn       = waitServiceReady
 	canElevateSilentlyFn     = canElevateSilently
 	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
@@ -52,7 +56,7 @@ func daemonStart(args) error {
 			ui.Info("The masir service is already running.")
 			return nil
 		}
-		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceFn)
+		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
 	}
 	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
@@ -72,6 +76,79 @@ func startSessionDaemon(done string) error {
 	return nil
 }
 
+// restartServiceAndWait restarts the service and waits until its daemon answers. The
+// service manager is done as soon as it has started the process, which may still crash.
+func restartServiceAndWait() error {
+	if err := restartServiceFn(); err != nil {
+		return err
+	}
+	if elevatedResult != "" {
+		return nil // the masir that asked for permission waits, and can say more than this one
+	}
+	return serviceAnswers("", "The masir service hasn't answered yet.")
+}
+
+// serviceAnswers waits for the service's daemon. When it stays silent the failure is
+// silent, which says what was done, and where the daemon's log is.
+func serviceAnswers(user, silent string) error {
+	err := waitServiceReadyFn(user)
+	if err == nil || cancelled(err) {
+		return err
+	}
+	return &userError{headline: silent, advice: advice{text: "Its log is in " + daemonLogPath() + "."}, cause: err}
+}
+
+// serviceReadyTimeout covers a start that waits for the ports of the daemon it replaced.
+const serviceReadyTimeout = 15 * time.Second
+
+// waitServiceReady waits until the service's daemon answers a call. A socket that accepts
+// isn't enough: the daemon opens it before it has loaded anything.
+func waitServiceReady(user string) error {
+	sock := serviceSocket(user)
+	return waitFor(func() bool { return answersAt(sock) }, serviceReadyTimeout, "no answer on "+sock)
+}
+
+func answersAt(sock string) bool {
+	conn, c, err := client.DialSocket(sock)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
+	defer cancel()
+	_, err = c.GetStatus(ctx, &pb.GetStatusRequest{})
+	return err == nil
+}
+
+// serviceSocket is where the service answers. Its name has the uid the service serves,
+// which for root is never its own: it is user, else the one in the installed definition,
+// because the app's permission prompt records no SUDO_UID.
+func serviceSocket(user string) string {
+	if !elevated() {
+		return paths.PrivilegedSocketPath(os.Getuid())
+	}
+	for _, u := range []string{user, definedUser(serviceDefinitionPath()), sudoUser()} {
+		if uid, err := strconv.Atoi(u); err == nil {
+			return paths.PrivilegedSocketPath(uid)
+		}
+	}
+	return paths.PrivilegedSocketPath(0) // Windows, where every daemon answers on one pipe
+}
+
+var definedUserRe = regexp.MustCompile(`--user(?:</string>\s*<string>|\s+)(\d+)`)
+
+// definedUser is the uid that the service definition at path serves, or "".
+func definedUser(path string) string {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	if m := definedUserRe.FindSubmatch(text); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
 // elevatedStep runs work that may ask for a password on this terminal. A spinner would
 // paint over that prompt and over what sudo says about a wrong password, so there is one
 // only when nothing will be asked.
@@ -79,6 +156,9 @@ func elevatedStep(doing, failed, done string, work func() error) error {
 	if canElevateSilentlyFn() {
 		s := ui.Spin(doing)
 		if err := work(); err != nil {
+			if cancelled(err) {
+				return err
+			}
 			failWith(s, failed, err)
 			return errReported
 		}
@@ -123,7 +203,7 @@ func daemonStop(args) error {
 
 func daemonRestart(args) error {
 	if serviceIsInstalled() {
-		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceFn)
+		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
 	}
 	// Without a service this starts a session daemon, which a root client can never
 	// reach (see rootRefusal); the app and the service manager are the ways to do that.
@@ -165,10 +245,13 @@ func daemonLabel(args) error {
 	if !elevated() {
 		return elevate("daemon", "label")
 	}
-	if err := service.EnsureBinaryLabel(service.BinaryPath()); err != nil {
+	if err := service.EnsureBinaryLabel(serviceBinaryPath()); err != nil {
 		return err
 	}
-	if err := restartService(); err != nil {
+	if err := restartServiceFn(); err != nil {
+		return err
+	}
+	if err := serviceAnswers("", "The service binary is labeled for SELinux, but the service hasn't answered yet."); err != nil {
 		return err
 	}
 	ui.Success("The service binary is labeled for SELinux and the service restarted.")
@@ -184,12 +267,15 @@ func daemonRollback(args) error {
 	if !elevated() {
 		return elevate("daemon", "rollback")
 	}
-	bin := service.BinaryPath()
+	bin := serviceBinaryPath()
 	prev := bin + ".previous"
 	if _, err := os.Stat(prev); err != nil {
 		return fail("there is no previous version to restore")
 	}
-	if err := rollbackServiceBinary(bin, stopServiceForInstall, restartService, labelServiceBinary); err != nil {
+	if err := rollbackServiceBinary(bin, stopServiceForInstallFn, restartServiceFn, labelServiceBinary); err != nil {
+		return err
+	}
+	if err := serviceAnswers("", "The previous masir version is back in place, but the service hasn't answered yet."); err != nil {
 		return err
 	}
 	ui.Success("The previous masir version is running.")
@@ -568,10 +654,13 @@ func enableService(user string, confirmed bool) error {
 	if _, err := stopBeforeInstall(user, confirmed); err != nil {
 		return err
 	}
-	if _, err := installBinary(src); err != nil {
+	if _, err := installBinaryFn(src); err != nil {
 		return err
 	}
-	if err := installService(service.BinaryPath(), user); err != nil {
+	if err := installServiceFn(serviceBinaryPath(), user); err != nil {
+		return err
+	}
+	if err := serviceAnswers(user, "masir is installed as a system service, but the service hasn't answered yet."); err != nil {
 		return err
 	}
 	ui.Success("masir is installed as a system service. It starts at boot, and TUN mode needs no permission prompt from now on.")

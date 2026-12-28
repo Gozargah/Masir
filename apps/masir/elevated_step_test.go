@@ -26,14 +26,15 @@ func printed(t *testing.T, fn func()) string {
 
 func withService(t *testing.T, running, silent bool, restart func() error) {
 	t.Helper()
-	installed, alive, elevate, oldRestart := serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn
+	installed, alive, elevate, oldRestart, oldWait := serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn
 	t.Cleanup(func() {
-		serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn = installed, alive, elevate, oldRestart
+		serviceIsInstalled, daemonAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn = installed, alive, elevate, oldRestart, oldWait
 	})
 	serviceIsInstalled = func() bool { return true }
 	daemonAliveFn = func() bool { return running }
 	canElevateSilentlyFn = func() bool { return silent }
 	restartServiceFn = restart
+	waitServiceReadyFn = func(string) error { return nil }
 }
 
 func TestAPasswordPromptIsAnnouncedBeforeTheWork(t *testing.T) {
