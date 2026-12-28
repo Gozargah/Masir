@@ -91,7 +91,10 @@ func (m *Manager) Recover() error {
 	}
 	defer m.release()
 	errs := []error{m.unblockOutside()}
-	out, err := m.run(context.Background(), "resolvectl", "dns")
+	// One limit for all links, so that whoever ends the process if this hangs knows when.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*commandTimeout)
+	defer cancel()
+	out, err := m.run(ctx, "resolvectl", "dns")
 	if err != nil {
 		return errors.Join(errs...)
 	}
@@ -99,7 +102,7 @@ func (m *Manager) Recover() error {
 		if !strings.Contains(" "+value+" ", " "+corelocaldns.Address()+" ") {
 			continue
 		}
-		if err := m.resolvectl(context.Background(), "revert", name); err != nil {
+		if err := m.resolvectl(ctx, "revert", name); err != nil {
 			errs = append(errs, err)
 		}
 	}

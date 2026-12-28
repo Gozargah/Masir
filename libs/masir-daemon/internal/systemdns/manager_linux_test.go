@@ -5,6 +5,7 @@ package systemdns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -561,4 +563,30 @@ func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
 	if err := hold.Recover(); err != nil {
 		t.Fatal("Stop keeps the lock", err)
 	}
+}
+
+func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Manager{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "nft" {
+				return nil, exec.ErrNotFound
+			}
+			if args[0] == "dns" {
+				var out strings.Builder
+				for i := range 20 {
+					fmt.Fprintf(&out, "Link %d (masir%d): 127.0.2.2\n", i, i)
+				}
+				return []byte(out.String()), nil
+			}
+			<-ctx.Done() // hangs
+			return nil, ctx.Err()
+		}}
+		began := time.Now()
+		if err := m.Recover(); err == nil {
+			t.Fatal("hid that the links weren't reverted")
+		}
+		if took := time.Since(began); took > 4*commandTimeout {
+			t.Fatalf("took %s", took)
+		}
+	})
 }
