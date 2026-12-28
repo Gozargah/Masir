@@ -42,9 +42,9 @@ func serverCommands() *cobra.Command {
 	edit := leaf("edit [id|name]", "Change one of your own servers as Xray JSON, in $EDITOR", cmdServerEdit, cobra.MaximumNArgs(1))
 	remove := leaf("remove [id|name...]", "Remove your own servers", cmdServerRemove, cobra.ArbitraryArgs)
 	remove.Aliases = []string{"rm"}
-	for _, c := range []*cobra.Command{share, duplicate, rename, edit, remove} {
-		c.ValidArgsFunction = completeNodes
-	}
+	share.ValidArgsFunction, duplicate.ValidArgsFunction = completeNodes, completeNodes
+	rename.ValidArgsFunction, edit.ValidArgsFunction = completeOwnNode, completeOwnNode
+	remove.ValidArgsFunction = completeOwnNodes
 	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, remove)
 	server.Aliases = []string{"servers"}
 	return server

@@ -327,6 +327,7 @@ func rootCmd() *cobra.Command {
 	subUpdate := leaf("update [name]", "Refresh one subscription, or all", cmdSubUpdate, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"name"}, help: "only this subscription"})
 	subUpdate.ValidArgsFunction = completeSubs
+	_ = subUpdate.RegisterFlagCompletionFunc("name", completeSubs)
 	subRemove := leaf("remove [names...]", "Remove subscriptions", cmdSubRemove, cobra.ArbitraryArgs)
 	subRemove.Aliases = []string{"rm"}
 	subRemove.ValidArgsFunction = completeSubs
@@ -379,6 +380,11 @@ func rootCmd() *cobra.Command {
 			flagSpec{names: []string{"append"}, bool: true, help: "add matcher values instead of replacing them"},
 			flagSpec{names: []string{"unset"}, many: true, help: "drop a matcher: domain, ip, port, ..."})...)
 	rulesEdit.ValidArgsFunction = completeRules
+	for _, c := range []*cobra.Command{rulesAdd, rulesEdit} {
+		_ = c.RegisterFlagCompletionFunc("via", completeVia)
+		_ = c.RegisterFlagCompletionFunc("network", cobra.FixedCompletions([]string{"tcp", "udp", "tcp,udp\tboth"}, cobra.ShellCompDirectiveNoFileComp))
+	}
+	_ = rulesEdit.RegisterFlagCompletionFunc("unset", cobra.FixedCompletions(orderedFlags, cobra.ShellCompDirectiveNoFileComp))
 	rulesEdit.Example = "# Change a rule from a menu\n" +
 		"masir rules edit netflix\n" +
 		"# Add another website to it\n" +
@@ -539,6 +545,7 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"lines", "n"}, help: "how many recent entries to show (default 200)"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object per entry"})
 	logs.Aliases = []string{"log"}
+	_ = logs.RegisterFlagCompletionFunc("level", cobra.FixedCompletions([]string{"debug", "info", "warn", "error"}, cobra.ShellCompDirectiveNoFileComp))
 	root.AddCommand(connect, disconnect, status,
 		leaf("doctor", "Check the installation and the network path, and suggest fixes", cmdDoctor, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"},
