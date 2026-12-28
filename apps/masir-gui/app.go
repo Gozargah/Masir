@@ -462,7 +462,9 @@ func (a *app) applyStatus(st *pb.Status) {
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false
 		a.connection.generation++
-		a.exit.err = "" // it was about the server, or the connection, of before
+		if !previousConnection.samePath(a.connectionIdentity()) {
+			a.exit.err = "" // it was about the server, or the connection, of before
+		}
 	}
 	if !st.GetServiceInstalled() {
 		a.disableConnectOnLaunch()

@@ -36,6 +36,16 @@ type connectionIdentity struct {
 	exitCountry string
 }
 
+// samePath reports whether nothing but a registration came between c and next. A registration
+// hides the hop's state while it lasts, and one that fails leaves the hop as it was.
+func (c connectionIdentity) samePath(next connectionIdentity) bool {
+	const registering = pb.ExitHopState_EXIT_HOP_STATE_REGISTERING
+	if c.exitState == registering || next.exitState == registering {
+		c.exitState, c.exitCountry = next.exitState, next.exitCountry
+	}
+	return c == next
+}
+
 func (a *app) activeConfigContentID() string {
 	k, ok := a.activeKey()
 	if !ok {

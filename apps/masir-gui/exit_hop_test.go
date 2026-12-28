@@ -195,6 +195,37 @@ func TestNewWARPDevice(t *testing.T) {
 	}
 }
 
+// A renewal that fails leaves the hop as it was, and the daemon says so when it is back from
+// registering. That status can come after the refusal, which must stay to be read.
+func TestFailedRenewalIsStillToldWhenTheHopWorks(t *testing.T) {
+	f, a := newExitApp(exitUp)
+	f.failRenew = errors.New("Cloudflare is refusing new devices")
+	registering := func(st *pb.Status) {
+		st.ExitHop = &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_REGISTERING, HasDevice: true}
+	}
+	const why = "Cloudflare isn't taking new devices"
+	tt := openSettings(t, a)
+	tell(a, registering)
+	a.renewExitDevice()
+	tell(a, exitUp)
+	tt.Frame()
+	if !hasTextLike(tt, why) {
+		t.Fatalf("the refusal is gone: %q", tt.Texts())
+	}
+	// It is old news once the hop itself has some.
+	tell(a, exitWARPDown)
+	tt.Frame()
+	if hasTextLike(tt, why) || !hasTextLike(tt, "WARP doesn't answer behind it") {
+		t.Errorf("the refusal hides how the hop is doing: %q", tt.Texts())
+	}
+	a.renewExitDevice()
+	tell(a, registering)
+	tell(a, func(st *pb.Status) { exitUp(st); st.ActiveConfigId = "c2" })
+	if a.exit.err != "" {
+		t.Error("the refusal outlived the server it was about")
+	}
+}
+
 func TestSettingsCountRulesThatLeaveElsewhere(t *testing.T) {
 	_, a := newExitApp(func(st *pb.Status) { exitUp(st); st.ExitHop.OtherExitRules = 2 })
 	if tt := openSettings(t, a); !tt.HasText(otherExitRules(2)) {
