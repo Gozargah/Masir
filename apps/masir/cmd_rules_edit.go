@@ -12,11 +12,6 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// ruleInputError is app-authored guidance for something the JSON editor can fix.
-type ruleInputError struct{ msg string }
-
-func (e ruleInputError) Error() string { return e.msg }
-
 type ruleDraft struct {
 	name   string
 	match  ruleMatch
@@ -228,13 +223,10 @@ func editMenu(orig ruleDraft, rules []*pb.RoutingRule, all []subNodes) error {
 		case "json":
 			m, err := editJSON(d.match)
 			if err != nil {
-				var input ruleInputError
-				if errors.As(err, &input) {
-					ui.Error(input.Error())
-					continue
+				if !cancelled(err) && !errors.Is(err, errReported) {
+					cliDiagnostic("Edit rule JSON", err)
+					showError(err)
 				}
-				cliDiagnostic("Edit rule JSON", err)
-				ui.Error("Couldn't edit the rule. Check your editor and the JSON syntax.")
 				continue
 			}
 			d.match = m
@@ -607,24 +599,29 @@ func draftSummary(d ruleDraft, total int, all []subNodes) string {
 	return strings.Join(lines, "\n")
 }
 
-// editJSON opens the match in $VISUAL/$EDITOR and reads it back.
+// editJSON opens the match in the person's editor and reads it back.
 func editJSON(m ruleMatch) (ruleMatch, error) {
 	b, _ := json.MarshalIndent(m, "", "  ")
-	raw, err := editText("masir-rule-*.json", string(b))
-	if err != nil {
-		return nil, err
-	}
+	var out ruleMatch
+	err := editText("masir-rule-*.json", string(b), func(raw string) (err error) {
+		out, err = editedMatch(raw)
+		return err
+	})
+	return out, err
+}
+
+func editedMatch(raw string) (ruleMatch, error) {
 	out, err := parseMatch(raw)
 	if err != nil {
 		return nil, err
 	}
 	for _, k := range []string{"outboundTag", "balancerTag", "ruleTag"} {
 		if _, ok := out[k]; ok {
-			return nil, ruleInputError{fmt.Sprintf("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)}
+			return nil, fail("%s can't be set in the JSON; use \"Where traffic goes\" or \"Its name\"", k)
 		}
 	}
 	if len(out) == 0 {
-		return nil, ruleInputError{"a rule needs at least one thing to match"}
+		return nil, fail("a rule needs at least one thing to match")
 	}
 	return out, nil
 }
