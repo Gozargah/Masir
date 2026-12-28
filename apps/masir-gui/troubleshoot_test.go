@@ -396,6 +396,37 @@ func TestTroubleshootingReportHoldsNoSecrets(t *testing.T) {
 	}
 }
 
+// The advice is useless without the file or the host it is about, and those are the app's
+// own words. The same names inside something private don't shield it.
+func TestTroubleshootingReportKeepsTheNamesTheChecksWrote(t *testing.T) {
+	const (
+		looked = "This device looked up example.com in 12 ms."
+		rule   = "Pick another server, and make sure no rule blocks www.gstatic.com, the address of the test."
+		file   = "Restore the file routing.json in Masir's settings folder from a backup, or add the rules again. `masir rules list` shows the same error."
+	)
+	a := newTestApp(ukServers())
+	connect(a)
+	useChecks(t, fakeChecks(map[string]doctor.Result{
+		"dns":         {State: doctor.OK, Detail: looked},
+		"proxy-reach": {State: doctor.Warn, Detail: "A test request through the proxy was refused (HTTP 403).", Fix: rule},
+		"routing":     {State: doctor.Fail, Detail: "Saved rule 1 is damaged, so your rules can't load.", Cause: "lookup example.com on 198.51.100.7:53", Fix: file},
+		"tunnel": {State: doctor.Warn, Detail: "open /Users/someone/My Files/routing.json: denied\nhttps://provider.example/www.gstatic.com?key=s3cret",
+			Fix: "Ask vps.example.com or \"Home routing.json\" about it"},
+	})...)
+	openChecks(t, a)
+	report := a.checks.report(a.version)
+	for _, want := range []string{looked, rule, file, "Cause: lookup <domain> on <ip>:53", "[WARN] Tunnel: open <path>: denied <redacted>\n"} {
+		if !strings.Contains(report, want) {
+			t.Errorf("no %q in the report:\n%s", want, report)
+		}
+	}
+	for _, secret := range []string{"someone", "My ", "Files", "provider", "s3cret", "vps", "Home"} {
+		if strings.Contains(report, secret) {
+			t.Errorf("the report holds %q:\n%s", secret, report)
+		}
+	}
+}
+
 // "No problems found" means less when the connection wasn't checked, so the report says it.
 func TestTroubleshootingReportSaysWhenMasirIsOff(t *testing.T) {
 	const off = "Masir is off, so its connection wasn't checked."

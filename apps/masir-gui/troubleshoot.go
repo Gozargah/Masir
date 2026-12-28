@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -171,7 +173,7 @@ func plural(n int, what string) string {
 
 // report is the run as text, to paste when asking for help. Every line that can hold
 // something the daemon, a server or the system said is redacted: no addresses, links,
-// credentials or paths leave with it.
+// credentials or paths leave with it. Only the names the checks wrote themselves stay.
 func (st *checkState) report(version string) string {
 	var b strings.Builder
 	known := func(v string) string {
@@ -192,7 +194,7 @@ func (st *checkState) report(version string) string {
 		if r == nil {
 			continue
 		}
-		fmt.Fprintf(&b, "[%s] %s: %s\n", r.State, c.Title, redactLine(r.Detail))
+		fmt.Fprintf(&b, "[%s] %s: %s\n", r.State, c.Title, redactOwn(r.Detail))
 		if r.Cause != "" {
 			fmt.Fprintf(&b, "    Cause: %s\n", redactLine(r.Cause))
 		}
@@ -207,12 +209,36 @@ func redactLine(s string) string {
 	return strings.Join(strings.Fields(diagnostics.Redact(s)), " ")
 }
 
+var ownName = func() *regexp.Regexp {
+	names := make([]string, len(doctor.OwnNames))
+	for i, name := range doctor.OwnNames {
+		names[i] = regexp.QuoteMeta(name)
+	}
+	return regexp.MustCompile(`(^|\s)(` + strings.Join(names, "|") + `)([.,:;)]?(?:\s|$))`)
+}()
+
+// redactOwn is redactLine for what the checks wrote, which keeps the names in
+// doctor.OwnNames. Each stands behind a private character meanwhile, so that redaction
+// still sees the whole text: inside a path, a link or a quote it goes with the rest.
+func redactOwn(s string) string {
+	const first = '\uE000'
+	s = ownName.ReplaceAllStringFunc(s, func(m string) string {
+		p := ownName.FindStringSubmatch(m)
+		return p[1] + string(first+rune(slices.Index(doctor.OwnNames, p[2]))) + p[3]
+	})
+	s = redactLine(s)
+	for i, name := range doctor.OwnNames {
+		s = strings.ReplaceAll(s, string(first+rune(i)), name)
+	}
+	return s
+}
+
 // redactAdvice keeps the commands advice quotes, which the checks wrote themselves;
 // redaction would take them for quoted names.
 func redactAdvice(fix string) string {
 	parts := strings.Split(fix, "`")
 	if len(parts)%2 == 0 {
-		return redactLine(fix) // an unclosed quote: nothing in it is known to be a command
+		return redactOwn(fix) // an unclosed quote: nothing in it is known to be a command
 	}
 	for i := 0; i < len(parts); i += 2 {
 		// Redaction trims, and the spaces around a command are the sentence's own.
@@ -222,7 +248,7 @@ func redactAdvice(fix string) string {
 			continue
 		}
 		at := strings.Index(text, body)
-		parts[i] = text[:at] + redactLine(body) + text[at+len(body):]
+		parts[i] = text[:at] + redactOwn(body) + text[at+len(body):]
 	}
 	return strings.Join(parts, "`")
 }
