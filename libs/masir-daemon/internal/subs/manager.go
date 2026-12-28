@@ -491,7 +491,8 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (*Subscrip
 }
 
 // TestLatency probes the subscription's configs (all, or just configIDs) and
-// saves each result before reporting it. Probes cut short by ctx aren't saved.
+// saves each result before reporting it. Probes cut short by ctx aren't saved. report is
+// called from another goroutine, one result at a time, and never after TestLatency returns.
 func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []string, probeURL string, currentTunName func() string, report func(configID string, l Latency)) error {
 	s, err := m.Get(subID)
 	if err != nil {
@@ -517,16 +518,37 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var saveErr error
 	opt := xray.LatencyOptions{URL: probeURL, Timeout: latencyTimeout, CurrentTunName: currentTunName}
 	expectedContent := make(map[string]string, len(configs))
 	for _, c := range configs {
 		expectedContent[c.ID] = configContentID(c)
 	}
-	saveResult := func(id string, d time.Duration, err error) {
-		if saveErr != nil {
-			return
+	// Each save writes and syncs the whole subscription, so the results that arrive during
+	// one are saved together by the next. The channel has room for them all: a probe never
+	// waits for the disk.
+	finished := make(chan latencyResult, len(configs))
+	saved := make(chan error, 1)
+	go func() {
+		var saveErr error
+		for first := range finished {
+			batch := []latencyResult{first}
+			for len(finished) > 0 {
+				batch = append(batch, <-finished)
+			}
+			if saveErr != nil {
+				continue
+			}
+			if batch, saveErr = m.saveLatencies(subID, batch, expectedContent); saveErr != nil {
+				cancel()
+				continue
+			}
+			for _, r := range batch {
+				report(r.configID, r.Latency)
+			}
 		}
+		saved <- saveErr
+	}()
+	saveResult := func(id string, d time.Duration, err error) {
 		l := Latency{Ms: d.Milliseconds(), TestedAt: m.now()}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -534,13 +556,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 			}
 			l = Latency{Error: err.Error(), TestedAt: l.TestedAt}
 		}
-		var saved bool
-		saved, saveErr = m.saveLatency(subID, id, expectedContent[id], l)
-		if saveErr != nil {
-			cancel()
-		} else if saved {
-			report(id, l)
-		}
+		finished <- latencyResult{id, l}
 	}
 	var probes []xray.Probe
 	for _, c := range configs {
@@ -567,33 +583,47 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		probes = append(probes, p)
 	}
 	xray.MeasureEach(ctx, probes, opt, latencyWorkers, saveResult)
-	return saveErr
+	close(finished)
+	return <-saved
 }
 
-func (m *Manager) saveLatency(subID, configID, contentID string, result Latency) (bool, error) {
+type latencyResult struct {
+	configID string
+	Latency
+}
+
+// saveLatencies saves results in one write and returns those it kept: not the ones whose
+// config the provider dropped or changed while its probe ran, or that are out of date.
+// contentIDs holds what each config was when it was probed.
+func (m *Manager) saveLatencies(subID string, results []latencyResult, contentIDs map[string]string) ([]latencyResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cs, err := m.loadCached(subID)
 	if err != nil {
-		return false, err
-	}
-	idx, ok := cs.byID[configID]
-	if !ok {
-		return false, nil // the provider dropped or replaced this config during the probe
-	}
-	if configContentID(cs.sub.Configs[idx]) != contentID {
-		return false, nil // the config's settings changed while its probe ran
+		return nil, err
 	}
 	cur := cloneSub(cs.sub)
-	cfg := &cur.Configs[idx]
-	if cfg.Latency != nil && cfg.Latency.TestedAt.After(result.TestedAt) {
-		return false, nil
+	var kept []latencyResult
+	for _, r := range results {
+		idx, ok := cs.byID[r.configID]
+		if !ok || configContentID(cur.Configs[idx]) != contentIDs[r.configID] {
+			continue
+		}
+		cfg := &cur.Configs[idx]
+		if cfg.Latency != nil && cfg.Latency.TestedAt.After(r.TestedAt) {
+			continue
+		}
+		l := r.Latency
+		cfg.Latency = &l
+		kept = append(kept, r)
 	}
-	cfg.Latency = &result
+	if len(kept) == 0 {
+		return nil, nil
+	}
 	if err := m.save(cur); err != nil {
-		return false, fmt.Errorf("save latency: %w", err)
+		return nil, fmt.Errorf("save latency: %w", err)
 	}
-	return true, nil
+	return kept, nil
 }
 
 func sameActive(a, b Active) bool {

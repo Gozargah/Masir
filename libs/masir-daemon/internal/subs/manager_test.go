@@ -590,6 +590,87 @@ func TestTestLatency(t *testing.T) {
 	}
 }
 
+// instantResults is a manager with n servers whose tests end at once, without a probe:
+// each calls build, which must fail.
+func instantResults(t *testing.T, n int, build func(i int) error) (*Manager, *Subscription) {
+	t.Helper()
+	m := newTestManager(t, nil)
+	s := &Subscription{ID: newID(), Name: "many"}
+	for i := range n {
+		out := json.RawMessage(fmt.Sprintf(`{"protocol":"freedom","tag":"%d"}`, i))
+		s.Configs = append(s.Configs, Config{ID: fmt.Sprintf("c%d", i), Outbound: out, Profile: &OutboundProfile{Outbounds: []json.RawMessage{out}}})
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.save(s); err != nil {
+		t.Fatal(err)
+	}
+	m.BuildProbeProfile = func(c Config) ([]byte, error) {
+		i, _ := strconv.Atoi(strings.TrimPrefix(c.ID, "c"))
+		return nil, build(i)
+	}
+	return m, s
+}
+
+func TestLatencyResultsShareWrites(t *testing.T) {
+	const n = 500
+	m, s := instantResults(t, n, func(int) error { return errors.New("no route") })
+	reader, err := NewManager(m.dir, m.activePath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Every write replaces the file, and at least one report follows each.
+	writes, reports := 0, 0
+	var last os.FileInfo
+	err = m.TestLatency(context.Background(), s.ID, nil, "", nil, func(id string, l Latency) {
+		reports++
+		fi, err := os.Stat(m.path(s.ID))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if !sameFileStat(last, fi) {
+			writes++
+			last = fi
+		}
+		c, err := reader.Config(s.ID, id)
+		if err != nil || c.Latency == nil || c.Latency.Error != l.Error || !c.Latency.TestedAt.Equal(l.TestedAt) {
+			t.Errorf("%s reported before its result was saved (read error: %v)", id, err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reports != n || writes > n/5 {
+		t.Fatalf("%d reports after %d writes, want %d reports and far fewer writes", reports, writes, n)
+	}
+}
+
+func TestCancelledLatencyTestKeepsFinishedResults(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const finished = 100
+	m, s := instantResults(t, 2*finished, func(i int) error {
+		if i == finished {
+			cancel()
+		}
+		return errors.New("no route")
+	})
+	reported := map[string]bool{}
+	if err := m.TestLatency(ctx, s.ID, nil, "", nil, func(id string, _ Latency) { reported[id] = true }); err != nil {
+		t.Fatal(err)
+	}
+	after, err := m.Get(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range after.Configs {
+		if want := i < finished; reported[c.ID] != want || (c.Latency != nil) != want {
+			t.Fatalf("%s: reported=%v saved=%v, want %v", c.ID, reported[c.ID], c.Latency != nil, want)
+		}
+	}
+}
+
 // sameJSON compares by content: saved files are indented, freshly parsed configs aren't.
 func sameJSON(a, b []byte) bool {
 	var ca, cb bytes.Buffer
