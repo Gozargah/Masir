@@ -7,10 +7,12 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	mdns "github.com/miekg/dns"
 	appdns "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/types"
 	"github.com/xtls/xray-core/app/routing"
@@ -68,6 +70,11 @@ func (d *liveDNS) heardSince(t time.Time) bool {
 // answer may be that name's own trouble; two of them in one silence are not.
 func (d *liveDNS) checkStall(name string, began time.Time, err error) {
 	if err == nil || d.stalled == nil || time.Since(began) < stallAfter || d.heardSince(began) {
+		return
+	}
+	// An address lookup and a whole message may write the same name differently.
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if name == "" {
 		return
 	}
 	d.mu.Lock()
@@ -214,10 +221,17 @@ func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
 	}
 	began := time.Now()
 	answer, err := resolver.QueryRaw(ctx, query)
-	if len(query) > 12 { // after the header, which differs each time, comes the question
-		d.checkStall(string(query[12:]), began, err)
-	}
+	d.checkStall(questionName(query), began, err)
 	return answer, err
+}
+
+// questionName is the name a DNS message asks about, which follows its 12-byte header.
+func questionName(query []byte) string {
+	name, _, err := mdns.UnpackDomainName(query, 12)
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 func prepareDNS(inst *instance, raw json.RawMessage) (*appdns.DNS, error) {

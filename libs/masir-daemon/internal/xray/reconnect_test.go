@@ -231,6 +231,14 @@ func TestSilentLookupsCountOnlyWithinOneSilence(t *testing.T) {
 	d.checkStall("b", time.Now(), failed) // refused at once: the server is there
 	d.checkStall("a", long, failed)
 	d.checkStall("a", long, failed) // the same name again
+	for _, qtype := range []uint16{mdns.TypeTXT, mdns.TypeMX} {
+		query, err := new(mdns.Msg).SetQuestion("A.", qtype).Pack()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d.checkStall(questionName(query), long, failed) // and in a whole message
+	}
+	d.checkStall(questionName([]byte("short")), long, failed)
 	d.heard.Store(time.Now().UnixNano())
 	d.checkStall("b", long, failed) // something was heard meanwhile
 	select {
