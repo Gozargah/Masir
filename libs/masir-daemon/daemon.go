@@ -101,7 +101,8 @@ func withoutIdle(args []string) []string {
 func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle bool, err error) {
 	// Every attempt leaves a timestamped line, so a start that failed before "serving"
 	// is visible instead of the log opening mid-flight at the first takeover.
-	log.Printf("starting: user=%q idle=%v %s", userFlag, idle, identity.Process())
+	starting := fmt.Sprintf("starting: user=%q idle=%v %s", userFlag, idle, identity.Process())
+	log.Print(starting)
 	defer func() {
 		if err != nil {
 			log.Printf("stopped: %v", err)
@@ -114,6 +115,9 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	dir, err := configDir(id)
 	if err != nil {
 		return false, false, err
+	}
+	if tidyOutput(dir, id) {
+		log.Print(starting) // it went with the old log
 	}
 	ready := false
 	stage := "socket"
