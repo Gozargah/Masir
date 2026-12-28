@@ -431,7 +431,7 @@ func TestEscapedDialerProxyIsValidatedAndStripped(t *testing.T) {
 		t.Fatal("escaped dialerProxy to an unknown outbound was accepted")
 	}
 
-	nested := `{"outbounds":[{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls","network":"xhttp","xhttpSettings":{"downloadSettings":{"SockOpt":{"DialerProxy":"helper"}}}}},{"tag":"helper","protocol":"freedom"}]}`
+	nested := `{"outbounds":[{"tag":"node","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443,"password":"x"}]},"streamSettings":{"security":"tls","network":"xhttp","xhttpSettings":{"downloadSettings":{"address":"b.example.com","port":443,"network":"xhttp","SockOpt":{"DialerProxy":"helper"}}}}},{"tag":"helper","protocol":"freedom"}]}`
 	parsed, err := Parse([]byte(nested))
 	if err != nil {
 		t.Fatal(err)
