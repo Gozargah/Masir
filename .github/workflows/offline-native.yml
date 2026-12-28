@@ -81,8 +81,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Not macos-latest: see cli-macos.yml.
-        os: [macos-15, windows-latest]
+        # Not an Apple Silicon runner: jobs for those waited 15 minutes for a machine and
+        # were cancelled. The hold does the same on both.
+        os: [macos-26-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
