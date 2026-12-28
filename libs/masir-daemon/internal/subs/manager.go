@@ -95,7 +95,12 @@ func (c Config) Active(subscriptionID string) Active {
 // refreshTimeout bounds one subscription's manual or background refresh: a direct fetch, a retry
 // through the proxy, and parsing. Refreshes run in parallel, so one dead provider never
 // holds up the others. A variable for tests.
-var refreshTimeout = 30 * time.Second
+var refreshTimeout = 45 * time.Second
+
+// directTimeout bounds the direct attempt while a proxy can take over. A blocked provider
+// often just never answers, and waiting longer would leave the proxy no time to try. A
+// variable for tests.
+var directTimeout = 10 * time.Second
 
 func (s *Subscription) interval(def time.Duration) time.Duration {
 	if s.CustomIntervalMinutes > 0 {
@@ -1048,7 +1053,13 @@ func (m *Manager) changed(ctx context.Context) {
 // download fetches and parses url directly, then through the proxy if that fails
 // (censored provider domains, or an ISP serving a block page).
 func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
-	f, configs, err := fetchAndParse(ctx, m.direct, u)
+	directCtx, cancel := ctx, context.CancelFunc(func() {})
+	if m.viaProxy != nil {
+		directCtx, cancel = context.WithTimeout(ctx, directTimeout)
+	}
+	f, configs, err := fetchAndParse(directCtx, m.direct, u)
+	cutShort := err != nil && directCtx.Err() != nil && ctx.Err() == nil
+	cancel()
 	if err == nil {
 		// Parsing cannot be interrupted; reject a result that outlived its budget
 		// before any diagnostic persistence can delay the return.
@@ -1071,6 +1082,16 @@ func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, er
 		return f, configs, nil
 	}
 	if errors.Is(perr, xray.ErrNotRunning) {
+		if cutShort {
+			// Nothing can take over after all, so the provider gets the full time.
+			f, configs, err = fetchAndParse(ctx, m.direct, u)
+			if err == nil {
+				err = ctx.Err()
+			}
+			if err == nil {
+				return f, configs, nil
+			}
+		}
 		return fetched{}, nil, wrapFetch(err)
 	}
 	return fetched{}, nil, wrapFetch(fmt.Errorf("%v; via proxy: %v", err, perr))

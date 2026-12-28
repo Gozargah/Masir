@@ -20,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
 // provider is a fake subscription server whose body and status can change between fetches.
@@ -374,6 +376,55 @@ func TestFetchRetriesThroughProxy(t *testing.T) {
 	}
 	if !proxied || len(s.Configs) != 1 {
 		t.Fatalf("proxied=%v configs=%d", proxied, len(s.Configs))
+	}
+}
+
+// A blocked provider often accepts the connection, or drops it, and never answers.
+func TestUpdateFallsBackToTheProxyWhenTheDirectRouteHangs(t *testing.T) {
+	previousTimeout, previousDirect := refreshTimeout, directTimeout
+	refreshTimeout, directTimeout = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { refreshTimeout, directTimeout = previousTimeout, previousDirect })
+
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	p := newProvider(t, trojanWS)
+	var dials atomic.Int32
+	m := newTestManager(t, func(ctx context.Context, network, _ string) (net.Conn, error) {
+		dials.Add(1)
+		return (&net.Dialer{}).DialContext(ctx, network, p.srv.Listener.Addr().String())
+	})
+	s, err := m.Add(context.Background(), "http://"+silent.Addr().String()+"/sub", "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials.Store(0)
+	m.viaProxy.CloseIdleConnections()
+	p.set(ssLink(), http.StatusOK)
+	u, err := m.Update(context.Background(), s.ID)
+	if err != nil {
+		t.Fatalf("update = %v, want success through the proxy", err)
+	}
+	if len(u.Configs) != 1 || u.Configs[0].Name != "SS" || dials.Load() != 1 {
+		t.Fatalf("configs = %+v after %d proxy dials, want the new server after 1", u.Configs, dials.Load())
+	}
+}
+
+// With masir off nothing can take over, so a slow provider keeps the time it always had.
+func TestSlowProviderIsNotCutShortWithoutAProxy(t *testing.T) {
+	previousDirect := directTimeout
+	directTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { directTimeout = previousDirect })
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(4 * directTimeout)
+		_, _ = w.Write([]byte(trojanWS))
+	}))
+	t.Cleanup(slow.Close)
+	m := newTestManager(t, func(context.Context, string, string) (net.Conn, error) { return nil, xray.ErrNotRunning })
+	if _, err := m.Add(context.Background(), slow.URL, "", 0); err != nil {
+		t.Fatalf("a slow provider failed: %v", err)
 	}
 }
 
