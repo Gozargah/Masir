@@ -24,6 +24,10 @@ import (
 const (
 	// ProxyTag is the selected server's outbound, unless it is a profile.
 	ProxyTag = "proxy"
+	// ExitProxyTag is its name while there is an exit hop. A connection that was on its way to
+	// ProxyTag when the hop came on must find nothing there. For the same reason the outbounds
+	// of a selected profile have other tags then; see compose.Build.
+	ExitProxyTag = "masir-exit-proxy"
 	// ExitTag is the exit hop: the outbound that proxied traffic leaves through once it is
 	// past the selected server.
 	ExitTag = "masir-exit"
@@ -98,14 +102,14 @@ func (c *Core) DialExitServer(ctx context.Context, network, addr string) (net.Co
 
 // exitServerLocked is the outbound of the selected server for the connection in ctx.
 func (c *Core) exitServerLocked(ctx context.Context) (string, error) {
-	if i := slices.IndexFunc(c.cur.outbounds, func(o item) bool { return o.Tag == ProxyTag }); i >= 0 {
+	if i := slices.IndexFunc(c.cur.outbounds, func(o item) bool { return o.Tag == ProxyTag || o.Tag == ExitProxyTag }); i >= 0 {
 		var o struct {
 			Protocol string `json:"protocol"`
 		}
 		if err := json.Unmarshal(c.cur.outbounds[i].JSON, &o); err != nil || !IsServer(o.Protocol) {
 			return "", ErrNoServer
 		}
-		return ProxyTag, nil
+		return c.cur.outbounds[i].Tag, nil
 	}
 	// A profile's router picks the server, and for these two tags never "direct".
 	inbound := &session.Inbound{Tag: SelectedInboundTag}

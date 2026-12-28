@@ -153,6 +153,9 @@ This part is for people who work on Masir.
   server per connection, so the hop dials a loopback that enters the profile's router. The
   provider's balancers and health checks still choose the server. The provider's own `direct`
   rules don't apply to the hop. See [subscription-balancers.md](subscription-balancers.md).
+- The server's outbound has another tag while the hop is on (`masir-exit-proxy`, or `active-exit-`
+  in a profile's tags). Xray chooses a tag for a connection and looks the outbound up a moment
+  later, so a connection that was on its way when the hop came on finds nothing under the old tag.
 - The endpoint is an IP address, so finding it needs no DNS lookup. Names that reach the hop are
   looked up inside the tunnel.
 - Without a usable device, `masir-exit` is a `blackhole`. The rules are the same in both cases, so

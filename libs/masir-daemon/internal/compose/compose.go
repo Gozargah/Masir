@@ -26,7 +26,6 @@ import (
 const (
 	ProxyInboundTag = "masir-proxy"
 	TunInboundTag   = "tun-in"
-	proxyTag        = xray.ProxyTag
 
 	// FallbackBalancer is the balancer the catch-all rule points at. Its selector names
 	// the outbound the fallback currently takes, and the daemon switches modes by
@@ -111,7 +110,13 @@ func Build(in Input) (Output, error) {
 	graph := profileGraph{serversOnly: in.Exit != nil || in.ServersOnly}
 	var profiles []*subs.OutboundProfile
 	if hasProxy {
-		proxy.tag = proxyTag
+		proxy.tag = xray.ProxyTag
+	}
+	// Nothing that was chosen before the exit hop came on may lead to the server after it: see
+	// xray.ExitProxyTag.
+	role := "active-"
+	if in.Exit != nil && hasProxy {
+		proxy.tag, role = xray.ExitProxyTag, "active-exit-"
 	}
 
 	// Outbounds: built-ins, the selection, pinned configs, custom ones, then DNS plumbing.
@@ -127,9 +132,9 @@ func Build(in Input) (Output, error) {
 			return Output{}, fmt.Errorf("selected profile revision: %w", err)
 		}
 		var members []json.RawMessage
-		namespace := "masir-profile/active-" + digest
+		namespace := "masir-profile/" + role + digest
 		if in.ActiveSubscriptionID != "" && in.ActiveID != "" {
-			namespace = fmt.Sprintf("masir-profile/%s/%s/active-%s", in.ActiveSubscriptionID, in.ActiveID, digest)
+			namespace = fmt.Sprintf("masir-profile/%s/%s/%s%s", in.ActiveSubscriptionID, in.ActiveID, role, digest)
 		}
 		proxy, members, err = graph.add(in.ActiveProfile, namespace)
 		if err != nil {

@@ -908,3 +908,17 @@ func TestExitHopWhileTheSavedConfigFails(t *testing.T) {
 		})
 	}
 }
+
+// The server has another tag behind the hop. It is the same server to a person.
+func TestExitHopServerTrafficCountsAsTheProxy(t *testing.T) {
+	s := newTestServer(t)
+	s.updateTraffic(map[string]xray.Traffic{xray.ProxyTag: {Up: 1, Down: 10}}, 1, true, "sub", "one", nil)
+	s.updateTraffic(map[string]xray.Traffic{xray.ProxyTag: {Up: 1, Down: 10}, xray.ExitProxyTag: {Up: 2, Down: 20}}, 1, true, "sub", "one", nil)
+	want := xray.Traffic{Up: 3, Down: 30}
+	if got := s.serverTraffic("sub", "one"); got != want {
+		t.Errorf("the server counts %+v, want %+v", got, want)
+	}
+	if got := s.cumulativeOutbound; len(got) != 1 || got[xray.ProxyTag] != want {
+		t.Errorf("outbounds = %+v, want only the proxy with %+v", got, want)
+	}
+}

@@ -67,13 +67,13 @@ func TestExitHopTakesEverythingProxied(t *testing.T) {
 		alpn      string // h3 when empty
 		exitRules int
 	}{
-		"server":        {in: Input{Active: json.RawMessage(activeOut)}, dialer: "proxy"},
+		"server":        {in: Input{Active: json.RawMessage(activeOut)}, dialer: xray.ExitProxyTag},
 		"profile":       {in: Input{ActiveProfile: poolProfile(node)}, dialer: xray.ExitServerPrefix, exitRules: 1},
-		"over HTTP/2":   {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: "proxy", alpn: "h2"},
-		"HTTP proxy":    {in: Input{Active: json.RawMessage(webOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: "proxy", alpn: "h2"},
+		"over HTTP/2":   {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: xray.ExitProxyTag, alpn: "h2"},
+		"HTTP proxy":    {in: Input{Active: json.RawMessage(webOut), Exit: &Exit{Device: testDevice(), Over: warp.HTTP2}}, dialer: xray.ExitProxyTag, alpn: "h2"},
 		"no device":     {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{}}},
 		"no selection":  {in: Input{}},
-		"rules only":    {in: Input{Active: json.RawMessage(activeOut), State: store.State{Settings: store.Settings{Fallback: store.FallbackDirect}}}, dialer: "proxy"},
+		"rules only":    {in: Input{Active: json.RawMessage(activeOut), State: store.State{Settings: store.Settings{Fallback: store.FallbackDirect}}}, dialer: xray.ExitProxyTag},
 		"lost and kept": {in: Input{ActiveProfile: poolProfile(node), Exit: &Exit{}}, exitRules: 1},
 	} {
 		t.Run(name, func(t *testing.T) {

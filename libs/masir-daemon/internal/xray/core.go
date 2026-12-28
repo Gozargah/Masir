@@ -361,8 +361,8 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	}
 
 	for _, o := range next.outbounds {
-		if o.Tag == ExitTag && (exit.remove || exit.starting) || exit.starting && selectedOutbound(o.Tag) {
-			late = append(late, o) // the exit hop is composed after the server it dials through
+		if o.Tag == ExitTag && (exit.remove || exit.starting) {
+			late = append(late, o)
 			continue
 		}
 		if retired, ok := c.retired[o.Tag]; ok && bytes.Equal(retired.item.JSON, o.JSON) {
@@ -394,14 +394,8 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	c.inst.routes.staging = true
 	c.inst.routes.publication.Unlock()
 
-	observe := func() error {
-		if bytes.Equal(marshal(old.observers), marshal(next.observers)) {
-			return nil
-		}
-		return c.inst.observers.configure(c.inst, next)
-	}
-	if !exit.starting {
-		if err := observe(); err != nil {
+	if !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
+		if err := c.inst.observers.configure(c.inst, next); err != nil {
 			return err
 		}
 	}
@@ -411,12 +405,6 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	}
 	for _, o := range late {
 		if err := c.addOutbound(ctx, o); err != nil {
-			return err
-		}
-	}
-	if exit.starting {
-		// A health check that finds no server yet waits for its next turn, which can be minutes.
-		if err := observe(); err != nil {
 			return err
 		}
 	}
