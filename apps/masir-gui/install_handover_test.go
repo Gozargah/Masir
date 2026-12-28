@@ -151,12 +151,3 @@ func TestNoteHandoverFollowsTheReportedSetting(t *testing.T) {
 		t.Fatalf("notices = %v", a.notices)
 	}
 }
-
-func hasNotice(a *app, message string) bool {
-	for _, notice := range a.notices {
-		if notice == message {
-			return true
-		}
-	}
-	return false
-}

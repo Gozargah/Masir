@@ -63,7 +63,7 @@ func (a *app) onboardingNext() {
 		a.refreshUI()
 		return
 	}
-	a.finishOnboarding(len(a.subscriptions.servers) == 0)
+	a.finishOnboarding(a.needsFirstServer())
 }
 
 func (a *app) onboardingBack() {

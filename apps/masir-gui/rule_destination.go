@@ -112,12 +112,28 @@ func (a *app) ruleDestinationAccordion(p palette, layout *ruleEditorLayout) {
 							}, binding(a, block))
 						})
 					})
-					ui.DynamicOn(binding(a, func() bool { return st.target == "proxy" || strings.HasPrefix(st.target, "config:") }), func(bool) {
-						if st.target != "proxy" && !strings.HasPrefix(st.target, "config:") {
+					type servers struct{ pin, none, unknown, failed bool }
+					ui.DynamicOn(binding(a, func() servers {
+						a.uiSubs.Get()
+						return servers{
+							pin:     st.target == "proxy" || strings.HasPrefix(st.target, "config:"),
+							none:    len(a.subscriptions.servers) == 0,
+							unknown: a.serversUnknown(),
+							failed:  a.serversState() == serversFailed,
+						}
+					}), func(s servers) {
+						if !s.pin {
 							return
 						}
-						if len(a.subscriptions.servers) == 0 {
-							label("Add a config to pin a specific server.", sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
+						if s.none {
+							text := "Add a config to pin a specific server."
+							switch {
+							case s.failed:
+								text = "Couldn't load your servers."
+							case s.unknown:
+								text = serversAwaited
+							}
+							label(text, sizeCaption, 16, 400, p.muted).Style(style.Padding(8))
 							return
 						}
 						panelBar(p, func() { searchInput("destination-search", &a.ruleDestinationQuery, "Search servers…", p, a) }, func() {})

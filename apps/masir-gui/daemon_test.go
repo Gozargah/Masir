@@ -253,3 +253,98 @@ func TestServiceActionsRespectUpdateLifecycle(t *testing.T) {
 		})
 	}
 }
+
+// A daemon that can't start leaves the reason on the page: a toast is gone in six seconds,
+// and nobody may have been looking.
+func TestAFailedDaemonStartStaysOnThePage(t *testing.T) {
+	a := newTestApp(ukServers())
+	var height float32
+	a.onHeight = func(h float32) { height = h }
+	tt := tester(a)
+	a.setUnreachable()
+	tt.Frame()
+	if !tt.HasText("Starting…") {
+		t.Fatalf("while starting: %q", tt.Texts())
+	}
+	const why = "This app ships no masir executable. Install Masir again."
+	for range 3 { // the watch keeps trying
+		a.startFailed(why)
+		tt.Advance(20 * time.Second)
+	}
+	if !tt.HasText("Couldn't start Masir") || !tt.HasText(why) || tt.HasText("Starting…") {
+		t.Fatalf("a minute later: %q", tt.Texts())
+	}
+	if _, _, _, pulse := a.statusText(); pulse || a.trayFooterState().state != "Couldn't start Masir" {
+		t.Fatalf("pulse=%v tray=%q", pulse, a.trayFooterState().state)
+	}
+	if len(a.notices) != 0 { // the page says it
+		t.Fatalf("notices %q", a.notices)
+	}
+	settled := func() {
+		t.Helper()
+		if abs32(height-a.mainHeight) > 0.5 {
+			t.Fatalf("window %.1f, content %.1f", height, a.mainHeight)
+		}
+	}
+	settled()
+	with := height
+
+	a.applyStatus(a.status)
+	tt.Advance(time.Second)
+	if tt.HasText("Couldn't start Masir") || tt.HasText(why) || height >= with {
+		t.Fatalf("after a status: %q, height %.1f", tt.Texts(), height)
+	}
+	settled()
+
+	// Gone again: a new start is under way, and the old failure isn't its.
+	a.setUnreachable()
+	tt.Frame()
+	if !tt.HasText("Starting…") {
+		t.Fatalf("restarting: %q", tt.Texts())
+	}
+}
+
+// Someone on another page doesn't see the main one, so they are told once.
+func TestAFailedDaemonStartIsToldOnceOnOtherPages(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.setUnreachable()
+	a.openPage(settingsPath)
+	a.startFailed("Restart the app and try again.")
+	if len(a.notices) != 1 {
+		t.Fatalf("notices %q", a.notices)
+	}
+	a.dropNotice(a.notices[0])
+	a.startFailed("Restart the app and try again.")
+	if len(a.notices) != 0 {
+		t.Fatal("told again")
+	}
+}
+
+// The watch reports a real failure, and none while the start isn't its to make.
+func TestOnlyARealStartFailureIsKept(t *testing.T) {
+	oldStart := startDaemonClient
+	t.Cleanup(func() { startDaemonClient = oldStart })
+	for _, tc := range []struct {
+		name  string
+		setup func(*app)
+		want  bool
+	}{
+		{"no binary", func(a *app) { a.binary = "" }, true},
+		{"start fails", func(a *app) {}, true},
+		{"service action", func(a *app) { a.serviceBusy = true }, false},
+		{"update", func(a *app) { a.updates.state.phase = updateInstalling }, false},
+		{"service installed", func(a *app) { serviceDefined = func() bool { return true } }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(ukServers())
+			a.setUnreachable()
+			a.binary = "/opt/masir/masir"
+			startDaemonClient = func(context.Context, string, bool) error { return errFake }
+			tc.setup(a)
+			a.noteStart(a.startDaemonIfIdle(context.Background()))
+			if (a.startError != "") != tc.want {
+				t.Fatalf("startError = %q", a.startError)
+			}
+		})
+	}
+}

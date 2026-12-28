@@ -64,6 +64,10 @@ func (c *Core) reapRetired() bool {
 		}
 		c.inst.removeOutbound(tag)
 		delete(c.retired, tag)
+		if c.spent == nil {
+			c.spent = make(map[string]time.Time)
+		}
+		c.spent[tag] = time.Time{}
 		reaped = true
 	}
 	if nextCheck > 0 {
@@ -79,6 +83,92 @@ func (c *Core) reapRetired() bool {
 		})
 	}
 	return reaped
+}
+
+// ForgetCounters unregisters the counters of outbounds that are gone, and returns the tags
+// they were read under. A profile's tags carry a digest of it, so a provider that keeps
+// changing its list would leave dead ones behind at every refresh. So would each server
+// that a rule no longer pins.
+//
+// read is what the caller took from TrafficSnapshot in generation gen. Counters go only once
+// they were read in full with no connection open, and again a while later: a connection
+// writes its last bytes just after it ends, and none may be lost.
+func (c *Core) ForgetCounters(gen uint64, read map[string]Traffic) []string {
+	c.mu.RLock()
+	none := len(c.spent) == 0
+	c.mu.RUnlock()
+	if none { // almost always; a waiting writer would hold up every reader
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inst == nil || c.generation != gen {
+		return nil
+	}
+	var forgotten []string
+	groups := map[string]bool{}
+	for tag, idleSince := range c.spent {
+		group := profileFlows(tag)
+		names := []string{tag, "masir-flow/" + tag}
+		flows := c.inst.Stats.GetCounter(group)
+		if flows != nil && flows.Value() != 0 || !c.inst.drained(tag) ||
+			slices.ContainsFunc(names, func(name string) bool { return c.outboundCounters(name) != read[name] }) {
+			c.spent[tag] = time.Time{}
+			continue
+		}
+		if idleSince.IsZero() {
+			c.spent[tag] = time.Now()
+			continue
+		}
+		if time.Since(idleSince) < retiredOutboundCheck {
+			continue
+		}
+		for _, name := range names {
+			_ = c.inst.Stats.UnregisterCounter("outbound>>>" + name + ">>>traffic>>>uplink")
+			_ = c.inst.Stats.UnregisterCounter("outbound>>>" + name + ">>>traffic>>>downlink")
+		}
+		delete(c.spent, tag)
+		delete(c.inst.leaving, tag)
+		forgotten = append(forgotten, names...)
+		groups[group] = true
+	}
+	if len(groups) == 0 {
+		return nil
+	}
+	// The outbounds of a profile share one count of its connections.
+	for _, o := range c.cur.outbounds {
+		delete(groups, profileFlows(o.Tag))
+	}
+	for tag := range c.retired {
+		delete(groups, profileFlows(tag))
+	}
+	for tag := range c.spent {
+		delete(groups, profileFlows(tag))
+	}
+	for group := range groups {
+		_ = c.inst.Stats.UnregisterCounter(group)
+	}
+	return forgotten
+}
+
+func (c *Core) outboundCounters(tag string) (t Traffic) {
+	if v := c.inst.Stats.GetCounter("outbound>>>" + tag + ">>>traffic>>>uplink"); v != nil {
+		t.Up = uint64(max(v.Value(), 0))
+	}
+	if v := c.inst.Stats.GetCounter("outbound>>>" + tag + ">>>traffic>>>downlink"); v != nil {
+		t.Down = uint64(max(v.Value(), 0))
+	}
+	return t
+}
+
+// profileFlows names the counter of the connections that a profile's outbounds have open,
+// or is empty for a tag that has none.
+func profileFlows(tag string) string {
+	group := strings.SplitN(tag, "/", 5)
+	if len(group) != 5 {
+		return ""
+	}
+	return "masir-active-flows>>>" + strings.Join(group[:4], "/")
 }
 
 func isProfileOutbound(tag string) bool {

@@ -38,6 +38,7 @@ type rulePageState struct {
 	invalid                            bool
 	loaded                             map[string]string
 	raw                                map[string]json.RawMessage
+	rule                               *pb.RoutingRule // as it was opened; nil for a new one
 	original, name, target             string
 	missing                            pb.MissingServer // once a pinned server is gone
 	values                             map[string]string
@@ -56,6 +57,11 @@ type rulePageState struct {
 	entriesCache                       map[string]cachedRuleEntries
 	editHeight                         float32
 	busy, more, removing               bool
+	// Its save or its removal was answered while another page was over it. Back from
+	// that page passes over a page the answer would have left: the editor once saved,
+	// the editor and the details once the rule is gone.
+	saved, removed bool
+	removingAt     time.Time // when removing began
 }
 
 type cachedRuleEntries struct {
@@ -92,6 +98,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 	if r == nil {
 		return st
 	}
+	st.rule = r
 	st.original, st.name, st.target = r.RuleTag, r.RuleTag, r.Target
 	if r.WhenMissing != pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
 		st.missing = r.WhenMissing
@@ -122,14 +129,16 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 	return st
 }
 func (a *app) newRule() {
-	a.rulePage = decodeRule(nil)
+	a.ruleSession++
+	a.rulePage = a.takeRuleDraft(nil)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
 	a.openPage(ruleEditPath)
 }
 func (a *app) editRule(r *pb.RoutingRule) {
-	a.rulePage = decodeRule(r)
+	a.ruleSession++
+	a.rulePage = a.takeRuleDraft(r)
 	a.ruleDestinationQuery = ""
 	a.loadRuleApps()
 	a.prepareRuleGeo()
@@ -137,6 +146,7 @@ func (a *app) editRule(r *pb.RoutingRule) {
 }
 func (a *app) openRule(r *pb.RoutingRule) {
 	st := decodeRule(r)
+	a.ruleSession++
 	a.rulePage = st.clone()
 	st.more = true
 	a.ruleReview = st
@@ -295,13 +305,14 @@ func (a *app) saveRule() {
 		st.err = err.Error()
 		return
 	}
+	draft, older := st.draft(), a.ruleDraft
 	original, target := st.original, st.target
 	missing := pb.MissingServer_MISSING_SERVER_UNSPECIFIED
 	if strings.HasPrefix(target, "config:") {
 		missing = st.missing
 	}
 	reviewOriginal := a.ruleReview.original
-	nav := a.navRev
+	page, session := a.path, a.ruleSession
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
@@ -313,14 +324,26 @@ func (a *app) saveRule() {
 			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target, WhenMissing: missing})
 		}
 		a.postUI(func() {
-			current := a.navRev == nav
-			if current {
+			// The answer is the editor's own while the editor is in the history: on
+			// screen, where the person may have come back to it from another page, or
+			// under one. Once the panel has closed it is nobody's.
+			mine := a.ruleSession == session
+			current, covered := mine && a.path == page, mine && a.path != page
+			if current || covered {
 				st.busy = false
-				if err != nil {
-					st.err = reportError("Save rule", err, "check the rule conditions and try again")
-					return
+			}
+			if err != nil {
+				msg := reportError("Save rule", err, "check the rule conditions and try again")
+				if current || covered {
+					st.err = msg
+				} else if draft != nil && (a.ruleDraft == nil || a.ruleDraft == older) {
+					// What they wrote isn't saved anywhere else. A draft put aside
+					// since the save is newer, and stays.
+					a.ruleDraft = draft
 				}
-			} else if err != nil {
+				if !current {
+					a.actionError("Couldn't save the rule", msg)
+				}
 				return
 			}
 			disabled := false
@@ -349,6 +372,11 @@ func (a *app) saveRule() {
 			}
 			a.prefetchAppIcons()
 			a.loadSiteIcons()
+			if covered {
+				a.rulePage = decodeRule(updated)
+				a.rulePage.saved = true
+				return
+			}
 			if !current {
 				return
 			}
@@ -367,21 +395,24 @@ func (a *app) deleteSelectedRule() {
 		return
 	}
 	tag := st.original
-	nav := a.navRev
+	page, session := a.path, a.ruleSession
 	st.busy = true
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
-			current := a.navRev == nav
-			if current {
+			mine := a.ruleSession == session // as in saveRule
+			current, covered := mine && a.path == page, mine && a.path != page
+			if current || covered {
 				st.busy = false
-				if err != nil {
-					st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
-					return
-				}
-			} else if err != nil {
+			}
+			if current && err != nil {
+				st.err = reportError("Delete rule", err, "couldn't delete the rule. Try again")
+				return
+			}
+			if err != nil {
+				a.actionError("Couldn't remove the rule", reportError("Delete rule", err, "try again in a moment"))
 				return
 			}
 			for i, r := range a.rules.rules {
@@ -392,6 +423,10 @@ func (a *app) deleteSelectedRule() {
 			}
 			a.indexRules()
 			delete(a.swipes, tag)
+			if covered {
+				st.removed = true
+				return
+			}
 			if !current {
 				return
 			}
@@ -652,6 +687,9 @@ func (a *app) ruleEditView(p palette) {
 						if st.removing {
 							remove := ui.Button("Remove").Key("confirm-editor-remove").Label("Confirm remove rule").Style(style.Height(28), style.Grow(1), style.Basis(0), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.TextColor(p.errorC)).Disabled(binding(a, func() bool { return st.busy }))
 							remove.OnClick(func() {
+								if !confirmReady(st.removingAt) {
+									return
+								}
 								defer a.refreshUI()
 								st.removing = false
 								a.deleteSelectedRule()
@@ -665,7 +703,7 @@ func (a *app) ruleEditView(p palette) {
 							})
 							trash.OnClick(func() {
 								defer a.refreshUI()
-								st.removing = true
+								st.removing, st.removingAt = true, ui.Current().Now()
 							})
 						}
 						ui.Button("Cancel").Key("cancel-rule").Label("Cancel rule editing").Style(style.Height(28), style.Grow(1), style.Basis(0)).Disabled(binding(a, func() bool { return st.busy })).OnClick(func() {
@@ -814,11 +852,14 @@ func (a *app) ruleDetailsBody(p palette) {
 			if !st.removing {
 				button("remove-rule", "Remove rule", false, st.busy, false, p).OnClick(func() {
 					defer a.refreshUI()
-					st.removing = true
+					st.removing, st.removingAt = true, ui.Current().Now()
 				})
 			} else {
 				label("Remove this rule?", sizeCaption, 15, 500, p.errorC)
 				button("confirm-remove-rule", "Remove", true, st.busy, st.busy, p).OnClick(func() {
+					if !confirmReady(st.removingAt) {
+						return
+					}
 					defer a.refreshUI()
 					a.deleteSelectedRule()
 				})
