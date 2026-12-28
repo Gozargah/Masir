@@ -51,7 +51,7 @@ func TestRulesMoveRefusesWhatItCantDo(t *testing.T) {
 	}{
 		{[]string{"nope", "first"}, `no rule named "nope"`},
 		{[]string{"a", "before", "nope"}, `no rule named "nope"`},
-		{[]string{"a", "before"}, "masir rules move 'a' before <other>"},
+		{[]string{"a", "before"}, "masir rules move " + quoteArg("a") + " before <other>"},
 		{[]string{"a", "before", "a"}, "can't go before itself"},
 		{[]string{"a", "9"}, "first, last, up, down, a number from 1 to 2, or before <other>"},
 		{[]string{"a", "0"}, "1 to 2"},
