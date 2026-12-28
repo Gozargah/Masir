@@ -52,6 +52,7 @@ func TestRedactToShareKeepsWhatNamesNothing(t *testing.T) {
 		"app/router: fallback to [block], due to empty tag returned",
 		"app/stats: create new counter outbound>>>proxy>>>traffic>>>uplink",
 		"app/stats: create new counter outbound>>>masir-flow/direct>>>traffic>>>uplink",
+		"app/proxyman/inbound: handler not found: tun-in",
 		"app/proxyman/inbound: failed to close handler tun-in > app/proxyman/inbound: failed to close all resources",
 	} {
 		if got := RedactToShare(msg); got != msg {
