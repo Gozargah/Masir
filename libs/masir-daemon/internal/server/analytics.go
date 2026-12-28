@@ -34,14 +34,15 @@ var ignoredRPCs = map[string]bool{
 }
 
 // Only explicit user actions get attempt/outcome pairs. Successful status reads,
-// list refreshes, streams, and latency batches must stay quiet.
+// list refreshes, streams, and latency batches must stay quiet, and so must CheckUpdate:
+// the app asks whenever its window opens, mostly to hear that nothing is new.
 var measuredRPCs = map[string]bool{
 	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true,
 	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "SetRuleEnabled": true,
 	"AddInbound": true, "RemoveInbound": true, "AlterInbound": true,
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,
 	"UpdateSubscription": true, "AddSubscription": true, "RemoveSubscription": true, "AlterSubscription": true, "SelectConfig": true,
-	"CheckUpdate": true, "StartUpdate": true, "PauseUpdate": true, "ResumeUpdate": true, "StopUpdate": true,
+	"StartUpdate": true, "PauseUpdate": true, "ResumeUpdate": true, "StopUpdate": true,
 }
 
 // trackLocked records an event while s.mu is held. It only reads st and immutable
@@ -278,14 +279,6 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		if ignoredRPCs[method] {
 			return handler(ctx, req)
 		}
-		if !measuredRPCs[method] {
-			resp, err := handler(ctx, req)
-			if err != nil && status.Code(err) != codes.Canceled {
-				s.diagnostic(ctx, "error", method, err)
-				s.trackError("rpc_failed", err, map[string]any{"method": method}, false)
-			}
-			return resp, err
-		}
 		source := "rpc"
 		if md, ok := metadata.FromIncomingContext(ctx); ok {
 			switch v := md.Get("masir-client"); {
@@ -295,6 +288,14 @@ func (s *Server) UnaryInterceptor() grpc.UnaryServerInterceptor {
 		}
 		op := coreanalytics.NewOperation(method, source)
 		ctx = context.WithValue(ctx, operationKey{}, op)
+		if !measuredRPCs[method] {
+			resp, err := handler(ctx, req)
+			if err != nil && status.Code(err) != codes.Canceled {
+				s.diagnostic(ctx, "error", method, err)
+				s.trackError("rpc_failed", err, map[string]any{"method": method}, false)
+			}
+			return resp, err
+		}
 		s.track("operation_started", op.Props(""))
 		resp, err := handler(ctx, req)
 		outcome := "success"

@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -176,6 +179,33 @@ func TestIgnoreNeedsAReleaseCheck(t *testing.T) {
 	s.upd = &updates{}
 	if _, err := s.IgnoreUpdate(context.Background(), &pb.IgnoreUpdateRequest{}); err == nil {
 		t.Fatal("an ignore before any check was accepted")
+	}
+}
+
+// The app asks each time its panel opens. An answer from the cache is no event at all, and
+// a check that reached GitHub is one the release check itself records, with its source.
+func TestCheckingForAnUpdateIsNotAnOperation(t *testing.T) {
+	s := analyticsServer(t)
+	s.upd = &updates{}
+	calls, tag := 0, "v9.9.9"
+	stubRelease(t, &calls, &tag)
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("masir-client", "gui"))
+	for range 3 {
+		if _, err := s.UnaryInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: rpcMethodPrefix + "CheckUpdate"}, func(ctx context.Context, _ any) (any, error) {
+			return s.CheckUpdate(ctx, &pb.CheckUpdateRequest{})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := map[string]int{}
+	for _, e := range recordedEvents(t, s) {
+		counts[e.Event]++
+		if strings.HasPrefix(e.Event, "release_check_") && e.Properties["source"] != "gui" {
+			t.Errorf("%s lost its source: %v", e.Event, e.Properties["source"])
+		}
+	}
+	if len(counts) != 3 || counts["release_check_started"] != 1 || counts["release_check_finished"] != 1 || counts["update_checked"] != 1 {
+		t.Fatalf("events = %v", counts)
 	}
 }
 

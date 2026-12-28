@@ -19,6 +19,8 @@ sends nothing. Opting out deletes the install ID and any events waiting to be se
 - A random install ID, not derived from your machine, account or network. It is deleted
   when you turn analytics off.
 - Person profiles are disabled (`$process_person_profile: false`) and IP geolocation is off.
+- `process_run_id` is a random ID made each time the daemon starts. It ties the events of
+  one run together and is never saved as an identity.
 
 ## Properties on daemon events
 
@@ -29,22 +31,68 @@ sends nothing. Opting out deletes the install ID and any events waiting to be se
 | `daemon_role`, `privileged`, `service_installed` | whether the daemon runs as root or a system service |
 | `rule_count`, `inbound_count`, `outbound_count`, `subscription_count`, `total_config_count` | counts only |
 
+Every event also carries `process_run_id`, `component` (always the daemon, which
+does the sending), `source` (what caused it: the app, the command line, the daemon's own schedule) and
+`schema_version`, and the PostHog library adds its own name and version. `daemon_panic`,
+`update_verified` and events that waited for the daemon to start carry the masir version
+but not the rest of the table.
+
+Events about one action share an `operation_id`, a random ID made for that action, so an
+attempt can be matched with its result. They also carry `operation` (its name, such as
+`SetPower` or `update`) and, once it ends, `outcome`, `success` and `duration_ms`.
+
 ## Events
 
-**Daemon:** `proxy_selected`, `xray_started`, `xray_stopped`, `xray_apply_failed`,
-`analytics_enabled`, `analytics_disabled`, `power_changed_failed`,
-`routing_mode_changed_failed`, `tun_failed`, `rule_added`, `rule_altered`, `rule_moved`,
-`rule_removed`, `subscription_added`, `subscription_altered`, `subscription_removed`,
-`update_started`, `update_checked`, `update_paused`, `update_resumed`, `update_stopped`,
-`update_finished`, `rpc_failed`, `daemon_error`, `daemon_panic`, `daemon_stopped`.
+**The daemon and the connection**
 
-**CLI:** `cli_panic` and `self_update_finished`.
+| Event | When, and what it adds |
+|---|---|
+| `daemon_started` | the daemon started; `idle` says it started with masir off |
+| `daemon_stopped` | it stopped; `reason` (`client`, `signal`, `update`, `error`) and `uptime_seconds` |
+| `daemon_start_failed` | it couldn't start; `stage` (such as `socket` or `boot`), the part and version that saw it (`origin_component`, `origin_app_version`) and the error |
+| `daemon_error`, `daemon_panic` | it failed in a way masir didn't expect; `where`, or `stack_fingerprint` (see Errors) |
+| `power_changed`, `power_changed_failed` | masir was turned on or off, or couldn't be; `on`, `tun` |
+| `tun_changed`, `tun_failed` | the tunnel was turned on or off, or couldn't be; `enabled` |
+| `routing_mode_changed_failed` | the default route couldn't be changed |
+| `proxy_selected` | a server was selected; `selection` says how (such as by hand), never which one |
+| `xray_started`, `xray_stopped`, `xray_apply_failed` | Xray started, stopped or refused a configuration; `mode` (`proxy`, `tun`, `off`) or `reason` |
+| `connectivity_summary` | a count of latency tests, at most every 30 seconds: `count`, `outcome` (`success` or a kind of error), `duration_total_ms`, `duration_max_ms`, `window_seconds`, `dns_strategy`. Never which servers |
+
+**What you change**
+
+| Event | When, and what it adds |
+|---|---|
+| `operation_started`, `operation_finished` | you asked for a change (a setting, a rule, a subscription, a server, an update), and what came of it |
+| `rpc_failed` | the daemon refused or failed a request; `method` and the error |
+| `rule_added`, `rule_altered` | `matchers` (kinds only, such as `domain` or `port`), `target_kind`, `prepend`, `renamed` |
+| `rule_moved`, `rule_removed` | `index`, its new place in the list |
+| `subscription_added`, `subscription_altered`, `subscription_removed` | `config_count`, and which of `name_changed`, `url_changed`, `interval_changed` apply |
+| `analytics_enabled` | you turned analytics on |
+| `analytics_disabled` | a reserved name: masir never sends it, as turning analytics off sends nothing |
+
+**Updates**
+
+| Event | When, and what it adds |
+|---|---|
+| `release_check_started`, `release_check_finished` | masir asked GitHub for the newest release; `conditional`, `http_status`, `parent_operation_id` |
+| `update_checked` | the answer; `available`, `current_version`, `latest_version`, `trigger` |
+| `update_ignored` | you hid the prompt for a `version` |
+| `update_started` | an update of masir or its geo data began; `target`, `force`, `trigger` |
+| `update_paused`, `update_resumed`, `update_stopped` | you did that; `target`, `bytes_done`, `bytes_total` |
+| `update_attempt_finished` | a paused or stopped download ended |
+| `update_applied` | the new version is in place and the daemon is about to restart |
+| `update_finished` | the update ended; `target`, `state`, `version`, `bytes_done`, `bytes_total`, `trigger` |
+| `update_verified` | after the restart: whether the daemon runs the new version; `from_version`, `target_version`, `verification` |
+| `self_update_finished` | the CLI updated its own copy; `method`, `version` |
+
+**Crashes of the other parts:** `cli_panic` and `gui_panic`, with `message` (masked as
+described below) and, for the CLI, `stack_fingerprint`.
 
 ## Errors
 
 Failed events carry `error_kind` (a small category such as `timeout` or `dns`),
 `error_fingerprint` (a hash that groups identical errors), and, where applicable,
-`grpc_code` and `error_reason`.
+`grpc_code`, `http_status` and `error_reason`.
 
 Unexpected errors also carry `error_message`, so the problem can be found and fixed. Before
 a message leaves your machine, masir masks anything in it that could identify you or your
@@ -57,8 +105,15 @@ setup, replacing it with a placeholder such as `<ip>`, `<domain>` or `<url>`:
 - anything in quotes, which is where masir puts the names you choose for rules, configs and
   subscriptions
 
-What is left is the wording of the error itself, cut to 200 characters. masir's logs, and
-Xray's own log output, are never sent.
+What is left is the wording of the error itself, cut to 200 characters.
+
+Unexpected errors and crashes are also sent as a PostHog exception (`$exception`), which
+repeats that masked message, names the event it belongs to (`origin_event`), and for the
+daemon lists the stack frames in masir's own code: the source file inside masir's
+repository, the function and the line number. It has no values, arguments or paths on your
+machine. `stack_fingerprint` is a hash of such a stack that groups identical crashes.
+
+masir's logs, and Xray's own log output, are never sent.
 
 ## Never sent
 
