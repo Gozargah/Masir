@@ -33,7 +33,11 @@ func (a *app) setPowerThen(on bool, success func()) {
 	// decision: Connect on Launch must never act on top of it.
 	a.launchConnectDone = true
 	a.launchConnectWaiting = false
-	if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting {
+	if a.updateBlocksPower() {
+		a.warnPower("Wait for the update to finish")
+		return
+	}
+	if a.serviceBusy {
 		return
 	}
 	if on && a.selectionGone() && a.fallback() != pb.Fallback_FALLBACK_DIRECT {
@@ -41,12 +45,7 @@ func (a *app) setPowerThen(on bool, success func()) {
 		if a.open != sectionServers {
 			a.toggle(sectionServers)
 		}
-		const message = "Select a server to connect"
-		if a.panelHidden != nil && a.panelHidden() {
-			showTrayNotification(message)
-		} else {
-			a.notifyWarning(message)
-		}
+		a.warnPower("Select a server to connect")
 		return
 	}
 	a.connection.checked = false
@@ -68,6 +67,16 @@ func (a *app) setPowerThen(on bool, success func()) {
 		a.powerSending = true
 		a.sendPower()
 	}
+}
+
+// warnPower says why a power choice was not taken, where the person made it: the tray's
+// menu has no toasts.
+func (a *app) warnPower(message string) {
+	if a.isPanelHidden() {
+		showTrayNotification(message)
+		return
+	}
+	a.notifyWarning(message)
 }
 
 // sendPower sends the person's latest choice, one call at a time, until the daemon has
@@ -285,7 +294,7 @@ func (a *app) runServiceWait() error {
 func (a *app) withServiceBusy(fn func() error) error {
 	var acquired bool
 	a.postUI(func() {
-		if a.serviceBusy || a.busyUpdate() || a.updates.state.restarting || a.daemonStartInProgress() {
+		if a.serviceBusy || a.updateBlocksPower() || a.daemonStartInProgress() {
 			return
 		}
 		a.serviceBusy = true

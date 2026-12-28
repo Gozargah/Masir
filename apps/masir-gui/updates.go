@@ -900,6 +900,26 @@ func (a *app) busyUpdate() bool {
 	return false
 }
 
+// updateBlocksPower reports whether an update is at work, so masir can't be turned on or
+// off under it. A paused download and an update waiting for "Install Update" only wait for
+// the person, who may leave them there for days.
+func (a *app) updateBlocksPower() bool {
+	switch a.updates.state.phase {
+	case updatePaused, updateAppPaused, updateReady:
+		return a.updates.state.restarting
+	}
+	return a.busyUpdate() || a.updates.state.restarting
+}
+
+// tunnelToRestore reports whether the tunnel must be back after an install that starts
+// now. A disconnect counts from the click: the daemon's status can be a moment behind.
+func (a *app) tunnelToRestore() bool {
+	if on, ok := a.pend.power.get(); ok && !on {
+		return false
+	}
+	return a.status.GetTunRunning()
+}
+
 // showUpdateControl reports whether the footer and Settings show the control rather than
 // the version text.
 func (a *app) showUpdateControl() bool {
@@ -1399,7 +1419,13 @@ func (a *app) startAppUpdate() {
 					approved := make(chan struct{})
 					a.postUI(func() {
 						if run == a.updates.state.appRun && !a.updates.state.appPaused {
-							a.updates.state.installReady = func() { close(approved) }
+							a.updates.state.installReady = func() {
+								if shared || a.appUpdateCoversDaemon() {
+									// The person may have turned masir on or off since the download.
+									a.updates.state.tunWasOn = a.tunnelToRestore()
+								}
+								close(approved)
+							}
 							a.updates.state.phase = updateReady
 						}
 					})
@@ -1511,6 +1537,8 @@ func (a *app) resumeUpdate() {
 	}
 	switch a.updates.state.phase {
 	case updatePaused:
+		// The person may have turned masir on or off while it was paused.
+		a.updates.state.tunWasOn = a.tunnelToRestore()
 		a.async(func() {
 			ctx, cancel := rpc()
 			res, err := a.d.ResumeUpdate(ctx, &pb.ResumeUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})

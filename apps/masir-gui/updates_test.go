@@ -1126,6 +1126,7 @@ func TestLegacyDesktopUpdateWaitsForInstallBeforeChangingEitherCopy(t *testing.T
 	f.status.Privileged = true
 	f.status.ServiceInstalled = true
 	f.status.Version = "0.2.0"
+	f.status.TunRunning = true
 	a := newTestApp(f)
 	a.updates.state.rel = releaseInfo("0.1.0", "0.2.0")
 	a.refreshUI()
@@ -1201,6 +1202,10 @@ func TestLegacyDesktopUpdateWaitsForInstallBeforeChangingEitherCopy(t *testing.T
 	if a.updates.state.phase != updateReady || imported || committed || relaunched || f.called("start update") {
 		t.Fatalf("phase=%v imported=%v committed=%v relaunched=%v calls=%v", a.updates.state.phase, imported, committed, relaunched, f.calls)
 	}
+	// Masir turned off while the update waited: the install must not wait for the tunnel.
+	f.status = proto.Clone(f.status).(*pb.Status)
+	f.status.TunRunning = false
+	a.applyStatus(f.status)
 	a.confirmInstall()
 	next() // requesting helper authorization
 	next() // helper authorized

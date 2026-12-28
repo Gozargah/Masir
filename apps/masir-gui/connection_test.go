@@ -155,6 +155,67 @@ func TestConnectWaitsDuringAnUpdate(t *testing.T) {
 	}
 }
 
+// A paused or downloaded update waits for the person for as long as they like, so the
+// switch keeps working. One at work refuses the click and says why.
+func TestPowerSwitchDuringAnUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		phase updatePhase
+		works bool
+	}{
+		{updatePaused, true}, {updateAppPaused, true}, {updateReady, true},
+		{updateStarting, false}, {updateDownloading, false}, {updateAppDownloading, false},
+		{updateVerifying, false}, {updateInstalling, false}, {updateAppInstalling, false},
+		{updateAuthorizing, false}, {updateRestarting, false},
+	} {
+		f := ukServers()
+		a := newTestApp(f)
+		a.updates.state.phase = tc.phase
+		tt := tester(a)
+		for range 2 {
+			if err := tt.Click("Connect"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if tc.works {
+				break
+			}
+		}
+		if f.called("power on") != tc.works {
+			t.Errorf("phase %v: calls %v", tc.phase, f.calls)
+		}
+		if tc.works && len(a.notices) != 0 || !tc.works && (len(a.notices) != 1 || !tt.HasText("Wait for the update to finish")) {
+			t.Errorf("phase %v: notices %v, screen %q", tc.phase, a.notices, tt.Texts())
+		}
+		if a.switchOn() != tc.works {
+			t.Errorf("phase %v: the switch stands at %v", tc.phase, a.switchOn())
+		}
+
+		// From the tray nobody sees a toast.
+		var told []string
+		showTrayNotification = func(s string) { told = append(told, s) }
+		a.notices, a.noticeByID = nil, nil
+		a.panelHidden = func() bool { return true }
+		a.setPower(true)
+		if tc.works && len(told) != 0 || !tc.works && (len(told) != 1 || len(a.notices) != 0) {
+			t.Errorf("phase %v: the tray said %v, notices %v", tc.phase, told, a.notices)
+		}
+	}
+}
+
+// Masir turned off while a download waits must not be missed by the install: it would wait
+// for a tunnel nobody wants and call the update failed.
+func TestInstallExpectsTheTunnelAsThePersonLeftIt(t *testing.T) {
+	f, a := connectedApp()
+	f.status.TunRunning = true
+	a.applyStatus(f.status)
+	a.updates.state.phase, a.updates.state.tunWasOn = updatePaused, true
+	a.setPower(false) // the status still says the tunnel runs
+	a.resumeUpdate()
+	if a.updates.state.tunWasOn {
+		t.Fatal("the resumed update waits for a tunnel that was turned off")
+	}
+}
+
 func TestConnectionIndicatorOutcomes(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, tc := range []struct {
