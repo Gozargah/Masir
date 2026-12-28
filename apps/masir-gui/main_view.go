@@ -79,6 +79,8 @@ func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.C
 			return a.busy, "Starting the background service", p.degraded, true
 		}
 		return "Disconnected", "The background service is stopped", p.neutral, false
+	case !a.reachable && a.startError != "" && a.busy == "":
+		return "Couldn't start Masir", "Retrying…", p.degraded, false
 	case !a.reachable:
 		return "Starting…", "Waiting for the masir daemon", p.degraded, true
 	case a.powerSettling() && !a.switchOn():
@@ -233,23 +235,34 @@ func (a *app) banner(p palette) {
 		a.uiRevision.Get()
 		a.uiStatus.Get()
 		a.connectionWarnings(p)
+		if !a.reachable && a.startError != "" {
+			errorBanner(p, "Couldn't start Masir", a.startError, nil)
+			return
+		}
 		if a.status == nil || a.status.LastError == "" || a.status.LastError == a.dismissed {
 			return
 		}
-		ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
-			ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
-				title := "Couldn't connect"
-				if a.status.GetXrayRunning() {
-					title = "Couldn't apply changes"
-				}
-				label(title, sizeSubhead, 16, 600, p.errorC)
-				label(inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
-			})
-			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
-				defer a.refreshUI()
-				a.dismissed = a.status.LastError
-			})
+		title := "Couldn't connect"
+		if a.status.GetXrayRunning() {
+			title = "Couldn't apply changes"
+		}
+		errorBanner(p, title, inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), func() {
+			defer a.refreshUI()
+			a.dismissed = a.status.LastError
 		})
+	})
+}
+
+// errorBanner is a card saying what is wrong, with a button to close it if dismiss is set.
+func errorBanner(p palette, title, detail string, dismiss func()) {
+	ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
+		ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
+			label(title, sizeSubhead, 16, 600, p.errorC)
+			label(detail, sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+		})
+		if dismiss != nil {
+			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(dismiss)
+		}
 	})
 }
 

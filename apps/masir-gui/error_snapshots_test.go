@@ -240,6 +240,10 @@ func TestErrorSnapshots(t *testing.T) {
 		{ID: "47", View: "Updates", Title: "Update check while offline", Source: "updates.go", setup: func(a *app) {
 			a.fail("Couldn't check for updates", errors.New("rpc error: code = Unknown desc = Get https://api.github.com/releases: dial tcp: lookup api.github.com: no such host"))
 		}},
+		{ID: "49", View: "Main", Title: "Daemon couldn't start", Source: "main_view.go", setup: func(a *app) {
+			a.setUnreachable()
+			a.startFailed("This app ships no masir executable. Install Masir again.")
+		}},
 		{ID: "48", View: "Settings", Title: "Follow logs in Terminal", Source: "settings_view.go", setup: settings, scroll: 900},
 	}
 	type entry struct{ ID, View, Title, Note, Source, Dark, Light string }

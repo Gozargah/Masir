@@ -106,11 +106,14 @@ type app struct {
 	updates              updateStore
 
 	// What the daemon last said.
-	reachable   bool
-	status      *pb.Status
-	refreshRev  uint64
-	listRefresh uint64
-	down, up    uint64 // bytes per second
+	reachable  bool
+	startError string // why the app couldn't start a daemon, until one answers
+	// startFailedTold says a notice already carried it to someone on another page.
+	startFailedTold bool
+	status          *pb.Status
+	refreshRev      uint64
+	listRefresh     uint64
+	down, up        uint64 // bytes per second
 
 	// Connect on Launch is a one-shot decision for this process. The lists must have
 	// loaded before it can check for an active server, and a busy action defers it.
@@ -443,6 +446,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
+	a.clearStartError()
 	a.status = st
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false

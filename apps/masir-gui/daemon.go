@@ -504,19 +504,54 @@ func (a *app) startDaemonIfIdle(ctx context.Context) daemonStartOutcome {
 	return daemonStartOutcome{step: daemonStart}
 }
 
+// startFailed keeps why the app couldn't start a daemon, for the main page to show until
+// one answers. The page is where the person looks; anywhere else they are told once.
+func (a *app) startFailed(why string) {
+	first := !a.startFailedTold
+	a.startFailedTold = true
+	if first && (a.path != mainPath || !a.onboardingDone) {
+		a.actionError("Couldn't start Masir", why)
+	}
+	if a.startError == why {
+		return
+	}
+	a.startError = why
+	a.refreshStatus()
+	a.syncTrayMenu()
+}
+
+// noteStart takes what one attempt of the watch came to. Waiting for an update isn't a
+// failure, and a daemon left to its service is no longer this app's to start.
+func (a *app) noteStart(out daemonStartOutcome) {
+	switch {
+	case out.noBinary:
+		a.startFailed("This app ships no masir executable. Install Masir again.")
+	case out.err != nil:
+		a.startFailed(reportError("Start daemon", out.err, "restart the app and try again"))
+	case out.step == daemonLeaveToService:
+		a.clearStartError()
+	}
+}
+
+func (a *app) clearStartError() {
+	a.startFailedTold = false
+	if a.startError == "" {
+		return
+	}
+	a.startError = ""
+	a.refreshStatus()
+}
+
 // watch keeps a status stream open for as long as ctx lives: it starts the daemon when
 // none answers, and dials again when the daemon goes away or is replaced (an update, or
 // a root daemon taking over).
 func (a *app) watch(ctx context.Context) {
-	var once sync.Once
 	var failed int // consecutive failed starts
-	warn := func(msg string) {
-		once.Do(func() { a.postUI(func() { a.notifyError(msg) }) })
-	}
 	for ctx.Err() == nil {
 		if !client.Alive() {
 			a.post(a.setUnreachable)
 			out := a.startDaemonIfIdle(ctx)
+			a.post(func() { a.noteStart(out) })
 			if out.err == nil && !out.noBinary && out.step == daemonWait {
 				// An update or a service action is restarting the daemon. Starting
 				// another one here would race it for the socket, and an idle start
@@ -531,7 +566,6 @@ func (a *app) watch(ctx context.Context) {
 				continue
 			}
 			if out.noBinary {
-				warn("Couldn't start the masir daemon: the app ships no masir executable")
 				sleep(ctx, 5*time.Second)
 				continue
 			}
@@ -539,7 +573,6 @@ func (a *app) watch(ctx context.Context) {
 				if dir, e := paths.ConfigDir(); e == nil {
 					coreanalytics.StartupFailure(dir, version, "gui", "daemon_start", err)
 				}
-				warn("Couldn't start Masir. " + reportError("Start daemon", err, "restart the app and try again"))
 				// Start fails as soon as the daemon does, so back off rather than spawn
 				// a broken daemon every three seconds.
 				failed++

@@ -121,6 +121,8 @@ func (a *app) trayFooterState() trayFooter {
 		state, tone = a.busy, "degraded"
 	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():
 		state, tone = "Background service stopped", "neutral"
+	case !a.reachable && a.startError != "":
+		state, tone = "Couldn't start Masir", "degraded"
 	case !a.reachable:
 		state, tone = "Starting…", "degraded"
 	case a.connected():
