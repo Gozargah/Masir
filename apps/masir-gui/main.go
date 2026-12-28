@@ -420,7 +420,7 @@ func main() {
 				})
 			})
 		}
-		// MASIR_DEMO=servers|rules|settings|add opens that part of the panel a moment
+		// MASIR_DEMO=servers|rules|settings|add|troubleshooting opens that part of the panel a moment
 		// after launch, for watching the transitions when no one is there to click.
 		// MASIR_DEMO=cycle goes between the main page and settings, on repeat, to watch
 		// the transition and its window resizing hold up.
@@ -443,6 +443,8 @@ func main() {
 						a.openPage(settingsPath)
 					case "add":
 						a.openPage(addSubscriptionPath)
+					case "troubleshooting":
+						a.openTroubleshooting()
 					case "onboarding":
 						a.startOnboardingDemo()
 					}

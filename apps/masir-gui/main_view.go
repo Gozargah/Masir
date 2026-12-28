@@ -228,6 +228,12 @@ func (a *app) banner(p palette) {
 				}
 				label(title, sizeSubhead, 16, 600, p.errorC)
 				label(inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+				why := ui.ButtonBase().Key("banner-troubleshoot").Label("Check for Problems").Style(style.Padding(0), style.AlignSelf(style.Start), style.Cursor(style.CursorPointer))
+				why.Children(func() { label("Check for Problems", sizeCaption, 14, 500, p.accent) })
+				why.OnClick(func() {
+					defer a.refreshUI()
+					a.openTroubleshooting()
+				})
 			})
 			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(func() {
 				defer a.refreshUI()

@@ -53,6 +53,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
 		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
 		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
+		"TROUBLESHOOTING", "Check for Problems",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"PRIVACY", "Anonymous Analytics",
 		"SYSTEM", "Beta Updates", "Restore Defaults",

@@ -367,13 +367,13 @@ func TestSnapshots(t *testing.T) {
 		{"settings-logging", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 650)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 780)
 			tt.Advance(time.Second)
 		}},
 		{"settings-select", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 430)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 780)
 			tt.Advance(time.Second)
 			_ = tt.Click("Warning") // the log level select's trigger
 			tt.Advance(100 * time.Millisecond)
@@ -483,6 +483,25 @@ func TestSnapshots(t *testing.T) {
 			tt.Advance(100 * time.Millisecond)
 		}},
 		{"add-dark", true, func(a *app, tt *ui.Tester) { a.openPage(addSubscriptionPath) }},
+		{"troubleshooting-healthy-dark", true, troubleshootingSnapshot(true, nil)},
+		{"troubleshooting-healthy-light", false, troubleshootingSnapshot(true, nil)},
+		{"troubleshooting-off-dark", true, troubleshootingSnapshot(false, offResults)},
+		{"troubleshooting-problems-dark", true, troubleshootingSnapshot(true, brokenResults)},
+		{"troubleshooting-problems-light", false, troubleshootingSnapshot(true, brokenResults)},
+		{"troubleshooting-problems-end-dark", true, func(a *app, tt *ui.Tester) {
+			troubleshootingSnapshot(true, brokenResults)(a, tt)
+			troubleshootingScrollToEnd(tt)
+		}},
+		{"troubleshooting-problems-end-light", false, func(a *app, tt *ui.Tester) {
+			troubleshootingSnapshot(true, brokenResults)(a, tt)
+			troubleshootingScrollToEnd(tt)
+		}},
+		{"troubleshooting-running-dark", true, troubleshootingRunningSnapshot},
+		{"troubleshooting-running-light", false, troubleshootingRunningSnapshot},
+		{"settings-troubleshooting-dark", true, settingsTroubleshootingSnapshot},
+		{"settings-troubleshooting-light", false, settingsTroubleshootingSnapshot},
+		{"main-connection-error-dark", true, connectionErrorSnapshot},
+		{"main-connection-error-light", false, connectionErrorSnapshot},
 		{"add-error", false, func(a *app, tt *ui.Tester) {
 			a.subURL = "https://provider.example/sub"
 			a.refreshUI()
