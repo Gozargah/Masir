@@ -66,7 +66,7 @@ func TestPickerAppIconMatchesRulesListAlignment(t *testing.T) {
 		p := paletteFor()
 		ui.Column().Children(func() {
 			a.ruleAppRow(p, ruleApp{Name: "Example", Path: path, Icon: path})
-			ui.Row().Label("Rule icon row").Style(s.Height(44), s.Align(s.Center)).Children(func() { a.ruleContent(p, ruleListItem{1, rule}, 1) })
+			ui.Row().Label("Rule icon row").Style(s.Height(44), s.Align(s.Center)).Children(func() { a.ruleContent(p, ruleListItem{rule: rule}) })
 		})
 	}, 300, 120)
 	tt.Frame()

@@ -162,8 +162,7 @@ func (m ruleMeta) matches(r *pb.RoutingRule) bool {
 
 // ruleListItem is one row of the rules list.
 type ruleListItem struct {
-	place int // among all the rules, from 1: they are checked in this order
-	rule  *pb.RoutingRule
+	rule *pb.RoutingRule
 }
 
 func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
@@ -218,14 +217,14 @@ func (a *app) prefetchAppIcons() {
 }
 
 // ruleListItems are the rows for the rules matching the search, in the order they are
-// checked. Each keeps the place it has among all of them.
+// checked.
 func (a *app) ruleListItems() []ruleListItem {
 	q := strings.ToLower(strings.TrimSpace(a.ruleQuery))
 	rules := a.ruleList()
 	items := make([]ruleListItem, 0, len(rules))
-	for i, r := range rules {
+	for _, r := range rules {
 		if q == "" || strings.Contains(a.metaFor(r).search, q) {
-			items = append(items, ruleListItem{place: i + 1, rule: r})
+			items = append(items, ruleListItem{rule: r})
 		}
 	}
 	return items
