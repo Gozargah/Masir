@@ -11,7 +11,9 @@ import (
 func TestExitHopHints(t *testing.T) {
 	for msg, want := range map[string]string{
 		"turn masir on first: a WARP device is registered through your server, never directly": "Connect first.",
-		"the exit hop doesn't work with this server: it is an HTTP proxy, which can't carry":   "An HTTP proxy can't carry WARP.",
+		"the exit hop doesn't work with this server: its config has no proxy server in it":     "This config has no server",
+		"the server answers, but WARP behind it doesn't":                                       "Your server works, but WARP doesn't answer",
+		"the saved WARP device can't be read: it is a WireGuard device":                        "The saved WARP device is damaged. Get a new one",
 		"register with WARP: Cloudflare refused with status 403":                               "Cloudflare refused",
 		"register with WARP: Cloudflare didn't answer through the server in time":              "Cloudflare didn't answer",
 		"register with WARP: no answer from Cloudflare through the server: tls handshake":      "Cloudflare couldn't be reached",

@@ -346,8 +346,8 @@ func TestSnapshots(t *testing.T) {
 		{"exit-hop-main-dark", true, exitHopShot(exitUp)},
 		{"exit-hop-main-light", false, exitHopShot(exitUp)},
 		{"exit-hop-main-checking-dark", true, exitHopShot(exitChecking)},
-		{"exit-hop-main-down-dark", true, exitHopShot(exitUDPBlocked)},
-		{"exit-hop-main-down-light", false, exitHopShot(exitUDPBlocked)},
+		{"exit-hop-main-down-dark", true, exitHopShot(exitWARPDown)},
+		{"exit-hop-main-down-light", false, exitHopShot(exitWARPDown)},
 		{"exit-hop-main-long-name-dark", true, func(a *app, tt *ui.Tester) {
 			a.d.(*fakeDaemon).configs["s1"] = []*pb.SubscriptionConfig{{Id: "c1", Name: "A server with quite a long name for one line", Protocol: "vless"}}
 			a.refreshLists()
@@ -363,11 +363,13 @@ func TestSnapshots(t *testing.T) {
 		})},
 		{"exit-hop-settings-on-dark", true, exitHopSettingsShot(exitUp)},
 		{"exit-hop-settings-on-light", false, exitHopSettingsShot(exitUp)},
+		{"exit-hop-settings-slower-dark", true, exitHopSettingsShot(exitUpSlower)},
+		{"exit-hop-settings-slower-light", false, exitHopSettingsShot(exitUpSlower)},
 		{"exit-hop-settings-down-dark", true, exitHopSettingsShot(func(st *pb.Status) {
-			exitUDPBlocked(st)
+			exitWARPDown(st)
 			st.ExitHop.OtherExitRules = 2
 		})},
-		{"exit-hop-settings-down-light", false, exitHopSettingsShot(exitUDPBlocked)},
+		{"exit-hop-settings-down-light", false, exitHopSettingsShot(exitWARPDown)},
 		{"servers-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click(ltr("United Kingdom")) }},
 		{"servers-favourites-dark", true, func(a *app, tt *ui.Tester) {
 			a.toggleFavourite(serverKey{"s1", "c2"})

@@ -139,7 +139,7 @@ func (a *app) exitHopSection(p palette) {
 		titled(p, "PROXY PATH", nil, func() {
 			cardBox(p, func() {
 				a.selectRow(p, "exit-hop", "Exit Hop",
-					"Send proxied traffic on from your server to Cloudflare WARP, so sites see Cloudflare's address and not your server's. Your server must allow UDP.",
+					"Send proxied traffic on from your server to Cloudflare WARP, so sites see Cloudflare's address and not your server's.",
 					a.exitHop(), exitHopChoices(), false, a.setExitHop)
 				a.exitHopDetails(p)
 			})
@@ -190,6 +190,10 @@ func (a *app) exitHopNote() exitHopNote {
 	return exitHopNote{}
 }
 
+// exitHopSlower says why WARP may be slow here. How the hop gets there is otherwise the
+// daemon's business.
+const exitHopSlower = "This server allows only the backup way to WARP, which can be slower."
+
 func otherExitRules(n uint32) string {
 	if n == 1 {
 		return "1 rule names another server. Its traffic leaves from there, not through WARP."
@@ -201,6 +205,7 @@ func (a *app) exitHopDetails(p palette) {
 	type details struct {
 		note     exitHopNote
 		on, busy bool
+		slower   bool
 		others   uint32
 	}
 	c := ui.Current()
@@ -209,6 +214,7 @@ func (a *app) exitHopDetails(p palette) {
 		d.busy = a.exit.renewing || a.pend.exitHop.inFlight() || a.status.GetExitHop().GetState() == pb.ExitHopState_EXIT_HOP_STATE_REGISTERING
 		if d.on {
 			d.others = a.status.GetExitHop().GetOtherExitRules()
+			d.slower = d.note.good && a.status.GetExitHop().GetTransport() == pb.ExitTransport_EXIT_TRANSPORT_HTTP2
 		}
 		return d
 	}), func(d details) {
@@ -230,6 +236,9 @@ func (a *app) exitHopDetails(p palette) {
 					}
 					label(d.note.text, sizeCaption, 14.85, 400, color).Style(style.Grow(1), style.Basis(0), style.MinWidth(0))
 				})
+			}
+			if d.slower {
+				label(exitHopSlower, sizeCaption, 14.85, 400, p.muted)
 			}
 			if d.others > 0 {
 				label(otherExitRules(d.others), sizeCaption, 14.85, 400, p.degraded)

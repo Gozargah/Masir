@@ -78,12 +78,13 @@ func (f *exitDaemon) run(t *testing.T, argv ...string) (string, int) {
 }
 
 func upHop() *pb.ExitHopStatus {
-	return &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_UP, HasDevice: true, Ip: "198.51.100.7", Country: "NL"}
+	return &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_UP, HasDevice: true, Ip: "198.51.100.7", Country: "NL",
+		Transport: pb.ExitTransport_EXIT_TRANSPORT_HTTP3}
 }
 
 func downHop() *pb.ExitHopStatus {
 	return &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, HasDevice: true, OtherExitRules: 2,
-		Error: "the server answers, but WARP behind it doesn't. The server may block UDP, which WARP needs"}
+		Error: "the server answers, but WARP behind it doesn't"}
 }
 
 func wantText(t *testing.T, out string, words ...string) {
@@ -102,6 +103,9 @@ func TestSettingsSetExitHop(t *testing.T) {
 		t.Fatalf("exit %d, set %v:\n%s", code, f.setTo, out)
 	}
 	wantText(t, out, "Exit hop set to WARP", "198.51.100.7 in Netherlands")
+	if strings.Contains(out, "HTTP/") {
+		t.Errorf("the usual way to WARP needs no words:\n%s", out)
+	}
 
 	if out, code = f.run(t, "settings", "get", "exit-hop"); code != 0 || strings.TrimSpace(out) != "warp" {
 		t.Fatalf("get: exit %d, %q", code, out)
@@ -119,11 +123,11 @@ func TestSettingsSetExitHop(t *testing.T) {
 	}
 }
 
-// A server that drops UDP lets the setting be saved and nothing out. The person hears both.
+// A hop that doesn't work lets the setting be saved and nothing out. The person hears both.
 func TestSettingsSetExitHopThatDoesntWork(t *testing.T) {
 	f := newExitDaemon(pb.ExitHop_EXIT_HOP_NONE, downHop())
 	out, _ := f.run(t, "settings", "set", "exitHop", "on")
-	wantText(t, out, "may block UDP", "Proxied traffic is blocked", "2 rules name another server")
+	wantText(t, out, "Your server works, but WARP doesn't answer behind it", "`masir settings new-warp-device`", "Proxied traffic is blocked", "2 rules name another server")
 
 	f = newExitDaemon(pb.ExitHop_EXIT_HOP_NONE, nil)
 	f.refuse = status.Error(codes.FailedPrecondition, "turn masir on first: a WARP device is registered through your server, never directly")
@@ -139,6 +143,16 @@ func TestSettingsSetExitHopThatDoesntWork(t *testing.T) {
 	if strings.Contains(out, "subscription") {
 		t.Errorf("blames the subscription:\n%s", out)
 	}
+}
+
+func TestSettingsSetExitHopOverTheSlowerWay(t *testing.T) {
+	hop := upHop()
+	hop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+	out, code := newExitDaemon(pb.ExitHop_EXIT_HOP_NONE, hop).run(t, "settings", "set", "exitHop", "warp")
+	if code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	wantText(t, out, "Exit hop set to WARP", "over HTTP/2, which can be slower")
 }
 
 func TestExitHopWithAnOldDaemon(t *testing.T) {
@@ -172,16 +186,24 @@ func TestStatusShowsThePathAndTheExit(t *testing.T) {
 	f := newExitDaemon(pb.ExitHop_EXIT_HOP_WARP, nil)
 	f.st.ExitHop = upHop()
 	out, _ := f.run(t, "status", "--check=false")
-	wantText(t, out, "Berlin → WARP → internet", "sites see 198.51.100.7 in Netherlands")
+	wantText(t, out, "Berlin → WARP → internet", "sites see 198.51.100.7 in Netherlands", "over HTTP/3")
+
+	f.st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+	out, _ = f.run(t, "status", "--check=false")
+	wantText(t, out, "over HTTP/2, which can be slower", "doesn't carry the UDP")
+	f.st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_UNSPECIFIED
+	if out, _ = f.run(t, "status", "--check=false"); strings.Contains(out, "WARP Link") {
+		t.Errorf("a daemon that doesn't say how is spoken for:\n%s", out)
+	}
 
 	f.st.ExitHop = downHop()
 	out, _ = f.run(t, "status", "--check=false")
-	wantText(t, out, "Berlin → WARP → internet", "down, so proxied traffic is blocked", "may block UDP", "2 rules name another server")
+	wantText(t, out, "Berlin → WARP → internet", "down, so proxied traffic is blocked", "Try another server", "2 rules name another server")
 
 	out, _ = f.run(t, "status", "--check=false", "--json")
 	var js struct {
 		Status struct {
-			ExitHop struct{ State string }
+			ExitHop struct{ State, Transport string }
 		}
 	}
 	if err := json.Unmarshal([]byte(out), &js); err != nil || js.Status.ExitHop.State != "EXIT_HOP_STATE_EXIT_DOWN" {

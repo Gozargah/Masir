@@ -27,11 +27,17 @@ func exitChecking(st *pb.Status) { exitOn(st, pb.ExitHopState_EXIT_HOP_STATE_CHE
 func exitUp(st *pb.Status) {
 	exitOn(st, pb.ExitHopState_EXIT_HOP_STATE_UP)
 	st.ExitHop.Ip, st.ExitHop.Country = "104.28.1.2", "DE"
+	st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP3
 }
 
-func exitUDPBlocked(st *pb.Status) {
+func exitUpSlower(st *pb.Status) {
+	exitUp(st)
+	st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+}
+
+func exitWARPDown(st *pb.Status) {
 	exitOn(st, pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN)
-	st.ExitHop.Error = "WARP doesn't answer behind this server; the server may block UDP, which WARP needs"
+	st.ExitHop.Error = "the server answers, but WARP behind it doesn't"
 }
 
 // tell sends the app a status changed by edit, as the daemon's stream would.
@@ -196,6 +202,37 @@ func TestSettingsCountRulesThatLeaveElsewhere(t *testing.T) {
 	}
 }
 
+// The app says that WARP may be slow here, and nothing about protocols.
+func TestSettingsSayWhenWARPIsSlower(t *testing.T) {
+	_, a := newExitApp(exitUpSlower)
+	tt := openSettings(t, a)
+	if !tt.HasText(exitHopSlower) {
+		t.Errorf("no word about it in %q", tt.Texts())
+	}
+	for _, jargon := range []string{"UDP", "HTTP/", "MASQUE"} {
+		if hasTextLike(tt, jargon) {
+			t.Errorf("%s in %q", jargon, tt.Texts())
+		}
+	}
+	for name, edit := range map[string]func(*pb.Status){
+		"the usual way": exitUp,
+		"an answer from a daemon that doesn't say": func(st *pb.Status) {
+			exitUp(st)
+			st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_UNSPECIFIED
+		},
+		"a hop that is down": func(st *pb.Status) {
+			exitWARPDown(st)
+			st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
+		},
+	} {
+		tell(a, edit)
+		tt.Frame()
+		if tt.HasText(exitHopSlower) {
+			t.Errorf("%s is called slower", name)
+		}
+	}
+}
+
 func TestMainPageShowsThePath(t *testing.T) {
 	const through, blocked = "→ WARP → internet", "→ WARP"
 	for _, tc := range []struct {
@@ -208,7 +245,7 @@ func TestMainPageShowsThePath(t *testing.T) {
 		{"off", exitOff, "", "Disconnected", "", "WARP"},
 		{"up", exitUp, through, "Connected", "Sites see Germany • 104.28.1.2", "Blocked"},
 		{"checking", exitChecking, through, "Connected", "Checking WARP…", "Sites see"},
-		{"exit down", exitUDPBlocked, blocked, "Connection issue", "Blocked", "Sites see"},
+		{"exit down", exitWARPDown, blocked, "Connection issue", "Your server works, but WARP doesn't answer behind it.", "Sites see"},
 		{"server down", func(st *pb.Status) {
 			exitOn(st, pb.ExitHopState_EXIT_HOP_STATE_SERVER_DOWN)
 			st.ExitHop.Error = "the selected server doesn't answer"
@@ -266,7 +303,7 @@ func TestExitHopIsPartOfTheConnection(t *testing.T) {
 		t.Errorf("tooltip %q hides the hop", a.tooltip())
 	}
 	for name, edit := range map[string]func(*pb.Status){
-		"off": func(st *pb.Status) { exitOff(st) }, "down": exitUDPBlocked, "checking": exitChecking,
+		"off": func(st *pb.Status) { exitOff(st) }, "down": exitWARPDown, "checking": exitChecking,
 		"another country": func(st *pb.Status) { st.ExitHop.Country = "NL" },
 	} {
 		tell(a, exitUp)
@@ -276,7 +313,7 @@ func TestExitHopIsPartOfTheConnection(t *testing.T) {
 			t.Errorf("%s: a check of the old path still counts", name)
 		}
 	}
-	tell(a, exitUDPBlocked)
+	tell(a, exitWARPDown)
 	if msg, ok := a.connectionMessage(); ok || !strings.HasPrefix(msg, "WARP doesn't answer") {
 		t.Errorf("a dead hop reads %q", msg)
 	}

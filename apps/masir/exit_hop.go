@@ -109,6 +109,9 @@ func reportExit(sp *ui.Spinner, st *pb.Status, done string) error {
 	switch exit.GetState() {
 	case pb.ExitHopState_EXIT_HOP_STATE_UP:
 		sp.Stop(done + ". " + ui.Dim("Sites see "+exitAddress(exit)+"."))
+		if exit.GetTransport() == pb.ExitTransport_EXIT_TRANSPORT_HTTP2 {
+			ui.Info("WARP is reached " + exitTransport(exit) + ".")
+		}
 	case pb.ExitHopState_EXIT_HOP_STATE_CHECKING, pb.ExitHopState_EXIT_HOP_STATE_IDLE:
 		sp.Stop(done + ". `masir status` shows whether it works.")
 	default:
@@ -123,7 +126,7 @@ func reportExit(sp *ui.Spinner, st *pb.Status, done string) error {
 
 // exitCheckWait is a little more than the daemon's own check can take. A variable so the
 // tests need not wait.
-var exitCheckWait, exitCheckEvery = 30 * time.Second, 250 * time.Millisecond
+var exitCheckWait, exitCheckEvery = 35 * time.Second, 250 * time.Millisecond
 
 // waitExit returns the first status in which the hop has been checked, or the last one.
 func waitExit(ask func() (*pb.Status, error), st *pb.Status) *pb.Status {
@@ -158,6 +161,17 @@ func exitProblem(exit *pb.ExitHopStatus) string {
 		text += " `masir settings new-warp-device` registers one."
 	}
 	return text
+}
+
+// exitTransport is how the hop reaches WARP; "" from a daemon that doesn't say.
+func exitTransport(exit *pb.ExitHopStatus) string {
+	switch exit.GetTransport() {
+	case pb.ExitTransport_EXIT_TRANSPORT_HTTP3:
+		return "over HTTP/3"
+	case pb.ExitTransport_EXIT_TRANSPORT_HTTP2:
+		return "over HTTP/2, which can be slower. This server doesn't carry the UDP that HTTP/3 needs"
+	}
+	return ""
 }
 
 func exitAddress(exit *pb.ExitHopStatus) string {
@@ -204,6 +218,9 @@ func exitRows(st *pb.Status) [][2]string {
 		state = ui.Red("down, so proxied traffic is blocked. " + exitProblem(exit))
 	}
 	rows = append(rows, [2]string{"Exit Hop", state})
+	if way := exitTransport(exit); way != "" && exit.GetState() == pb.ExitHopState_EXIT_HOP_STATE_UP {
+		rows = append(rows, [2]string{"WARP Link", ui.Dim(way)})
+	}
 	if n := exit.GetOtherExitRules(); n > 0 {
 		rows = append(rows, [2]string{"Rules", ui.Yellow(otherExitText(n))})
 	}

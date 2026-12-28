@@ -153,7 +153,7 @@ func (s setting) values() []ui.Option[string] {
 	case "exit":
 		return []ui.Option[string]{
 			{Label: "None", Hint: "sites see your server (default)", Value: "none"},
-			{Label: "WARP", Hint: "sites see Cloudflare; needs a server that carries UDP", Value: "warp"},
+			{Label: "WARP", Hint: "sites see Cloudflare, not your server", Value: "warp"},
 		}
 	case "level":
 		return []ui.Option[string]{
