@@ -25,7 +25,8 @@ type outboundAccountCompat struct {
 
 // loadConfig keeps stored profiles and libXray share-link output compatible with
 // Xray's flat outbound settings. Apply the same conversion to live handlers below.
-func loadConfig(reader io.Reader) (*core.Config, error) {
+func loadConfig(reader io.Reader) (_ *core.Config, err error) {
+	defer recoverXray(&err)
 	cfg, err := confserial.DecodeJSONConfig(reader)
 	if err != nil {
 		return nil, err

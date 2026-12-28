@@ -30,6 +30,7 @@ const defaultGateway = "10.10.20.1/24"
 
 // enterSettings refreshes what the settings page shows as it opens.
 func (a *app) enterSettings() {
+	a.restoreAsked = false
 	a.refreshCLIState()     // check the command-line tool in the background
 	a.refreshLoginState()   // the login item
 	a.refreshServiceState() // and the service, which may be stopped
@@ -438,6 +439,12 @@ func (a *app) loadGUISettings() {
 	}
 	var s guiSettings
 	if err := json.Unmarshal(b, &s); err != nil {
+		// The next save would replace what is left of the favourites and the rest.
+		bad := a.guiSettingsFile + ".corrupt"
+		log.Printf("gui settings: %v; keeping the unreadable file as %s", err, bad)
+		if err := os.Rename(a.guiSettingsFile, bad); err != nil {
+			log.Printf("gui settings: %v", err)
+		}
 		return
 	}
 	a.updates.state.unitPending = s.UnitPending
@@ -589,9 +596,13 @@ func (a *app) flushGUISettings() {
 	path := a.guiSettingsFile
 	defer a.guiSettingsMu.Unlock()
 
-	_ = writeGUISettingsFile(path, s)
+	if err := writeGUISettingsFile(path, s); err != nil {
+		log.Printf("gui settings: %v", err)
+	}
 }
 
+// writeGUISettingsFile replaces the file in one step, so a crash or a full disk in the
+// middle of a save leaves the settings that were there.
 func writeGUISettingsFile(path string, s guiSettings) error {
 	data, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
@@ -601,7 +612,21 @@ func writeGUISettingsFile(path string, s guiSettings) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o600)
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	_, err = tmp.Write(data)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if err = errors.Join(err, tmp.Close()); err == nil {
+		err = os.Rename(tmp.Name(), path) // replaces the file on Windows too
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return err
 }
 
 func (a *app) disconnectOnQuitEnabled() bool {

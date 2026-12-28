@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -67,6 +68,7 @@ func (s *Server) collectTrafficWithInbound(ctx context.Context) (TrafficReading,
 		return TrafficReading{}, false
 	}
 	s.updateTraffic(raw, gen, ok, activeSub, activeCfg, tagToServer)
+	s.forgetTraffic(raw, gen)
 	if !ok {
 		return TrafficReading{}, false
 	}
@@ -142,6 +144,24 @@ func (s *Server) collectTrafficReading(ctx context.Context, activeSub, activeCfg
 		return
 	}
 	s.updateTraffic(raw, gen, ok, activeSub, activeCfg, tagToServer)
+	s.forgetTraffic(raw, gen)
+}
+
+// forgetTraffic drops the outbounds that are gone for good, which would otherwise fill
+// every status. Their bytes are in the totals per server already. Expects collectMu held,
+// since the next reading must not see a counter that starts over beside its old value.
+func (s *Server) forgetTraffic(raw map[string]xray.Traffic, gen uint64) {
+	s.dropOutbounds(s.xray.ForgetCounters(gen, raw))
+}
+
+func (s *Server) dropOutbounds(tags []string) {
+	s.trafficMu.Lock()
+	defer s.trafficMu.Unlock()
+	for _, tag := range tags {
+		delete(s.lastXrayOutbound, tag)
+		delete(s.cumulativeOutbound, tag)
+		delete(s.outboundServer, tag)
+	}
 }
 
 func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool, activeSub, activeCfg string, tagToServer map[string]string) {
@@ -158,7 +178,18 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 	s.lastXrayGen = gen
 	if isNewInstance {
 		s.lastXrayOutbound = map[string]xray.Traffic{}
+		// What the last instance still kept of an earlier profile ended with it.
+		maps.DeleteFunc(s.cumulativeOutbound, func(tag string, _ xray.Traffic) bool {
+			_, runs := raw[tag]
+			return !runs && (strings.HasPrefix(tag, "masir-profile/") || strings.HasPrefix(tag, "sub-"))
+		})
+		maps.DeleteFunc(s.outboundServer, func(tag, _ string) bool {
+			_, runs := raw[tag]
+			return !runs
+		})
 	}
+	// A connection can outlive the rule that pinned its server, and still counts for it.
+	maps.Copy(s.outboundServer, tagToServer)
 
 	for tag, cur := range raw {
 		prev := s.lastXrayOutbound[tag]
@@ -191,7 +222,7 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 					serverKey = activeSub + "/" + activeCfg
 				}
 			} else {
-				serverKey = tagToServer[tag]
+				serverKey = s.outboundServer[tag]
 			}
 		}
 

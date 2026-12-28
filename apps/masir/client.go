@@ -63,10 +63,10 @@ func runningDaemon() (pb.DaemonServiceClient, bool) {
 	if cachedClient != nil && !cachedClientFromDial {
 		return cachedClient, true // a test's: it must never reach the daemon of this machine
 	}
-	if !daemonAlive() {
+	if !daemonAliveFn() {
 		return nil, false
 	}
-	c, err := dial()
+	c, err := daemonDial()
 	return c, err == nil
 }
 
@@ -88,6 +88,26 @@ var appCtx = context.Background()
 // rpc is a context for one daemon call. Fetching a subscription can take a while.
 func rpc() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(appCtx, 90*time.Second)
+}
+
+// statusTimeout bounds the status call of the commands people run to find out what is
+// wrong. The daemon answers it only between changes, so one that hangs would leave them
+// waiting in silence for as long as rpc allows.
+var statusTimeout = 8 * time.Second
+
+// promptStatus reads the daemon's status within statusTimeout.
+func promptStatus(c pb.DaemonServiceClient) (*pb.Status, error) {
+	ctx, cancel := context.WithTimeout(appCtx, statusTimeout)
+	defer cancel()
+	res, err := c.GetStatus(ctx, &pb.GetStatusRequest{})
+	if status.Code(err) == codes.DeadlineExceeded {
+		return nil, &userError{
+			headline: fmt.Sprintf("The masir daemon is running, but it didn't answer within %s.", statusTimeout),
+			advice:   advice{"It may be busy applying a change. If it stays like this, look at its log or restart it:", []string{"masir logs", "masir daemon restart"}},
+			cause:    err,
+		}
+	}
+	return res.GetStatus(), err
 }
 
 // cancelled reports whether err means the user quit, rather than a failure.

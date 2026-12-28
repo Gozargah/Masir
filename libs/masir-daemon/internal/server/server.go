@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,10 @@ import (
 // retryEvery is how often a config that failed to apply in the background is retried.
 const retryEvery = 15 * time.Second
 
+// maxRetryTicks is the longest pause between those retries, in ticks of retryEvery, while
+// an earlier config runs.
+const maxRetryTicks = int(10 * time.Minute / retryEvery)
+
 type Server struct {
 	diagnosticPath string
 	pb.UnimplementedDaemonServiceServer
@@ -38,6 +43,9 @@ type Server struct {
 	resolved          []compose.ResolvedRule // user rules as last applied
 	running           running                // what the last successful apply brought up
 	lastErr           string                 // why what runs doesn't match the state, from a background apply
+	retryPause        int                    // ticks of retryEvery between retries, 0 before the first
+	retryIn           int                    // ticks left until the next one
+	retryMet          []string               // the failures those retries have met since they started over
 	config            []byte                 // the composed Xray config, as written to xray.json
 	// ruleProblems are the enabled rules the geo data can't build, as of the last check
 	// (see gate); suspended is the subset the running config leaves out.
@@ -108,6 +116,7 @@ type Server struct {
 	cumulativeOutbound map[string]xray.Traffic
 	cumulativeServer   map[string]xray.Traffic // key: "subID/configID"
 	lastXrayOutbound   map[string]xray.Traffic
+	outboundServer     map[string]string // the server a pinned outbound counts for, as in cumulativeServer
 }
 
 type running struct {
@@ -141,6 +150,7 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 		cumulativeOutbound: map[string]xray.Traffic{},
 		cumulativeServer:   map[string]xray.Traffic{},
 		lastXrayOutbound:   map[string]xray.Traffic{},
+		outboundServer:     map[string]string{},
 	}
 	xray.SetLogSink(s.Log)
 	return s
@@ -160,6 +170,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	}
 	m.Log = s.Log
 	m.OnChange = s.subscriptionsChanged
+	m.OnRefresh = s.subscriptionsRefreshed
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
@@ -399,12 +410,51 @@ func (s *Server) retryFailed(ctx context.Context) {
 		case <-t.C:
 		}
 		s.mu.Lock()
-		if s.lastErr != "" {
-			_ = s.reconcileLocked(ctx)
-		}
+		s.retryLocked(ctx)
 		s.mu.Unlock()
 	}
 }
+
+// retryLocked is one tick of retryFailed. It reports whether it applied the state again.
+//
+// A config that can't start stops the one that runs before that one is brought back, so
+// each retry drops every connection. While one runs, the retries of the same failure get
+// rarer. With nothing running there is nothing to interrupt, and a boot recovers as soon as
+// it can.
+// Expects s.mu held.
+func (s *Server) retryLocked(ctx context.Context) bool {
+	if s.lastErr == "" {
+		return false
+	}
+	if s.retryIn > 1 && s.xray.Running() {
+		s.retryIn--
+		return false
+	}
+	pause, before := min(max(2*s.retryPause, 2), maxRetryTicks), s.lastErr
+	err := s.reconcileLocked(ctx)
+	switch {
+	case err == nil || !s.xray.Running():
+		s.resetRetryLocked()
+	case s.lastErr == before || slices.Contains(s.retryMet, s.lastErr) || len(s.retryMet) >= maxRetryMet:
+		s.retryPause, s.retryIn = pause, pause
+	default:
+		// A new failure is as young as any other. One that comes back is not new: of two
+		// ports that are taken, Xray names the one it happened to try first.
+		if len(s.retryMet) == 0 {
+			s.retryMet = append(s.retryMet, before)
+		}
+		s.retryMet = append(s.retryMet, s.lastErr)
+		s.retryPause, s.retryIn = 0, 0
+	}
+	return true
+}
+
+// maxRetryMet is how many different failures the retries tell apart. After that the
+// retries get rarer whatever the failure says.
+const maxRetryMet = 4
+
+// resetRetryLocked makes the next failure's first retry come after retryEvery again.
+func (s *Server) resetRetryLocked() { s.retryPause, s.retryIn, s.retryMet = 0, 0, nil }
 
 var Version = "dev" // overridden via -ldflags "-X .../server.Version=0.1.0"
 

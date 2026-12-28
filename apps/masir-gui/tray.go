@@ -81,6 +81,17 @@ func (s *shell) trayFeedback(body string) {
 	}
 }
 
+// trayFailed reports a tray action that was refused. The menu can't show why, and the
+// notice waits for a panel that may not open for hours, so the system shows it too.
+func (s *shell) trayFailed(title string, err error) {
+	if kind, _, ok := elevationKindOf(err); ok && kind == elevationCancelled {
+		return // they closed the password prompt themselves
+	}
+	if s.a.isPanelHidden() {
+		showTrayNotification(title)
+	}
+}
+
 // trayFooter is the status at the bottom of the tray menu: the connection
 // state and its tone for the status dot, the local proxy endpoint and the
 // app version.
@@ -90,12 +101,23 @@ type trayFooter struct {
 
 // trayConnected is the connection state shown by the tray's Connected toggle:
 // while disconnecting it already shows Disconnected, and connecting waits until
-// the daemon reports the core running.
+// the daemon reports the core running or that it couldn't start.
 func (a *app) trayConnected() bool {
 	if v, ok := a.pend.power.get(); ok {
 		return v
 	}
-	return a.connected() && a.busy != "Disconnecting…"
+	return a.switchOn() && a.busy != "Disconnecting…"
+}
+
+// trayConnectLabel names that toggle.
+func (a *app) trayConnectLabel() string {
+	switch {
+	case !a.trayConnected():
+		return "Disconnected"
+	case a.connectFailed() && !a.powerSettling():
+		return "Couldn't connect"
+	}
+	return "Connected"
 }
 
 // trayFooterState reads what the footer shows now.
@@ -110,6 +132,8 @@ func (a *app) trayFooterState() trayFooter {
 		state, tone = a.busy, "degraded"
 	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():
 		state, tone = "Background service stopped", "neutral"
+	case !a.reachable && a.startError != "":
+		state, tone = "Couldn't start Masir", "degraded"
 	case !a.reachable:
 		state, tone = "Starting…", "degraded"
 	case a.connected():
@@ -121,6 +145,10 @@ func (a *app) trayFooterState() trayFooter {
 		}
 		if a.exitHopIssue() != "" {
 			tone = "degraded"
+		}
+	case a.connectFailed():
+		if a.switchOn() {
+			state, tone = "Couldn't connect", "degraded"
 		}
 	case a.wantsOn():
 		state, tone = "Connecting...", "degraded"

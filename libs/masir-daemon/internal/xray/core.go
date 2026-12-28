@@ -31,6 +31,7 @@ type Core struct {
 	cur           *Profile
 	generation    uint64
 	retired       map[string]retiredOutbound
+	spent         map[string]time.Time // removed profile outbounds whose counters remain; see ForgetCounters
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
@@ -222,12 +223,26 @@ func (c *Core) Settle() {
 	}
 }
 
-func (c *Core) restartLocked(ctx context.Context, p *Profile) error {
+func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
+	defer recoverXray(&err)
 	raw, err := p.bootstrap()
 	if err != nil {
 		return err
 	}
 	inst := c.takeStandby(raw)
+	defer func() {
+		// Half started, it can hold the ports the previous profile needs back.
+		if r := recover(); r != nil {
+			switch {
+			case inst == nil:
+			case c.inst == inst:
+				_ = c.stopLocked()
+			default:
+				_ = inst.Close()
+			}
+			panic(r)
+		}
+	}()
 	var cfg *core.Config
 	if inst == nil {
 		if cfg, err = loadConfig(bytes.NewReader(raw)); err != nil {
@@ -280,7 +295,7 @@ func (c *Core) stopLocked() error {
 		c.retireTimer.Stop()
 		c.retireTimer = nil
 	}
-	c.retired = nil
+	c.retired, c.spent = nil, nil
 	c.liveDNSConfig = nil
 	if c.inst != nil {
 		_ = c.inst.Close()
@@ -294,7 +309,8 @@ func (c *Core) stopLocked() error {
 //
 // The exit hop is the exception. What it replaces is removed before the rules change and
 // added after, so for that moment proxied traffic is refused. It never takes the old way out.
-func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
+func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err error) {
+	defer recoverXray(&err)
 	table, err := next.replacementRouting(old)
 	if err != nil {
 		return err
@@ -544,6 +560,7 @@ func (c *Core) addOutbound(ctx context.Context, o item) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	delete(c.spent, o.Tag) // it goes on counting where it left off
 	return core.AddOutboundHandler(c.inst.Instance, built)
 }
 

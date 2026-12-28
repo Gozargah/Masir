@@ -57,6 +57,11 @@ func Alive() bool {
 // AliveAt reports whether a daemon answers on sock.
 func AliveAt(sock string) bool { return transport.Alive(sock) }
 
+// maxReply is the largest answer a client accepts. A list carries each server's whole
+// JSON, so a few thousand servers pass gRPC's 4 MiB default. The daemon on the other end
+// is this person's own.
+const maxReply = 64 << 20
+
 // DialSocket connects to the daemon on sock, for a caller that knows which daemon it
 // means: a root process replacing the service that serves a uid, say. Close the
 // connection when done.
@@ -65,7 +70,8 @@ func DialSocket(sock string) (*grpc.ClientConn, pb.DaemonServiceClient, error) {
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return transport.DialContext(ctx, sock)
 		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxReply)))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -105,6 +111,7 @@ func DialWithSource(source string) (*grpc.ClientConn, pb.DaemonServiceClient, er
 			return transport.DialContext(ctx, userSock)
 		}),
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxReply)),
 	}
 	if source == "gui" || source == "cli" {
 		opts = append(opts, grpc.WithChainUnaryInterceptor(func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoke grpc.UnaryInvoker, callOpts ...grpc.CallOption) error {

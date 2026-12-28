@@ -274,15 +274,15 @@ func (i *instance) cutOutbound(ctx context.Context, tag string) {
 
 // cutDrained ends the connections of outbounds that were already removed and are finishing.
 func (i *instance) cutDrained() {
-	for _, h := range i.drained {
+	for _, h := range i.finishing {
 		_ = h.Close()
 	}
-	i.drained = nil
+	i.finishing = nil
 }
 
 // rememberDrained keeps h until its last connection ends, so that cutDrained can reach it.
 func (i *instance) rememberDrained(h outbound.Handler) {
-	i.drained = append(slices.DeleteFunc(i.drained, func(h outbound.Handler) bool {
+	i.finishing = append(slices.DeleteFunc(i.finishing, func(h outbound.Handler) bool {
 		p, ok := h.(*proxyman.Handler)
 		return ok && p.Ctx.Err() != nil
 	}), h)

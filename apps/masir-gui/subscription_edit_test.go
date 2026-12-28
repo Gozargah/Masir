@@ -138,3 +138,50 @@ func TestSubscriptionEditWithReducedMotion(t *testing.T) {
 		t.Fatal("reduced-motion edit route did not fit")
 	}
 }
+
+// Saving downloads the new URL first, which can take a while: the button says it is at it.
+// Enter saves from any field, as it does on the pages beside this one.
+func TestSubscriptionEditSavesOnEnterAndShowsIt(t *testing.T) {
+	for _, field := range []string{"Name", "URL", "Interval (minutes; 0 = automatic)"} {
+		t.Run(field, func(t *testing.T) {
+			f := &featureDaemon{fakeDaemon: ukServers()}
+			f.subs[0].Url = "https://provider.example/sub"
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			a.openSubscription("s1")
+			a.openSubscriptionEdit()
+			var queue []func()
+			a.async = func(fn func()) { queue = append(queue, fn) }
+			tt := tester(a)
+			tt.Advance(time.Second)
+			height := a.restHeight()
+			idle := tt.Image()
+			save, _ := tt.Find("Save changes")
+			box, ok := tt.Find(field + " input")
+			if !ok {
+				t.Fatalf("no field %q", field)
+			}
+			tt.ClickAt(box.Center())
+			tt.Key(0, ui.KeyEnter)
+			tt.Key(0, ui.KeyEnter)
+			tt.Advance(time.Second)
+			if len(queue) != 1 || !a.subscriptionPage.busy {
+				t.Fatalf("%d calls, busy=%v", len(queue), a.subscriptionPage.busy)
+			}
+			at := func() (int, int) { return int(save.X + 20), int(save.Y + save.H/2) }
+			if x, y := at(); idle.At(x, y) == tt.Image().At(x, y) {
+				t.Fatal("the button looks the same while it saves")
+			}
+			if err := tt.Click("Save changes"); err == nil && len(queue) != 1 {
+				t.Fatal("saved twice")
+			}
+			if abs32(a.restHeight()-height) > 1 {
+				t.Fatalf("the page went from %v to %v", height, a.restHeight())
+			}
+			queue[0]()
+			if f.edited == nil || a.path != subscriptionDetailsPath {
+				t.Fatalf("not saved: %v at %s", f.edited, a.path)
+			}
+		})
+	}
+}

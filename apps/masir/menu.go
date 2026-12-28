@@ -29,7 +29,7 @@ func menu() error {
 		}
 		items := mainMenu(st)
 		ui.Message(statusLine(st))
-		choice, err := chooseMenu("What do you want to do?", items, last)
+		choice, err := askMenu("What do you want to do?", items, last)
 		if ui.IsCancel(err) || (err == nil && choice == nil) {
 			ui.Outro("Bye")
 			return nil
@@ -40,17 +40,24 @@ func menu() error {
 		last = choice.label
 		item := choice
 		if len(choice.sub) > 0 {
-			sub, err := chooseMenu(choice.label, append(choice.sub, menuItem{label: "Back"}), "")
+			sub, err := askMenu(choice.label, append(choice.sub, menuItem{label: "Back"}), "")
 			if ui.IsCancel(err) || sub == nil || sub.run == nil {
 				continue
 			}
 			item = sub
 		}
-		if err := item.run(); err != nil && !ui.IsCancel(err) && err != errReported {
+		err = item.run()
+		if cancelled(err) {
+			ui.CancelSpinner() // or it would draw over the menu
+		}
+		if err != nil && !ui.IsCancel(err) && err != errReported {
 			showError(err)
 		}
 	}
 }
+
+// askMenu asks for an item of the menu; tests choose one themselves.
+var askMenu = chooseMenu
 
 func chooseMenu(msg string, items []menuItem, initial string) (*menuItem, error) {
 	opts := make([]ui.Option[string], len(items))

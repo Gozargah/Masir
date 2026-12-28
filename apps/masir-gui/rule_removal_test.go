@@ -119,6 +119,7 @@ func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	if f.called("remove r1") {
 		t.Fatal("reopening skipped confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +161,93 @@ func TestEditorRemoveConfirmationDoesNotMoveForm(t *testing.T) {
 	}
 	if abs32(before.Y-after.Y) > 0.01 || abs32(beforeHeight-a.rulePage.editHeight) > 0.01 {
 		t.Fatalf("confirmation moved form from y=%g to %g; page height %g to %g", before.Y, after.Y, beforeHeight, a.rulePage.editHeight)
+	}
+}
+
+// A confirmation comes up under the pointer, so the second half of a double-click must not
+// accept it.
+func TestADoubleClickDoesNotRemove(t *testing.T) {
+	menu := func(row string) func(*testing.T, *ui.Tester) {
+		return func(t *testing.T, tt *ui.Tester) {
+			if err := tt.RightClick(row); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+		}
+	}
+	rules := func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) { return openRules(t) }
+	for _, tc := range []struct {
+		name, first, call string
+		start             func(*testing.T) (*app, *fakeDaemon, *ui.Tester)
+		open              func(*testing.T, *ui.Tester)
+	}{
+		{"rule menu", "Remove Rule", "remove r2", rules, menu(ltr("bank.test"))},
+		{"swipe", "Remove Rule", "remove r1", rules, func(t *testing.T, tt *ui.Tester) {
+			row, ok := tt.Find(ltr("google +1"))
+			if !ok {
+				t.Fatal("no row")
+			}
+			for range 6 {
+				tt.Scroll(ui.Point{X: row.X + row.W/2, Y: row.Y + row.H/2}, -24, 0)
+				tt.Advance(12 * time.Millisecond)
+			}
+			tt.Advance(time.Second)
+		}},
+		{"editor", "Delete rule", "remove r1", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
+			f := ukServers()
+			a := newTestApp(f)
+			a.editRule(a.ruleByTag("r1"))
+			return a, f, tester(a)
+		}, nil},
+		{"details", "Remove rule", "remove r1", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
+			f := ukServers()
+			a := newTestApp(f)
+			a.openRule(a.ruleByTag("r1"))
+			return a, f, tester(a)
+		}, nil},
+		{"server menu", "Delete", "delete ownMine", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
+			a, d, _ := newLocalApp(t, "Mine")
+			return a, d.fakeDaemon, openServerMenu(t, a, "Mine").(*ui.Tester)
+		}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, f, tt := tc.start(t)
+			if tc.open != nil {
+				tc.open(t, tt)
+			}
+			b, ok := tt.Find(tc.first)
+			if !ok {
+				t.Fatalf("no %q: %q", tc.first, tt.Texts())
+			}
+			at := b.Center()
+			tt.ClickAt(at)
+			tt.ClickAt(at)
+			if f.called(tc.call) {
+				t.Fatal("a double-click removed it")
+			}
+			name := "Remove"
+			if tc.name == "server menu" {
+				name = "Confirm Delete"
+			}
+			if _, ok := tt.Find(name); !ok { // the second click landed on "Keep rule"
+				if err := tt.Click(tc.first); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The confirmation itself, wherever it sits, takes no click yet either.
+			if err := tt.Click(name); err != nil {
+				t.Fatal(err)
+			}
+			if f.called(tc.call) {
+				t.Fatal("removed right after the confirmation appeared")
+			}
+			tt.Advance(500 * time.Millisecond)
+			if err := tt.Click(name); err != nil {
+				t.Fatal(err)
+			}
+			if !f.called(tc.call) {
+				t.Fatalf("a deliberate click did not remove it: %v", f.calls)
+			}
+		})
 	}
 }

@@ -5,9 +5,20 @@
 # A file already there is checked against the current sum and left alone when it
 # matches. Downloads go to a temporary file first: a killed download must never leave
 # a truncated geosite.dat/geoip.dat that a later build would reuse.
+#
+# MASIR_GEO_TAG names an upstream release to use instead of the latest one, so that the
+# separate jobs of one release ship the same data.
 set -eu
 
-base=https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download
+releases=https://github.com/Loyalsoldier/v2ray-rules-dat/releases
+case "${MASIR_GEO_TAG:-}" in
+'') base=$releases/latest/download ;;
+[!A-Za-z0-9]* | *[!A-Za-z0-9._-]*)
+	echo "fetch-geo: MASIR_GEO_TAG is not a release tag: $MASIR_GEO_TAG" >&2
+	exit 1
+	;;
+*) base=$releases/download/$MASIR_GEO_TAG ;;
+esac
 out=build/geo
 mkdir -p "$out"
 

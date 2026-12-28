@@ -36,6 +36,9 @@ func elevateDaemon(bin string) error {
 	return nil
 }
 
+// sessionLogPath is empty: a daemon started with ShellExecute has nowhere to write to.
+const sessionLogPath = ""
+
 // installService installs the daemon as a Windows service, so TUN needs no prompt from then
 // on. masir asks for the permission itself, and waits for the outcome.
 func installService(bin string) error {
