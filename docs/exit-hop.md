@@ -151,9 +151,11 @@ This part is for people who work on Masir.
 
 `TestLiveWarp` registers a real device through a loopback server and deletes it at the end. It
 checks the path over HTTP/3 and HTTP/2, through a server without UDP and through an HTTP proxy.
-It needs the internet and is skipped unless asked for:
+`TestLiveExitHop` does it with a whole daemon, which has to find HTTP/2 by itself. Both need the
+internet and are skipped unless asked for:
 
 ```sh
 cd libs/masir-daemon
 MASIR_WARP_LIVE=1 go test ./internal/xray -run TestLiveWarp -v
+MASIR_WARP_LIVE=1 go test ./internal/server -run TestLiveExitHop -v
 ```
