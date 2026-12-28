@@ -64,12 +64,10 @@ func (c *Core) reapRetired() bool {
 		}
 		c.inst.removeOutbound(tag)
 		delete(c.retired, tag)
-		if len(group) == 5 {
-			if c.spent == nil {
-				c.spent = make(map[string]time.Time)
-			}
-			c.spent[tag] = time.Time{}
+		if c.spent == nil {
+			c.spent = make(map[string]time.Time)
 		}
+		c.spent[tag] = time.Time{}
 		reaped = true
 	}
 	if nextCheck > 0 {
@@ -89,7 +87,8 @@ func (c *Core) reapRetired() bool {
 
 // ForgetCounters unregisters the counters of outbounds that are gone, and returns the tags
 // they were read under. A profile's tags carry a digest of it, so a provider that keeps
-// changing its list would leave dead ones behind at every refresh.
+// changing its list would leave dead ones behind at every refresh. So would each server
+// that a rule no longer pins.
 //
 // read is what the caller took from TrafficSnapshot in generation gen. Counters go only once
 // they were read in full with no connection open, and again a while later: a connection
@@ -112,7 +111,7 @@ func (c *Core) ForgetCounters(gen uint64, read map[string]Traffic) []string {
 		group := profileFlows(tag)
 		names := []string{tag, "masir-flow/" + tag}
 		flows := c.inst.Stats.GetCounter(group)
-		if flows != nil && flows.Value() != 0 ||
+		if flows != nil && flows.Value() != 0 || !c.inst.drained(tag) ||
 			slices.ContainsFunc(names, func(name string) bool { return c.outboundCounters(name) != read[name] }) {
 			c.spent[tag] = time.Time{}
 			continue
@@ -129,6 +128,7 @@ func (c *Core) ForgetCounters(gen uint64, read map[string]Traffic) []string {
 			_ = c.inst.Stats.UnregisterCounter("outbound>>>" + name + ">>>traffic>>>downlink")
 		}
 		delete(c.spent, tag)
+		delete(c.inst.leaving, tag)
 		forgotten = append(forgotten, names...)
 		groups[group] = true
 	}

@@ -525,3 +525,24 @@ func TestReplacedProfilesLeaveOnlyTheirTraffic(t *testing.T) {
 	settled(0)
 	wantTotal("after a restart")
 }
+
+// Xray can stop before a pinned server's counters could go. Its row must not outlive them.
+func TestRowsOfRemovedServersEndWithXray(t *testing.T) {
+	s := newTestServer(t)
+	pins := map[string]string{"sub-s1-gone": "s1/gone", "sub-s1-kept": "s1/kept"}
+	s.updateTraffic(map[string]xray.Traffic{"sub-s1-gone": {Up: 5, Down: 7}, "sub-s1-kept": {Up: 1, Down: 2}, "proxy": {Up: 3, Down: 4}}, 1, true, "", "", pins)
+	s.updateTraffic(map[string]xray.Traffic{"sub-s1-kept": {Up: 1, Down: 2}}, 2, true, "", "", pins)
+
+	if row, ok := s.cumulativeOutbound["sub-s1-gone"]; ok {
+		t.Fatalf("the removed server still has a row: %+v", row)
+	}
+	if got := s.cumulativeOutbound["sub-s1-kept"]; got != (xray.Traffic{Up: 2, Down: 4}) {
+		t.Fatalf("a server that still runs = %+v, want both readings", got)
+	}
+	if got := s.cumulativeOutbound["proxy"]; got != (xray.Traffic{Up: 3, Down: 4}) {
+		t.Fatalf("the selected server's row = %+v", got)
+	}
+	if got := s.serverTraffic("s1", "gone"); got != (xray.Traffic{Up: 5, Down: 7}) {
+		t.Fatalf("the removed server's total = %+v", got)
+	}
+}

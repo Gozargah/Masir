@@ -174,7 +174,7 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 		// What the last instance still kept of an earlier profile ended with it.
 		maps.DeleteFunc(s.cumulativeOutbound, func(tag string, _ xray.Traffic) bool {
 			_, runs := raw[tag]
-			return !runs && strings.HasPrefix(tag, "masir-profile/")
+			return !runs && (strings.HasPrefix(tag, "masir-profile/") || strings.HasPrefix(tag, "sub-"))
 		})
 	}
 
