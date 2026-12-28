@@ -80,6 +80,50 @@ func TestRetriesBackOffWhileThePreviousConfigRuns(t *testing.T) {
 	}
 }
 
+// What fails can change while the retries wait, as when one port is freed and another one is
+// taken. The new problem is as young as any other, so it doesn't wait out the old one's pause.
+func TestADifferentFailureStartsTheRetriesOver(t *testing.T) {
+	s := newTestServer(t)
+	on(t, s)
+	// taken is the state with an inbound whose port another program holds.
+	taken := func() store.State {
+		t.Helper()
+		busy, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = busy.Close() })
+		next := s.state.Clone()
+		if err := next.AddInbound("extra", []byte(fmt.Sprintf(`{"listen":"127.0.0.1","port":%d,"protocol":"socks"}`, busy.Addr().(*net.TCPAddr).Port))); err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	s.mu.Lock()
+	first, second := taken(), taken()
+	s.state = first
+	err := s.reconcileLocked(context.Background())
+	before := s.lastErr
+	s.mu.Unlock()
+	if err == nil || !s.xray.Running() {
+		t.Fatalf("setup: apply = %v, running = %v; want a failure and the previous config", err, s.xray.Running())
+	}
+	if got := fmt.Sprint(retries(s, 15*retryEvery)); got != "[1 3 7 15]" {
+		t.Fatalf("setup: retried at ticks %s", got)
+	}
+
+	s.mu.Lock()
+	s.state = second
+	s.mu.Unlock()
+	// The pause of 16 ticks still runs. The retry after it finds the other failure.
+	if got := fmt.Sprint(retries(s, 40*retryEvery)); got != "[16 17 19 23 31]" {
+		t.Fatalf("retried at ticks %s, want 15 s after the new failure and then doubling", got)
+	}
+	if s.lastErr == before || !s.xray.Running() {
+		t.Fatalf("failure = %q after %q, running = %v", s.lastErr, before, s.xray.Running())
+	}
+}
+
 // A subscription can refresh more often than the longest pause between retries. When it
 // brings the same servers, the config that failed would fail again, and drop every
 // connection for nothing. Other servers, or none, are still tried at once.

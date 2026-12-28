@@ -405,8 +405,9 @@ func (s *Server) retryFailed(ctx context.Context) {
 // retryLocked is one tick of retryFailed. It reports whether it applied the state again.
 //
 // A config that can't start stops the one that runs before that one is brought back, so
-// each retry drops every connection. While one runs, the retries get rarer. With nothing
-// running there is nothing to interrupt, and a boot recovers as soon as it can.
+// each retry drops every connection. While one runs, the retries of the same failure get
+// rarer. With nothing running there is nothing to interrupt, and a boot recovers as soon as
+// it can.
 // Expects s.mu held.
 func (s *Server) retryLocked(ctx context.Context) bool {
 	if s.lastErr == "" {
@@ -416,8 +417,8 @@ func (s *Server) retryLocked(ctx context.Context) bool {
 		s.retryIn--
 		return false
 	}
-	pause := min(max(2*s.retryPause, 2), maxRetryTicks)
-	if err := s.reconcileLocked(ctx); err != nil && s.xray.Running() {
+	pause, before := min(max(2*s.retryPause, 2), maxRetryTicks), s.lastErr
+	if err := s.reconcileLocked(ctx); err != nil && s.lastErr == before && s.xray.Running() {
 		s.retryPause, s.retryIn = pause, pause
 	} else {
 		s.resetRetryLocked()
