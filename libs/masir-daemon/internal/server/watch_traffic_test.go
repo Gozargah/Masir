@@ -50,11 +50,20 @@ func (s *trafficSink) next(t *testing.T, within time.Duration, why string) *pb.W
 	}
 }
 
+func (s *trafficSink) silent(t *testing.T) {
+	t.Helper()
+	select {
+	case r := <-s.got:
+		t.Fatalf("a reading while Xray is down: %+v", r)
+	case <-time.After(3 * minTrafficInterval):
+	}
+}
+
 // The panel shows zero until the first reading, so that one can't wait for the interval.
 func TestWatchTrafficAnswersBeforeTheFirstInterval(t *testing.T) {
 	s := newTestServer(t)
 	on(t, s)
-	watchTraffic(t, s, time.Minute).next(t, 5*time.Second, "the first one waited for the interval")
+	watchTraffic(t, s, time.Minute).next(t, 2*time.Second, "the first one waited too long")
 }
 
 // Without a reading, whoever watches would go on showing the last speed.
@@ -70,18 +79,24 @@ func TestWatchTrafficSaysZeroOnceXrayStops(t *testing.T) {
 	if err := s.xray.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// Readings from before the stop can still be queued; only silence ends the stream of them.
-	var last *pb.WatchTrafficResponse
-	for quiet := false; !quiet; {
-		select {
-		case last = <-sink.got:
-		case <-time.After(4 * minTrafficInterval):
-			quiet = true
-		}
+	// Readings from before the stop can still be queued. Their totals aren't zero.
+	last := sink.next(t, 5*time.Second, "Xray stopped")
+	for last.DownlinkTotal != 0 {
+		last = sink.next(t, 5*time.Second, "Xray stopped")
 	}
-	if last == nil || last.DownlinkBps != 0 || last.UplinkBps != 0 || last.DownlinkTotal != 0 || last.UplinkTotal != 0 {
-		t.Fatalf("the last reading after Xray stopped = %+v, want zero", last)
+	if last.DownlinkBps != 0 || last.UplinkBps != 0 || last.UplinkTotal != 0 {
+		t.Fatalf("the reading after Xray stopped = %+v, want zero", last)
 	}
+	sink.silent(t)
+}
+
+// A zero that nobody measured must not look like a reading, as to `masir traffic --json | head -1`.
+func TestWatchTrafficSaysNothingWhileXrayIsDown(t *testing.T) {
+	s := newTestServer(t)
+	sink := watchTraffic(t, s, minTrafficInterval)
+	sink.silent(t)
+	on(t, s)
+	sink.next(t, 5*time.Second, "Xray came up")
 }
 
 func downloadThroughProxy(t *testing.T, s *Server) {

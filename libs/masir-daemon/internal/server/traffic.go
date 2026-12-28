@@ -31,7 +31,7 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 	var (
 		prev     TrafficReading
 		prevTime time.Time
-		idle     bool // the watcher knows that Xray is down
+		told     bool // the watcher has a speed since Xray came up
 	)
 	for n := 0; ; n++ {
 		cur, ok := s.collectTrafficWithInbound(stream.Context())
@@ -39,7 +39,7 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 		var res *pb.WatchTrafficResponse
 		if ok {
 			res = rate(prev, prevTime, cur, now)
-		} else if !idle { // or the last speed would stand for as long as Xray is down
+		} else if told { // or that speed would stand for as long as Xray is down
 			res = &pb.WatchTrafficResponse{}
 		}
 		if res != nil && stream.Context().Err() == nil {
@@ -48,7 +48,8 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 			}
 		}
 		// While Xray is down cur isn't valid, so counting starts again once it is back.
-		prev, prevTime, idle = cur, now, !ok
+		prev, prevTime = cur, now
+		told = ok && (told || res != nil)
 
 		if n == 1 {
 			tick.Reset(every)
