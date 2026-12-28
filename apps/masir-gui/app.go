@@ -307,9 +307,11 @@ type app struct {
 	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
 
 	// My Servers (local_servers.go).
-	movableSubs       bool        // the daemon keeps an order of subscriptions
-	subscriptionOrder orderedList // subscriptions_order.go
-	localServers      bool        // the daemon can import, duplicate and edit servers
+	movableSubs       bool                    // the daemon keeps an order of subscriptions
+	subscriptionOrder orderedList             // subscriptions_order.go
+	movableServers    bool                    // the daemon keeps an order of the servers in a subscription
+	serverOrders      map[string]*orderedList // by subscription, those with a move on its way; servers_order.go
+	localServers      bool                    // the daemon can import, duplicate and edit servers
 	serverEdits       map[serverKey]*serverEdit
 	serverRename      serverRenameState
 	holdServerEdits   bool // tests drive saves themselves
@@ -595,6 +597,11 @@ func (a *app) refreshLists() {
 					servers = arrange(servers, order, serverSubscription)
 				}
 			}
+			if on := subsRes.GetSupportsMovingConfigs(); a.movableServers != on {
+				a.movableServers = on
+				bump(a.uiSubs)
+			}
+			subs, servers = a.fetchedServerOrders(subs, servers)
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.

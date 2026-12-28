@@ -206,6 +206,9 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 	if st.busy || a.subscriptionRefreshing[st.id] {
 		return
 	}
+	if o := a.serverOrders[st.id]; action == "reset-order" && o != nil && len(o.pending) > 0 {
+		return // it would undo a move the daemon hasn't made yet
+	}
 	id, session, nav := st.id, st.session, a.navRev
 	st.busy, st.err = true, ""
 	a.async(func() {
@@ -217,6 +220,8 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			_, err = a.d.AlterSubscription(ctx, req)
 		case "remove":
 			_, err = a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
+		case "reset-order":
+			_, err = a.d.ResetConfigOrder(ctx, &pb.ResetConfigOrderRequest{SubscriptionId: id})
 		}
 		a.postUI(func() {
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
@@ -230,9 +235,12 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			}
 			a.subscriptionPage.busy = false
 			if err != nil {
-				if action == "remove" {
+				switch action {
+				case "remove":
 					a.subscriptionPage.err = reportError("Remove subscription", err, "couldn't remove the subscription. Try again")
-				} else {
+				case "reset-order":
+					a.subscriptionPage.err = reportError("Reset server order", err, "couldn't reset the order. Try again")
+				default:
 					a.subscriptionPage.err = reportError("Save subscription", err, "check the subscription details and try again")
 				}
 				return

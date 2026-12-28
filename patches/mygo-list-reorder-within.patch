@@ -1,0 +1,115 @@
+diff --git a/ui/list.go b/ui/list.go
+index 65b7370..3ebb3b6 100644
+--- a/ui/list.go
++++ b/ui/list.go
+@@ -100,6 +100,9 @@ type ListElement[T any, K comparable] struct {
+ 	// chosen among several, which chooses it alone as it is released.
+ 	reorder func(rows []int, to int)
+ 	held    bool
++	// within limits where the row dragged, from, may go (ReorderWithin).
++	within func(row int) (first, end int)
++	from   int
+ 	// out drags rows out of the list (DragRows), named by outLabel
+ 	// (DragLabel).
+ 	out      func(rows []int) any
+diff --git a/ui/list_reorder.go b/ui/list_reorder.go
+index 71f79a6..f1ac8b3 100644
+--- a/ui/list_reorder.go
++++ b/ui/list_reorder.go
+@@ -49,6 +49,14 @@ func (l *ListElement[T, K]) Reorder(move func(rows []int, to int)) *ListElement[
+ 	return l
+ }
+ 
++// ReorderWithin keeps a row dragged (Reorder) among the rows from first up
++// to end that within returns for it, as those of its section: beyond them
++// the line stays at the nearest place there, and the row drops there.
++func (l *ListElement[T, K]) ReorderWithin(within func(row int) (first, end int)) *ListElement[T, K] {
++	l.within = within
++	return l
++}
++
+ // MoveItems returns items with those at the indexes of rows, in order,
+ // moved before the item at index to, or to the end for len(items): what
+ // a list's Reorder does. It makes a new slice.
+@@ -79,6 +87,7 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
+ // reorderRow makes row r drag the rows to reorder.
+ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
+ 	r.element().DragFrom(func() any {
++		l.from = r.i
+ 		row, list := l.c.e.absRect(r.node), l.c.e.absRect(l.id)
+ 		return &rowDrag{e: l.c.e, list: l.id, gen: l.gen, left: row.X - list.X, high: row.H,
+ 			rows: l.dragged(r.i), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
+@@ -114,6 +123,10 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
+ 	if y >= v.top(i)+v.height(i)/2 {
+ 		i++
+ 	}
++	if l.within != nil {
++		first, end := l.within(l.from)
++		i = min(max(i, first), end)
++	}
+ 	return i
+ }
+ 
+diff --git a/ui/masir_reorder_within_test.go b/ui/masir_reorder_within_test.go
+new file mode 100644
+index 0000000..124f682
+--- /dev/null
++++ b/ui/masir_reorder_within_test.go
+@@ -0,0 +1,57 @@
++package ui
++
++import (
++	"testing"
++
++	"github.com/egoist/mygo/style"
++)
++
++// The line stays among the rows the row dragged may go to, and the row drops
++// where the line shows.
++func TestReorderedRowStaysWithinItsSection(t *testing.T) {
++	var got []int
++	var l *ListElement[string, string]
++	tt := NewTester(func() {
++		// Two sections: A with a, b and c, and B with d and e.
++		l = List([]string{"A", "a", "b", "c", "B", "d", "e"}, func(s string) string { return s }, func(s string, _ ListRow) { Text(s) }).
++			RowHeight(30).Style(style.Width(200)).
++			Reorder(func(rows []int, to int) { got = append(rows, to) }).
++			ReorderWithin(func(row int) (int, int) {
++				if row < 4 {
++					return 1, 4
++				}
++				return 5, 7
++			})
++	}, 400, 400)
++	row := func(s string) Rect { return tt.e.absRect(rowNodeOf(tt, s)) }
++	for _, tc := range []struct {
++		drag   string
++		y      float32
++		to     int
++		before string // the row the line is above, or none for the end
++	}{
++		{"b", row("A").Y + 2, 1, "a"},
++		{"b", row("e").Y + 28, 4, "B"},
++		{"a", row("c").Y + 2, 3, "c"},
++		{"e", row("a").Y, 5, "d"},
++		{"d", 399, 7, ""},
++	} {
++		got = nil
++		from := row(tc.drag).Center()
++		to := Point{from.X, tc.y}
++		tt.Press(from, 0)
++		tt.MoveTo(to)
++		line, _ := l.lineAt(to)
++		want := row("e").Y + 30
++		if tc.before != "" {
++			want = row(tc.before).Y
++		}
++		if mid := line.Y + line.H/2; mid < want-2 || mid > want+2 {
++			t.Errorf("%s dragged to %v: the line is at %v, want %v", tc.drag, tc.y, mid, want)
++		}
++		tt.Release(to)
++		if len(got) != 2 || got[1] != tc.to {
++			t.Errorf("%s dropped at %v: %v, want it before row %d", tc.drag, tc.y, got, tc.to)
++		}
++	}
++}

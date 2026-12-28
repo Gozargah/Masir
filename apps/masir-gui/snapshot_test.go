@@ -289,6 +289,8 @@ func TestSnapshots(t *testing.T) {
 			s.Configs = append(s.Configs, manyConfigs(20)...)
 			a.openSubscription("s1")
 		}},
+		{"subscription-details-order-dark", true, subscriptionServersOrderSnapshot},
+		{"subscription-details-order-light", false, subscriptionServersOrderSnapshot},
 		{"subscriptions-refreshing", true, func(a *app, tt *ui.Tester) {
 			subscriptionSnapshotData(a)
 			a.subscriptionRefreshing = map[string]bool{"s1": true}
@@ -358,6 +360,8 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()
 			tt.Advance(50 * time.Millisecond)
 		}},
+		{"servers-drag-dark", true, serverOrderSnapshot},
+		{"servers-drag-light", false, serverOrderSnapshot},
 		{"rules-dark", true, rulesSnapshot(nil)},
 		{"rules-light", false, rulesSnapshot(nil)},
 		{"rules-search", true, rulesSnapshot(func(a *app, tt *ui.Tester) { a.ruleQuery = "ir"; a.refreshUI() })},
@@ -776,6 +780,53 @@ func subscriptionOrderSnapshot(a *app, tt *ui.Tester) {
 	subs = a.subscriptions.subscriptions
 	from, _ := tt.Find("Open " + subs[3].Name)
 	to, _ := tt.Find("Open " + subs[1].Name)
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// serverOrderSnapshot is the server list with the last server of the second group being
+// dragged above the group's first.
+func serverOrderSnapshot(a *app, tt *ui.Tester) {
+	subs := []*pb.Subscription{
+		{Id: "s1", Name: "Primary", Configs: []*pb.SubscriptionConfig{{Id: "c1", Name: "🇬🇧 London", Protocol: "vless"}, {Id: "c2", Name: "🇩🇪 Frankfurt", Protocol: "trojan"}}},
+		{Id: "s2", Name: "Work", Configs: []*pb.SubscriptionConfig{{Id: "w1", Name: "🇫🇷 Paris", Protocol: "vless"}, {Id: "w2", Name: "🇳🇱 Amsterdam", Protocol: "vmess"}, {Id: "w3", Name: "🇯🇵 Tokyo", Protocol: "vless"}}},
+	}
+	a.subscriptions.subscriptions, a.subscriptions.servers = subs, nil
+	for _, sub := range subs {
+		for _, cfg := range sub.Configs {
+			srv := server{key: serverKey{sub.Id, cfg.Id}, subName: sub.Name, cfg: cfg}
+			a.subscriptions.servers = append(a.subscriptions.servers, srv)
+			a.subscriptions.byKey[srv.key] = srv
+		}
+	}
+	a.movableServers = true
+	a.serverRowsRev++
+	a.open = sectionServers
+	a.refreshUI()
+	tt.Frame()
+	tt.Advance(time.Second)
+	rows := serverRows(a, tt)
+	from, to := rows["w3"], rows["w1"]
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// subscriptionServersOrderSnapshot is the page of a subscription with an order to reset, and
+// a server being dragged.
+func subscriptionServersOrderSnapshot(a *app, tt *ui.Tester) {
+	s := a.subscriptions.subscriptions[0]
+	s.Url = "https://primary.example/sub"
+	s.UpdatedAtMs = time.Now().Add(-3 * time.Minute).UnixMilli()
+	s.Configs = append(s.Configs, manyConfigs(20)...)
+	s.CustomConfigOrder = true
+	a.movableServers = true
+	a.openSubscription("s1")
+	tt.Frame()
+	tt.Advance(time.Second)
+	from, _ := tt.Find("Use Node 2")
+	to, _ := tt.Find("Use Node 0")
 	tt.Press(from.Center(), 0)
 	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
 	tt.Frame()
