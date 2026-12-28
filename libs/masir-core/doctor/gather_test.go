@@ -11,6 +11,7 @@ import (
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
 )
 
 // fakeDaemon answers the two reads Gather makes. Any other call panics: gathering
@@ -98,6 +99,11 @@ func TestGatherKeepsUnknownStatesUnknown(t *testing.T) {
 	env := Gather(context.Background(), source(t, App, &fakeDaemon{statusErr: errors.New("deadline")}))
 	if !env.DaemonRunning || env.StatusError != "deadline" || env.XrayStarts != nil {
 		t.Fatalf("failed status = %+v", env)
+	}
+	slow := source(t, App, &fakeDaemon{statusErr: status.FromContextError(context.DeadlineExceeded).Err()})
+	slow.Timeout = 5 * time.Second
+	if env = Gather(context.Background(), slow); env.StatusError != "no answer within 5s" {
+		t.Fatalf("a status that never came = %+v", env)
 	}
 	env = Gather(context.Background(), source(t, App, &fakeDaemon{}))
 	if env.StatusError == "" {

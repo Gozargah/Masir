@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -73,6 +74,58 @@ func TestUpdateWithCurrentDaemon(t *testing.T) {
 			out := updateOutput(t, func() error { return cmdUpdate(a) })
 			if !strings.Contains(out, tc.want) || (tc.name == "stale check" && !strings.Contains(out, tc.cli)) {
 				t.Fatalf("output = %q, want %q", out, tc.want)
+			}
+		})
+	}
+}
+
+type releaseDaemon struct {
+	jsonCommandDaemon
+	release *pb.ReleaseInfo
+	err     error
+}
+
+func (f *releaseDaemon) CheckUpdate(context.Context, *pb.CheckUpdateRequest, ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
+	return &pb.CheckUpdateResponse{Release: f.release}, f.err
+}
+
+func TestUpdateCheckJSON(t *testing.T) {
+	stable, beta := pb.UpdateChannel_UPDATE_CHANNEL_STABLE, pb.UpdateChannel_UPDATE_CHANNEL_BETA
+	for _, tc := range []struct {
+		name    string
+		argv    []string
+		release *pb.ReleaseInfo
+		err     error
+		code    int
+		want    string // on stdout, or in the error
+	}{
+		{"newer", []string{"--check"}, &pb.ReleaseInfo{CurrentVersion: "0.1.11", LatestVersion: "v0.2.0", Available: true, Channel: stable}, nil, 0,
+			`{"current":"0.1.11","latest":"0.2.0","available":true,"channel":"stable","cli":"0.1.11"}`},
+		// The service was updated and this copy wasn't: nothing is available, and it is still old.
+		{"current", []string{"--check", "--channel", "beta"}, &pb.ReleaseInfo{CurrentVersion: "0.2.0", LatestVersion: "v0.2.0", Channel: beta}, nil, 0,
+			`{"current":"0.2.0","latest":"0.2.0","available":false,"channel":"beta","cli":"0.1.11"}`},
+		{"daemon without channels", []string{"--check"}, &pb.ReleaseInfo{CurrentVersion: "0.1.0", LatestVersion: "v0.2.0", Available: true}, nil, 0,
+			`{"current":"0.1.0","latest":"0.2.0","available":true,"channel":"","cli":"0.1.11"}`},
+		{"no answer", []string{"--check"}, nil, errors.New("GitHub answered 403"), 1, "GitHub refused the request (403)"},
+		{"not a check", nil, nil, nil, 1, "--check"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := version
+			version = "0.1.11"
+			t.Cleanup(func() { version = old })
+			f := &releaseDaemon{release: tc.release, err: tc.err}
+			out, diagnostic, code := runJSONCommand(t, f, append([]string{"update", "--json"}, tc.argv...)...)
+			if code != tc.code {
+				t.Fatalf("exit %d, want %d; stdout %q, stderr %q", code, tc.code, out, diagnostic)
+			}
+			if code == 0 {
+				if strings.TrimSpace(out) != tc.want || diagnostic != "" {
+					t.Fatalf("stdout %q, stderr %q, want %s alone", out, diagnostic, tc.want)
+				}
+				return
+			}
+			if out != "" || !json.Valid([]byte(diagnostic)) || !strings.Contains(diagnostic, tc.want) {
+				t.Fatalf("stdout %q, stderr %q, want only a JSON error with %q", out, diagnostic, tc.want)
 			}
 		})
 	}
@@ -927,5 +980,25 @@ func TestUpdateChannelSettingHelpers(t *testing.T) {
 	}
 	if got := s.get(&pb.Settings{UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA}); got != "beta" {
 		t.Fatalf("beta get = %q, want beta", got)
+	}
+}
+
+func TestAServiceDefinitionThatWasNotUpdatedSaysWhyOnlyIfItKnows(t *testing.T) {
+	installed, path, reconcile := serviceIsInstalled, serviceBinaryPath, reconcileServiceUnitFn
+	t.Cleanup(func() { serviceIsInstalled, serviceBinaryPath, reconcileServiceUnitFn = installed, path, reconcile })
+	serviceIsInstalled = func() bool { return true }
+	serviceBinaryPath = func() string { return filepath.Join(t.TempDir(), "none") }
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errReported, "warning: The service definition wasn't updated.\n"}, // sudo said why
+		{errors.New("the disk is full"), "warning: The service definition wasn't updated: the disk is full\n"},
+	} {
+		reconcileServiceUnitFn = func() error { return tc.err }
+		out, err := captureCommandOutput(t, func() error { return syncServiceBinary(&pb.UpdateJob{StagedDir: t.TempDir()}) })
+		if err != nil || !strings.HasPrefix(out, tc.want) || !strings.Contains(out, "masir daemon enable") {
+			t.Errorf("%v: %v\n%s", tc.err, err, out)
+		}
 	}
 }

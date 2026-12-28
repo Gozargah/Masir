@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,7 +19,7 @@ import (
 // nothing to copy, so an update of the app carries the command with it. HKCU needs no
 // administrator.
 
-const userEnvKey = `Environment`
+var userEnvKey = `Environment` // a variable so tests don't change the person's own PATH
 
 const machineEnvKey = `SYSTEM\CurrentControlSet\Control\Session Manager\Environment`
 
@@ -59,7 +60,8 @@ func findCLI() (string, bool) {
 	if p, ok := try(os.Getenv("PATH")); ok {
 		return p, true
 	}
-	if p, ok := try(userPath()); ok {
+	user, _ := userPath()
+	if p, ok := try(user); ok {
 		return p, true
 	}
 	if p, ok := try(machinePath()); ok {
@@ -69,8 +71,9 @@ func findCLI() (string, bool) {
 }
 
 func windowsOnPath(dir string) bool {
+	user, _ := userPath()
 	return pathHasDir(os.Getenv("PATH"), dir) ||
-		pathHasDir(userPath(), dir) ||
+		pathHasDir(user, dir) ||
 		pathHasDir(machinePath(), dir)
 }
 
@@ -104,17 +107,22 @@ func repairCLI(bin string) {
 	}
 }
 
-func userPath() string {
+// userPath is the user's PATH, empty when they have none. Anything else that keeps it from
+// being read is an error: a caller that took it for empty would write over it.
+func userPath() (string, error) {
 	k, err := registry.OpenKey(registry.CURRENT_USER, userEnvKey, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read the user PATH: %w", err)
 	}
 	defer k.Close()
 	v, _, err := k.GetStringValue("Path")
-	if err != nil {
-		return ""
+	if err != nil && !errors.Is(err, registry.ErrNotExist) {
+		return "", fmt.Errorf("read the user PATH: %w", err)
 	}
-	return v
+	return v, nil
 }
 
 func machinePath() string {
@@ -147,7 +155,10 @@ func setUserPath(v string) error {
 }
 
 func addUserPath(dir string) error {
-	cur := userPath()
+	cur, err := userPath()
+	if err != nil {
+		return err
+	}
 	if pathHasDir(cur, dir) {
 		return nil
 	}
@@ -163,7 +174,10 @@ func addUserPath(dir string) error {
 }
 
 func removeUserPath(dir string) error {
-	cur := userPath()
+	cur, err := userPath()
+	if err != nil {
+		return err
+	}
 	parts := strings.Split(cur, ";")
 	out := parts[:0]
 	for _, p := range parts {

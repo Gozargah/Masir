@@ -99,6 +99,7 @@ func (s *Server) recordApplyFailureLocked(ctx context.Context, action string, er
 		return
 	}
 	s.lastErr = status.Convert(err).Message()
+	s.resetRetryLocked()
 	s.diagnostic(ctx, "error", action, err)
 	s.changes.notify()
 }
@@ -211,6 +212,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	// What runs now matches what is saved, so an error from an earlier background
 	// apply no longer describes this daemon.
 	s.lastErr = ""
+	s.resetRetryLocked()
 	return nil
 }
 
@@ -247,6 +249,11 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 	p, err := xray.ParseProfile(out.Config, managedLog)
 	if err != nil {
 		return nil, out, status.Error(codes.Internal, "compose: "+err.Error())
+	}
+	if runs { // turning masir off must work whatever is selected
+		if err := s.xray.CheckOutbounds(p); err != nil {
+			return nil, out, status.Error(codes.FailedPrecondition, err.Error())
+		}
 	}
 	return p, out, nil
 }
@@ -344,7 +351,22 @@ func (s *Server) reconcileLocked(ctx context.Context) error {
 // moved, fallen back to proxy, or the selection may have followed a rotated config.
 func (s *Server) subscriptionsChanged(ctx context.Context) {
 	s.mu.Lock()
+	s.resetRetryLocked() // what failed before may work with the new servers
 	_ = s.reconcileLocked(ctx)
+	s.mu.Unlock()
+	s.refreshSubscriptionCounts()
+}
+
+// subscriptionsRefreshed is subscriptionsChanged for a scheduled refresh that brought the
+// same servers. A config that failed before would fail again, and each try can drop every
+// connection, so when to try it stays with retryLocked.
+func (s *Server) subscriptionsRefreshed(ctx context.Context) {
+	s.mu.Lock()
+	if s.lastErr == "" {
+		_ = s.reconcileLocked(ctx)
+	} else {
+		s.changes.notify() // the time of the refresh is new
+	}
 	s.mu.Unlock()
 	s.refreshSubscriptionCounts()
 }

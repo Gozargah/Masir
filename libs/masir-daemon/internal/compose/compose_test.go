@@ -396,6 +396,20 @@ func TestTunBlocksDNSLeaksOnWindows(t *testing.T) {
 	}
 }
 
+// Xray takes an absent access log as "print every connection", which the macOS service
+// keeps in /var/log: a history of the sites the person visited.
+func TestConnectionsAreNeverLogged(t *testing.T) {
+	for _, level := range []string{"", "warning", "info", "debug"} {
+		for _, dir := range []string{"", t.TempDir()} {
+			st := testState(t)
+			st.Settings.XrayLogLevel = level
+			if _, c := build(t, Input{State: st, LogDir: dir}); c.Log["access"] != "none" {
+				t.Fatalf("level %q: access log = %v, want none", level, c.Log["access"])
+			}
+		}
+	}
+}
+
 func TestXrayLogSettings(t *testing.T) {
 	dir := t.TempDir()
 	st := testState(t)
@@ -1112,7 +1126,7 @@ func TestPinnedProfilesRespectGlobalSettings(t *testing.T) {
 }
 
 func TestNestedSubscriptionDialerReferencesAreScoped(t *testing.T) {
-	cs, err := subs.Parse([]byte(`{"remarks":"Download","outbounds":[{"tag":"node","protocol":"freedom","streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"network":"tcp","sockopt":{"dialerProxy":"download-helper"}}},"sockopt":{"dialerProxy":"upload-helper"}}},{"tag":"download-helper","protocol":"freedom"},{"tag":"upload-helper","protocol":"freedom"}]}`))
+	cs, err := subs.Parse([]byte(`{"remarks":"Download","outbounds":[{"tag":"node","protocol":"freedom","streamSettings":{"network":"xhttp","xhttpSettings":{"downloadSettings":{"address":"b.example.com","port":443,"network":"xhttp","sockopt":{"dialerProxy":"download-helper"}}},"sockopt":{"dialerProxy":"upload-helper"}}},{"tag":"download-helper","protocol":"freedom"},{"tag":"upload-helper","protocol":"freedom"}]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1378,7 +1392,7 @@ func TestSubscriptionCannotInjectUnsafeGlobals(t *testing.T) {
 			if err := json.Unmarshal(top["log"], &log); err != nil {
 				t.Fatal(err)
 			}
-			if _, ok := log["access"]; ok {
+			if log["access"] != "none" {
 				t.Fatalf("provider access log survived: %v", log)
 			}
 			if log["error"] != filepath.Join(logDir, "xray-error.log") || log["loglevel"] == "debug" {

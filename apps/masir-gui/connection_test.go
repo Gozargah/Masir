@@ -22,6 +22,7 @@ type featureDaemon struct {
 	probeErr              error
 	internetErr, proxyErr error
 	refreshErr            error
+	alterErr, removeErr   error
 	edited                *pb.AlterSubscriptionRequest
 	removed               string
 }
@@ -155,6 +156,182 @@ func TestConnectWaitsDuringAnUpdate(t *testing.T) {
 	}
 }
 
+// A paused or downloaded update waits for the person for as long as they like, so the
+// switch keeps working. One at work refuses the click and says why.
+func TestPowerSwitchDuringAnUpdate(t *testing.T) {
+	for _, tc := range []struct {
+		phase updatePhase
+		works bool
+	}{
+		{updatePaused, true}, {updateAppPaused, true}, {updateReady, true},
+		{updateStarting, false}, {updateDownloading, false}, {updateAppDownloading, false},
+		{updateVerifying, false}, {updateInstalling, false}, {updateAppInstalling, false},
+		{updateAuthorizing, false}, {updateRestarting, false},
+	} {
+		f := ukServers()
+		a := newTestApp(f)
+		a.updates.state.phase = tc.phase
+		tt := tester(a)
+		for range 2 {
+			if err := tt.Click("Connect"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if tc.works {
+				break
+			}
+		}
+		if f.called("power on") != tc.works {
+			t.Errorf("phase %v: calls %v", tc.phase, f.calls)
+		}
+		if tc.works && len(a.notices) != 0 || !tc.works && (len(a.notices) != 1 || !tt.HasText("Wait for the update to finish")) {
+			t.Errorf("phase %v: notices %v, screen %q", tc.phase, a.notices, tt.Texts())
+		}
+		if a.switchOn() != tc.works {
+			t.Errorf("phase %v: the switch stands at %v", tc.phase, a.switchOn())
+		}
+
+		// From the tray nobody sees a toast.
+		var told []string
+		showTrayNotification = func(s string) { told = append(told, s) }
+		a.notices, a.noticeByID = nil, nil
+		a.panelHidden = func() bool { return true }
+		a.setPower(true)
+		if tc.works && len(told) != 0 || !tc.works && (len(told) != 1 || len(a.notices) != 0) {
+			t.Errorf("phase %v: the tray said %v, notices %v", tc.phase, told, a.notices)
+		}
+	}
+}
+
+// Masir turned off while a download waits must not be missed by the install: it would wait
+// for a tunnel nobody wants and call the update failed.
+func TestInstallExpectsTheTunnelAsThePersonLeftIt(t *testing.T) {
+	f, a := connectedApp()
+	f.status.TunRunning = true
+	a.applyStatus(f.status)
+	a.updates.state.phase, a.updates.state.tunWasOn = updatePaused, true
+	a.setPower(false) // the status still says the tunnel runs
+	a.resumeUpdate()
+	if a.updates.state.tunWasOn {
+		t.Fatal("the resumed update waits for a tunnel that was turned off")
+	}
+}
+
+// resumeDaemon can refuse a resume, as the daemon does when something else resumed first.
+type resumeDaemon struct {
+	*fakeDaemon
+	err error
+}
+
+func (f *resumeDaemon) ResumeUpdate(ctx context.Context, r *pb.ResumeUpdateRequest, _ ...grpc.CallOption) (*pb.ResumeUpdateResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.fakeDaemon.ResumeUpdate(ctx, r)
+}
+
+// `masir update resume` continues a paused update without the button, and the switch works
+// until the daemon says that the update goes on.
+func TestAResumedUpdateExpectsTheTunnelAsItIsThen(t *testing.T) {
+	old := daemonWaitTimeout
+	daemonWaitTimeout = time.Millisecond
+	t.Cleanup(func() { daemonWaitTimeout = old })
+	job := func(state pb.UpdateState) *pb.UpdateJob {
+		return &pb.UpdateJob{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR, State: state, Version: "0.2.0"}
+	}
+	for name, resume := range map[string]func(a *app, f *resumeDaemon){
+		"from the command line": func(a *app, _ *resumeDaemon) {
+			a.setPower(false)
+		},
+		"turned off right after Resume": func(a *app, _ *resumeDaemon) {
+			release := held(a)
+			a.resumeUpdate()
+			a.setPower(false)
+			release()
+		},
+		"resumed twice": func(a *app, f *resumeDaemon) {
+			f.err = errFake
+			release := held(a)
+			a.resumeUpdate()
+			a.setPower(false)
+			release()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := connectedApp()
+			d := &resumeDaemon{fakeDaemon: f}
+			a.d = d
+			f.status.TunRunning = true
+			a.applyStatus(f.status)
+			a.updates.state.tunWasOn = true
+			a.updates.state.watchCancel = func() {}
+			a.applyJob(job(pb.UpdateState_UPDATE_STATE_PAUSED))
+			f.updateJob = job(pb.UpdateState_UPDATE_STATE_DOWNLOADING)
+
+			resume(a, d)
+			a.async = func(fn func()) { fn() }
+			a.applyJob(f.updateJob) // the watch says so too
+			a.applyJob(job(pb.UpdateState_UPDATE_STATE_RESTARTING))
+			f.status = &pb.Status{Version: "0.2.0"} // back, and off as they left it
+			a.daemonWatchEnded()
+			if a.updates.state.phase == updateFailed {
+				t.Fatalf("the update waited for a tunnel that was turned off: %s", a.updates.state.err)
+			}
+		})
+	}
+}
+
+// Connect counts from the click too, or nobody checks that the tunnel they just asked for
+// comes back.
+func TestInstallExpectsATunnelThatIsBeingTurnedOn(t *testing.T) {
+	t.Run("resume", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		a.updates.state.phase = updatePaused
+		a.setPower(true) // the status still says nothing runs
+		a.resumeUpdate()
+		if !a.updates.state.tunWasOn {
+			t.Fatal("the resumed update doesn't expect the tunnel that was turned on")
+		}
+	})
+	t.Run("install", func(t *testing.T) {
+		a, _, _ := packageApp(t, blockPackageDeb)
+		a.startUpdate()
+		if a.updates.state.phase != updateReady {
+			t.Fatalf("phase %v, want ready", a.updates.state.phase)
+		}
+		a.setPower(true)
+		a.confirmInstall()
+		if !a.updates.state.tunWasOn {
+			t.Fatal("the install doesn't expect the tunnel that was turned on")
+		}
+	})
+}
+
+// The same holds for an update that starts: the click on the switch a moment before it is
+// what the person expects afterwards, and the status hasn't caught up with it yet.
+func TestAnUpdateThatStartsExpectsTheTunnelAsClicked(t *testing.T) {
+	for name, tc := range map[string]struct{ running, click bool }{
+		"turned off just before": {true, false},
+		"turned on just before":  {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := connectedApp()
+			f.status.TunRunning = tc.running
+			a.applyStatus(f.status)
+			release := held(a)
+			defer release()
+			a.setPower(tc.click)
+			a.startDaemonUpdate()
+			if a.updates.state.phase != updateStarting {
+				t.Fatalf("phase %v: the update didn't start", a.updates.state.phase)
+			}
+			if a.updates.state.tunWasOn != tc.click {
+				t.Fatalf("the update expects the tunnel on = %v after a click for %v", a.updates.state.tunWasOn, tc.click)
+			}
+		})
+	}
+}
+
 func TestConnectionIndicatorOutcomes(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, tc := range []struct {
@@ -201,6 +378,30 @@ func TestHeaderChecksConnectionWithoutExtraStatusLine(t *testing.T) {
 	}
 	if tt.HasText("42 ms") || tt.HasText("Internet: 42 ms") {
 		t.Fatal("connection timing shown")
+	}
+}
+
+// Without a connection the status is only a status: nothing would show what a check found.
+func TestStatusTakesAClickOnlyWhileConnected(t *testing.T) {
+	click := func(a *app) {
+		tt := tester(a)
+		box, ok := tt.Find("Test connection")
+		if !ok {
+			t.Fatal("no status")
+		}
+		tt.ClickAt(box.Center())
+	}
+	a := newTestApp(ukServers())
+	held(a)
+	click(a)
+	if a.connection.testing {
+		t.Fatal("a click on Disconnected started a check nobody sees")
+	}
+	_, a = connectedApp()
+	held(a)
+	click(a)
+	if !a.connection.testing {
+		t.Fatal("a click on Connected started no check")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -24,6 +25,7 @@ type rulesDaemon struct {
 	checks       int
 	statuses     int
 	savedDiffers bool
+	addErr       error
 }
 
 func (f *rulesDaemon) SetPower(context.Context, *pb.SetPowerRequest, ...grpc.CallOption) (*pb.SetPowerResponse, error) {
@@ -211,5 +213,39 @@ func TestAnUpdateRefusalPointsAtTheFileWhenThatIsWhereTheRulesAre(t *testing.T) 
 	adv, note = adviceForBrokenRules(problems)
 	if adv.cmds[0] != "masir rules disable "+quoteArg("iran-direct") || note != "Nothing was installed; what runs now is unchanged." {
 		t.Fatalf("advice = %+v, note = %q", adv, note)
+	}
+}
+
+// quitAtTheQuestion makes the person press Esc at the question about broken rules.
+func quitAtTheQuestion(t *testing.T) {
+	t.Helper()
+	interactive, confirm := interactiveFn, confirmTurnOff
+	t.Cleanup(func() { interactiveFn, confirmTurnOff = interactive, confirm })
+	interactiveFn = func() bool { return true }
+	confirmTurnOff = func(string, bool) (bool, error) { return false, ui.ErrCancel }
+}
+
+func (f *rulesDaemon) AddRouting(context.Context, *pb.AddRoutingRequest, ...grpc.CallOption) (*pb.AddRoutingResponse, error) {
+	return nil, f.addErr
+}
+
+func (f *rulesDaemon) ListRoutingRules(context.Context, *pb.ListRoutingRulesRequest, ...grpc.CallOption) (*pb.ListRoutingRulesResponse, error) {
+	return &pb.ListRoutingRulesResponse{}, nil
+}
+
+func TestQuittingTheBrokenRulesQuestionIsNotAFailure(t *testing.T) {
+	quitAtTheQuestion(t)
+	for name, run := range map[string]func() error{
+		"connect": func() error { return cmdConnect(args{flags: map[string][]string{"proxy": {"true"}}}) },
+		"rules add": func() error {
+			return cmdRulesAdd(args{flags: map[string][]string{"domain": {"example.com"}, "outbound": {"direct"}}})
+		},
+	} {
+		useFake(t, &rulesDaemon{powerErrs: []error{brokenErr(t)}, addErr: brokenErr(t), problems: []*pb.RuleProblem{iranProblem}})
+		code := 0
+		out := printed(t, func() { code = report(run()) })
+		if code != 130 || strings.Contains(out, "Couldn't") || strings.Contains(out, "error:") {
+			t.Errorf("%s: exit %d, want 130 and no failure:\n%s", name, code, out)
+		}
 	}
 }

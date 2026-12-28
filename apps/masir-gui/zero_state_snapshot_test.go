@@ -69,6 +69,15 @@ func TestZeroStateSnapshots(t *testing.T) {
 			a.open = sectionServers
 			a.refreshUI()
 		}},
+		{"servers-failed", false, func(a *app) {
+			a.listsLoaded, a.listsFailed = false, true
+			bump(a.uiSubs)
+		}},
+		{"servers-loading", false, func(a *app) {
+			a.listsLoaded = false
+			a.status.ActiveSubscriptionId, a.status.ActiveConfigId, a.status.ActiveConfigName = "s1", "c1", "🇬🇧 England"
+			bump(a.uiSubs)
+		}},
 		{"daemon-starting", false, func(a *app) {
 			a.reachable = false
 			a.refreshUI()

@@ -23,6 +23,15 @@ func (s *Server) geoData() rulecheck.Data {
 	return rulecheck.Data{GeoIP: filepath.Join(dir, "geoip.dat"), GeoSite: filepath.Join(dir, "geosite.dat")}
 }
 
+// rulesInEffect are the rules st runs with. With the rules switched off none of them
+// runs, so none can fail to build.
+func rulesInEffect(st store.State) []store.Rule {
+	if !st.Settings.RulesEnabled {
+		return nil
+	}
+	return st.Rules
+}
+
 // gate is the step before Xray is started, restarted or changed: it checks that every
 // enabled rule can be built with the geo data on disk. Xray builds a config whole or not
 // at all, so one rule using a category the data lacks would otherwise stop the proxy,
@@ -45,11 +54,7 @@ func (s *Server) gate(st store.State, hasProxy, runs, attended bool) (skip map[s
 		}
 	}()
 
-	rules := st.Rules
-	if !st.Settings.RulesEnabled {
-		rules = nil // none of them runs, so none can fail to build
-	}
-	problems := rulecheck.Check(rules, s.geoData())
+	problems := rulecheck.Check(rulesInEffect(st), s.geoData())
 	s.ruleProblems, s.suspended = problems, nil
 	if len(problems) == 0 || !runs {
 		return nil, nil // nothing to hold back, or nothing is starting
@@ -135,7 +140,7 @@ func toPBProblems(problems []rulecheck.Problem, suspended map[string]bool) []*pb
 }
 
 func (s *Server) CheckRules(ctx context.Context, _ *pb.CheckRulesRequest) (*pb.CheckRulesResponse, error) {
-	saved := s.rulesNextStartWillLoad()
+	saved := s.stateNextStartWillLoad().Rules
 	s.mu.Lock()
 	current := slices.Clone(s.state.Rules)
 	suspended := maps.Clone(s.suspended)

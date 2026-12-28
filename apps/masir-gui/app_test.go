@@ -51,6 +51,8 @@ type fakeDaemon struct {
 	restartVersion                       string
 	checkAge                             time.Duration // the last check's max age
 	legacyUpdateChannel                  bool
+	failLists, failRules                 error
+	listCalls                            int // how often the subscriptions were fetched
 }
 
 func (f *fakeDaemon) log(s string) {
@@ -91,6 +93,12 @@ func (f *fakeDaemon) called(s string) bool {
 }
 
 func (f *fakeDaemon) ListSubscriptions(_ context.Context, r *pb.ListSubscriptionsRequest, _ ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
+	f.mu.Lock()
+	f.listCalls++
+	f.mu.Unlock()
+	if f.failLists != nil {
+		return nil, f.failLists
+	}
 	subs := make([]*pb.Subscription, len(f.subs))
 	for i, s := range f.subs {
 		cp := proto.Clone(s).(*pb.Subscription)
@@ -126,7 +134,7 @@ func (f *fakeDaemon) AddSubscription(_ context.Context, r *pb.AddSubscriptionReq
 	return &pb.AddSubscriptionResponse{Subscription: sub}, nil
 }
 func (f *fakeDaemon) ListRoutingRules(context.Context, *pb.ListRoutingRulesRequest, ...grpc.CallOption) (*pb.ListRoutingRulesResponse, error) {
-	return &pb.ListRoutingRulesResponse{Rules: f.rules}, nil
+	return &pb.ListRoutingRulesResponse{Rules: f.rules}, f.failRules
 }
 
 func (f *fakeDaemon) ListGeoCategories(context.Context, *pb.ListGeoCategoriesRequest, ...grpc.CallOption) (*pb.ListGeoCategoriesResponse, error) {
@@ -379,6 +387,16 @@ func ukServers() *fakeDaemon {
 	}
 }
 
+// hasNotice reports whether a notice with exactly this text is waiting or showing.
+func hasNotice(a *app, message string) bool {
+	for _, notice := range a.notices {
+		if notice == message {
+			return true
+		}
+	}
+	return false
+}
+
 // newTestApp is an app on a fake daemon, with everything inline.
 func newTestApp(f *fakeDaemon) *app {
 	openAtLogin = func() bool { return false } // there is no running app to ask
@@ -436,6 +454,239 @@ func TestRefreshListsIgnoresOlderCompletion(t *testing.T) {
 	completions[0]()
 	if subs := a.subscriptions.subscriptions; len(subs) != 2 || subs[1].Id != "s2" {
 		t.Fatalf("subscription list reverted to an older result: %v", subs)
+	}
+}
+
+// A list that couldn't be fetched is not an empty one: the page says so, offers another
+// try, and still lets the person connect.
+func TestAFailedServerListIsNotAnEmptyOne(t *testing.T) {
+	f := ukServers()
+	f.failLists = errFake
+	a := newTestApp(f)
+	var height float32
+	a.onHeight = func(h float32) { height = h }
+	tt := tester(a)
+	settled := func(what string) {
+		t.Helper()
+		tt.Advance(time.Second)
+		if footer, ok := tt.Find("Masir v0.1.0"); !ok || abs32(height-a.mainHeight) > 0.5 || height < footer.Y+footer.H {
+			t.Fatalf("%s: window %.1f, content %.1f", what, height, a.mainHeight)
+		}
+	}
+	if tt.HasText("No Servers Yet") || !tt.HasText("Couldn't load your servers") {
+		t.Fatalf("after a failure: %q", tt.Texts())
+	}
+	settled("failed")
+	if err := tt.Click("Connect"); err != nil || !f.called("power on") {
+		t.Fatalf("the unloaded list keeps the switch off: %v, %v", err, f.calls)
+	}
+
+	release := held(a)
+	if err := tt.Click("Try Again"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("Try Again"); err == nil && a.listRefresh != 2 {
+		t.Fatal("a second try started beside the first")
+	}
+	f.failLists = nil
+	release()
+	tt.Frame()
+	if tt.HasText("Couldn't load your servers") || !tt.HasText(ltr("United Kingdom")) {
+		t.Fatalf("after a retry: %q", tt.Texts())
+	}
+	settled("loaded")
+
+	// A later failure keeps what is on screen.
+	f.failLists = errFake
+	a.refreshLists()
+	tt.Frame()
+	if tt.HasText("Couldn't load your servers") || !tt.HasText(ltr("United Kingdom")) {
+		t.Fatalf("a later failure hid the servers: %q", tt.Texts())
+	}
+}
+
+// Until the first list arrives nobody knows whether there are servers.
+func TestServersAreNotCalledMissingWhileTheyLoad(t *testing.T) {
+	for _, name := range []string{"some", "none"} {
+		t.Run(name, func(t *testing.T) {
+			f := ukServers()
+			if name == "none" {
+				f.subs, f.configs = nil, nil
+				f.status.ActiveSubscriptionId, f.status.ActiveConfigId = "", ""
+			}
+			a := newTestApp(f)
+			a.listsLoaded = false
+			a.subscriptions = subscriptionStore{}
+			release := held(a)
+			a.refreshLists()
+			tt := tester(a)
+			if tt.HasText("No Servers Yet") || !tt.HasText("Tunnel") {
+				t.Fatalf("while loading: %q", tt.Texts())
+			}
+			loading := a.mainHeight
+			release()
+			tt.Advance(time.Second)
+			if got := tt.HasText("No Servers Yet"); got != (name == "none") {
+				t.Fatalf("once loaded: %q", tt.Texts())
+			}
+			if name == "some" && abs32(a.mainHeight-loading) > 0.5 {
+				t.Fatalf("the panel went from %.1f to %.1f as the servers arrived", loading, a.mainHeight)
+			}
+		})
+	}
+}
+
+// The places that list servers wait for them too, instead of saying there are none.
+func TestAnUnloadedServerListIsNotAnEmptyOne(t *testing.T) {
+	const waiting = "Waiting for available servers"
+	loading := func(servers bool) (*app, func()) {
+		f := ukServers()
+		if !servers {
+			f.subs, f.configs = nil, nil
+		}
+		f.status.ActiveSubscriptionId, f.status.ActiveConfigId = "", ""
+		a := newTestApp(f)
+		a.listsLoaded = false
+		a.subscriptions = subscriptionStore{}
+		a.serverRowsRev++
+		release := held(a)
+		a.refreshLists()
+		return a, release
+	}
+	t.Run("server list", func(t *testing.T) {
+		a, release := loading(true)
+		tt := tester(a)
+		a.toggle(sectionServers)
+		a.refreshUI()
+		tt.Advance(time.Second)
+		if tt.HasText("No matching servers") || !tt.HasText(waiting) {
+			t.Fatalf("while loading: %q", tt.Texts())
+		}
+		release()
+		tt.Advance(time.Second)
+		if tt.HasText(waiting) || !tt.HasText(ltr("Deutschland")) {
+			t.Fatalf("once loaded: %q", tt.Texts())
+		}
+		a.query = "nothing like this"
+		a.refreshUI()
+		tt.Advance(time.Second)
+		if !tt.HasText("No matching servers") {
+			t.Fatalf("a search without a match: %q", tt.Texts())
+		}
+	})
+	t.Run("rule destination", func(t *testing.T) {
+		const hint = "Add a config to pin a specific server."
+		for _, servers := range []bool{true, false} {
+			a, release := loading(servers)
+			a.newRule()
+			a.toggleRuleAccordion("destination")
+			tt := tester(a)
+			tt.Advance(time.Second)
+			if tt.HasText(hint) || !tt.HasText(waiting) {
+				t.Fatalf("while loading: %q", tt.Texts())
+			}
+			release()
+			tt.Advance(time.Second)
+			if tt.HasText(waiting) || tt.HasText(hint) == servers {
+				t.Fatalf("once loaded with servers=%v: %q", servers, tt.Texts())
+			}
+		}
+	})
+	t.Run("onboarding", func(t *testing.T) {
+		for _, servers := range []bool{true, false} {
+			a, release := loading(servers)
+			a.onboardingDone, a.onboardingStep = false, onboardingStepCount-1
+			a.resetForOpen()
+			tt := newTestUI(a.view, panelWidth, onboardingHeight)
+			tt.Advance(time.Second)
+			if tt.HasText("Add Config") || !tt.HasText("Open Masir") || tt.HasText("Next, add your first subscription to start.") {
+				t.Fatalf("while loading: %q", tt.Texts())
+			}
+			release()
+			tt.Advance(time.Second)
+			if tt.HasText("Add Config") == servers {
+				t.Fatalf("once loaded with servers=%v: %q", servers, tt.Texts())
+			}
+		}
+	})
+}
+
+// Rules that couldn't be fetched come with the next status, though its revision is the same.
+func TestFailedRulesAreFetchedAgain(t *testing.T) {
+	f := ukServers()
+	f.failRules = errFake
+	a := newTestApp(f)
+	if len(a.rules.rules) != 0 || len(a.subscriptions.servers) != 2 {
+		t.Fatalf("%d rules, %d servers", len(a.rules.rules), len(a.subscriptions.servers))
+	}
+	f.failRules = nil
+	a.applyStatus(f.status)
+	if len(a.rules.rules) != 3 {
+		t.Fatalf("%d rules after the next status", len(a.rules.rules))
+	}
+}
+
+// The daemon answers a change and announces it with a status, in either order. The lists
+// are fetched once for both, after the change.
+func TestAChangeFetchesTheListsOnce(t *testing.T) {
+	for _, statusFirst := range []bool{false, true} {
+		f := ukServers()
+		a := newTestApp(f)
+		before := f.listCalls
+		release := held(a)
+		a.setRuleEnabled("r2", true)
+		changed := proto.Clone(f.status).(*pb.Status)
+		changed.Revision++
+		announce := func() {
+			f.rules[1] = proto.Clone(f.rules[1]).(*pb.RoutingRule)
+			f.rules[1].Disabled = false
+			a.applyStatus(changed)
+		}
+		if statusFirst {
+			announce()
+		}
+		release()
+		if !statusFirst {
+			announce()
+			release()
+		}
+		if got := f.listCalls - before; got != 1 {
+			t.Fatalf("status first %v: fetched the lists %d times", statusFirst, got)
+		}
+		if a.rules.rules[1].Disabled || a.ruleList()[1].Disabled {
+			t.Fatalf("status first %v: the change is not in the list", statusFirst)
+		}
+	}
+}
+
+// A setting has nothing to do with the lists, so saving one fetches none by itself.
+func TestSavingASettingFetchesNoLists(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	before := f.listCalls
+	a.saveBootstrapDNS("9.9.9.9")
+	a.portText = "8000"
+	a.applyPort()
+	a.setRulesEnabled(false)
+	if !f.called("dns 9.9.9.9") || !f.called("port 8000") || !f.called("rules enabled off") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if f.listCalls != before {
+		t.Fatalf("fetched the lists %d times", f.listCalls-before)
+	}
+}
+
+// Another daemon can count to the same revision, and a change made while no status arrived
+// was never announced: a connection that comes back fetches the lists whatever it says.
+func TestTheListsAreFetchedAgainAfterTheDaemonWasGone(t *testing.T) {
+	f := ukServers()
+	a := newTestApp(f)
+	a.setUnreachable()
+	f.rules = f.rules[:1]
+	a.applyStatus(f.status)
+	if len(a.rules.rules) != 1 {
+		t.Fatalf("%d rules, want the daemon's one", len(a.rules.rules))
 	}
 }
 
@@ -797,6 +1048,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 	if f.called("remove r1") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -822,6 +1074,7 @@ func TestRightClickOpensTheRuleMenu(t *testing.T) {
 	if f.called("remove r2") {
 		t.Fatal("rule removed before confirmation")
 	}
+	tt.Advance(confirmGuard)
 	if err := tt.Click("Remove"); err != nil {
 		t.Fatal(err)
 	}
@@ -960,6 +1213,7 @@ func TestRemovedRuleLeavesAtOnceAndReturnsIfRefused(t *testing.T) {
 	_ = tt.RightClick(ltr("bank.test"))
 	tt.Advance(time.Second)
 	_ = tt.Click("Remove Rule")
+	tt.Advance(confirmGuard)
 	_ = tt.Click("Remove")
 	tt.Advance(time.Second)
 	if tt.HasText(ltr("bank.test")) || !tt.HasText("rules") {

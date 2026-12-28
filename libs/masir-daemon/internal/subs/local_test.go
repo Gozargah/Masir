@@ -155,7 +155,7 @@ func TestEditLocal(t *testing.T) {
 	m := newTestManager(t, nil)
 	s := addProvider(t, m, outboundJSON("A", "a.test", ""))
 	c := duplicate(t, m, s.ID, s.Configs[0].ID)
-	if _, err := m.saveLatency(LocalID, c.ID, c.ContentID(), Latency{Ms: 5, TestedAt: time.Now()}); err != nil {
+	if _, err := m.saveLatencies(LocalID, []latencyResult{{c.ID, Latency{Ms: 5, TestedAt: time.Now()}}}, map[string]string{c.ID: c.ContentID()}); err != nil {
 		t.Fatal(err)
 	}
 	edit := func(name *string, raw, expected string) (Config, error) {

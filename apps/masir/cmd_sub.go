@@ -15,6 +15,7 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
@@ -417,7 +418,7 @@ func cmdSubTest(a args) error {
 		TestedAtMs int64  `json:"testedAtMs"`
 	}
 	rows := []verdict{}
-	failed := 0
+	var failed error // the first failure
 	for _, s := range targets {
 		if appCtx.Err() != nil {
 			break
@@ -464,9 +465,11 @@ func cmdSubTest(a args) error {
 			break
 		}
 		if err != nil {
-			failed++
+			cliDiagnostic("Test subscription", err)
+			if failed == nil {
+				failed = &userError{headline: hideAddresses(fmt.Sprintf("Couldn't test %q: %s", s.sub.Name, status.Convert(err).Message())), cause: err}
+			}
 			if !asJSON {
-				cliDiagnostic("Test subscription", err)
 				ui.Error(fmt.Sprintf("%s: %s", ui.Visual(s.sub.Name), actionMessage(err, "couldn't finish the latency test")))
 			}
 		}
@@ -481,10 +484,10 @@ func cmdSubTest(a args) error {
 		}
 		fmt.Println(string(b))
 	}
-	if failed > 0 {
+	if failed != nil && !asJSON {
 		return errReported
 	}
-	return nil
+	return failed
 }
 
 func cmdSubRemove(a args) error {

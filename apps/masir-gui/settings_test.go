@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -350,8 +352,54 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	f.status.Settings.UpdateChannel = pb.UpdateChannel_UPDATE_CHANNEL_BETA
 	f.status.Settings.ProxyPort = 9999
 	a := newTestApp(f)
+	a.openPage(settingsPath)
+	tt := newTestUI(a.view, panelWidth, settingsHeight)
+	toEnd := func() {
+		tt.Advance(time.Second)
+		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 3000)
+		tt.Advance(time.Second)
+	}
+	toEnd()
+	first, _ := tt.Find("Restore Defaults")
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	keep, ok := tt.Find("Keep Settings")
+	if !ok || abs32(keep.Y-first.Y) > 1 || abs32(keep.H-first.H) > 1 {
+		t.Fatalf("the safe choice isn't where the click was: %+v, was %+v", keep, first)
+	}
+	if err := tt.Click("Restore"); err != nil { // too soon to be meant
+		t.Fatal(err)
+	}
+	if f.called("port 7890") {
+		t.Fatalf("restored without a confirmation: %v", f.calls)
+	}
 
-	a.restoreDefaults()
+	// Keeping them, or leaving the page, takes the question back.
+	if err := tt.Click("Keep Settings"); err != nil || a.restoreAsked {
+		t.Fatalf("still asking: %v", err)
+	}
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	a.goBack()
+	a.openPage(settingsPath)
+	tt.Advance(time.Second)
+	if a.restoreAsked || f.called("port 7890") {
+		t.Fatalf("asking=%v calls=%v", a.restoreAsked, f.calls)
+	}
+
+	toEnd()
+	if err := tt.Click("Restore Defaults"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(confirmGuard)
+	if err := tt.Click("Restore"); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("port 7890"); n != 1 || a.restoreAsked {
+		t.Fatalf("restored %d times, asking=%v", n, a.restoreAsked)
+	}
 	for _, want := range []string{
 		"always on off", "lan off", "port 7890",
 		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8", "tun dns ",
@@ -483,16 +531,23 @@ func TestSettingsFooterOnlyLinksToGitHub(t *testing.T) {
 
 func clickSwitch(t *testing.T, tt *ui.Tester, title string) {
 	t.Helper()
+	r := scrollToSetting(t, tt, title)
+	tt.ClickAt(ui.Point{X: panelWidth - 32, Y: r.Y + r.H/2})
+	tt.Advance(300 * time.Millisecond)
+}
+
+// scrollToSetting brings a setting's title well inside the window and says where it is.
+func scrollToSetting(t *testing.T, tt *ui.Tester, title string) ui.Rect {
+	t.Helper()
 	for i := 0; i < 24; i++ {
 		if r, ok := tt.Find(title); ok && r.Y >= settingsHeight/6 && r.Y <= settingsHeight*2/3 {
-			tt.ClickAt(ui.Point{X: panelWidth - 32, Y: r.Y + r.H/2})
-			tt.Advance(300 * time.Millisecond)
-			return
+			return r
 		}
 		tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 100)
 		tt.Advance(200 * time.Millisecond)
 	}
 	t.Fatalf("could not scroll %q into the window", title)
+	return ui.Rect{}
 }
 
 // Toggling Disconnect on Quit in Settings changes the setting and saves it.
@@ -529,6 +584,170 @@ func TestDisconnectOnQuitToggle(t *testing.T) {
 	a3.loadGUISettings()
 	if !a3.disconnectOnQuitEnabled() {
 		t.Fatal("loaded disconnectOnQuit should be true")
+	}
+}
+
+// Quick changes of one setting go to the daemon one at a time, ending on the last of
+// them, and no answer to an earlier one shows in its place.
+func TestTheLastOfQuickSettingChangesWins(t *testing.T) {
+	step := func(a *app) func() bool { // runs one call and its answer
+		var queue []func()
+		a.async = func(fn func()) { queue = append(queue, fn) }
+		return func() bool {
+			if len(queue) == 0 {
+				return false
+			}
+			fn := queue[0]
+			queue = queue[1:]
+			fn()
+			return true
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		set   func(*app, bool)
+		shown func(*app) bool
+		call  string
+	}{
+		{"allow LAN", (*app).setAllowLAN, (*app).allowLAN, "lan "},
+		{"always on", (*app).setAlwaysOnProxy, (*app).alwaysOnProxy, "always on "},
+		{"rules", func(a *app, on bool) { a.setRulesEnabled(!on) }, func(a *app) bool { return !a.rulesOn() }, "rules enabled "},
+		{"DoH", func(a *app, on bool) { a.setDoH(map[bool]string{true: "https://b.test", false: "https://a.test"}[on]) },
+			func(a *app) bool { return a.dohURL() == "https://b.test" }, "doh "},
+		{"log level", func(a *app, on bool) { a.setLogLevel(map[bool]string{true: "debug", false: "error"}[on]) },
+			func(a *app) bool { return a.logLevel() == "debug" }, "log level "},
+		{"gateway", func(a *app, on bool) { a.setGateway(map[bool]string{true: "10.2.0.1/24", false: "10.1.0.1/24"}[on]) },
+			func(a *app) bool { return a.gateway() == "10.2.0.1/24" }, "gateway "},
+		{"interval", func(a *app, on bool) { a.setSubInterval(map[bool]uint32{true: 60, false: 30}[on]) },
+			func(a *app) bool { return a.subInterval() == 60 }, "interval "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			a := newTestApp(f)
+			next := step(a)
+			calls := func() (n int) {
+				for _, c := range f.calls {
+					if strings.HasPrefix(c, tc.call) {
+						n++
+					}
+				}
+				return n
+			}
+			tc.set(a, false)
+			tc.set(a, true)
+			tc.set(a, false)
+			tc.set(a, true)
+			next() // the first one's answer
+			old := proto.Clone(f.status).(*pb.Status)
+			old.Revision++
+			a.applyStatus(old) // and a status from before the last
+			if !tc.shown(a) {
+				t.Fatal("an earlier answer replaced the last choice")
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 2 {
+				t.Fatalf("shown=%v, calls=%v, want the first and the last", tc.shown(a), f.calls)
+			}
+
+			// A failure of an earlier call is not the last choice's either.
+			tc.set(a, false)
+			tc.set(a, true)
+			f.failSettings = errFake
+			next()
+			f.failSettings = nil
+			if !tc.shown(a) || len(a.notices) != 0 {
+				t.Fatalf("shown=%v, notices=%v after an earlier call failed", tc.shown(a), a.notices)
+			}
+			for next() {
+			}
+			if !tc.shown(a) || calls() != 3 {
+				t.Fatalf("shown=%v, calls=%v after the last one went through", tc.shown(a), f.calls)
+			}
+
+			// The last one's own failure goes back and says so.
+			tc.set(a, false)
+			f.failSettings = errFake
+			for next() {
+			}
+			if len(a.notices) != 1 {
+				t.Fatalf("notices=%v after the last call failed", a.notices)
+			}
+		})
+	}
+}
+
+// Restoring the defaults shows nothing ahead of the daemon, so a refusal has nothing to put
+// back; it only says so.
+func TestRestoreDefaultsRefused(t *testing.T) {
+	f := ukServers()
+	f.failSettings = errFake
+	a := newTestApp(f)
+	a.restoreDefaults()
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't restore the defaults" {
+		t.Fatalf("notices %q", a.notices)
+	}
+}
+
+// A file cut short by a crash is kept aside, not replaced by the next save.
+func TestUnreadableGUISettingsAreKeptAside(t *testing.T) {
+	a := newTestApp(ukServers())
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	const cut = `{"favourite_servers": ["s1/`
+	if err := os.WriteFile(a.guiSettingsFile, []byte(cut), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.loadGUISettings()
+	a.flushGUISettings()
+	if b, err := os.ReadFile(a.guiSettingsFile + ".corrupt"); err != nil || string(b) != cut {
+		t.Fatalf("the unreadable file is gone: %q, %v", b, err)
+	}
+	if b, err := os.ReadFile(a.guiSettingsFile); err != nil || !json.Valid(b) {
+		t.Fatalf("the new file: %q, %v", b, err)
+	}
+}
+
+// A save that fails leaves the settings as they were, and nothing beside them.
+func TestAFailedGUISettingsSaveKeepsTheOldFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gui-settings.json")
+	for _, step := range []int{1, 2} { // the second replaces a file that is there
+		if err := writeGUISettingsFile(path, guiSettings{OnboardingStep: step}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(saved), `"onboarding_step": 2`) {
+		t.Fatalf("saved %q, %v", saved, err)
+	}
+	if fi, err := os.Stat(path); err != nil || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v, %v", fi.Mode(), err)
+	}
+
+	// A directory in the file's place refuses the last step.
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.MkdirAll(filepath.Join(blocked, "full"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if writeGUISettingsFile(blocked, guiSettings{}) == nil {
+		t.Fatal("replaced a directory")
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 2 {
+		t.Fatalf("a failed save left something behind: %v", left)
+	}
+
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		return // a directory's mode stops neither
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if writeGUISettingsFile(path, guiSettings{OnboardingStep: 1}) == nil {
+		t.Fatal("a save into a read-only directory worked")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != string(saved) {
+		t.Fatalf("the failed save changed the file: %q, %v", b, err)
 	}
 }
 
@@ -677,5 +896,81 @@ func TestRememberedUpdateChannelPersistsWhenOffline(t *testing.T) {
 	a2.applyStatus(&pb.Status{Settings: &pb.Settings{}})
 	if !a2.betaUpdatesOn() || !prereleases[len(prereleases)-1] {
 		t.Fatal("legacy daemon reset the remembered desktop feed")
+	}
+}
+
+// A switch shows what was chosen until the daemon answers, and goes back at once when the
+// choice was refused: the setting never changed, so nothing else would move the knob.
+func TestARefusedSwitchGoesBack(t *testing.T) {
+	knob := func(t *testing.T, tt *ui.Tester, name string) float32 {
+		t.Helper()
+		title, ok := tt.Find(name)
+		if !ok || title.Y < 50 || title.Y > settingsHeight*2/3 {
+			title = scrollToSetting(t, tt, name)
+		}
+		// The switch is at the end of its title's row.
+		left, _ := knobSpan(t, tt, ui.Rect{X: panelWidth - 60, Y: title.Y, W: 40, H: title.H})
+		return left
+	}
+	open := func(a *app) *ui.Tester {
+		a.openPage(settingsPath)
+		tt := newTestUI(a.view, panelWidth, settingsHeight)
+		tt.SetDark(true) // the knob is the only white in its row
+		tt.Advance(time.Second)
+		return tt
+	}
+	t.Run("refused", func(t *testing.T) {
+		a := newTestApp(ukServers())
+		setOpenAtLogin = func(on bool) error { return errFake }
+		tt := open(a)
+		off := knob(t, tt, "Open at Login")
+		clickSwitch(t, tt, "Open at Login")
+		tt.Advance(time.Second)
+		if a.loginOn || knob(t, tt, "Open at Login") > off+1 {
+			t.Fatalf("on=%v, knob at %v, off is %v", a.loginOn, knob(t, tt, "Open at Login"), off)
+		}
+		setOpenAtLogin = func(on bool) error { return nil }
+		clickSwitch(t, tt, "Open at Login")
+		tt.Advance(time.Second)
+		if !a.loginOn || knob(t, tt, "Open at Login") < off+5 {
+			t.Fatalf("an accepted choice did not move the knob: on=%v", a.loginOn)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		on   func(*app) bool
+	}{
+		{"Always-on Proxy Port", (*app).alwaysOnProxy},
+		{"Share on the Network", (*app).allowLAN},
+		{"Open at Login", func(a *app) bool { return a.loginOn }},
+		{"Connect on Launch", (*app).connectOnLaunchEnabled},
+		{"Disconnect on Quit", (*app).disconnectOnQuitEnabled},
+		{"Anonymous Analytics", (*app).analyticsOn},
+		{"Beta Updates", (*app).betaUpdatesOn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := ukServers()
+			f.status.ServiceInstalled, f.status.ServiceEnabled, f.status.ServiceRunning = true, true, true
+			a := newTestApp(f)
+			a.serviceChecked = time.Now()
+			if tc.name == "Connect on Launch" {
+				a.loginOn, a.loginChecked = true, true
+			}
+			release := held(a) // the daemon hasn't answered
+			tt := open(a)
+			before, was := knob(t, tt, tc.name), tc.on(a)
+			title, _ := tt.Find(tc.name)
+			tt.ClickAt(ui.Point{X: panelWidth - 32, Y: title.Y + title.H/2})
+			if tc.name == "Beta Updates" {
+				release() // it is locked, and its knob dimmed, until the daemon answers
+			}
+			for range 40 {
+				tt.Frame()
+			}
+			if after := knob(t, tt, tc.name); tc.on(a) == was || abs32(after-before) < 5 {
+				t.Fatalf("the choice isn't held: %v to %v, knob %v to %v", was, tc.on(a), before, after)
+			}
+			release()
+		})
 	}
 }

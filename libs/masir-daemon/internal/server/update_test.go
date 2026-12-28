@@ -3,10 +3,13 @@ package server
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -179,6 +182,37 @@ func TestIgnoreNeedsAReleaseCheck(t *testing.T) {
 	}
 }
 
+// The app asks each time its panel opens. An answer from the cache is no event at all, and
+// a check that reached GitHub is one the release check itself records, with its source.
+func TestCheckingForAnUpdateIsNotAnOperation(t *testing.T) {
+	s := analyticsServer(t)
+	s.upd = &updates{}
+	calls, tag := 0, "v9.9.9"
+	stubRelease(t, &calls, &tag)
+	ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("masir-client", "gui"))
+	for range 3 {
+		if _, err := s.UnaryInterceptor()(ctx, nil, &grpc.UnaryServerInfo{FullMethod: rpcMethodPrefix + "CheckUpdate"}, func(ctx context.Context, _ any) (any, error) {
+			return s.CheckUpdate(ctx, &pb.CheckUpdateRequest{})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts := map[string]int{}
+	for _, e := range recordedEvents(t, s) {
+		counts[e.Event]++
+		if strings.HasPrefix(e.Event, "release_check_") && e.Properties["source"] != "gui" {
+			t.Errorf("%s lost its source: %v", e.Event, e.Properties["source"])
+		}
+		// CheckUpdate sends no operation events, so there is none to name as the parent.
+		if parent, _ := e.Properties["parent_operation_id"].(string); parent != "" {
+			t.Errorf("%s names a parent operation that was never reported: %s", e.Event, parent)
+		}
+	}
+	if len(counts) != 3 || counts["release_check_started"] != 1 || counts["release_check_finished"] != 1 || counts["update_checked"] != 1 {
+		t.Fatalf("events = %v", counts)
+	}
+}
+
 func TestCheckUpdateReleaseFailureIsNotDaemonUnavailable(t *testing.T) {
 	s := newTestServer(t)
 	s.upd = &updates{}
@@ -197,6 +231,47 @@ func TestCheckUpdateReleaseFailureIsNotDaemonUnavailable(t *testing.T) {
 	_, err = s.CheckUpdate(ctx, &pb.CheckUpdateRequest{})
 	if status.Code(err) != codes.Canceled {
 		t.Fatalf("canceled check = %v", err)
+	}
+}
+
+// A laptop that starts before its Wi-Fi is up must hear about a release within the hour,
+// not the next day.
+func TestAFailedAutomaticCheckIsRetriedOnTheNextTick(t *testing.T) {
+	s, _ := geoServer(t, []string{"ir"}, []string{"google"})
+	s.upd = &updates{}
+	checks := make(chan struct{}, 100)
+	calls := 0
+	old := latestRelease
+	latestRelease = func(context.Context, update.Clients, string, string, bool) (*update.Release, string, bool, error) {
+		calls++
+		checks <- struct{}{}
+		if calls == 1 {
+			return nil, "", false, errors.New("no network")
+		}
+		return &update.Release{Tag: "v9.9.9", Published: time.Now()}, "v9.9.9", false, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.maintainUpdatesEvery(ctx, 0, 10*time.Millisecond)
+	}()
+	defer func() {
+		cancel()
+		<-done
+		latestRelease = old
+	}()
+	for i := range 2 {
+		select {
+		case <-checks:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d checks, want a second one after the failure", i)
+		}
+	}
+	select {
+	case <-checks:
+		t.Fatal("checked again although the last answer is fresh")
+	case <-time.After(200 * time.Millisecond): // about twenty ticks
 	}
 }
 

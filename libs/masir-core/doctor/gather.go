@@ -11,6 +11,8 @@ import (
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Source is what each program brings to a run of the checks: which one it is,
@@ -21,7 +23,8 @@ type Source struct {
 	// Daemon returns a client when a daemon answers. It must never start one: a
 	// daemon that is down is a finding, not something to repair here.
 	Daemon func() (pb.DaemonServiceClient, bool)
-	// Timeout bounds the calls to the daemon; zero leaves them to the context.
+	// Timeout bounds the wait for the daemon's status, which it answers only between
+	// changes; zero leaves it to the context. Its log has a bound of its own.
 	Timeout time.Duration
 	// CallOptions go with every call to the daemon.
 	CallOptions []grpc.CallOption
@@ -43,12 +46,15 @@ func Gather(ctx context.Context, src Source) Env {
 	env := Env{Client: src.Client, ClientVersion: src.Version}
 	if c, ok := src.Daemon(); ok {
 		env.DaemonRunning = true
+		sctx := ctx
 		if src.Timeout > 0 {
 			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, src.Timeout)
+			sctx, cancel = context.WithTimeout(ctx, src.Timeout)
 			defer cancel()
 		}
-		if res, err := c.GetStatus(ctx, &pb.GetStatusRequest{}, src.CallOptions...); err != nil {
+		if res, err := c.GetStatus(sctx, &pb.GetStatusRequest{}, src.CallOptions...); src.Timeout > 0 && status.Code(err) == codes.DeadlineExceeded {
+			env.StatusError = fmt.Sprintf("no answer within %s", src.Timeout)
+		} else if err != nil {
 			env.StatusError = err.Error()
 		} else if st := res.GetStatus(); st != nil {
 			env.readStatus(st)
