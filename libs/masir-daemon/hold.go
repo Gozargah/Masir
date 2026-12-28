@@ -7,6 +7,8 @@ import (
 	"os"
 	"strconv"
 
+	xlog "github.com/xtls/xray-core/common/log"
+
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/hold"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
@@ -19,12 +21,21 @@ func RunHold(ctx context.Context, socket string, ready io.WriteCloser) error {
 	if err := wintun.Ensure(assetDir()); err != nil {
 		log.Printf("write wintun.dll beside the executable: %v", err)
 	}
+	xlog.RegisterHandler(holdLogger{}) // Xray's own writes to stdout, which is ready's
 	self, _ := os.Executable()
 	return hold.Run(ctx, hold.Options{
 		Socket:  socket,
 		KeepDNS: !service.Installed() || self == service.BinaryPath(),
 		Ready:   ready,
 	})
+}
+
+type holdLogger struct{}
+
+func (holdLogger) Handle(m xlog.Message) {
+	if g, ok := m.(*xlog.GeneralMessage); ok && g.Severity <= xlog.Severity_Warning {
+		log.Print(g)
+	}
 }
 
 // HoldTraffic starts that in a process of its own, for whoever is about to restart the

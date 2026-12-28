@@ -193,8 +193,14 @@ func start(cmd *exec.Cmd, timeout time.Duration) (*Held, error) {
 	}()
 	said := make(chan string, 1)
 	go func() {
-		line, _ := bufio.NewReader(r).ReadString('\n')
-		said <- strings.TrimSpace(line)
+		// Whatever else ends up on its stdout is only good as a reason.
+		last := ""
+		for lines := bufio.NewScanner(r); lines.Scan(); {
+			if last = strings.TrimSpace(lines.Text()); last == sayHolding || last == sayIdle {
+				break
+			}
+		}
+		said <- last
 	}()
 	h := &Held{cmd: cmd, exited: exited}
 	select {

@@ -166,6 +166,10 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 		t.Fatalf("connections leave from %s although the tunnel runs", from)
 	}
 
+	if runtime.GOOS == "windows" && asksLocalResolver(network) {
+		t.Error("lookups can reach the local resolver although the tunnel runs")
+	}
+
 	// watch reports how often a connection would have gone around the tunnel meanwhile.
 	// On Windows it also counts lookups that could reach the local network's resolver. The
 	// other systems' own resolver settings stay as they are meanwhile.
@@ -280,15 +284,16 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 }
 
 // asksLocalResolver reports whether a lookup could be sent to the first address of the
-// local network, where routers are. Windows decides that when the socket is connected.
+// local network, where routers are.
 func asksLocalResolver(network string) bool {
 	ip := net.ParseIP(network).To4()
 	c, err := net.Dial("udp4", net.IPv4(ip[0], ip[1], ip[2], 1).String()+":53")
 	if err != nil {
 		return false
 	}
-	c.Close()
-	return true
+	defer c.Close()
+	_, err = c.Write([]byte("\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x07example\x03com\x00\x00\x01\x00\x01"))
+	return err == nil
 }
 
 // leavesFrom is the address that a connection to the internet gets now, or "". It sends

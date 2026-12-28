@@ -7,6 +7,7 @@
 #
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
+began=$(date '+%F %T') # the guest is reused, and so is its journal
 
 [ -x /tmp/masir ] || {
 	echo "FAIL: /tmp/masir is missing"
@@ -245,16 +246,19 @@ if [ -n "${SUB_URL:-}" ]; then
 				 }
 				}
 			EOF
+			# Every few milliseconds: the gap of a plain restart can be a tenth of a second.
 			(while :; do
-				timeout 0.3 bash -c "echo x >/dev/udp/$probe/9; echo x >/dev/tcp/$probe/80" 2>/dev/null
-				sleep 0.02
-			done) &
+				echo x >"/dev/udp/$probe/9"
+				sleep 0.005
+			done) 2>/dev/null &
 			local prober=$!
+			(while :; do timeout 0.1 bash -c "echo x >/dev/tcp/$probe/80"; done) 2>/dev/null &
+			local tcp_prober=$!
 			sleep 0.5
 			"$@" >/tmp/restart.log 2>&1
 			sleep "${settle:-5}"
-			kill "$prober" 2>/dev/null
-			wait "$prober" 2>/dev/null
+			kill "$prober" "$tcp_prober" 2>/dev/null
+			wait "$prober" "$tcp_prober" 2>/dev/null
 			leaks=$(nft list table inet masir_test | awk '/counter packets/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
 			nft delete table inet masir_test
 		}
@@ -366,7 +370,7 @@ if command -v getenforce >/dev/null 2>&1; then
 		*unconfined_service_t*) ok "the daemon runs in unconfined_service_t" ;;
 		*) bad "the daemon runs in ${domain:-an unknown domain}, want unconfined_service_t" ;;
 		esac
-		avc=$(journalctl _TRANSPORT=audit --no-pager 2>/dev/null | grep -c 'denied')
+		avc=$(journalctl _TRANSPORT=audit --since "$began" --no-pager 2>/dev/null | grep -c 'denied')
 		[ "$avc" = 0 ] && ok "SELinux logged no denial" || bad "SELinux logged $avc denials"
 		if command -v semanage >/dev/null 2>&1; then
 			semanage fcontext -l 2>/dev/null | grep -q "/usr/local/lib/masir" &&

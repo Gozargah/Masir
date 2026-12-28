@@ -19,7 +19,7 @@ import (
 func TestMain(m *testing.M) {
 	switch os.Getenv("HOLD_TEST_CHILD") {
 	case "holding":
-		os.Stdout.WriteString(sayHolding + "\n")
+		os.Stdout.WriteString("[Info] a library's log\n" + sayHolding + "\n")
 		time.Sleep(time.Minute)
 		os.Exit(0)
 	case "idle":
