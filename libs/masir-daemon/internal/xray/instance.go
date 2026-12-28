@@ -101,7 +101,7 @@ func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns
 		if err != nil {
 			return err
 		}
-		i.dns = &liveDNS{current: client}
+		i.dns = newLiveDNS(client)
 		i.DNS = i.dns
 		i.AddComponents(i.dns)
 	}

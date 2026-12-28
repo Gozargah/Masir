@@ -25,65 +25,112 @@ var (
 	}
 )
 
-// liveDNS owns the currently published DNS client. Lookups hold a read lock so a
-// swapped-out client is closed only after every in-flight lookup has left it.
+// liveDNS owns the currently published DNS client. A lookup can take seconds, so nothing
+// waits for one: each holds its client, and a swapped-out client is closed in the
+// background once the last lookup has left it.
 type liveDNS struct {
-	mu      sync.RWMutex
-	current *appdns.DNS
+	mu      sync.Mutex
+	current *dnsClient
 }
 
-func (d *liveDNS) swap(next *appdns.DNS) *appdns.DNS {
+type dnsClient struct {
+	*appdns.DNS
+	holds int // lookups using it, plus one while it is current; guarded by liveDNS.mu
+}
+
+func newLiveDNS(client *appdns.DNS) *liveDNS {
+	return &liveDNS{current: &dnsClient{DNS: client, holds: 1}}
+}
+
+// acquire returns the current client, or nil once closed. Release it after use.
+func (d *liveDNS) acquire() *dnsClient {
 	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.current != nil {
+		d.current.holds++
+	}
+	return d.current
+}
+
+func (d *liveDNS) release(client *dnsClient) {
+	if d.drop(client) {
+		go closeSuperseded(client)
+	}
+}
+
+// drop gives up one hold and reports whether it was the last, so exactly one caller closes
+// the client.
+func (d *liveDNS) drop(client *dnsClient) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	client.holds--
+	return client.holds == 0
+}
+
+func closeSuperseded(client *dnsClient) {
+	if err := closeDNSClient(client.DNS); err != nil {
+		log.Printf("live DNS: close superseded client: %v", err)
+	}
+}
+
+// replace publishes next and returns the client that was current.
+func (d *liveDNS) replace(next *dnsClient) *dnsClient {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	old := d.current
 	d.current = next
-	d.mu.Unlock()
 	return old
 }
 
+func (d *liveDNS) swap(next *appdns.DNS) {
+	if old := d.replace(&dnsClient{DNS: next, holds: 1}); old != nil {
+		d.release(old)
+	}
+}
+
 func (d *liveDNS) Start() error {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.current == nil {
+	client := d.acquire()
+	if client == nil {
 		return nil
 	}
-	return d.current.Start()
+	defer d.release(client)
+	return client.Start()
 }
 
 func (d *liveDNS) Close() error {
-	d.mu.Lock()
-	client := d.current
-	d.current = nil
-	d.mu.Unlock()
-	return closeDNSClient(client)
+	if client := d.replace(nil); client != nil && d.drop(client) {
+		return closeDNSClient(client.DNS)
+	}
+	return nil
 }
 
 func (d *liveDNS) IsOwnLink(ctx context.Context) bool {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.current == nil {
+	client := d.acquire()
+	if client == nil {
 		return false
 	}
-	return d.current.IsOwnLink(ctx)
+	defer d.release(client)
+	return client.IsOwnLink(ctx)
 }
 
 func (d *liveDNS) LookupIP(ctx context.Context, host string, option dns.IPOption) ([]xnet.IP, uint32, error) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.current == nil {
+	client := d.acquire()
+	if client == nil {
 		return nil, 0, errLiveDNSClosed
 	}
-	return d.current.LookupIP(ctx, host, option)
+	defer d.release(client)
+	return client.LookupIP(ctx, host, option)
 }
 
 // QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only the Xray that
 // patches/xray-dns-doh-queries.patch changed can do it, and only that one asks.
 func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	if d.current == nil {
+	client := d.acquire()
+	if client == nil {
 		return nil, errLiveDNSClosed
 	}
-	resolver, ok := any(d.current).(interface {
+	defer d.release(client)
+	resolver, ok := any(client.DNS).(interface {
 		QueryRaw(context.Context, []byte) ([]byte, error)
 	})
 	if !ok {
@@ -185,10 +232,7 @@ func (c *Core) refreshBootstrapDNS(profile *Profile, leaving []item) error {
 	if err != nil {
 		return err
 	}
-	old := c.inst.dns.swap(client)
+	c.inst.dns.swap(client)
 	c.liveDNSConfig = raw
-	if err := closeDNSClient(old); err != nil {
-		log.Printf("live DNS: close superseded client: %v", err)
-	}
 	return nil
 }
