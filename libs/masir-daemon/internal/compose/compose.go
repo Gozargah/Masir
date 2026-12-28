@@ -24,7 +24,7 @@ import (
 const (
 	ProxyInboundTag = "masir-proxy"
 	TunInboundTag   = "tun-in"
-	proxyTag        = "proxy"
+	proxyTag        = xray.ProxyTag
 
 	// FallbackBalancer is the balancer the catch-all rule points at. Its selector names
 	// the outbound the fallback currently takes, and the daemon switches modes by
@@ -49,6 +49,8 @@ type Input struct {
 	ActiveProfile        *subs.OutboundProfile
 	ActiveID             string // empty for callers that do not persist a selected config
 	ActiveSubscriptionID string
+	// Exit is the hop proxied traffic leaves through after the selected server; nil for none.
+	Exit *Exit
 	// Skip names rules left out of this config without being disabled: the daemon
 	// suspends one it can't verify (see server.gate), and brings it back once it can.
 	Skip map[string]bool
@@ -141,6 +143,19 @@ func Build(in Input) (Output, error) {
 		serverOutbounds = append(serverOutbounds, in.Active)
 	}
 
+	// From here on proxy is where proxied traffic goes. With an exit hop that is the hop, and
+	// no rule, balancer or default below names the server or "direct" in its place. The hop
+	// is not one of serverOutbounds: its endpoint must never be looked up directly.
+	var exitRule obj
+	if in.Exit != nil {
+		hop, rule, err := exitOutbounds(in, proxy)
+		if err != nil {
+			return Output{}, err
+		}
+		outbounds, exitRule = append(outbounds, hop...), rule
+		proxy = profileTarget{tag: xray.ExitTag}
+	}
+
 	var resolved []ResolvedRule
 	pinned := map[string]profileTarget{}
 	for _, r := range st.Rules {
@@ -167,6 +182,12 @@ func Build(in Input) (Output, error) {
 					rr.setTarget(profileTarget{tag: "block"})
 				}
 				rr.FellBack = true
+				break
+			}
+			if in.Exit != nil && in.isActive(r.Target.SubscriptionID, c) {
+				// The same server, so the same path. A rule pinned to another server leaves
+				// from that one: the person named it, and one device can't be behind two.
+				rr.setTarget(proxy)
 				break
 			}
 			tag := "sub-" + r.Target.SubscriptionID + "-" + c.ID
@@ -302,6 +323,9 @@ func Build(in Input) (Output, error) {
 		// First, so neither the routing mode nor a user rule can send this traffic direct.
 		rules = slices.Insert(rules, 0, any(obj{"ruleTag": xray.SelectedInboundTag, "inboundTag": []string{xray.SelectedInboundTag}, "outboundTag": proxy.tag}))
 	}
+	if exitRule != nil {
+		rules = slices.Insert(rules, 0, any(exitRule))
+	}
 	userIPRules := false
 	for _, rr := range resolved {
 		var m map[string]json.RawMessage
@@ -323,7 +347,12 @@ func Build(in Input) (Output, error) {
 		fallback = "direct"
 	}
 	defaultRoute := obj{"ruleTag": "masir-default-route", "network": "tcp,udp", "balancerTag": FallbackBalancer}
-	if st.Settings.Fallback == store.FallbackProxy && proxy.scoped {
+	named := proxy.scoped
+	if in.Exit != nil && st.Settings.Fallback == store.FallbackProxy {
+		// A balancer that finds no outbound makes Xray use its first one, which is direct.
+		named, fallback = true, "block"
+	}
+	if st.Settings.Fallback == store.FallbackProxy && named {
 		delete(defaultRoute, "balancerTag")
 		defaultRoute["outboundTag"] = proxy.tag
 	}

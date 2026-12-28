@@ -113,7 +113,10 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 
 // applyLocked is the only place that changes c.cur, so c.cur always describes what Xray runs.
 func (c *Core) applyLocked(ctx context.Context, p *Profile) error {
-	if c.inst == nil || p.needsRestart(c.cur) {
+	// Changing where proxied traffic leaves needs the rules replaced in one step. Stock Xray
+	// can't do that while it runs.
+	exits := c.cur != nil && (p.hasOutbound(ExitTag) || c.cur.hasOutbound(ExitTag))
+	if c.inst == nil || p.needsRestart(c.cur) || exits && !c.inst.liveRules {
 		return c.restartLocked(ctx, p)
 	}
 	if err := c.applyLiveLocked(ctx, c.cur, p); err != nil {
@@ -148,8 +151,9 @@ const DNSUpstreamRuleTag = "masir-dns-upstream"
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")
 
-// Selected reaches the network only through the selected server. Unlike Core.Dial it
-// ignores the routing mode and the user's rules, and it never falls back to direct.
+// Selected reaches the network only through the selected server, and past it the exit hop
+// when there is one. Unlike Core.Dial it ignores the routing mode and the user's rules, and
+// it never falls back to direct.
 type Selected struct{ Core *Core }
 
 // Running reports whether a connection can be made through the selected server.
@@ -167,6 +171,10 @@ func (s Selected) Dial(ctx context.Context, network, addr string) (net.Conn, err
 	if !c.hasSelectionLocked() {
 		return nil, ErrNoSelection
 	}
+	return c.dialSelectedLocked(ctx, network, addr)
+}
+
+func (c *Core) dialSelectedLocked(ctx context.Context, network, addr string) (net.Conn, error) {
 	dest, err := corenet.ParseDestination(network + ":" + addr)
 	if err != nil {
 		return nil, err
@@ -283,6 +291,9 @@ func (c *Core) stopLocked() error {
 
 // applyLiveLocked order: sync inbounds, add/replace outbounds, swap rules, then drop outbounds nothing needs.
 // The fallback goes last: retargeting its balancer is atomic, so the mode changes all at once.
+//
+// The exit hop is the exception. What it replaces is removed before the rules change and
+// added after, so for that moment proxied traffic is refused. It never takes the old way out.
 func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	table, err := next.replacementRouting(old)
 	if err != nil {
@@ -297,6 +308,25 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	oldOut := byTag(old.outbounds)
 	nextOut := byTag(next.outbounds)
 
+	exit := planExit(old, next)
+	if exit.remove {
+		c.inst.cutOutbound(ctx, ExitTag)
+	}
+	if exit.starting {
+		for _, o := range old.outbounds {
+			if _, keep := nextOut[o.Tag]; selectedOutbound(o.Tag) || !keep && isProfileOutbound(o.Tag) {
+				c.inst.cutOutbound(ctx, o.Tag)
+				delete(oldOut, o.Tag)
+			}
+		}
+		for tag := range c.retired {
+			c.inst.cutOutbound(ctx, tag)
+		}
+		c.retired = nil
+		c.inst.cutDrained()
+	}
+	var late []item
+
 	var leaving []item
 	for _, o := range old.outbounds {
 		if _, keep := nextOut[o.Tag]; !keep && isProfileOutbound(o.Tag) {
@@ -308,6 +338,10 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	}
 
 	for _, o := range next.outbounds {
+		if o.Tag == ExitTag && (exit.remove || exit.starting) || exit.starting && selectedOutbound(o.Tag) {
+			late = append(late, o) // the exit hop is composed after the server it dials through
+			continue
+		}
 		if retired, ok := c.retired[o.Tag]; ok && bytes.Equal(retired.item.JSON, o.JSON) {
 			delete(c.retired, o.Tag)
 			continue
@@ -346,9 +380,17 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) error {
 	if err := c.publishRouting(ctx, old, next, table); err != nil {
 		return err
 	}
+	for _, o := range late {
+		if err := c.addOutbound(ctx, o); err != nil {
+			return err
+		}
+	}
 
 	retiredAny := false
 	for _, o := range old.outbounds {
+		if _, removed := oldOut[o.Tag]; !removed || o.Tag == ExitTag {
+			continue // cut above
+		}
 		if _, keep := nextOut[o.Tag]; !keep {
 			if isProfileOutbound(o.Tag) {
 				c.retireOutboundDeferred(o)

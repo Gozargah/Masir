@@ -1,0 +1,393 @@
+package compose
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp/warptest"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
+)
+
+func testDevice() *warp.Device {
+	key := strings.Repeat("A", 43) + "="
+	return &warp.Device{ID: "device", Token: "token", PrivateKey: key, PeerKey: key,
+		Endpoint: warptest.Endpoint, Addresses: []string{"172.16.0.2/32"}, Reserved: []byte{1, 2, 3}}
+}
+
+func poolProfile(outbounds ...string) *subs.OutboundProfile {
+	p := &subs.OutboundProfile{Routing: json.RawMessage(`{"rules":[{"network":"tcp,udp","balancerTag":"pool"}],
+		"balancers":[{"tag":"pool","selector":["node"]}]}`), DefaultBalancer: "pool"}
+	for _, o := range outbounds {
+		p.Outbounds = append(p.Outbounds, json.RawMessage(o))
+	}
+	return p
+}
+
+func outboundByTag(c config, tag string) map[string]any {
+	for _, o := range c.Outbounds {
+		if o["tag"] == tag {
+			return o
+		}
+	}
+	return nil
+}
+
+func exitDialer(o map[string]any) any {
+	stream, _ := o["streamSettings"].(map[string]any)
+	sockopt, _ := stream["sockopt"].(map[string]any)
+	return sockopt["dialerProxy"]
+}
+
+// With the hop on, everything that is proxied goes to it. Only Masir's plumbing and rules
+// the person pointed elsewhere name another outbound.
+func TestExitHopTakesEverythingProxied(t *testing.T) {
+	node := strings.Replace(activeOut, "{", `{"tag":"node-a",`, 1)
+	for name, tc := range map[string]struct {
+		in        Input
+		dialer    string // prefix of what the hop dials through; "" when it is blocked
+		exitRules int
+	}{
+		"server":        {in: Input{Active: json.RawMessage(activeOut)}, dialer: "proxy"},
+		"profile":       {in: Input{ActiveProfile: poolProfile(node)}, dialer: xray.ExitServerPrefix, exitRules: 1},
+		"no device":     {in: Input{Active: json.RawMessage(activeOut), Exit: &Exit{}}},
+		"no selection":  {in: Input{}},
+		"rules only":    {in: Input{Active: json.RawMessage(activeOut), State: store.State{Settings: store.Settings{Fallback: store.FallbackDirect}}}, dialer: "proxy"},
+		"lost and kept": {in: Input{ActiveProfile: poolProfile(node), Exit: &Exit{}}, exitRules: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := tc.in
+			mode := in.State.Settings.Fallback
+			in.State, in.Proxy = testState(t), true
+			if mode != "" {
+				in.State.Settings.Fallback = mode
+			}
+			if in.Exit == nil {
+				in.Exit = &Exit{Device: testDevice()}
+			}
+			in.Resolve = func(store.Target) (subs.Config, bool) { return subs.Config{}, false }
+			for tag, target := range map[string]store.Target{
+				"mine-direct": {Kind: store.TargetDirect}, "mine-block": {Kind: store.TargetBlock},
+				"mine-proxy": {Kind: store.TargetProxy},
+				"mine-gone":  {Kind: store.TargetConfig, SubscriptionID: "s", ConfigID: "gone"},
+			} {
+				if err := in.State.AddRule(tag, fmt.Appendf(nil, `{"domain":["full:%s.test"]}`, tag), target, false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, c := build(t, in)
+
+			hop := outboundByTag(c, xray.ExitTag)
+			if hop == nil {
+				t.Fatal("no exit outbound")
+			}
+			if tc.dialer == "" {
+				if hop["protocol"] != "blackhole" {
+					t.Errorf("a hop that can't work is %v, want a blackhole", hop)
+				}
+			} else {
+				dialer, _ := exitDialer(hop).(string)
+				if !strings.HasPrefix(dialer, tc.dialer) || outboundByTag(c, dialer) == nil {
+					t.Errorf("the hop dials through %q, which is not the server's outbound", dialer)
+				}
+				if s := hop["settings"].(map[string]any); hop["protocol"] != "wireguard" || s["noKernelTun"] != true {
+					t.Errorf("hop = %v; it must run in Xray's own stack", hop)
+				}
+			}
+			// The other direction, server behind WARP, would leave the server as the exit.
+			for _, o := range c.Outbounds {
+				if o["tag"] != xray.ExitTag && exitDialer(o) != nil {
+					t.Errorf("%v dials through another outbound", o["tag"])
+				}
+			}
+
+			allowed := map[string]string{
+				"masir-dns-bootstrap": "direct", "masir-anti-loop": "direct", "masir-lan-bypass": "direct",
+				"masir-dns-hijack": "dns-out", "mine-direct": "direct", "mine-block": "block",
+			}
+			direct := mode == store.FallbackDirect // the person chose it for what no rule matches
+			scopes := 0
+			for _, r := range c.Routing.Rules {
+				tag, _ := r["ruleTag"].(string)
+				if tag == xray.ExitServerTag {
+					scopes++
+					if in := r["inboundTag"].([]any); !slices.Equal(in, []any{xray.ExitServerTag}) {
+						t.Errorf("the way to the server is open to %v", in)
+					}
+					continue
+				}
+				if direct && tag == "masir-default-route" && r["balancerTag"] == FallbackBalancer {
+					continue
+				}
+				if tag == "masir-proxy-default-route" && name == "no selection" && r["outboundTag"] == "block" {
+					continue
+				}
+				want := xray.ExitTag
+				if a, ok := allowed[tag]; ok {
+					want = a
+				}
+				if r["outboundTag"] != want || r["balancerTag"] != nil {
+					t.Errorf("rule %s goes to %v %v, want %s", tag, r["outboundTag"], r["balancerTag"], want)
+				}
+			}
+			if scopes != tc.exitRules {
+				t.Errorf("%d rules lead to the server, want %d", scopes, tc.exitRules)
+			}
+			want := []any{"block"}
+			if direct {
+				want = []any{"direct"}
+			}
+			if got := fallbackSelector(c); len(c.Routing.Balancers) != 1 || !slices.Equal(got, want) {
+				t.Errorf("balancers = %v, want one that selects %v", c.Routing.Balancers, want)
+			}
+
+			// Nothing about WARP is looked up over the person's own network.
+			if dns, _ := json.Marshal(c.DNS); strings.Contains(string(dns), "192.0.2.1") || strings.Contains(string(dns), "cloudflareclient") {
+				t.Errorf("the endpoint is in the DNS settings: %s", dns)
+			}
+		})
+	}
+}
+
+func TestExitHopAndPinnedRules(t *testing.T) {
+	st := testState(t)
+	for _, id := range []string{"selected", "other"} {
+		if err := st.AddRule(id, fmt.Appendf(nil, `{"domain":["full:%s.test"]}`, id),
+			store.Target{Kind: store.TargetConfig, SubscriptionID: "s", ConfigID: id}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, c := build(t, Input{State: st, Active: json.RawMessage(activeOut), ActiveSubscriptionID: "s", ActiveID: "selected",
+		Exit: &Exit{Device: testDevice()},
+		Resolve: func(target store.Target) (subs.Config, bool) {
+			return subs.Config{ID: target.ConfigID, Outbound: json.RawMessage(pinnedOut)}, true
+		}})
+	if r := ruleByTag(c, "selected"); r["outboundTag"] != xray.ExitTag {
+		t.Errorf("a rule pinned to the selected server goes to %v, past the exit hop", r["outboundTag"])
+	}
+	if r := ruleByTag(c, "other"); r["outboundTag"] != "sub-s-other" {
+		t.Errorf("a rule pinned to another server goes to %v", r["outboundTag"])
+	}
+	for _, rr := range out.Rules {
+		if rr.FellBack {
+			t.Errorf("%s is reported as fallen back", rr.Rule.Tag)
+		}
+	}
+}
+
+func TestExitHopRefusesServersItCantUse(t *testing.T) {
+	const web = `{"tag":"node","protocol":"http","settings":{"address":"proxy.example.com","port":8080}}`
+	const free = `{"tag":"node","protocol":"freedom"}`
+	for name, tc := range map[string]struct {
+		in   Input
+		want string
+	}{
+		"http":                   {Input{Active: json.RawMessage(web)}, "UDP"},
+		"no server":              {Input{Active: json.RawMessage(free)}, "no proxy server"},
+		"profile of http":        {Input{ActiveProfile: poolProfile(web, free)}, "UDP"},
+		"profile without server": {Input{ActiveProfile: poolProfile(free)}, "no proxy server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := tc.in
+			in.State, in.Exit = testState(t), &Exit{Device: testDevice()}
+			if _, err := Build(in); !errors.Is(err, ErrExitServer) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Build = %v, want a refusal that says %q", err, tc.want)
+			}
+			in.Exit = nil
+			if _, err := Build(in); err != nil {
+				t.Fatalf("without the exit hop: %v", err)
+			}
+		})
+	}
+	// One server that can is enough: the provider's router finds it.
+	if _, err := Build(Input{State: testState(t), Exit: &Exit{Device: testDevice()},
+		ActiveProfile: poolProfile(web, strings.Replace(activeOut, "{", `{"tag":"node-b",`, 1))}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type exitEngine struct {
+	*xray.Core
+	t *testing.T
+}
+
+func newExitEngine(t *testing.T) exitEngine {
+	e := exitEngine{xray.New(""), t}
+	t.Cleanup(func() { _ = e.Close() })
+	return e
+}
+
+func (e exitEngine) use(in Input) {
+	e.t.Helper()
+	out, _ := build(e.t, in)
+	p, err := xray.ParseProfile(out.Config)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if err := e.Apply(context.Background(), p); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// from is the address a site sees, or "" when nothing answers.
+func (e exitEngine) from(dial func(context.Context, string, string) (net.Conn, error), timeout time.Duration) string {
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{DisableKeepAlives: true, DialContext: dial}}
+	resp, err := client.Get(warptest.Site)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	for line := range strings.Lines(string(body)) {
+		if ip, ok := strings.CutPrefix(strings.TrimSpace(line), "ip="); ok {
+			return ip
+		}
+	}
+	return ""
+}
+
+func (e exitEngine) wantFrom(when, want string) {
+	e.t.Helper()
+	if got := e.from(e.Dial, 10*time.Second); got != want {
+		e.t.Fatalf("%s: a site sees %q, want %q", when, got, want)
+	}
+}
+
+// held is a connection that stays open through the running config.
+func (e exitEngine) held() net.Conn {
+	e.t.Helper()
+	conn, err := e.Dial(context.Background(), "tcp", "203.0.113.9:80")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	const request = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+	if _, err := io.WriteString(conn, request); err != nil {
+		e.t.Fatal(err)
+	}
+	if n, err := conn.Read(make([]byte, 4096)); err != nil || n == 0 {
+		e.t.Fatalf("held connection: %d bytes, %v", n, err)
+	}
+	return conn
+}
+
+func wantCut(t *testing.T, what string, conn net.Conn) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	_, err := conn.Read(make([]byte, 1))
+	if timeout, ok := errors.AsType[net.Error](err); err == nil || ok && timeout.Timeout() {
+		t.Fatalf("%s is still open (%v)", what, err)
+	}
+}
+
+// Turning the hop on and off, and changing the server under it, while Xray runs.
+func TestExitHopLive(t *testing.T) {
+	peer := warptest.NewPeer(t)
+	first, second := warptest.NewServer(t, peer), warptest.NewServer(t, peer)
+	e := newExitEngine(t)
+	plain := Input{State: testState(t), Active: first.Outbound}
+	hop := plain
+	hop.Exit = &Exit{Device: &peer.Device}
+
+	e.use(plain)
+	e.wantFrom("without the hop", warptest.ServerIP)
+	open := e.held()
+
+	e.use(hop)
+	wantCut(t, "a connection that leaves from the server", open)
+	e.wantFrom("with the hop", warptest.ExitIP)
+	if first.Packets() == 0 {
+		t.Fatal("the server carried nothing for the hop")
+	}
+	if got := e.from(xray.Selected{Core: e.Core}.Dial, 10*time.Second); got != warptest.ExitIP {
+		t.Fatalf("Masir's own requests leave from %q", got)
+	}
+	if got := e.from(e.DialExitServer, 10*time.Second); got != warptest.ServerIP {
+		t.Fatalf("the way to the server alone leaves from %q", got)
+	}
+
+	hop.Active = second.Outbound
+	e.use(hop)
+	e.wantFrom("on another server", warptest.ExitIP)
+	if second.Packets() == 0 {
+		t.Fatal("the hop still goes through the old server")
+	}
+
+	second.DropUDP(true)
+	if got := e.from(e.Dial, time.Second); got != "" {
+		t.Fatalf("without UDP a site sees %q, want nothing", got)
+	}
+	if got := e.from(e.DialExitServer, 5*time.Second); got != warptest.ServerIP {
+		t.Fatalf("the server itself looks down: %q", got)
+	}
+	second.DropUDP(false)
+
+	lost := hop
+	lost.Exit = &Exit{}
+	e.use(lost)
+	if got := e.from(e.Dial, time.Second); got != "" {
+		t.Fatalf("without a device a site sees %q, want nothing", got)
+	}
+	plain.Active = second.Outbound
+	e.use(plain)
+	e.wantFrom("with the hop off", warptest.ServerIP)
+}
+
+// Behind a balanced profile the hop goes where the provider's router sends it, and moves on
+// when that server stops.
+func TestExitHopLiveProfile(t *testing.T) {
+	if os.Getenv("MASIR_XRAY_SOURCE") == "" {
+		t.Skip("needs the patched Xray; run through scripts/with-xray.sh")
+	}
+	peer := warptest.NewPeer(t)
+	first, second := warptest.NewServer(t, peer), warptest.NewServer(t, peer)
+	node := func(tag string, s *warptest.Server) string {
+		return strings.Replace(string(s.Outbound), "{", fmt.Sprintf(`{"tag":%q,`, tag), 1)
+	}
+	profile := poolProfile(node("node-1", first), node("node-2", second), `{"tag":"free","protocol":"freedom"}`)
+	// The provider sends WARP's addresses direct. The hop must not follow that.
+	profile.Routing = json.RawMessage(`{"rules":[{"ip":["192.0.2.0/24"],"outboundTag":"free"},{"network":"tcp,udp","balancerTag":"pool"}],
+		"balancers":[{"tag":"pool","selector":["node"],"fallbackTag":"node-1"}]}`)
+	e := newExitEngine(t)
+	in := Input{State: testState(t), ActiveProfile: profile, ActiveSubscriptionID: "s", ActiveID: "p"}
+	e.use(in)
+	open := e.held()
+	in.Exit = &Exit{Device: &peer.Device}
+	e.use(in)
+	wantCut(t, "a connection that leaves from the profile's server", open)
+	e.wantFrom("behind a profile", warptest.ExitIP)
+	if first.Packets() == 0 || second.Packets() != 0 {
+		t.Fatalf("packets: %d and %d; a direct rule should fall to the profile's first server", first.Packets(), second.Packets())
+	}
+
+	// A new revision of the profile, now without that rule and with a health check.
+	balanced := poolProfile(node("node-1", first), node("node-2", second))
+	balanced.Routing = json.RawMessage(`{"rules":[{"network":"tcp,udp","balancerTag":"pool"}],
+		"balancers":[{"tag":"pool","selector":["node"],"strategy":{"type":"leastPing"},"fallbackTag":"node-1"}]}`)
+	balanced.Observatory = json.RawMessage(fmt.Sprintf(`{"subjectSelector":["node"],"probeURL":%q,"probeInterval":"200ms","enableConcurrency":true}`, warptest.Site))
+	in.ActiveProfile = balanced
+	first.Stop()
+	e.use(in)
+	deadline := time.Now().Add(15 * time.Second)
+	for e.from(e.Dial, 2*time.Second) != warptest.ExitIP {
+		if time.Now().After(deadline) {
+			t.Fatal("the hop didn't move to the profile's other server")
+		}
+	}
+	if second.Packets() == 0 {
+		t.Fatal("the profile's other server carried nothing")
+	}
+}

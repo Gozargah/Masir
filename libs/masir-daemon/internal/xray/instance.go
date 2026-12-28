@@ -21,7 +21,9 @@ type instance struct {
 	*core.Instance
 	routes    *scopedRouter
 	observers *liveObservatory
-	dns       *liveDNS // nil when the config has no DNS section
+	dns       *liveDNS           // nil when the config has no DNS section
+	drained   []outbound.Handler // removed outbounds that may still carry connections
+	liveRules bool               // the dispatcher follows routes when it is replaced
 }
 
 // routerSetter is supplied by the patched dependency. Stock Xray routes with its own router,
@@ -104,6 +106,7 @@ func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns
 	dispatch.Init(i.Outbound, i.Router, i.Policy, i.Stats, i.FakeDNS)
 	if custom, ok := any(dispatch).(routerSetter); ok {
 		custom.SetRouter(i.routes)
+		i.liveRules = true
 	}
 	internet.InitSystemDialer(i.DNS, i.Outbound)
 
@@ -127,6 +130,7 @@ func (i *instance) removeOutbound(tag string) {
 	if handler == nil {
 		return
 	}
+	i.rememberDrained(handler)
 	if m, ok := any(i.Outbound).(interface{ DrainHandler(outbound.Handler) }); ok {
 		m.DrainHandler(handler)
 	} else {

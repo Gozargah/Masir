@@ -57,7 +57,7 @@ func (r *scopedRouter) PickRoute(ctx routing.Context) (routing.Route, error) {
 		}
 		picked := scope.pick(ctx)
 		switch route.GetRuleTag() {
-		case SelectedInboundTag, DNSUpstreamRuleTag:
+		case SelectedInboundTag, DNSUpstreamRuleTag, ExitServerTag:
 			// The provider's rules may send this destination direct, which would show
 			// the person's address. A server takes it instead.
 			if scope.direct[picked.GetOutboundTag()] {

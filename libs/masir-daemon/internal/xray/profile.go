@@ -241,6 +241,9 @@ func (p *Profile) needsRestart(old *Profile) bool {
 func (p *Profile) replacementRouting(old *Profile) (*router.Config, error) {
 	providerChanged := !bytes.Equal(p.providerBalancers, old.providerBalancers)
 	providerRouting := len(p.providerBalancers) != 0 || len(old.providerBalancers) != 0 || len(p.scopes) != 0 || len(old.scopes) != 0
+	// Rewriting rules one by one leaves traffic without any for a moment, and Xray sends
+	// that direct. With an exit hop that would show the person's address.
+	providerRouting = providerRouting || p.hasOutbound(ExitTag) || old.hasOutbound(ExitTag)
 	if !providerChanged && (!providerRouting || sameItems(p.rules, old.rules)) {
 		return nil, nil
 	}

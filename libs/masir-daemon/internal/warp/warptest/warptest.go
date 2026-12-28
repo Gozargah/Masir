@@ -67,7 +67,11 @@ type Server struct {
 	Outbound json.RawMessage // reaches the server from the Xray under test
 	packets  atomic.Int64
 	dropUDP  atomic.Bool
+	inst     *core.Instance
 }
+
+// Stop takes the server down, with every connection through it.
+func (s *Server) Stop() { _ = s.inst.Close() }
 
 // Packets is how many datagrams the server carried towards WARP.
 func (s *Server) Packets() int64 { return s.packets.Load() }
@@ -80,7 +84,7 @@ func NewServer(t testing.TB, peer *Peer) *Server {
 	s := &Server{}
 	relay := s.relay(t, peer.port)
 	port := freeTCP(t)
-	start(t, fmt.Sprintf(`{"log":{"loglevel":"none"},
+	s.inst = start(t, fmt.Sprintf(`{"log":{"loglevel":"none"},
 		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless","settings":{"clients":[{"id":%q}],"decryption":"none"}}],
 		"outbounds":[
 			{"tag":"site","protocol":"freedom","settings":{"redirect":%q,"firewall":[{"action":"allow"}]}},

@@ -58,13 +58,17 @@ func (c *Core) Prepare(p *Profile) error {
 
 // buildsDevice reports a WireGuard inbound or outbound. Xray makes its network device when
 // it builds the handler, not when it starts it: on Linux a kernel interface, with its
-// addresses and rules, that must not exist while masir is off.
+// addresses and rules, that must not exist while masir is off. One that asks for Xray's own
+// stack, as the exit hop does, makes nothing outside this process.
 func (p *Profile) buildsDevice() bool {
 	for _, handler := range slices.Concat(p.inbounds, p.outbounds) {
 		var h struct {
 			Protocol string `json:"protocol"`
+			Settings struct {
+				NoKernelTun bool `json:"noKernelTun"`
+			} `json:"settings"`
 		}
-		if json.Unmarshal(handler.JSON, &h) != nil || strings.EqualFold(h.Protocol, "wireguard") {
+		if json.Unmarshal(handler.JSON, &h) != nil || strings.EqualFold(h.Protocol, "wireguard") && !h.Settings.NoKernelTun {
 			return true
 		}
 	}
