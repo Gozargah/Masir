@@ -37,9 +37,12 @@ does the sending), `source` (what caused it: the app, the command line, the daem
 `update_verified` and events that waited for the daemon to start carry the masir version
 but not the rest of the table.
 
-Events about one action share an `operation_id`, a random ID made for that action, so an
-attempt can be matched with its result. They also carry `operation` (its name, such as
-`SetPower` or `update`) and, once it ends, `outcome`, `success` and `duration_ms`.
+An attempt and its result share an `operation_id`, a random ID made for that action, so
+the two can be matched: `operation_started` and `operation_finished`, the events of an
+update, those of a release check, and `xray_apply_failed` when the action caused it. They
+also carry `operation` (its name, such as `SetPower` or `update`) and, once it ends,
+`outcome`, `success` and `duration_ms`. The events that say what changed, such as
+`rule_added`, carry none of these.
 
 ## Events
 
