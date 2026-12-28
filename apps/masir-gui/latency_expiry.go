@@ -31,7 +31,8 @@ func (a *app) countLatencyDown(since time.Time) {
 		a.post(func() {
 			// Still away, and the same countdown. A running test starts a new one.
 			if a.awaySince.Equal(since) && a.latencyTests == 0 {
-				a.expireLatency(nowTime())
+				// Not up to now: a result from during the absence (the CLI's) is recent.
+				a.expireLatency(nowTime().Add(-latencyKeep))
 			}
 		})
 	})

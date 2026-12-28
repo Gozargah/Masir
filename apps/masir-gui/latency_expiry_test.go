@@ -65,6 +65,31 @@ func TestLatencyExpiresFiveMinutesAfterLeaving(t *testing.T) {
 	}
 }
 
+func TestLatencyMeasuredWhileAwayIsNotExpiredEarly(t *testing.T) {
+	a, c, used, other := testedServers(t)
+	a.leaveLatency()
+	c.now = c.now.Add(2 * time.Minute)
+	measured := c.now.UnixMilli()
+	a.recordLatency(other, &pb.LatencyResult{LatencyMs: 42, TestedAtMs: measured})
+	c.now = c.now.Add(3 * time.Minute)
+	c.fire()
+	if _, ok := a.latency[used]; ok || a.latency[other] != 42 {
+		t.Fatalf("results = %v, want only the one measured while away", a.latency)
+	}
+	c.now = c.now.Add(time.Minute)
+	a.returnLatency()
+	if a.latency[other] != 42 {
+		t.Fatal("returning dropped a result of four minutes ago")
+	}
+
+	a.leaveLatency()
+	c.now = c.now.Add(latencyKeep)
+	c.fire()
+	if len(a.latency) != 0 {
+		t.Fatal("the result never expired")
+	}
+}
+
 func TestFocusRestartsLatencyCountdown(t *testing.T) {
 	a, c, _, _ := testedServers(t)
 	a.leaveLatency()
