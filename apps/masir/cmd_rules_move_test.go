@@ -89,6 +89,21 @@ func TestRulesMoveWhileTheRulesChange(t *testing.T) {
 	}
 }
 
+// An older daemon is asked for a position, and has made the move by the time the neighbour
+// turns out to be gone.
+func TestRulesMoveByPositionWhileTheNeighbourGoes(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("a", "b", "c", "d")}
+	f.onMove = func(f *editRulesDaemon) { f.rules = editRules("a", "c", "d") }
+	useEditRulesDaemon(t, f)
+	err := cmdRulesMove(args{pos: []string{"d", "before", "b"}})
+	if got := strings.Join(f.tags(), " "); got != "a d c" {
+		t.Fatalf("order = %s", got)
+	}
+	if err == nil || strings.Contains(err.Error(), "nothing was moved") || !strings.Contains(err.Error(), `"d" may be in another place`) {
+		t.Fatalf("the move was made, and it says: %v", err)
+	}
+}
+
 func TestRuleMoveCompletion(t *testing.T) {
 	places, _ := completeRuleMove(nil, []string{"a"}, "")
 	if len(places) != 5 || !strings.HasPrefix(places[0], "first\t") || !strings.HasPrefix(places[4], "before\t") {
