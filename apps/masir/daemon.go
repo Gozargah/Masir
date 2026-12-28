@@ -22,6 +22,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
+	"github.com/Gozargah/Masir/libs/masir-core/transport"
 	masird "github.com/Gozargah/Masir/libs/masir-daemon"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -45,6 +46,7 @@ var (
 	waitServiceReadyFn       = waitServiceReady
 	reconcileServiceUnitFn   = reconcileServiceUnit
 	canElevateSilentlyFn     = canElevateSilently
+	serviceDefinitionPathFn  = serviceDefinitionPath
 	serviceAliveFn           = func() bool { return client.AliveAt(serviceSocket("")) }
 	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
@@ -121,7 +123,35 @@ const serviceReadyTimeout = 15 * time.Second
 // isn't enough: the daemon opens it before it has loaded anything.
 func waitServiceReady(user string) error {
 	sock := serviceSocket(user)
-	return waitFor(func() bool { return answersAt(sock) }, serviceReadyTimeout, "no answer on "+sock)
+	served := elevated() || sock == paths.PrivilegedSocketPath(os.Getuid())
+	return waitFor(func() bool { return serviceAnswersAt(sock, served) }, serviceReadyTimeout, "no answer on "+sock)
+}
+
+// serviceAnswersAt reports whether the service's daemon on sock is up. It answers calls only
+// from the user it serves and from root; served is whether this is one of them. For anybody
+// else, who may still restart it with sudo, being turned away is the answer.
+func serviceAnswersAt(sock string, served bool) bool {
+	if served {
+		return answersAt(sock)
+	}
+	// A daemon that is booting leaves the connection waiting. One that dies closes it, but
+	// then there is nothing left to connect to: only a running daemon does it twice.
+	return turnedAwayAt(sock) && turnedAwayAt(sock)
+}
+
+// turnedAwayAt reports whether the daemon on sock accepted a connection and closed it.
+func turnedAwayAt(sock string) bool {
+	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
+	defer cancel()
+	conn, err := transport.DialContext(ctx, sock)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
+	_, err = conn.Read(make([]byte, 1))
+	return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
 }
 
 func answersAt(sock string) bool {
@@ -136,14 +166,16 @@ func answersAt(sock string) bool {
 	return err == nil
 }
 
-// serviceSocket is where the service answers. Its name has the uid the service serves,
-// which for root is never its own: it is user, else the one in the installed definition,
-// because the app's permission prompt records no SUDO_UID.
+// serviceSocket is where the service answers. Its name has the uid the service serves: it
+// is user, else the one in the installed definition, because the app's permission prompt
+// records no SUDO_UID and whoever restarts the service may not be the one it serves. Without
+// either, the service is taken to serve the person running masir, which is never root.
 func serviceSocket(user string) string {
-	if !elevated() {
-		return paths.PrivilegedSocketPath(os.Getuid())
+	caller := strconv.Itoa(os.Getuid())
+	if elevated() {
+		caller = sudoUser()
 	}
-	for _, u := range []string{user, definedUser(serviceDefinitionPath()), sudoUser()} {
+	for _, u := range []string{user, definedUser(serviceDefinitionPathFn()), caller} {
 		if uid, err := strconv.Atoi(u); err == nil {
 			return paths.PrivilegedSocketPath(uid)
 		}
