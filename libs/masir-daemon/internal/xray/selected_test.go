@@ -93,7 +93,7 @@ func TestSelectedIgnoresAProvidersDirectRule(t *testing.T) {
 				{"ruleTag":%q,"inboundTag":["masir-selected"],"outboundTag":"masir-profile-route/p/"},
 				{"ruleTag":"all","network":"tcp,udp","outboundTag":"masir-profile-route/p/"}]},
 			"masirProfileRoutes":{"masir-profile-route/p/":{
-				"rules":[{"network":"tcp,udp","outboundTag":"p/direct"}],
+				"routing":{"rules":[{"network":"tcp,udp","outboundTag":"p/direct"}]},
 				"firstOutbound":"p/server","firstServer":%q,"direct":{"p/direct":true}}}}`, outs, ruleTag, server)))
 		if err != nil {
 			t.Fatal(err)

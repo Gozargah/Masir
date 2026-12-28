@@ -38,8 +38,9 @@ type profileObserver struct {
 
 func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTarget, []json.RawMessage, error) {
 	var routing struct {
-		Rules     []map[string]json.RawMessage `json:"rules"`
-		Balancers []struct {
+		DomainStrategy *string                      `json:"domainStrategy"`
+		Rules          []map[string]json.RawMessage `json:"rules"`
+		Balancers      []struct {
 			Tag         string          `json:"tag"`
 			Selector    conf.StringList `json:"selector"`
 			FallbackTag string          `json:"fallbackTag"`
@@ -232,17 +233,16 @@ func (g *profileGraph) add(p *subs.OutboundProfile, namespace string) (profileTa
 		g.scopes = make(map[string]obj)
 	}
 	scopeTag := "masir-profile-route/" + prefix
-	var scope obj
-	if err := json.Unmarshal(p.Routing, &scope); err != nil {
-		return profileTarget{}, nil, err
+	// Only what was read above goes on, under a name of its own. A key that Masir doesn't know
+	// could pass for one of Masir's: the decoder takes "firstserver" for "firstServer" too.
+	provider := obj{"rules": scopedRules, "balancers": scopeBalancers}
+	if routing.DomainStrategy != nil {
+		provider["domainStrategy"] = *routing.DomainStrategy
 	}
-	if scope == nil {
-		scope = obj{}
+	g.scopes[scopeTag] = obj{
+		"routing": provider, "firstOutbound": firstOutbound, "loopbacks": loopbacks,
+		"firstServer": firstServer, "direct": direct,
 	}
-	scope["rules"], scope["balancers"] = scopedRules, scopeBalancers
-	scope["firstOutbound"], scope["loopbacks"] = firstOutbound, loopbacks
-	scope["firstServer"], scope["direct"] = firstServer, direct
-	g.scopes[scopeTag] = scope
 	return profileTarget{tag: scopeTag, scoped: true}, outbounds, nil
 }
 
@@ -279,11 +279,6 @@ func (g *profileGraph) addObserver(key, prefix string, raw json.RawMessage, dire
 		return fmt.Errorf("balanced profile %s requires a subjectSelector", key)
 	}
 	delete(observer, "subjectSelector")
-	for field := range observer {
-		if strings.EqualFold(field, xray.NoDirectKey) {
-			delete(observer, field) // ours to say
-		}
-	}
 	g.observers = append(g.observers, profileObserver{kind: key, settings: observer, selectors: scopedSelectors(prefix, refs), direct: direct})
 	return nil
 }
@@ -295,15 +290,15 @@ func (g *profileGraph) applyObservers(config obj) {
 		for key, value := range observer.settings {
 			settings[key] = value
 		}
-		if g.serversOnly {
-			settings[xray.NoDirectKey] = append([]string{}, observer.direct...)
-		}
 		observers = append(observers, obj{observer.kind: settings})
+		if g.serversOnly { // beside the provider's settings, where they can't say it
+			observers[len(observers)-1][xray.NoDirectKey] = append([]string{}, observer.direct...)
+		}
 	}
-	switch len(observers) {
-	case 0:
+	switch {
+	case len(observers) == 0:
 		config["observatory"] = obj{}
-	case 1:
+	case len(observers) == 1 && !g.serversOnly:
 		for key, value := range observers[0] {
 			config[key] = value
 		}

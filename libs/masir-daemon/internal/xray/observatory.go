@@ -119,7 +119,7 @@ func (o *liveObservatory) retain(p *Profile) {
 	}
 }
 
-// NoDirectKey in an observatory's settings lists the outbounds that leave from the person's own
+// NoDirectKey beside an observatory's settings lists the outbounds that leave from the person's own
 // address. With the key, also when its list is empty, no health check does that. Without it a
 // provider's checks go wherever the provider says.
 const NoDirectKey = "masirNoDirect"
@@ -140,17 +140,20 @@ func (p serverProbes) Dispatch(ctx context.Context, dest corenet.Destination) (*
 }
 
 func startObserver(inst *instance, raw []byte) (observer, error) {
-	var managed map[string]struct {
-		NoDirect []string `json:"masirNoDirect"`
-	}
-	if err := json.Unmarshal(raw, &managed); err != nil {
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &spec); err != nil {
 		return nil, err
 	}
-	dispatcher, serversOnly := routing.Dispatcher(inst.Dispatcher), false
-	for _, settings := range managed {
-		if settings.NoDirect != nil {
-			dispatcher, serversOnly = serverProbes{dispatcher, settings.NoDirect}, true
+	dispatcher := routing.Dispatcher(inst.Dispatcher)
+	noDirect, serversOnly := spec[NoDirectKey]
+	if serversOnly {
+		var direct []string
+		if err := json.Unmarshal(noDirect, &direct); err != nil {
+			return nil, err
 		}
+		dispatcher = serverProbes{dispatcher, direct}
+		delete(spec, NoDirectKey)
+		raw = marshal(spec)
 	}
 	cfg, err := loadConfig(bytes.NewReader(raw))
 	if err != nil {

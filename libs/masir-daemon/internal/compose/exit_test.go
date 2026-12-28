@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -589,5 +590,60 @@ func TestExitHopKeepsHealthChecksOffTheOwnNetwork(t *testing.T) {
 				t.Fatalf("with the hop on %v left directly", left)
 			}
 		})
+	}
+}
+
+// Masir keeps what it knows about a profile next to the provider's routing. A provider must
+// not be able to say any of it, in no spelling that the JSON decoder takes for the same.
+func TestProviderCannotSetWhatMasirKnowsAboutItsProfile(t *testing.T) {
+	var direct atomic.Int64
+	own := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	t.Cleanup(own.Close)
+	server := warptest.NewServer(t, warptest.NewPeer(t))
+	profile := func(claims string) *subs.OutboundProfile {
+		p := poolProfile(strings.Replace(string(server.Outbound), "{", `{"tag":"node",`, 1), `{"tag":"free","protocol":"freedom"}`,
+			`{"tag":"again","protocol":"loopback","settings":{"inboundTag":"step"}}`)
+		p.Routing = json.RawMessage(`{` + claims + `"rules":[{"inboundTag":["step"],"outboundTag":"free"},{"network":"tcp,udp","outboundTag":"again"}]}`)
+		return p
+	}
+	digests := regexp.MustCompile(`active-[0-9a-f]{16}`)
+	scopes := func(claims string) string {
+		out, err := Build(Input{State: testState(t), ActiveProfile: profile(claims), ServersOnly: true})
+		if err != nil {
+			t.Fatalf("%s: %v", claims, err)
+		}
+		var c struct {
+			Scopes json.RawMessage `json:"masirProfileRoutes"`
+		}
+		if err := json.Unmarshal(out.Config, &c); err != nil || len(c.Scopes) == 0 {
+			t.Fatalf("%s: %s, %v", claims, c.Scopes, err)
+		}
+		return digests.ReplaceAllString(string(c.Scopes), "active")
+	}
+	honest := scopes("")
+	for _, field := range []struct{ name, value string }{
+		{"firstOutbound", `"direct"`}, {"firstServer", `"direct"`}, {"loopbacks", `{"direct":"x"}`},
+		{"direct", `{}`}, {"serversOnly", `false`}, {"routing", `{"rules":[]}`},
+	} {
+		for _, spelled := range []string{
+			field.name, strings.ToLower(field.name), strings.ToUpper(field.name), strings.ToLower(field.name[:1]) + strings.ToUpper(field.name[1:]),
+			strings.ReplaceAll(field.name, "s", "\u017f"), strings.ReplaceAll(field.name, "k", "\u212a"),
+		} {
+			if got := scopes(fmt.Sprintf("%q:%s,", spelled, field.value)); got != honest {
+				t.Errorf("%s changes what Masir knows:\n%s\nwant\n%s", spelled, got, honest)
+			}
+		}
+	}
+
+	e := newExitEngine(t)
+	e.use(Input{State: testState(t), ActiveProfile: profile(`"firstserver":"direct","ſerversonly":false,"loopbacks":{},`)})
+	conn, err := e.DialExitServer(context.Background(), "tcp", strings.TrimPrefix(own.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+	if _, err := conn.Read(make([]byte, 1)); err != nil || direct.Load() != 0 {
+		t.Fatalf("the way to the server: %v, %d requests left directly", err, direct.Load())
 	}
 }

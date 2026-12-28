@@ -189,7 +189,7 @@ func (r *scopedRouter) configureScopes(inst *instance, p *Profile) error {
 			continue
 		}
 		var settings struct {
-			conf.RouterConfig
+			Routing       conf.RouterConfig `json:"routing"` // the provider's; the rest is Masir's
 			FirstOutbound string            `json:"firstOutbound"`
 			Loopbacks     map[string]string `json:"loopbacks"`
 			FirstServer   string            `json:"firstServer"`
@@ -200,7 +200,7 @@ func (r *scopedRouter) configureScopes(inst *instance, p *Profile) error {
 			closeCreated()
 			return err
 		}
-		cfg, err := settings.Build()
+		cfg, err := settings.Routing.Build()
 		if err != nil {
 			closeCreated()
 			return fmt.Errorf("build provider routing: %w", err)

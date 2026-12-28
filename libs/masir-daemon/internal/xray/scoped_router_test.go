@@ -14,7 +14,7 @@ func scopeProfile(t *testing.T, target string) *Profile {
 	raw := `{
 		"outbounds":[{"tag":"direct","protocol":"freedom"},{"tag":"p/a","protocol":"freedom"},{"tag":"p/b","protocol":"freedom"}],
 		"routing":{"rules":[{"ruleTag":"outer","domain":["full:test.example"],"outboundTag":"masir-profile-route/p/"}]},
-		"masirProfileRoutes":{"masir-profile-route/p/":{"rules":[{"ruleTag":"inner","domain":["full:test.example"],"outboundTag":"` + target + `"}],"firstOutbound":"p/a"}}
+		"masirProfileRoutes":{"masir-profile-route/p/":{"routing":{"rules":[{"ruleTag":"inner","domain":["full:test.example"],"outboundTag":"` + target + `"}]},"firstOutbound":"p/a"}}
 	}`
 	p, err := ParseProfile([]byte(raw))
 	if err != nil {
@@ -115,8 +115,8 @@ func TestFailedScopeConfigureClosesStartedRouters(t *testing.T) {
 	bad, err := ParseProfile([]byte(`{
 		"outbounds":[{"tag":"direct","protocol":"freedom"}],
 		"masirProfileRoutes":{
-			"masir-profile-route/x/":{"rules":[],"firstOutbound":"direct"},
-			"masir-profile-route/y/":{"rules":[],"firstOutbound":"direct"}
+			"masir-profile-route/x/":{"routing":{"rules":[]},"firstOutbound":"direct"},
+			"masir-profile-route/y/":{"routing":{"rules":[]},"firstOutbound":"direct"}
 		}
 	}`))
 	if err != nil {

@@ -337,11 +337,11 @@ func (p *Profile) Marshal() ([]byte, error) {
 	if len(p.scopes) > 0 {
 		top["masirProfileRoutes"] = marshal(p.scopes)
 	}
-	if len(p.observers) == 1 {
+	if len(p.observers) == 1 && len(p.observers[0]) == 1 {
 		for key, value := range p.observers[0] {
 			top[key] = value
 		}
-	} else if len(p.observers) > 1 {
+	} else if len(p.observers) > 0 {
 		top["masirObservers"] = marshal(p.observers)
 	}
 
