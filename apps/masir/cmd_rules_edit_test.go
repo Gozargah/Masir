@@ -21,6 +21,11 @@ type editRulesDaemon struct {
 	moves    []*pb.MoveRoutingRequest
 	onMove   func(*editRulesDaemon)
 	onAlter  func(*editRulesDaemon)
+	moveErr  error
+}
+
+func (f *editRulesDaemon) CheckRules(context.Context, *pb.CheckRulesRequest, ...grpc.CallOption) (*pb.CheckRulesResponse, error) {
+	return &pb.CheckRulesResponse{Problems: []*pb.RuleProblem{iranProblem}}, nil
 }
 
 func editRule(tag string, disabled bool) *pb.RoutingRule {
@@ -94,6 +99,9 @@ func (f *editRulesDaemon) AlterRouting(_ context.Context, req *pb.AlterRoutingRe
 
 func (f *editRulesDaemon) MoveRouting(_ context.Context, req *pb.MoveRoutingRequest, _ ...grpc.CallOption) (*pb.MoveRoutingResponse, error) {
 	f.moves = append(f.moves, req)
+	if f.moveErr != nil {
+		return nil, f.moveErr
+	}
 	if f.onMove != nil {
 		cb := f.onMove
 		f.onMove = nil
@@ -363,5 +371,33 @@ func TestIfMissingAloneIsSavedAndNamesAGoneProxy(t *testing.T) {
 	gone := &pb.RoutingRule{Target: "config:s/c", TargetName: "Berlin", FellBack: true, ResolvedOutboundTag: "block"}
 	if got := ui.StripANSI(ruleTargetText(gone, nil)); got != "Berlin unavailable → blocked" {
 		t.Fatalf("text = %q", got)
+	}
+}
+
+func TestQuittingTheBrokenRulesQuestionLeavesTheRuleAsItWas(t *testing.T) {
+	quitAtTheQuestion(t)
+	t.Cleanup(func() { inRulesPrompt = false })
+	orig := ruleDraft{name: "a", match: ruleMatch{"domain": []any{"example.com"}}, target: "proxy", index: 0}
+	changed, moved, both := orig, orig, orig
+	changed.target, both.target = "direct", "direct"
+	moved.index, both.index = 2, 2
+	for name, tc := range map[string]struct {
+		f     *editRulesDaemon
+		draft ruleDraft
+	}{
+		"change":          {&editRulesDaemon{alterErr: brokenErr(t)}, changed},
+		"move":            {&editRulesDaemon{moveErr: brokenErr(t)}, moved},
+		"change and move": {&editRulesDaemon{moveErr: brokenErr(t)}, both},
+	} {
+		tc.f.rules = editRules("a", "b", "c")
+		useEditRulesDaemon(t, tc.f)
+		code := 0
+		out := printed(t, func() { code = report(saveRule(orig, tc.draft, editRules("a", "b", "c"), nil)) })
+		if code != 130 || strings.Contains(out, "error:") {
+			t.Errorf("%s: exit %d, want 130 and no failure:\n%s", name, code, out)
+		}
+		if i := tc.f.find("a"); i != 0 || tc.f.rules[i].Target != "proxy" {
+			t.Errorf("%s: the rule changed: %+v", name, tc.f.rules)
+		}
 	}
 }

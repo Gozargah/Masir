@@ -25,6 +25,9 @@ func cmdConnect(a args) error {
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: true})
 	}); err != nil {
+		if cancelled(err) { // at the question about rules that can't run
+			return err
+		}
 		failWith(sp, "Couldn't turn masir on: ", err)
 		return errReported
 	}

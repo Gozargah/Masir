@@ -320,6 +320,9 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterRoutingResponse, error) {
 			return c.AlterRouting(ctx, req)
 		}); err != nil {
+			if cancelled(err) {
+				return err
+			}
 			failWith(sp, "", err)
 			return errReported
 		}
@@ -332,8 +335,14 @@ func saveRule(orig, d ruleDraft, rules []*pb.RoutingRule, all []subNodes) error 
 					failWith(sp, "", fmt.Errorf("the rule was only partially updated: moving it failed (%v), and restoring its previous state failed (%v)", err, rbErr))
 					return errReported
 				}
+				if cancelled(err) {
+					return err
+				}
 				failWith(sp, "", fmt.Errorf("the rule wasn't moved: %v; the earlier change was undone", err))
 				return errReported
+			}
+			if cancelled(err) {
+				return err
 			}
 			failWith(sp, "", err)
 			return errReported
