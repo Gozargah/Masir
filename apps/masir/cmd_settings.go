@@ -70,8 +70,9 @@ var settingsTable = []setting{
 	{key: "dohDns", label: "DNS over HTTPS", desc: "resolves names, through the proxy", aliases: []string{"doh"},
 		get: func(s *pb.Settings) string { return s.GetDohDns() },
 		validate: func(v string) error {
-			if u, err := url.Parse(v); err != nil || u.Scheme != "https" || u.Host == "" {
-				return fail("enter an https:// URL, like https://1.1.1.1/dns-query")
+			// A comma or a space means a second address, which url.Parse takes for part of the path.
+			if u, err := url.Parse(v); err != nil || u.Scheme != "https" || u.Host == "" || strings.ContainsAny(v, ", \t\r\n") {
+				return fail("enter one https:// URL, like https://1.1.1.1/dns-query")
 			}
 			return nil
 		},
@@ -485,6 +486,9 @@ func cmdSettingsSet(a args) error {
 	s, err := findSetting(a.arg(0))
 	if err != nil {
 		return err
+	}
+	if s.kind != "list" && len(a.pos) > 2 {
+		return fail("%s takes one value", s.key)
 	}
 	v, err := normValue(s, strings.Join(a.pos[1:], ","))
 	if err != nil {
