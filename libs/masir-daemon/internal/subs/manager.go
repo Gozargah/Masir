@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -492,23 +493,19 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	return s, changed, nil
 }
 
-// sameServers reports whether a and b hold the same servers in any order, as far as what
-// runs can depend on them: a rule or the selection finds one by its ID or name.
+// sameServers reports whether a and b hold the same servers, as far as what runs can depend
+// on them: a rule or the selection finds one by its ID, or else the first with its name. So
+// the order counts only among servers that share a name.
 func sameServers(a, b []Config) bool {
-	type server struct{ id, name, content string }
-	count := make(map[server]int, len(a))
-	for _, c := range a {
-		count[server{c.ID, c.Name, configContentID(c)}]++
-	}
-	for _, c := range b {
-		count[server{c.ID, c.Name, configContentID(c)}]--
-	}
-	for _, n := range count {
-		if n != 0 {
-			return false
+	type server struct{ id, content string }
+	byName := func(configs []Config) map[string][]server {
+		named := make(map[string][]server, len(configs))
+		for _, c := range configs {
+			named[c.Name] = append(named[c.Name], server{c.ID, configContentID(c)})
 		}
+		return named
 	}
-	return true
+	return maps.EqualFunc(byName(a), byName(b), slices.Equal[[]server])
 }
 
 // TestLatency probes the subscription's configs (all, or just configIDs) and

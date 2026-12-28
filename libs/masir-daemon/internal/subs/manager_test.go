@@ -223,6 +223,7 @@ func TestScheduledRefreshTellsWhetherServersChanged(t *testing.T) {
 	m.OnRefresh = func(context.Context) { got += "refreshed" }
 	now := s.CreatedAt
 	m.now = func() time.Time { return now }
+	twin := strings.Replace(trojanWS, "tr.example.com:443", "twin.example.com:443", 1)
 	for _, tc := range []struct{ name, body, want string }{
 		{"same", trojanWS + "\n" + ssLink(), "refreshed"},
 		{"another order", ssLink() + "\n" + trojanWS, "refreshed"},
@@ -231,6 +232,10 @@ func TestScheduledRefreshTellsWhetherServersChanged(t *testing.T) {
 		{"one less", ssLink(), "changed"},
 		{"one more", trojanWS + "\n" + ssLink(), "changed"},
 		{"same again", trojanWS + "\n" + ssLink(), "refreshed"},
+		// A rule whose saved ID is gone follows the first server with its name.
+		{"two with one name", trojanWS + "\n" + ssLink() + "\n" + twin, "changed"},
+		{"another name moved between them", trojanWS + "\n" + twin + "\n" + ssLink(), "refreshed"},
+		{"the two swapped", twin + "\n" + trojanWS + "\n" + ssLink(), "changed"},
 	} {
 		p.set(tc.body, http.StatusOK)
 		now, got = now.Add(13*time.Hour), ""
