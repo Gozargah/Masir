@@ -1001,7 +1001,7 @@ func (a *app) startDaemonUpdate() {
 	}
 	a.updates.state.installGen++
 	a.updates.state.phase = updateStarting
-	a.updates.state.tunWasOn = a.status != nil && a.status.GetTunRunning()
+	a.updates.state.tunWasOn = a.tunnelToRestore()
 	client := ""
 	if a.cli.installed {
 		client = a.cli.path
@@ -1371,7 +1371,7 @@ func (a *app) startAppUpdate() {
 	if shared || a.appUpdateCoversDaemon() {
 		// A stopped tunnel during installation must not erase the requirement
 		// to restore the tunnel that was running before this attempt.
-		a.updates.state.tunWasOn = a.status != nil && a.status.GetTunRunning()
+		a.updates.state.tunWasOn = a.tunnelToRestore()
 	}
 	a.updates.state.installGen++
 	a.updates.state.phase = updateAppDownloading

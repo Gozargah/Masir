@@ -307,6 +307,31 @@ func TestInstallExpectsATunnelThatIsBeingTurnedOn(t *testing.T) {
 	})
 }
 
+// The same holds for an update that starts: the click on the switch a moment before it is
+// what the person expects afterwards, and the status hasn't caught up with it yet.
+func TestAnUpdateThatStartsExpectsTheTunnelAsClicked(t *testing.T) {
+	for name, tc := range map[string]struct{ running, click bool }{
+		"turned off just before": {true, false},
+		"turned on just before":  {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := connectedApp()
+			f.status.TunRunning = tc.running
+			a.applyStatus(f.status)
+			release := held(a)
+			defer release()
+			a.setPower(tc.click)
+			a.startDaemonUpdate()
+			if a.updates.state.phase != updateStarting {
+				t.Fatalf("phase %v: the update didn't start", a.updates.state.phase)
+			}
+			if a.updates.state.tunWasOn != tc.click {
+				t.Fatalf("the update expects the tunnel on = %v after a click for %v", a.updates.state.tunWasOn, tc.click)
+			}
+		})
+	}
+}
+
 func TestConnectionIndicatorOutcomes(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, tc := range []struct {
