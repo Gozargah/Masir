@@ -967,6 +967,35 @@ func TestFastestResultsExpireAfterThePanelClosed(t *testing.T) {
 	r.wantSelections()
 }
 
+// The line that says how a search ended speaks of numbers in the rows, and goes with them.
+func TestFastestOutcomeExpiresWithTheResults(t *testing.T) {
+	r := newFastestRig(t, ukServers())
+	tt := tester(r.a)
+	c := newAwayClock(t)
+	c.now = time.Now()
+	if err := tt.Click(fastestLabel); err != nil {
+		t.Fatal(err)
+	}
+	s := r.stream("s1")
+	r.a.leaveLatency()
+	r.answer(s, "c1", 30)
+	r.answer(s, "c2", 60)
+	r.idle()
+	tt.Frame()
+	const outcome = "The fastest server is already selected"
+	if !tt.HasText(outcome) {
+		t.Fatalf("no outcome: %q", tt.Texts())
+	}
+	c.now = c.now.Add(latencyKeep)
+	c.fire()
+	r.idle()
+	tt.Frame()
+	tt.Frame()
+	if _, measured := tt.Find("Test latency"); measured || tt.HasText(outcome) || !tt.HasText(fastestLabel) {
+		t.Fatalf("after the results expired: %q", tt.Texts())
+	}
+}
+
 // A server that left and returned stays without a number that had expired before.
 func TestLatencyOfAReturningServerStaysExpired(t *testing.T) {
 	f := ukServers()
