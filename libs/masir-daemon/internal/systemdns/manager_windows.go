@@ -17,5 +17,9 @@ func (m *Manager) Start(context.Context, string, []string) error { return nil }
 
 func (m *Manager) Stop() error { return nil }
 
+func (m *Manager) Leave() {}
+
+func (m *Manager) Adopt() {}
+
 // CheckTunRoute is a no-op on Windows: Xray's TUN adapter owns the route.
 func CheckTunRoute(context.Context, string, string) error { return nil }

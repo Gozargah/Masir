@@ -134,6 +134,12 @@ type app struct {
 	// latencyGen advances when config content rotates, so delayed probe results
 	// from the previous content cannot be recorded under the same key.
 	latencyGen map[serverKey]uint64
+	// latencyFloor is the last expiry in Unix milliseconds; awaySince is when the panel
+	// closed or lost focus, zero while it has the person's attention.
+	latencyFloor int64
+	awaySince    time.Time
+	awayTimer    *time.Timer
+	latencyTests int // subscriptions still being measured because the person asked
 
 	// What the person is doing.
 	path                   pagePath
@@ -667,7 +673,7 @@ func (a *app) refreshLists() {
 					a.serverRowsRev++
 				}
 				for _, s := range servers {
-					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
+					if r := s.cfg.GetLatency(); a.newerLatency(s.key, r.GetTestedAtMs()) && !a.testing[s.key] {
 						a.recordLatency(s.key, r)
 					}
 				}

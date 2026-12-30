@@ -76,6 +76,9 @@ func applyServiceDefinition(path, text string, _ bool) error {
 		if restoreErr != nil {
 			return fmt.Errorf("%w (restoring the previous service failed: %v)", err, restoreErr)
 		}
+		if priorRunning {
+			return serviceBackError{err}
+		}
 		return err
 	}
 	return nil

@@ -90,6 +90,14 @@ stock Xray can do, fails on proxy servers that drop that port. A failed lookup i
 with SERVFAIL, and an answer larger than a UDP client accepts is marked truncated so that
 it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the current client.
 
+`patches/xray-dns-retry.patch` keeps lookups working on a slow or lossy line. Stock Xray asks
+once, over one shared connection, so a single silent connection fails every lookup. With the
+patch a lookup asks again over a second connection after 1.5 and 5 seconds, and the first
+answer counts. An expired address, where the server's settings allow it, is used only when no
+new answer comes within a second. `ResetConnections` lets the daemon open new connections
+after sleep or a network change without emptying the cache. Without the patch the daemon
+replaces the whole DNS client instead.
+
 `patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
 connections with RST (and drop other IPv6 packets) when Masir sets
 `MASIR_TUN_BLOCK_IPV6=1`. Masir's DNS is IPv4-only, and this lets IPv6-preferring

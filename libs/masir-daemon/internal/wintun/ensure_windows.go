@@ -20,6 +20,21 @@ import (
 // served user cannot steer the write or replace the DLL before Xray loads it.
 func Ensure(dir string) error { return ensureWith(dir, dll, windowsOps()) }
 
+// Load loads this build's wintun.dll from dir, which it creates: a directory beside the
+// service's, that only administrators can write to. It is for a masir whose own directory
+// isn't like that. Xray asks for the DLL by its name and then gets the loaded one.
+func Load(dir string) error {
+	if err := geopack.EnsureInstalledDirectory(dir); err != nil {
+		return err
+	}
+	if err := Ensure(dir); err != nil {
+		return err
+	}
+	const loadWithAlteredSearchPath = 0x8 // the DLL's directory instead of ours, for what it needs
+	_, err := windows.LoadLibraryEx(filepath.Join(dir, Name), 0, loadWithAlteredSearchPath)
+	return err
+}
+
 // Windows uses a protected DACL owned by Administrators/SYSTEM, with read access for
 // Users so Xray can load the DLL.
 const wintunFileSDDL = "O:BAG:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)"
