@@ -36,6 +36,9 @@ make lima-cli-test                                 # the CLI in a real terminal,
   (`scripts/lima-test.sh`, `docs/lima.md`). It needs `limactl` and, for the Arch guest on
   Apple Silicon, QEMU; it is not part of `make test`. Run it when a change touches
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
+- FreeBSD (`apps/masir`, `libs/masir-core`, `libs/masir-daemon`; no desktop app) has no `make`
+  target: vet with `GOOS=freebsd go vet ./...` in those modules, and try service, tunnel and DNS
+  changes in a VM (`docs/freebsd.md`).
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -158,6 +161,11 @@ subscriptions while smoke-testing unless that is the change under test.
   own binary and restarts the service only when the file changed (the CLI and the app call
   it after a daemon update). A change to the unit must keep that path working, or existing
   installs never see it.
+- **FreeBSD's supervisor restarts every exit.** `daemon -r` can't tell a clean exit from a
+  crash, so an exit that was asked for goes through `service.EndSupervision`; a new way to stop
+  the daemon must too, or it comes back. The tunnel's own sockets use FIB 1 (`EscapeFIB`): a
+  socket the daemon opens outside Xray while the tunnel runs needs it as well, as the latency
+  probes do.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

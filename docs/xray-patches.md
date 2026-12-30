@@ -135,3 +135,13 @@ builds the instance around them.
 connections and then close. Since v26.12 a handler takes its connections with it, so
 switching servers, or adding the first routing rule (which replaces the proxy port's
 inbound), would cut them. A TUN inbound still closes at once.
+
+`patches/xray-freebsd-find-process.patch` finds the program behind a connection on FreeBSD,
+where stock Xray has no lookup and app rules never match. It reads the kernel's socket and
+open-file lists as `sockstat` does. It also asks for the machine's addresses each time: Xray
+keeps them for a minute, and the address of a tunnel that just came up isn't among them, so
+app rules were ignored until the minute was over.
+
+`patches/xray-tun-freebsd-escape-routes.patch` keeps FreeBSD's second routing table empty after
+a disconnect. The route monitor could write its routes again while the tunnel closed, and they
+then named a gateway the next network may not have.

@@ -15,7 +15,7 @@ builds:
     dir: apps/masir
     binary: masir
     env: [CGO_ENABLED=0]
-    goos: [darwin, linux, windows] # Windows builds embed the Wintun driver TUN needs
+    goos: [darwin, linux, windows, freebsd] # Windows builds embed the Wintun driver TUN needs
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags:
@@ -108,6 +108,7 @@ release:
     | **macOS** | [Apple Silicon](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-darwin-{{ .Version }}-arm64.tar.gz) · [Intel](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-darwin-{{ .Version }}-amd64.tar.gz) |
     | **Windows** | [x64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-windows-{{ .Version }}-amd64.zip) · [ARM64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-windows-{{ .Version }}-arm64.zip) |
     | **Linux** | [x64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-linux-{{ .Version }}-amd64.tar.gz) · [ARM64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-linux-{{ .Version }}-arm64.tar.gz) |
+    | **FreeBSD** | [x64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-freebsd-{{ .Version }}-amd64.tar.gz) · [ARM64](https://github.com/Gozargah/Masir/releases/download/{{ .Tag }}/masir-cli-freebsd-{{ .Version }}-arm64.tar.gz) |
 
     <details><summary>What are the other files?</summary>
 
