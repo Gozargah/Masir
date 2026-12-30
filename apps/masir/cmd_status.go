@@ -384,6 +384,8 @@ func (c *connectivity) verdict() {
 	switch {
 	case c.Proxy.OK && c.NamesFail:
 		fmt.Println(ui.Red("✖") + " The proxy works, but host names don't resolve. `masir doctor` checks DNS.")
+	case c.Internet.OK && c.Proxy.Skipped != "" && c.NamesFail:
+		fmt.Println(ui.Red("✖") + " The internet works, but host names don't resolve. `masir doctor` checks DNS.")
 	case c.Internet.OK && c.Proxy.OK:
 		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK:
