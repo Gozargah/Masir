@@ -6,6 +6,7 @@ import (
 	"log"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 
 	"github.com/xtls/xray-core/app/dispatcher"
 	appdns "github.com/xtls/xray-core/app/dns"
@@ -25,6 +26,7 @@ type instance struct {
 	routes    *scopedRouter
 	observers *liveObservatory
 	dns       *liveDNS // nil when the config has no DNS section
+	dnsHeard  atomic.Int64
 	// leaving holds, for each outbound tag that has no count of its connections, the
 	// contexts of the handlers it was taken from. One ends when its handler closes.
 	leaving map[string][]context.Context
@@ -105,7 +107,7 @@ func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns
 		if err != nil {
 			return err
 		}
-		i.dns = newLiveDNS(client)
+		i.dns = newLiveDNS(client, &i.dnsHeard)
 		i.DNS = i.dns
 		i.AddComponents(i.dns)
 	}
@@ -175,7 +177,7 @@ func (i *instance) removeInbound(ctx context.Context, tag string) error {
 }
 
 func (i *instance) newDNS(cfg *appdns.Config) (*appdns.DNS, error) {
-	return appdns.New(i.Ctx, cfg, i.Dispatcher, i.FakeDNS)
+	return appdns.New(i.Ctx, cfg, dnsDispatcher{i.Dispatcher, &i.dnsHeard}, i.FakeDNS)
 }
 
 func (i *instance) newRouter(cfg *router.Config) (*router.Router, error) {

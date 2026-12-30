@@ -71,7 +71,7 @@ func (s *Server) status() *pb.Status {
 		XrayRunning:      s.xray.Running(),
 		ProxyRunning:     s.running.proxy,
 		ProxyAddress:     s.running.proxyAddr,
-		TunRunning:       s.running.tun,
+		TunRunning:       s.running.tun && !s.down.Load(),
 		LastError:        s.lastErr,
 		Settings:         settings,
 		Revision:         s.changes.revision.Load(),

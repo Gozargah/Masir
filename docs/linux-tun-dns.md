@@ -34,7 +34,9 @@ it. If `/etc/resolv.conf` names only the stopped systemd-resolved, nothing could
 the tunnel doesn't start either. An `/etc/resolv.conf` that
 names only IPv6 resolvers gets no answers, since IPv6 can't be redirected.
 
-The table goes away with the tunnel. After a crash it stays until the daemon starts again,
+The table goes away with the tunnel, except while an update restarts the service: then it
+stays until the new daemon replaces it, or until `masir daemon hold` gives up
+([updates](updates.md#traffic-while-the-service-restarts)). After a crash it stays until the daemon starts again,
 so lookups fail rather than leak; `sudo nft delete table inet masir_dns` removes it by hand.
 
 Limits:
