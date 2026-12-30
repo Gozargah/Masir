@@ -18,10 +18,11 @@ const (
 	editSubscriptionPath    pagePath = "/subscriptions/details/edit"
 	onboardingPath          pagePath = "/onboarding"
 	renameServerPath        pagePath = "/servers/rename"
+	troubleshootingPath     pagePath = "/troubleshooting"
 )
 
 // page is one page of the panel: where the router shows it, how tall it opens
-// over the main page, what it does as it opens, and how it draws itself. A new
+// over the main page, what it does as it opens and closes, and how it draws itself. A new
 // page is one row here and its build method; openPage, syncPage and the
 // router's view all read the same table.
 type page struct {
@@ -29,6 +30,7 @@ type page struct {
 	title  string
 	height float32 // sub pages: how tall they must be
 	enter  func(*app)
+	leave  func(*app) // also when the panel closes on the page
 	build  func(*app, palette)
 	main   bool
 }
@@ -77,6 +79,14 @@ func init() {
 			build:  (*app).onboardingView,
 			main:   false,
 		},
+		{
+			path:   troubleshootingPath,
+			title:  "Troubleshooting",
+			height: troubleshootingHeight,
+			enter:  (*app).runChecks,
+			leave:  (*app).stopChecks,
+			build:  (*app).troubleshootingView,
+		},
 	}
 }
 
@@ -114,9 +124,18 @@ func (a *app) installRouter() {
 	// The router starts on the main page, and so does the panel. The field's
 	// zero value is no page at all, which every "is this a sub page" test would
 	// read as one; a router is made before the first frame, so it lands here.
-	a.path, a.lastSub = mainPath, mainPath
+	a.setPath(mainPath)
+	a.lastSub = mainPath
 	a.subpageMove = false
 	a.motion.detail = spring{}
+}
+
+// setPath changes the page shown, and ends what the one it leaves was doing.
+func (a *app) setPath(p pagePath) {
+	if leave := pageOf(a.path).leave; leave != nil && a.path != p {
+		leave(a)
+	}
+	a.path = p
 }
 
 // resetRouter puts the router back at the main page with an empty history:
@@ -135,9 +154,13 @@ func (a *app) resetRouter() {
 // openPage goes to a page through the router. A page opening from the main one asks for
 // its height in the click's frame; a window that follows the springs takes it a frame at a
 // time instead, from the page syncPage reads.
-func (a *app) openPage(s pagePath) {
+func (a *app) openPage(s pagePath) { a.openLocation(string(pageOf(s).path)) }
+
+// openLocation is openPage for a page's path with a query, which the router keeps with
+// that entry of its history.
+func (a *app) openLocation(loc string) {
 	defer a.refreshUI()
-	a.router.Push(string(pageOf(s).path))
+	a.router.Push(loc)
 	a.syncPage()
 	a.requestHeight()
 }
@@ -171,7 +194,7 @@ func (a *app) syncPage() {
 	}
 	// A page pushed over the editor leaves it to come back to; Back leaves it for good.
 	a.ruleCovered = (a.path == ruleEditPath || a.ruleCovered) && pg.path != ruleEditPath && !a.router.CanGoForward()
-	a.path = pg.path
+	a.setPath(pg.path)
 	if !pg.main {
 		a.lastSub = pg.path
 	}

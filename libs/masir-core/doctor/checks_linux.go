@@ -80,9 +80,11 @@ func checkSELinux(ctx context.Context, env Env) Result {
 		restore = "sudo " + restore
 	}
 	return Result{
-		State:  Fail,
-		Detail: detail + ", so the next service start runs in a confined domain with no network.",
-		Fix:    fmt.Sprintf("Relabel it and restart: `%s` then `masir daemon restart` (`masir daemon label` does both).", restore),
+		State: Fail,
+		Detail: env.words(detail+", so the next service start runs in a confined domain with no network.",
+			fmt.Sprintf("SELinux has the wrong label for Masir's service program %s, so the service has no network the next time it starts.", bin)),
+		Fix: env.words(fmt.Sprintf("Relabel it and restart: `%s` then `masir daemon restart` (`masir daemon label` does both).", restore),
+			"Repair the label and restart the service with `masir daemon label`."),
 	}
 }
 
@@ -101,7 +103,7 @@ func checkAVC(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Skip,
 			Detail: "This account cannot read the system journal, so SELinux denials cannot be confirmed.",
-			Fix:    "Run it as a user in the `adm`, `systemd-journal` or `wheel` group.",
+			Fix:    env.words("Run it as a user in the `adm`, `systemd-journal` or `wheel` group.", ""),
 		}
 	}
 	denials := 0
@@ -113,8 +115,9 @@ func checkAVC(ctx context.Context, env Env) Result {
 	if denials > 0 {
 		return Result{
 			State:  Warn,
-			Detail: fmt.Sprintf("%d SELinux denials mention masir in the last 10 minutes.", denials),
-			Fix:    "If masir cannot connect or open its tunnel, relabel its service binary (`masir daemon label`) and restart it.",
+			Detail: fmt.Sprintf(env.words("%d SELinux denials mention masir in the last 10 minutes.", "%d SELinux denials mention Masir in the last 10 minutes."), denials),
+			Fix: env.words("If masir cannot connect or open its tunnel, relabel its service binary (`masir daemon label`) and restart it.",
+				"If Masir can't connect or open its tunnel, repair its service program with `masir daemon label`."),
 		}
 	}
 	// An empty audit stream is also what a journal without the audit transport
@@ -124,7 +127,7 @@ func checkAVC(ctx context.Context, env Env) Result {
 	if perr != nil || strings.TrimSpace(string(probe)) == "" {
 		return Result{State: Skip, Detail: "The journal carries no audit records here, so SELinux denials cannot be confirmed."}
 	}
-	return Result{State: OK, Detail: "No SELinux denials mention masir in the last 10 minutes.", Summary: "none in 10 min"}
+	return Result{State: OK, Detail: env.words("No SELinux denials mention masir in the last 10 minutes.", "No SELinux denials mention Masir in the last 10 minutes."), Summary: "none in 10 min"}
 }
 
 // checkDefaultRoute catches another VPN or a manual route out-ranking the
@@ -135,7 +138,7 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 	}
 	out, err := runCommand(ctx, "ip", "-4", "route", "show", "default")
 	if err != nil {
-		return Result{State: Skip, Detail: "The route table could not be read with `ip`."}
+		return Result{State: Skip, Detail: env.words("The route table could not be read with `ip`.", "The system's routes could not be read.")}
 	}
 	best, bestMetric := "", 1<<31-1
 	for _, line := range strings.Split(string(out), "\n") {
@@ -166,9 +169,11 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 	}
 	if best != tun {
 		return Result{
-			State:  Warn,
-			Detail: fmt.Sprintf("The IPv4 default route goes through %s, not through the tunnel (%s): traffic can bypass masir.", best, tun),
-			Fix:    "Another VPN or a manual route is winning. Disconnect the other one, or reconnect masir so its route has the lowest metric.",
+			State: Warn,
+			Detail: fmt.Sprintf(env.words("The IPv4 default route goes through %s, not through the tunnel (%s): traffic can bypass masir.",
+				"Traffic leaves through %s instead of the tunnel (%s), so it can bypass Masir."), best, tun),
+			Fix: env.words("Another VPN or a manual route is winning. Disconnect the other one, or reconnect masir so its route has the lowest metric.",
+				"Another VPN is probably taking over. Disconnect it, then turn Masir off and on again."),
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("The IPv4 default route goes through the tunnel (%s, metric %d).", tun, bestMetric),
@@ -199,7 +204,8 @@ func checkIPv6(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Warn,
 			Detail: "IPv6 traffic does not get through the tunnel: a well-known address did not answer.",
-			Fix:    "Apps that prefer IPv6 can stall or disconnect while packets are silently dropped. Reconnect masir (`masir disconnect` then `masir connect`); if it persists, `masir logs --level error` shows why.",
+			Fix: env.words("Apps that prefer IPv6 can stall or disconnect while packets are silently dropped. Reconnect masir (`masir disconnect` then `masir connect`); if it persists, `masir logs --level error` shows why.",
+				"Apps that prefer IPv6 can stall. Turn Masir off and on again. If it stays this way, `masir logs --level error` shows why."),
 		}
 	}
 	conn.Close()
@@ -243,10 +249,11 @@ func checkMTU(ctx context.Context, env Env) Result {
 		return Result{State: Skip, Detail: "The tunnel is off."}
 	}
 	if _, err := lookPath("ping"); err != nil {
-		return Result{State: Skip, Detail: "`ping` is not installed, so packet size cannot be probed."}
+		return Result{State: Skip, Detail: env.words("`ping` is not installed, so packet size cannot be probed.", "The ping tool is not installed, so packet size cannot be tested.")}
 	}
 	if out, err := runCommand(ctx, "ping", "-q", "-c", "1", "-W", "1", mtuProbeTarget); err != nil {
-		return Result{State: Skip, Detail: fmt.Sprintf("The network did not answer a plain ping (%s), so the size probe proves nothing.", firstLine(out))}
+		return Result{State: Skip, Detail: env.words(fmt.Sprintf("The network did not answer a plain ping (%s), so the size probe proves nothing.", firstLine(out)),
+			"The network did not answer a ping, so packet size could not be tested."), Cause: firstLine(out)}
 	}
 	out, err := runCommand(ctx, "ping", "-q", "-M", "do", "-s", "1472", "-c", "1", "-W", "1", mtuProbeTarget)
 	if err == nil {
@@ -254,7 +261,8 @@ func checkMTU(ctx context.Context, env Env) Result {
 	}
 	if text := strings.ToLower(string(out)); strings.Contains(text, "option") && (strings.Contains(text, "unrecognized") || strings.Contains(text, "invalid")) {
 		// busybox's ping can't forbid fragmentation, and says so instead of probing.
-		return Result{State: Skip, Detail: "This system's `ping` cannot probe packet size; the one from iputils can."}
+		return Result{State: Skip, Detail: env.words("This system's `ping` cannot probe packet size; the one from iputils can.",
+			"This system's ping tool can't test packet size.")}
 	}
 	if pmtu := localMTURejection(string(out)); pmtu != "" {
 		return Result{
@@ -264,9 +272,12 @@ func checkMTU(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{
-		State:  Warn,
-		Detail: fmt.Sprintf("Small packets pass, but a full-size (1500-byte) packet gets no reply: %s.", firstLine(out)),
-		Fix:    "This is the classic MTU blackhole — downloads stall halfway. Lower the tunnel MTU (1400 usually works); the setting is not exposed yet, so please report this.",
+		State: Warn,
+		Detail: env.words(fmt.Sprintf("Small packets pass, but a full-size (1500-byte) packet gets no reply: %s.", firstLine(out)),
+			"Small packets pass, but full-size ones get lost, so downloads can stall halfway."),
+		Cause: firstLine(out),
+		Fix: env.words("This is the classic MTU blackhole — downloads stall halfway. Lower the tunnel MTU (1400 usually works); the setting is not exposed yet, so please report this.",
+			"Masir has no setting for this yet. Please report it, with a copy of this report."),
 	}
 }
 
@@ -307,10 +318,10 @@ const churnWindow = 10 * time.Minute
 // toggling masir, or a supervisor retrying) looks like instability from outside.
 func checkChurn(ctx context.Context, env Env) Result {
 	if !env.DaemonRunning {
-		return Result{State: Skip, Detail: "The daemon is not running, so there are no Xray starts to count."}
+		return Result{State: Skip, Detail: env.words("The daemon is not running, so there are no Xray starts to count.", "The background service is not running, so there are no Xray starts to count.")}
 	}
 	if env.StatusError != "" || env.LogsError != "" {
-		return Result{State: Skip, Detail: "The daemon's log could not be read, so Xray's starts cannot be counted."}
+		return Result{State: Skip, Detail: env.words("The daemon's log could not be read, so Xray's starts cannot be counted.", "Masir's log could not be read, so Xray's starts cannot be counted.")}
 	}
 	cutoff := time.Now().Add(-churnWindow)
 	starts := 0
@@ -324,7 +335,8 @@ func checkChurn(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Warn,
 			Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes),
-			Fix:    "Something keeps restarting Xray: a config that fails at start, an app or script toggling masir, or a supervisor retrying. `masir logs --level error` names the reason.",
+			Fix: env.words("Something keeps restarting Xray: a config that fails at start, an app or script toggling masir, or a supervisor retrying. `masir logs --level error` names the reason.",
+				"Something keeps restarting it, such as a server that fails to start or an app that turns Masir on and off. `masir logs --level error` shows the reason."),
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("Xray was started %d times in the last %d minutes.", starts, minutes),

@@ -260,16 +260,27 @@ func (a *app) banner(p palette) {
 		errorBanner(p, title, inlineHint(errors.New(a.status.LastError), "check your server and rules, then reconnect"), func() {
 			defer a.refreshUI()
 			a.dismissed = a.status.LastError
+		}, func() {
+			why := ui.ButtonBase().Key("banner-troubleshoot").Label("Check for Problems").Style(style.Padding(0), style.AlignSelf(style.Start), style.Cursor(style.CursorPointer))
+			why.Children(func() { label("Check for Problems", sizeCaption, 14, 500, p.accent) })
+			why.OnClick(func() {
+				defer a.refreshUI()
+				a.openTroubleshooting()
+			})
 		})
 	})
 }
 
-// errorBanner is a card saying what is wrong, with a button to close it if dismiss is set.
-func errorBanner(p palette, title, detail string, dismiss func()) {
+// errorBanner is a card saying what is wrong, with a button to close it if dismiss is set,
+// and below the text any more the caller adds.
+func errorBanner(p palette, title, detail string, dismiss func(), more ...func()) {
 	ui.Row().Style(style.Gap(tw(1.5)), style.Padding(tw(2.5), tw(3)), style.Radius(cardRadius), style.Background(p.errorSurface), style.BorderWidth(1), style.BorderColor(p.errorBorder), style.Align(style.Start)).Children(func() {
 		ui.Column().Style(style.Grow(1), style.Gap(tw(1.5))).Children(func() {
 			label(title, sizeSubhead, 16, 600, p.errorC)
 			label(detail, sizeCaption, 14, 400, p.text).Style(style.MaxLines(4)).Selectable()
+			for _, fn := range more {
+				fn()
+			}
 		})
 		if dismiss != nil {
 			iconButton("dismiss", iconX, "Dismiss", p, iconXS, variantGhost, 11).OnClick(dismiss)
