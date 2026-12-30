@@ -209,11 +209,14 @@ subscriptions while smoke-testing unless that is the change under test.
   router and `router_transition_stock.go`. Edit the transition in `app.pageTransition`.
 - **Rows are reordered by dragging, up and down alone.** Give `listState` a `Reorder` and a
   `Lifted` look (`reorder.go`, `list_state.go`); no menu or button moves a row, the command
-  line has those. `patches/mygo-list-reorder-vertical.patch` keeps the row dragged in its
-  column and inside its list. It changes nothing in MyGo's API, so there is no
-  `mygo_patched` code for it, and the stock MyGo of the headless tests lets the row follow
-  the pointer sideways: its own test is in the patch (`ui/masir_reorder_lock_test.go`), and
-  by hand a drag in a `make gui-dev` window shows it. A row's child must not take
+  line has those. `patches/mygo-list-reorder-room.patch` keeps the row dragged in its
+  column and inside its list, and has the other rows slide out of its way, so the gap is
+  where a drop puts it. The slide only paints: a row keeps its place in the layout and shows
+  beside it, as a `Draggable` does. The patch changes nothing in MyGo's API, so there is no
+  `mygo_patched` code for it, and the stock MyGo of the headless tests draws a line and lets
+  the row follow the pointer sideways: its own tests are in the patch
+  (`ui/masir_reorder_lock_test.go`, run with `GOWORK=off go test ./ui` in a patched copy of
+  MyGo), and by hand a drag in a `make gui-dev` window shows it. A row's child must not take
   `OnPointer`, which stops a drag that starts there.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
