@@ -12,7 +12,8 @@ const (
 	exitUnreachable            = 20 // the release host couldn't be reached
 )
 
-// Exit codes of `masir connect`, for scripts; README lists them.
+// Exit codes for scripts. A number means the same whichever command returns it; README lists
+// them, and codedReason names them for --json.
 const (
 	exitNoConnectivity = 30 // masir is on, and the connection doesn't work
 	exitRolledBack     = 31 // the tunnel was turned off again (see connectTrial)

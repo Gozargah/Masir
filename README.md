@@ -161,6 +161,12 @@ at first. Once it is up, you type the short code on the screen to keep it. If yo
 that long, then log in again. Nothing is saved before you confirm: a restart in the meantime
 goes back too.
 
+`masir daemon start`, `restart` and `enable` do the same when they bring up a tunnel that you
+had turned on before. A boot of the machine doesn't: it has nobody to ask, so a tunnel you
+confirmed comes back by itself. One that nobody confirmed is saved as off and stays off, also
+after a reboot, until you run `masir connect` again; Masir stays on in proxy mode meanwhile.
+Restarting a tunnel that is up already asks nothing, because your session lives with it.
+
 ```sh
 masir connect --confirm-within 60    # more time to confirm (5 to 600 seconds)
 masir connect --yes                  # don't ask, keep the tunnel whatever happens
@@ -172,18 +178,24 @@ then keeps the tunnel only if it sees for itself that replies still reach the SS
 that the connection works, and turns it off again otherwise. On Linux it checks that the client
 received what the command printed; if its output goes somewhere else, and on macOS and Windows,
 that the way back to the client hasn't moved into the tunnel. Where it can't tell at all, it
-refuses before changing anything; use `--yes` or `--proxy` there. In tmux or screen, what
+refuses before changing anything; use `--yes` or `--proxy` there. It also refuses, or asks
+in a terminal, when the installed service is an older version that can't try the tunnel first.
+In tmux or screen, what
 counts is where the session was started.
 
-`masir connect` also tests the connection, and its exit status says how it went:
+`masir connect` also tests the connection, and fails when it doesn't work.
+
+### Exit status
+
+A number means the same whichever command returns it.
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Connected, and the connection works (or wasn't tested, with `--no-check`) |
+| 0 | It worked. For `masir connect`, the connection does too (unless `--no-check` skipped the test) |
+| 1 | It failed. The message says why, and what is left running, if anything |
 | 30 | Connected, but the server doesn't respond, names don't resolve, or nothing answers. Masir stays on |
 | 31 | The tunnel was turned off again: nobody confirmed it, it cut the session off, or the connection didn't work |
 | 130 | You quit |
-| 1 | Anything else. The message says what is left running, if anything |
 
 ## Routing rules
 
@@ -284,7 +296,7 @@ masir settings reset mixedPort
 | `masir traffic [--json]` | Download and upload through masir, live |
 | `masir logs [--no-follow] [--level debug\|info\|warn\|error]` | Show recent daemon and Xray activity, then follow it |
 | `masir get-config` | Print the exact Xray config masir runs |
-| `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service |
+| `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service. Over SSH they [ask you to confirm](#on-a-server) a tunnel that comes up |
 | `masir daemon rollback` | Put the service's previous version back after an update that didn't start |
 | `masir menu` | Every command, one pick away |
 

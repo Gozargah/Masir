@@ -718,6 +718,37 @@ def v10(r):
     r.run("masir disconnect", want="Disconnected")
 
 
+@scenario("V11", "service", "Start the service from a remote session, with a saved tunnel", needs="V02")
+def v11(r):
+    def tunnel_saved():
+        with open(f"{machine.config_dir(r.home)}/settings.json") as f:
+            s = json.load(f)
+        r.check(s["power"], "masir is saved as off")
+        return s["tun"]
+
+    def type_code(t):
+        t.type(re.search(r"Type (\d{3}) to keep", t.screen()).group(1))
+        t.key("Enter")
+
+    code = ("wait", r"Type \d{3} to keep", 40)
+    asks = [("wait", ASKS), ("type", PASSWORD), ("key", "Enter")]
+    for command in ("start", "restart", "enable"):
+        r.term(env=REMOTE)
+        r.quiet("sudo -k; masir connect --yes && masir daemon stop")
+        r.check(tunnel_saved(), "setup: the tunnel is saved as on")
+        r.run(f"masir daemon {command} --confirm-within 6", *asks, code, r.snap(command), ("key", "Enter"), exit=31,
+              want=["remote session", "within 6 seconds", "The tunnel stays off until"], timeout=60)
+        r.check(not tunnel_saved(), "a tunnel nobody confirmed comes back at the next start")
+    r.quiet("masir connect --yes && masir daemon stop")
+    r.run("masir daemon start", code, type_code, want=["The tunnel is on", "Confirmed"], timeout=60)
+    r.check(tunnel_saved(), "a confirmed tunnel isn't saved")
+    r.run("masir daemon restart", want="Service restarted", never="to keep the tunnel", timeout=60)  # it is up already
+    r.quiet("masir daemon stop")
+    r.term()
+    r.run("masir daemon start", want="service is running", never="to keep the tunnel", timeout=60)  # not remote
+    r.run("masir disconnect", want="Disconnected")
+
+
 @scenario("V06", "service", "Run with sudo by habit", needs="V02")
 def v06(r):
     r.term()
