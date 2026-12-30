@@ -734,18 +734,19 @@ def v11(r):
     asks = [("wait", ASKS), ("type", PASSWORD), ("key", "Enter")]
     for command in ("start", "restart", "enable"):
         r.term(env=REMOTE)
-        r.quiet("sudo -k; masir connect --yes && masir daemon stop")
+        r.quiet("masir connect --yes --no-check && masir daemon stop")
         r.check(tunnel_saved(), "setup: the tunnel is saved as on")
         r.run(f"masir daemon {command} --confirm-within 6", *asks, code, r.snap(command), ("key", "Enter"), exit=31,
               want=["remote session", "within 6 seconds", "The tunnel stays off until"], timeout=60)
         r.check(not tunnel_saved(), "a tunnel nobody confirmed comes back at the next start")
-    r.quiet("masir connect --yes && masir daemon stop")
+        r.run("masir daemon start", want="already running")  # nothing starts, so nothing is asked
+    r.quiet("masir connect --yes --no-check && masir daemon stop")
     r.run("masir daemon start", code, type_code, want=["The tunnel is on", "Confirmed"], timeout=60)
     r.check(tunnel_saved(), "a confirmed tunnel isn't saved")
     r.run("masir daemon restart", want="Service restarted", never="to keep the tunnel", timeout=60)  # it is up already
     r.quiet("masir daemon stop")
     r.term()
-    r.run("masir daemon start", want="service is running", never="to keep the tunnel", timeout=60)  # not remote
+    r.run("masir daemon start", *asks, want="service is running", never="to keep the tunnel", timeout=60)  # not remote
     r.run("masir disconnect", want="Disconnected")
 
 
