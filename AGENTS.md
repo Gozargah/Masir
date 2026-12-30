@@ -137,6 +137,15 @@ subscriptions while smoke-testing unless that is the change under test.
   takes a minute to notice. `internal/xray/reconnect.go` renews them on a lost address,
   after sleep, and when DNS goes silent. It must drain old outbounds, not close them, and
   never answer a lookup outside the DoH path. See `docs/macos-tun-dns.md`.
+- **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
+  before the old daemon's goes away, so nothing leaves around the tunnel until the new one
+  runs. Work that restarts the service for an update goes through `holdTrafficFn`
+  (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
+  ends after `hold.Limit` whatever the new version does, a failed hold never stops an
+  update, and it is its own process with nothing left behind when it dies. Don't replace it
+  with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
+  system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
+  `docs/updates.md`.
 - **On Unix the CLI is a client, not a supervisor, and never runs as root.** A root
   `masir` reads root's config directory and looks for root's socket, while the daemon it
   starts serves `SUDO_UID`: they never meet, and the command waits out a timeout it
