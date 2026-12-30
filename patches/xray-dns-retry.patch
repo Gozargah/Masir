@@ -1,0 +1,303 @@
+diff --git a/app/dns/doh_connections.go b/app/dns/doh_connections.go
+new file mode 100644
+index 0000000..ac700b8
+--- /dev/null
++++ b/app/dns/doh_connections.go
+@@ -0,0 +1,173 @@
++package dns
++
++import (
++	"context"
++	"net/http"
++	"sync"
++	"sync/atomic"
++	"time"
++
++	"github.com/xtls/xray-core/common/errors"
++	"github.com/xtls/xray-core/common/http2"
++)
++
++// A DoH server's lookups share one connection. When that goes silent, lookups would wait on
++// it until they fail. So one without an answer also asks over a second connection, and the
++// first answer counts.
++var dohRetryAt = [...]time.Duration{1500 * time.Millisecond, 5 * time.Second}
++
++const (
++	dohSilence    = time.Second     // without any answer, a connection is worse than the other
++	dohOpenTime   = 3 * time.Second // what a new one gets to open
++	dohAskTimeout = 8 * time.Second
++)
++
++// dohConnection is an HTTP client of its own, which HTTP/2 gives one connection.
++type dohConnection struct {
++	http.Client
++	opened  time.Time
++	waiting atomic.Int64 // since when lookups wait without any answer; 0 if none do
++}
++
++func (c *dohConnection) silent() bool {
++	since := c.waiting.Load()
++	return since != 0 && time.Since(time.Unix(0, since)) > dohSilence && time.Since(c.opened) > dohOpenTime
++}
++
++type dohConnections struct {
++	client http.Client // the model for new ones; it has no connection itself
++
++	mu   sync.Mutex
++	list [2]*dohConnection // new lookups use the first
++}
++
++func (c *dohConnections) open() *dohConnection {
++	model := c.client.Transport.(*http2.Transport)
++	return &dohConnection{opened: time.Now(), Client: http.Client{Transport: &http2.Transport{
++		Browser:         model.Browser,
++		IdleConnTimeout: model.IdleConnTimeout,
++		ReadIdleTimeout: model.ReadIdleTimeout,
++		DialTLSContext:  model.DialTLSContext,
++	}}}
++}
++
++func (c *dohConnections) first() *dohConnection {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if other := c.list[1]; c.list[0] == nil || other != nil && other.waiting.Load() == 0 && c.list[0].silent() {
++		c.list[0], c.list[1] = other, c.list[0]
++	}
++	if c.list[0] == nil {
++		c.list[0] = c.open()
++	}
++	return c.list[0]
++}
++
++// besides returns another connection than used, a new one if that is silent too.
++func (c *dohConnections) besides(used *dohConnection) *dohConnection {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	i := 0
++	if c.list[0] == used {
++		i = 1
++	}
++	if c.list[i] != nil && c.list[i].silent() {
++		c.list[i].CloseIdleConnections() // release does the rest once nothing uses it
++		c.list[i] = nil
++	}
++	if c.list[i] == nil {
++		c.list[i] = c.open()
++	}
++	return c.list[i]
++}
++
++// remove makes later lookups open new connections in place of these. Lookups that still
++// use them can finish.
++func (c *dohConnections) remove(match func(*dohConnection) bool) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	for i, conn := range c.list {
++		if conn != nil && match(conn) {
++			c.list[i] = nil
++			conn.CloseIdleConnections()
++		}
++	}
++}
++
++func (c *dohConnections) reset() { c.remove(func(*dohConnection) bool { return true }) }
++
++// release closes a connection that was replaced, once nothing uses it.
++func (c *dohConnections) release(conn *dohConnection) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.list[0] != conn && c.list[1] != conn {
++		conn.CloseIdleConnections()
++	}
++}
++
++// ResetConnections makes new lookups open new connections. The cache stays.
++func (s *DNS) ResetConnections() {
++	for _, client := range s.clients {
++		if server, ok := client.server.(*DoHNameServer); ok {
++			server.connections.reset()
++		}
++	}
++}
++
++func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, error) {
++	type reply struct {
++		answer []byte
++		err    error
++	}
++	replies := make(chan reply, 1+len(dohRetryAt))
++	ask := func(conn *dohConnection) {
++		conn.waiting.CompareAndSwap(0, time.Now().UnixNano())
++		go func() {
++			// It outlives the lookup: a late answer shows that the connection works again.
++			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dohAskTimeout)
++			defer cancel()
++			answer, err := s.ask(ctx, conn, b)
++			if err == nil {
++				conn.waiting.Store(0)
++			} else if ctx.Err() == nil {
++				s.connections.remove(func(c *dohConnection) bool { return c == conn })
++			}
++			replies <- reply{answer, err}
++			s.connections.release(conn)
++		}()
++	}
++
++	began := time.Now()
++	timer := time.NewTimer(dohRetryAt[0])
++	defer timer.Stop()
++	conn := s.connections.first()
++	ask(conn)
++	for asked, failed := 1, 0; ; {
++		select {
++		case <-ctx.Done():
++			return nil, ctx.Err()
++		case r := <-replies:
++			if r.err == nil {
++				return r.answer, nil
++			}
++			if failed++; failed < asked {
++				continue
++			}
++			if asked > len(dohRetryAt) {
++				return nil, r.err
++			}
++			errors.LogInfoInner(ctx, r.err, s.Name(), " failed; asking again")
++			conn = s.connections.first()
++		case <-timer.C:
++			if asked > len(dohRetryAt) {
++				continue
++			}
++			conn = s.connections.besides(conn)
++		}
++		ask(conn)
++		if asked < len(dohRetryAt) {
++			timer.Reset(time.Until(began.Add(dohRetryAt[asked])))
++		}
++		asked++
++	}
++}
+diff --git a/app/dns/nameserver_cached.go b/app/dns/nameserver_cached.go
+index 25d15a4..04806a0 100644
+--- a/app/dns/nameserver_cached.go
++++ b/app/dns/nameserver_cached.go
+@@ -10,6 +10,8 @@ import (
+ 	"github.com/xtls/xray-core/common/log"
+ 	"github.com/xtls/xray-core/common/net"
+ 	"github.com/xtls/xray-core/common/signal/pubsub"
++
++	"golang.org/x/net/dns/dnsmessage"
+ )
+ 
+ type CachedNameserver interface {
+@@ -32,11 +34,8 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
+ 					log.Record(&log.DNSLog{Server: cache.name, Domain: fqdn, Result: ips, Status: log.DNSCacheHit, Elapsed: 0, Error: err})
+ 					return ips, uint32(ttl), err
+ 				}
+-				if cache.serveStale && (cache.serveExpiredTTL == 0 || cache.serveExpiredTTL < ttl) {
+-					errors.LogDebugInner(ctx, err, cache.name, " cache OPTIMISTE ", fqdn, " -> ", ips)
+-					log.Record(&log.DNSLog{Server: cache.name, Domain: fqdn, Result: ips, Status: log.DNSCacheOptimiste, Elapsed: 0, Error: err})
+-					go pull(ctx, s, fqdn, option)
+-					return ips, 1, err
++				if len(ips) > 0 && cache.serveStale && (cache.serveExpiredTTL == 0 || cache.serveExpiredTTL < ttl) {
++					return fetchOrStale(ctx, s, fqdn, option, ips)
+ 				}
+ 			}
+ 		}
+@@ -47,7 +46,32 @@ func queryIP(ctx context.Context, s CachedNameserver, domain string, option dns.
+ 	return fetch(ctx, s, fqdn, option)
+ }
+ 
+-func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) {
++// staleAfter is how long a lookup waits for a new answer when it has an expired one.
++const staleAfter = time.Second
++
++// fetchOrStale prefers a new answer, also one that says the name is gone. The expired one
++// is for a server that is slow or can't be reached (RFC 8767).
++func fetchOrStale(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption, stale []net.IP) ([]net.IP, uint32, error) {
++	fresh := make(chan result, 1)
++	go func() { fresh <- pull(ctx, s, fqdn, option) }()
++	timer := time.NewTimer(staleAfter)
++	defer timer.Stop()
++	select {
++	case r := <-fresh:
++		code := dns.RCodeFromError(r.error)
++		if r.error == nil || go_errors.Is(r.error, dns.ErrEmptyResponse) || code == uint16(dnsmessage.RCodeNameError) {
++			return r.ips, r.ttl, r.error
++		}
++	case <-timer.C:
++	case <-ctx.Done():
++	}
++	name := s.getCacheController().name
++	errors.LogDebug(ctx, name, " cache OPTIMISTE ", fqdn, " -> ", stale)
++	log.Record(&log.DNSLog{Server: name, Domain: fqdn, Result: stale, Status: log.DNSCacheOptimiste})
++	return stale, 1, nil
++}
++
++func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) result {
+ 	// Refresh independently of the expired query, within the DNS server lifetime.
+ 	root := context.WithoutCancel(ctx)
+ 	if _, ok := ctx.Value(dnsKey{}).(*DNS); ok {
+@@ -56,7 +80,8 @@ func pull(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOpt
+ 	nctx, cancel := context.WithTimeout(root, 8*time.Second)
+ 	defer cancel()
+ 
+-	fetch(nctx, s, fqdn, option)
++	ips, ttl, err := fetch(nctx, s, fqdn, option)
++	return result{ips, ttl, err}
+ }
+ 
+ func fetch(ctx context.Context, s CachedNameserver, fqdn string, option dns.IPOption) ([]net.IP, uint32, error) {
+diff --git a/app/dns/nameserver_doh.go b/app/dns/nameserver_doh.go
+index 2f94b5c..eaf9f93 100644
+--- a/app/dns/nameserver_doh.go
++++ b/app/dns/nameserver_doh.go
+@@ -31,14 +31,14 @@ import (
+ // thus most of the DOH implementation is copied from udpns.go
+ type DoHNameServer struct {
+ 	cacheController *CacheController
+-	httpClient      *http.Client
++	connections     dohConnections
+ 	dohURL          string
+ 	clientIP        net.IP
+ }
+ 
+ // Close implements common.Closable.
+ func (s *DoHNameServer) Close() error {
+-	s.httpClient.CloseIdleConnections()
++	s.connections.reset()
+ 	return s.cacheController.Close()
+ }
+ 
+@@ -55,7 +55,7 @@ func NewDoHNameServer(url *url.URL, dispatcher routing.Dispatcher, h2c bool, dis
+ 		dohURL:          url.String(),
+ 		clientIP:        clientIP,
+ 	}
+-	s.httpClient = &http.Client{
++	s.connections.client = http.Client{
+ 		Transport: &http2.Transport{
+ 			Browser:         http2.Chromium,
+ 			IdleConnTimeout: net.ConnIdleTimeout,
+@@ -227,8 +227,9 @@ func (s *DoHNameServer) sendQuery(ctx context.Context, noResponseErrCh chan<- er
+ 	}
+ }
+ 
+-func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte, error) {
+-	body := bytes.NewBuffer(b)
++// ask sends one DNS message over conn.
++func (s *DoHNameServer) ask(ctx context.Context, conn *dohConnection, b []byte) ([]byte, error) {
++	body := bytes.NewReader(b)
+ 	req, err := http.NewRequest("POST", s.dohURL, body)
+ 	if err != nil {
+ 		return nil, err
+@@ -239,9 +240,7 @@ func (s *DoHNameServer) dohHTTPSContext(ctx context.Context, b []byte) ([]byte,
+ 	utils.TryDefaultHeadersWith(req.Header, "fetch")
+ 	req.Header.Set("X-Padding", utils.H2Base62Pad(crypto.RandBetween(100, 1000)))
+ 
+-	hc := s.httpClient
+-
+-	resp, err := hc.Do(req.WithContext(ctx))
++	resp, err := conn.Do(req.WithContext(ctx))
+ 	if err != nil {
+ 		return nil, err
+ 	}

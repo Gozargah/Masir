@@ -17,6 +17,13 @@ on:
       - 'libs/masir-core/geopack/*.go'
       - 'libs/masir-core/updatebundle/*.go'
       - 'apps/masir/daemon.go'
+      - 'apps/masir/hold*.go'
+      - 'libs/masir-daemon/daemon.go'
+      - 'libs/masir-daemon/hold.go'
+      - 'libs/masir-daemon/internal/hold/*.go'
+      - 'libs/masir-daemon/internal/systemdns/*.go'
+      - 'libs/masir-daemon/internal/xray/core.go'
+      - 'libs/masir-daemon/internal/xray/systemdns*.go'
 
 permissions:
   contents: read
@@ -67,3 +74,29 @@ jobs:
         run: |
           cd apps/masir
           go test -count=1 -timeout=12m -run '^TestOfflineNativeServiceLifecycle$' -v .
+
+  # An update must not let traffic out around the tunnel while the service restarts, and a
+  # new version that doesn't work must not leave the machine offline.
+  update-hold:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Not an Apple Silicon runner: jobs for those waited 15 minutes for a machine and
+        # were cancelled. The hold does the same on both.
+        os: [macos-26-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: '**/go.sum'
+      - name: Restart a service with a tunnel into new versions
+        shell: bash
+        env:
+          MASIR_OFFLINE_NATIVE: '1'
+          MASIR_ANALYTICS: 'off'
+        run: |
+          sh scripts/fetch-geo.sh
+          sh scripts/with-xray.sh sh -c "cd apps/masir && go test -count=1 -timeout=10m -run '^TestUpdateHoldsTrafficNative$' -v ."

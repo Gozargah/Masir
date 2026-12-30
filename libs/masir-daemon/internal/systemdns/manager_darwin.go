@@ -66,6 +66,7 @@ type Manager struct {
 	records     map[string]record
 	journal     map[string]record // what recovery.json holds; nil when that isn't known
 	ignored     map[string]bool   // an external DNS edit wins for this tunnel session
+	adopt       bool              // the next Start takes over what Leave left
 	servers     []string
 	unlock      func()
 	cancel      context.CancelFunc
@@ -93,6 +94,10 @@ func New() (*Manager, error) {
 		flushCache:  flushDNSCache,
 	}, nil
 }
+
+func rootLock(dir string) (func(), error) { return lockDirectory(dir, 0) }
+
+func lockDirectory(dir string, uid int) (func(), error) { return lockFile(dir, "lock", uid, 0700) }
 
 func flushDNSCache() {
 	// configd applies a committed change on its own; the flush only drops answers
@@ -166,6 +171,35 @@ func (m *Manager) Recover() error {
 	return m.restore()
 }
 
+// Leave ends the takeover but keeps the resolver as it is, for the daemon that starts next
+// to Adopt. Until then names don't resolve, which is the point: the network's own resolver
+// would be asked outside the tunnel. The journal still says what to restore.
+func (m *Manager) Leave() {
+	m.stopWatch()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.records, m.journal = map[string]record{}, nil
+	m.release()
+}
+
+// Adopt makes the next Start take over what the previous daemon left, instead of restoring
+// it first. Without a Start, Recover restores it.
+func (m *Manager) Adopt() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.adopt = true
+}
+
+// adoptable reports whether the journal is of an override to servers.
+func (m *Manager) adoptable(servers []string) bool {
+	for _, r := range m.records {
+		if !slices.Equal(r.Installed, servers) {
+			return false
+		}
+	}
+	return m.adopt && len(m.records) > 0
+}
+
 func (m *Manager) Start(ctx context.Context, name string, servers []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,9 +215,14 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	if err := m.acquire(); err != nil {
 		return err
 	}
-	if err := m.restore(); err != nil {
-		m.release()
-		return err
+	adopted := m.adoptable(servers)
+	m.adopt = adopted // for the first reconcile
+	defer func() { m.adopt = false }()
+	if !adopted {
+		if err := m.restore(); err != nil {
+			m.release()
+			return err
+		}
 	}
 	// Check local routing before taking over the resolver; no upstream DNS probe.
 	if err := m.checkRoutes(ctx, name, servers); err != nil {
@@ -207,6 +246,9 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		err = errors.Join(err, m.restore())
 		m.release()
 		return err
+	}
+	if adopted {
+		m.flushSoon() // the OS has just seen this resolver not answer
 	}
 	m.cancel, m.watchEnd, m.done = cancel, end, make(chan struct{})
 	go func() {
@@ -271,17 +313,24 @@ func (m *Manager) release() {
 	}
 }
 
-func (m *Manager) Stop() error {
+func (m *Manager) stopWatch() {
 	m.mu.Lock()
-	if m.cancel != nil {
-		m.cancel()
-		end, done := m.watchEnd, m.done
-		m.mu.Unlock()
-		end()
-		<-done
-		m.mu.Lock()
-		m.cancel, m.watchEnd, m.done = nil, nil, nil
+	defer m.mu.Unlock()
+	if m.cancel == nil {
+		return
 	}
+	m.cancel()
+	end, done := m.watchEnd, m.done
+	m.mu.Unlock()
+	end()
+	<-done
+	m.mu.Lock()
+	m.cancel, m.watchEnd, m.done = nil, nil, nil
+}
+
+func (m *Manager) Stop() error {
+	m.stopWatch()
+	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.unlock == nil && len(m.records) == 0 {
 		return nil
@@ -315,6 +364,9 @@ func (m *Manager) reconcile(ctx context.Context) error {
 		pendingNew := false
 		for _, s := range services {
 			r, owned := m.records[s.ID]
+			if m.adopt && !matchesInstalled(s, r) {
+				owned = false // edited since the last tunnel, and this is a new one
+			}
 			if owned && !matchesInstalled(s, r) &&
 				!(matchesOriginal(s, r) && (r.Pending || !s.Managed)) {
 				// Do not fight another VPN, an administrator, or the user. In particular,
