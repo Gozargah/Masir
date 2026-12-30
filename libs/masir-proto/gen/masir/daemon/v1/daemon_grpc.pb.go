@@ -61,6 +61,8 @@ const (
 	DaemonService_RemoveSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/RemoveSubscription"
 	DaemonService_UpdateSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/UpdateSubscription"
 	DaemonService_MoveSubscriptions_FullMethodName         = "/masir.daemon.v1.DaemonService/MoveSubscriptions"
+	DaemonService_MoveConfigs_FullMethodName               = "/masir.daemon.v1.DaemonService/MoveConfigs"
+	DaemonService_ResetConfigOrder_FullMethodName          = "/masir.daemon.v1.DaemonService/ResetConfigOrder"
 	DaemonService_ImportLocalConfigs_FullMethodName        = "/masir.daemon.v1.DaemonService/ImportLocalConfigs"
 	DaemonService_DuplicateConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/DuplicateConfig"
 	DaemonService_AlterLocalConfig_FullMethodName          = "/masir.daemon.v1.DaemonService/AlterLocalConfig"
@@ -154,6 +156,11 @@ type DaemonServiceClient interface {
 	// Changes only the order subscriptions are listed in: ids, the selection and what runs
 	// stay as they are.
 	MoveSubscriptions(ctx context.Context, in *MoveSubscriptionsRequest, opts ...grpc.CallOption) (*MoveSubscriptionsResponse, error)
+	// Changes only the order one subscription lists its servers in: ids, the selection, pinned
+	// rules and what runs stay as they are.
+	MoveConfigs(ctx context.Context, in *MoveConfigsRequest, opts ...grpc.CallOption) (*MoveConfigsResponse, error)
+	// Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+	ResetConfigOrder(ctx context.Context, in *ResetConfigOrderRequest, opts ...grpc.CallOption) (*ResetConfigOrderResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -648,6 +655,26 @@ func (c *daemonServiceClient) MoveSubscriptions(ctx context.Context, in *MoveSub
 	return out, nil
 }
 
+func (c *daemonServiceClient) MoveConfigs(ctx context.Context, in *MoveConfigsRequest, opts ...grpc.CallOption) (*MoveConfigsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveConfigsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveConfigs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ResetConfigOrder(ctx context.Context, in *ResetConfigOrderRequest, opts ...grpc.CallOption) (*ResetConfigOrderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResetConfigOrderResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ResetConfigOrder_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) ImportLocalConfigs(ctx context.Context, in *ImportLocalConfigsRequest, opts ...grpc.CallOption) (*ImportLocalConfigsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ImportLocalConfigsResponse)
@@ -922,6 +949,11 @@ type DaemonServiceServer interface {
 	// Changes only the order subscriptions are listed in: ids, the selection and what runs
 	// stay as they are.
 	MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error)
+	// Changes only the order one subscription lists its servers in: ids, the selection, pinned
+	// rules and what runs stay as they are.
+	MoveConfigs(context.Context, *MoveConfigsRequest) (*MoveConfigsResponse, error)
+	// Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+	ResetConfigOrder(context.Context, *ResetConfigOrderRequest) (*ResetConfigOrderResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -1094,6 +1126,12 @@ func (UnimplementedDaemonServiceServer) UpdateSubscription(context.Context, *Upd
 }
 func (UnimplementedDaemonServiceServer) MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MoveSubscriptions not implemented")
+}
+func (UnimplementedDaemonServiceServer) MoveConfigs(context.Context, *MoveConfigsRequest) (*MoveConfigsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveConfigs not implemented")
+}
+func (UnimplementedDaemonServiceServer) ResetConfigOrder(context.Context, *ResetConfigOrderRequest) (*ResetConfigOrderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResetConfigOrder not implemented")
 }
 func (UnimplementedDaemonServiceServer) ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportLocalConfigs not implemented")
@@ -1905,6 +1943,42 @@ func _DaemonService_MoveSubscriptions_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_MoveConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveConfigsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveConfigs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveConfigs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveConfigs(ctx, req.(*MoveConfigsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ResetConfigOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetConfigOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ResetConfigOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ResetConfigOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ResetConfigOrder(ctx, req.(*ResetConfigOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_ImportLocalConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ImportLocalConfigsRequest)
 	if err := dec(in); err != nil {
@@ -2366,6 +2440,14 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "MoveSubscriptions",
 			Handler:    _DaemonService_MoveSubscriptions_Handler,
+		},
+		{
+			MethodName: "MoveConfigs",
+			Handler:    _DaemonService_MoveConfigs_Handler,
+		},
+		{
+			MethodName: "ResetConfigOrder",
+			Handler:    _DaemonService_ResetConfigOrder_Handler,
 		},
 		{
 			MethodName: "ImportLocalConfigs",

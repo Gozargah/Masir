@@ -47,7 +47,7 @@ def b01(r):
 @scenario("B02", "basics", "Help of every command, wide and narrow")
 def b02(r):
     cmds = ["connect", "disconnect", "status", "doctor", "use", "mode", "sub", "sub add", "sub update", "sub list",
-            "sub move", "sub remove", "sub test", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
+            "sub move", "sub reset-order", "sub remove", "sub test", "server move", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
             "settings", "settings set", "logs", "daemon", "daemon enable", "daemon disable", "daemon restart",
             "update", "update geo", "update pause", "get-config", "menu", "licenses", "completion"]
     r.term(width=100, height=80)
@@ -494,6 +494,26 @@ def s16(r):
     r.run("masir sub move c 9", exit=1, want="first, last, up, down")
     r.run("masir sub move c before nope", exit=1, want="nope")
     r.run("masir sub move nope last", exit=1, want="nope")
+
+
+@scenario("S17", "subs", "Reorder the servers of a subscription, and go back to the provider's order")
+def s17(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "dead", name="b")
+    first, second, third = nodes(r)[:3]
+    r.run(f"masir server move {third} first", want="#1 of 3")
+    r.run(f"masir server move {first} down", want="#3 of 3")
+    r.check(nodes(r)[:3] == [third, second, first], f"the order is {nodes(r)[:3]}")
+    r.run(f"masir server move {first} before {second}", want="#2 of 3")
+    r.quiet("masir sub update a")
+    r.check(nodes(r)[:3] == [third, first, second], f"a refresh changed the order to {nodes(r)[:3]}")
+    r.run(f"masir server move {first} 9", exit=1, want="first, last, up, down")
+    r.run(f"masir server move {first} before 'Dead 1'", exit=1, want="its own subscription")
+    r.run("masir server move nope last", exit=1, want="nope")
+    r.run("masir sub reset-order a", want="provider's order again")
+    r.check(nodes(r)[:3] == [first, second, third], f"the reset left {nodes(r)[:3]}")
+    r.run("masir sub reset-order a", want="are in the provider's order")
 
 
 # --- rules -------------------------------------------------------------------------------

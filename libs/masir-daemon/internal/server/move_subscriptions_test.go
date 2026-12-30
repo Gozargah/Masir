@@ -30,24 +30,11 @@ func subOrder(t *testing.T, s *Server) []string {
 	return ids
 }
 
-// Nothing that runs follows the order of the subscriptions, so a move leaves the running
-// Xray, its config, the selection and the pinned rules exactly as they were.
-func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
-	ctx := context.Background()
-	s := newTestServer(t)
-	subA, idsA := addSub(t, s, "Main")
-	subB, idsB := addSub(t, s, "Netflix")
-	subC, _ := addSub(t, s, "Third")
-	if _, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: subA, ConfigId: idsA["Main"]}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddRouting(ctx, &pb.AddRoutingRequest{
-		RuleTag: "netflix", RuleJson: `{"domain":["full:netflix.test"]}`, Target: "config:" + subB + "/" + idsB["Netflix"],
-	}); err != nil {
-		t.Fatal(err)
-	}
-	on(t, s)
-
+// touchesNothingThatRuns makes a move and checks that the running Xray, its config, the saved
+// state and the selection stay exactly as they were, that domain still goes where it did, and
+// that a start after the move would run the same config, byte for byte.
+func touchesNothingThatRuns(t *testing.T, s *Server, domain string, move func()) {
+	t.Helper()
 	// compose builds what a start would run now, which a restart after the move would.
 	compose := func() []byte {
 		t.Helper()
@@ -73,7 +60,7 @@ func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied, config, composed, st := s.routingGeneration, s.config, compose(), statusOf(t, s)
-	pinned, rules := route(t, s, "netflix.test"), len(s.state.Rules)
+	goes, rules := route(t, s, domain), len(s.state.Rules)
 	stateFiles := func() map[string]string {
 		t.Helper()
 		out := map[string]string{}
@@ -85,21 +72,19 @@ func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
 		return out
 	}
 	saved := stateFiles()
+	if len(saved) == 0 {
+		t.Fatal("no saved state to compare")
+	}
 	changes, unsubscribe := s.changes.subscribe()
 	defer unsubscribe()
 
-	if _, err := s.MoveSubscriptions(ctx, &pb.MoveSubscriptionsRequest{Ids: []string{subC, subB}, BeforeId: subA}); err != nil {
-		t.Fatal(err)
-	}
-	if got := subOrder(t, s); !slices.Equal(got, []string{subC, subB, subA}) {
-		t.Fatalf("order = %v", got)
-	}
+	move()
+
 	select {
 	case <-changes:
 	default:
 		t.Fatal("a second client isn't told about the move")
 	}
-
 	if s.routingGeneration != applied || !bytes.Equal(s.config, config) {
 		t.Fatal("a move applied a config")
 	}
@@ -107,18 +92,15 @@ func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
 		t.Fatalf("a move wrote xray.json: %v", err)
 	}
 	if !bytes.Equal(compose(), composed) {
-		t.Fatal("the order of the subscriptions feeds the config")
+		t.Fatal("the order feeds the config")
 	}
 	for name, was := range saved {
 		if stateFiles()[name] != was {
 			t.Fatalf("a move changed %s", name)
 		}
 	}
-	if len(saved) == 0 {
-		t.Fatal("no saved state to compare")
-	}
-	if got := route(t, s, "netflix.test"); got != pinned || got != "sub-"+subB+"-"+idsB["Netflix"] || len(s.state.Rules) != rules {
-		t.Fatalf("pinned rule -> %s, was %s", got, pinned)
+	if got := route(t, s, domain); got != goes || len(s.state.Rules) != rules {
+		t.Fatalf("%s goes to %s, was %s", domain, got, goes)
 	}
 	now := statusOf(t, s)
 	if now.Revision <= st.Revision {
@@ -128,6 +110,36 @@ func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
 	now.UptimeSeconds = st.UptimeSeconds
 	if !proto.Equal(now, st) {
 		t.Fatalf("status = %v\nwas %v", now, st)
+	}
+}
+
+// Nothing that runs follows the order of the subscriptions, so a move leaves the running
+// Xray, its config, the selection and the pinned rules exactly as they were.
+func TestMovingSubscriptionsNeverTouchesRouting(t *testing.T) {
+	ctx := context.Background()
+	s := newTestServer(t)
+	subA, idsA := addSub(t, s, "Main")
+	subB, idsB := addSub(t, s, "Netflix")
+	subC, _ := addSub(t, s, "Third")
+	if _, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: subA, ConfigId: idsA["Main"]}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRouting(ctx, &pb.AddRoutingRequest{
+		RuleTag: "netflix", RuleJson: `{"domain":["full:netflix.test"]}`, Target: "config:" + subB + "/" + idsB["Netflix"],
+	}); err != nil {
+		t.Fatal(err)
+	}
+	on(t, s)
+	if got := route(t, s, "netflix.test"); got != "sub-"+subB+"-"+idsB["Netflix"] {
+		t.Fatalf("pinned rule -> %s", got)
+	}
+	touchesNothingThatRuns(t, s, "netflix.test", func() {
+		if _, err := s.MoveSubscriptions(ctx, &pb.MoveSubscriptionsRequest{Ids: []string{subC, subB}, BeforeId: subA}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := subOrder(t, s); !slices.Equal(got, []string{subC, subB, subA}) {
+		t.Fatalf("order = %v", got)
 	}
 }
 

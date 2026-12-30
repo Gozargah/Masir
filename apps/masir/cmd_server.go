@@ -46,7 +46,7 @@ func serverCommands() *cobra.Command {
 	share.ValidArgsFunction, duplicate.ValidArgsFunction = completeNodes, completeNodes
 	rename.ValidArgsFunction, edit.ValidArgsFunction = completeOwnNode, completeOwnNode
 	remove.ValidArgsFunction = completeOwnNodes
-	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, remove)
+	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, serverMoveCommand(), remove)
 	server.Aliases = []string{"servers"}
 	return server
 }

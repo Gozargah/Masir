@@ -72,6 +72,11 @@ service DaemonService {
   // Changes only the order subscriptions are listed in: ids, the selection and what runs
   // stay as they are.
   rpc MoveSubscriptions(MoveSubscriptionsRequest) returns (MoveSubscriptionsResponse);
+  // Changes only the order one subscription lists its servers in: ids, the selection, pinned
+  // rules and what runs stay as they are.
+  rpc MoveConfigs(MoveConfigsRequest) returns (MoveConfigsResponse);
+  // Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+  rpc ResetConfigOrder(ResetConfigOrderRequest) returns (ResetConfigOrderResponse);
   // The user's own servers. They live in one subscription marked local, which has no URL
   // and is never refreshed, so everything that names a server by its subscription and
   // config IDs (selection, rules, latency tests) works on them unchanged.
@@ -488,6 +493,9 @@ message Subscription {
   uint32 skipped_count = 13;           // servers of the last fetch that masir can't use
   repeated SkippedServer skipped = 14; // the first of them
   bool local = 15; // the user's own servers: no url, never refreshed, editable
+  // Whether the user gave a provider's servers an order of their own, which ResetConfigOrder
+  // undoes. Never set for the user's own servers: their list has no other order.
+  bool custom_config_order = 16;
 }
 
 message SkippedServer {
@@ -550,6 +558,8 @@ message ListSubscriptionsResponse {
   // Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
   // servers among them, in the order the user gave them.
   bool supports_moving_subscriptions = 5;
+  // Whether this daemon has MoveConfigs and ResetConfigOrder.
+  bool supports_moving_configs = 6;
 }
 
 // Puts the subscriptions in ids, as a block in the order given, before the one with
@@ -559,6 +569,28 @@ message ListSubscriptionsResponse {
 // empty, repeats an id or contains before_id; nothing is moved then.
 message MoveSubscriptionsRequest { repeated string ids = 1; string before_id = 2; }
 message MoveSubscriptionsResponse {}
+
+// Puts the servers in config_ids, as a block in the order given, before the one with
+// before_config_id, or at the end when it is empty, as MoveSubscriptions does. All of them
+// are in one subscription: a server can't move to another.
+// NOT_FOUND when the subscription, a config id or before_config_id is no longer there, and
+// INVALID_ARGUMENT when config_ids is empty, repeats an id or contains before_config_id;
+// nothing is moved then.
+//
+// The order of a provider's servers is kept apart from the provider's list. After a refresh
+// the servers that are still there keep their places, and a new one goes after the server it
+// follows in the provider's list, or first if it follows none.
+message MoveConfigsRequest {
+  string subscription_id = 1;
+  repeated string config_ids = 2;
+  string before_config_id = 3;
+}
+message MoveConfigsResponse {}
+
+// NOT_FOUND without that subscription, and INVALID_ARGUMENT for the user's own servers,
+// which have no provider. It succeeds when there is nothing to reset.
+message ResetConfigOrderRequest { string subscription_id = 1; }
+message ResetConfigOrderResponse {}
 
 message GetSubscriptionRequest { string id = 1; }
 message GetSubscriptionResponse {

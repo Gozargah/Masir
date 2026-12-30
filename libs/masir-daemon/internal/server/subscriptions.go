@@ -20,7 +20,7 @@ func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscription
 	for i := range all {
 		out[i] = s.toPBSubscription(&all[i], req.IncludeConfigs)
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true, SupportsMovingSubscriptions: true}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true, SupportsMovingSubscriptions: true, SupportsMovingConfigs: true}, nil
 }
 
 func (s *Server) GetSubscription(ctx context.Context, req *pb.GetSubscriptionRequest) (*pb.GetSubscriptionResponse, error) {
@@ -108,6 +108,32 @@ func (s *Server) MoveSubscriptions(_ context.Context, req *pb.MoveSubscriptionsR
 	return &pb.MoveSubscriptionsResponse{}, nil
 }
 
+// MoveConfigs reorders the servers of one subscription. As with MoveSubscriptions, no config
+// is composed or applied.
+func (s *Server) MoveConfigs(_ context.Context, req *pb.MoveConfigsRequest) (*pb.MoveConfigsResponse, error) {
+	moved, err := s.subs.MoveConfigs(req.SubscriptionId, req.ConfigIds, req.BeforeConfigId)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	if moved {
+		s.Log("info", "servers reordered")
+		s.changes.notify()
+	}
+	return &pb.MoveConfigsResponse{}, nil
+}
+
+func (s *Server) ResetConfigOrder(_ context.Context, req *pb.ResetConfigOrderRequest) (*pb.ResetConfigOrderResponse, error) {
+	reset, err := s.subs.ResetConfigs(req.SubscriptionId)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	if reset {
+		s.Log("info", "servers are in the provider's order again")
+		s.changes.notify()
+	}
+	return &pb.ResetConfigOrderResponse{}, nil
+}
+
 func (s *Server) UpdateSubscription(ctx context.Context, req *pb.UpdateSubscriptionRequest) (*pb.UpdateSubscriptionResponse, error) {
 	sub, err := s.subs.Update(ctx, req.Id)
 	if err != nil {
@@ -150,6 +176,7 @@ func (srv *Server) toPBSubscription(s *subs.Subscription, includeConfig ...bool)
 		ConfigCount:                 uint32(len(s.Configs)),
 		SkippedCount:                uint32(s.SkippedCount),
 		Local:                       s.Local(),
+		CustomConfigOrder:           s.Reordered,
 	}
 	for _, sk := range s.Skipped {
 		out.Skipped = append(out.Skipped, &pb.SkippedServer{Name: sk.Name, Protocol: sk.Protocol, Reason: sk.Reason})

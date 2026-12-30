@@ -10,9 +10,12 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// favouritesGroupID names the pinned server group. Subscription IDs are hex, and
-// "custom" names manual servers, so this never collides with either.
-const favouritesGroupID = "favourites"
+// favouritesGroupID names the pinned server group, and customGroupID that of servers in no
+// subscription. Subscription IDs are hex, so neither collides with one.
+const (
+	favouritesGroupID = "favourites"
+	customGroupID     = "custom"
+)
 
 func favouriteID(k serverKey) string { return k.sub + "/" + k.cfg }
 

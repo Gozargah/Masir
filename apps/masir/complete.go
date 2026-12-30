@@ -50,27 +50,20 @@ func completeSubs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// movePlaces are the places a subscription or a server can be moved to.
+var movePlaces = []string{"first\tabove every other one", "last\tbelow every other one", "up\tone place up", "down\tone place down", "before\tright above another one"}
+
 // completeSubMove offers names, and the IDs that begin with what is typed, then the places,
 // then what to go before.
 func completeSubMove(_ *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
 	const none = cobra.ShellCompDirectiveNoFileComp
 	if len(args) == 1 {
-		return []string{"first\tabove every other one", "last\tbelow every other one", "up\tone place up", "down\tone place down", "before\tright above another one"}, none
+		return movePlaces, none
 	}
 	if len(args) > 2 || len(args) == 2 && !strings.EqualFold(args[1], "before") {
 		return nil, none
 	}
-	c, ok := runningDaemon()
-	if !ok {
-		return nil, none
-	}
-	ctx, cancel := context.WithTimeout(appCtx, rpcTimeoutShort)
-	defer cancel()
-	res, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{})
-	if err != nil {
-		return nil, none
-	}
-	return subMoveChoices(res.Subscriptions, args, typed), none
+	return subMoveChoices(completionSubs(false), args, typed), none
 }
 
 func subMoveChoices(subs []*pb.Subscription, args []string, typed string) []string {

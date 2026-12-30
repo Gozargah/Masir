@@ -206,7 +206,7 @@ func TestBrokenOrderFileListsByAge(t *testing.T) {
 	}
 	listed := []string{all[0].ID, all[1].ID}
 	saved, _ := m.readOrder()
-	if got := movable(all, saved, nil); !slices.Equal(got, listed) {
+	if got := movable(all, saved.Subscriptions, nil); !slices.Equal(got, listed) {
 		t.Fatalf("a move would start from %v, but the list shows %v", got, listed)
 	}
 }

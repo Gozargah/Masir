@@ -237,6 +237,11 @@ subscriptions while smoke-testing unless that is the change under test.
   `listState.Group`, so a row is dropped only in its own group;
   `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
   `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
+- **A provider's list keeps the provider's order.** The order a person gives the servers of
+  a subscription is saved beside it (`order.json`) and laid over what the daemon lists
+  (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go
+  by the provider's list, so a move of a row can't change what runs. Don't look servers up
+  in the arranged list. My Servers has no provider: its own list is reordered.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

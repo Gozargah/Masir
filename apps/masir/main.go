@@ -365,7 +365,7 @@ func rootCmd() *cobra.Command {
 		"masir sub move Work first\n" +
 		"# Put it right above another one\n" +
 		"masir sub move Work before Sweden"
-	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subMove, subUpdate, subRemove, subUse, subTest)
+	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subMove, subResetOrderCommand(), subUpdate, subRemove, subUse, subTest)
 	listByDefault(sub, cmdSubList,
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
