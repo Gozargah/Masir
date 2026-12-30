@@ -447,6 +447,11 @@ def s14(r):
     r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
     r.run("masir server rename 'My copy' Renamed", want="Renamed")
     r.run("EDITOR='perl -pi -e s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("masir server share renamed | masir server add - --name Piped", want='Added "Piped"')
+    r.run("masir server share renamed > ~/server.txt; masir server add --file ~/server.txt --name Filed --json", want='"name": "Filed"', never="socks://")
+    r.run("masir server edit Filed </dev/null", exit=1, want="--file")
+    r.run("masir server edit Filed --file ~/server.txt", exit=1, want=["can't use this JSON", "as it was"])
+    r.run("masir server remove Piped Filed </dev/null", want=['Removed "Piped"', 'Removed "Filed"'])
     r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
     r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
     r.run("masir server remove Twin", want="Removed")
