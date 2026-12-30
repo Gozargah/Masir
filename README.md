@@ -245,6 +245,8 @@ masir settings reset mixedPort
 | `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
+| `masir export [-o <file>] [--redact]` | Write the whole setup as one file |
+| `masir apply <file> [--dry-run] [--prune]` | Make this machine's setup match such a file |
 | `masir update [--check [--json]]` | Install the latest masir release |
 | `masir update geo [--disable-broken-rules]` | Refresh geosite.dat and geoip.dat, unless that would break a rule |
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
@@ -256,6 +258,19 @@ masir settings reset mixedPort
 | `masir menu` | Every command, one pick away |
 
 Every command has `--help` with examples.
+
+## One file for the whole setup
+
+`masir export` writes your subscriptions, servers, rules, settings and active server as one JSON file, and `masir apply` makes a machine match it: to set up a server without the interactive steps, keep the setup in version control, or take it to another machine.
+
+```sh
+masir export -o setup.json             # readable only by you
+masir apply setup.json --dry-run       # show what would change
+masir apply setup.json && masir connect
+masir export | ssh server masir apply -
+```
+
+Applying the same file again changes nothing. The whole file is checked before anything changes, what the file doesn't have is left alone unless you pass `--prune`, and masir isn't turned on or off. **The file holds your subscription addresses and servers**, so treat it like a password; `--redact` leaves them out. The format, the exit codes and an example for provisioning a server are in [docs/setup-file.md](docs/setup-file.md).
 
 ## Right-to-left text
 
@@ -297,6 +312,7 @@ masir rules --json
 masir settings list --json
 masir traffic --json
 masir use --fastest && masir connect --proxy
+masir apply setup.json --json | jq '.changes'
 ```
 
 The daemon's gRPC API (`masir.daemon.v1.DaemonService`, defined in [`libs/masir-proto`](libs/masir-proto/proto/masir/daemon/v1/daemon.proto)) listens on a Unix socket (a named pipe on Windows), with server reflection enabled, so tools like [grpcurl](https://github.com/fullstorydev/grpcurl) work out of the box. Where the socket is depends on how the daemon runs, and neither needs root to connect:

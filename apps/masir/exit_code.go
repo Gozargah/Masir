@@ -12,6 +12,14 @@ const (
 	exitUnreachable            = 20 // the release host couldn't be reached
 )
 
+// Exit codes of `masir apply`, for scripts. 0 is a setup that is in place, whether or not it
+// needed changes, and 1 any other failure, which changed nothing.
+const (
+	exitInvalidSetup = 30 // the file can't be applied; nothing was changed
+	exitSetupPartial = 31 // some of it is applied and some isn't
+	exitSetupChanged = 32 // with --exit-code: something changed, or would with --dry-run
+)
+
 // codedError is an error that picks the process's exit status.
 type codedError struct {
 	code int

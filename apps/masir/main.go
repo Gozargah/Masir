@@ -250,6 +250,12 @@ func codedReason(code int) string {
 		return "unit_pending"
 	case exitUnreachable:
 		return "release_unreachable"
+	case exitInvalidSetup:
+		return "invalid_setup"
+	case exitSetupPartial:
+		return "partly_applied"
+	case 130:
+		return "cancelled"
 	}
 	return "coded_failure"
 }
@@ -557,8 +563,9 @@ func rootCmd() *cobra.Command {
 		leaf("traffic", "Show how much passes through masir, live", cmdTraffic, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object a second"}),
 		logs,
-		daemonGroup, updateCmd, getConfig,
-		leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
+		daemonGroup, updateCmd, getConfig)
+	root.AddCommand(setupCommands()...)
+	root.AddCommand(leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
 		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"}),
 		leaf("licenses", "Show the licenses of the software and data masir contains", cmdLicenses, cobra.NoArgs))
@@ -594,7 +601,7 @@ func group(use, short string, subs ...*cobra.Command) *cobra.Command {
 // analytics notice, which records that it was shown, waits for a command that does more.
 func onlyLooks(path string) bool {
 	switch path {
-	case "masir version", "masir completion", "masir status", "masir logs", "masir doctor", "masir licenses", "masir daemon stop":
+	case "masir version", "masir completion", "masir status", "masir logs", "masir doctor", "masir licenses", "masir daemon stop", "masir export":
 		return true
 	}
 	return false

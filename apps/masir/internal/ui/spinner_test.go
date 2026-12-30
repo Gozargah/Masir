@@ -9,6 +9,21 @@ import (
 	"github.com/orochaa/go-clack/prompts"
 )
 
+func TestAClearedSpinnerLeavesNoLine(t *testing.T) {
+	var buf bytes.Buffer
+	out := &pausable{w: &buf}
+	s := &Spinner{out: out, s: prompts.Spinner(prompts.SpinnerOptions{Output: out, IgnoreSignals: true})}
+	spinning.Store(s)
+	t.Cleanup(func() { spinning.Store(nil) })
+	s.s.Start("Applying")
+	s.Clear()
+	s.Clear()
+	(&Spinner{}).Clear() // when output is piped
+	if got := buf.String(); !strings.HasSuffix(got, "\r\x1b[J\x1b[?25h") || spinning.Load() != nil {
+		t.Errorf("it left %q", got)
+	}
+}
+
 func TestAPausedSpinnerDrawsNothing(t *testing.T) {
 	t.Setenv("CI", "") // there, go-clack draws a frame only when the message changes
 	var buf bytes.Buffer
