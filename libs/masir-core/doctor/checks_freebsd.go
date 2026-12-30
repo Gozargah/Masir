@@ -1,0 +1,154 @@
+package doctor
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+)
+
+// Seams: the tests replace these instead of touching the real machine.
+var (
+	runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+	}
+	resolvConf  = "/etc/resolv.conf"
+	interfaceUp = func(name string) bool {
+		iface, err := net.InterfaceByName(name)
+		return err == nil && iface.Flags&net.FlagUp != 0
+	}
+)
+
+func platformChecks() []Check {
+	return []Check{
+		{ID: "default-route", Title: "Default route", Group: "Network", Run: checkDefaultRoute},
+		{ID: "system-resolver", Title: "System resolver", Group: "Network", Run: checkSystemResolver},
+	}
+}
+
+// checkDefaultRoute catches another VPN or a manual route that wins over the tunnel's.
+func checkDefaultRoute(ctx context.Context, env Env) Result {
+	if !env.TunRunning {
+		return Result{State: Skip, Detail: "The tunnel is off."}
+	}
+	const outside = "1.1.1.1"
+	out, err := runCommand(ctx, "route", "-n", "get", outside)
+	if err != nil {
+		return Result{State: Skip, Detail: "The route table could not be read with `route`."}
+	}
+	via := routeInterface(string(out))
+	tun, _ := interfaceFor(gatewayAddress(env))
+	if via == "" || tun == "" {
+		return Result{State: Skip, Detail: "The tunnel interface could not be identified."}
+	}
+	if via != tun {
+		return Result{
+			State:  Warn,
+			Detail: fmt.Sprintf("Traffic to the internet goes through %s, not through the tunnel (%s), so it bypasses masir.", via, tun),
+			Fix:    "Another VPN or a manual route is winning. Disconnect the other one, then reconnect masir.",
+		}
+	}
+	return Result{State: OK, Detail: fmt.Sprintf("Traffic to the internet goes through the tunnel (%s).", tun), Summary: tun}
+}
+
+// routeInterface reads the interface from what `route -n get` prints.
+func routeInterface(out string) string {
+	for line := range strings.Lines(out) {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "interface: "); ok {
+			return strings.TrimSpace(name)
+		}
+	}
+	return ""
+}
+
+// checkSystemResolver catches what a killed daemon leaves: a resolver that points at a
+// tunnel which isn't there, so that no name resolves at all.
+func checkSystemResolver(ctx context.Context, env Env) Result {
+	// resolvconf remembers which interface it took a resolver from. That needs nothing
+	// from masir, so it works when the daemon is the thing that is gone.
+	if name := deadTunnel(ctx); name != "" {
+		return Result{
+			State:  Fail,
+			Detail: fmt.Sprintf("DNS was handed to masir's tunnel (%s), which isn't running, so no name resolves.", name),
+			Fix:    fmt.Sprintf("A daemon was killed before it could put DNS back. `sudo resolvconf -d %s` does it now, and so does the next `masir connect`.", name),
+		}
+	}
+	if !statusKnown(env) {
+		return Result{State: OK, Detail: "The system resolver doesn't point to a tunnel that is gone.", Summary: "system"}
+	}
+	if !env.TunRunning {
+		return Result{State: OK, Detail: "The tunnel is off and the system uses its own resolver.", Summary: "system"}
+	}
+	raw, err := os.ReadFile(resolvConf)
+	if err != nil {
+		return Result{State: Skip, Detail: resolvConf + " could not be read."}
+	}
+	gateway := gatewayAddress(env)
+	for line := range strings.Lines(string(raw)) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "nameserver" && f[1] == gateway {
+			return Result{State: OK, Detail: "The system resolver asks the tunnel.", Summary: gateway}
+		}
+	}
+	// Xray checked when it connected, so either local_unbound forwards to it or something
+	// rewrote the file since. local_unbound refuses a signed name whose answer has no
+	// signatures, and masir's answers have none.
+	if _, err := lookupHost(ctx, dnsProbeHost); err != nil {
+		return Result{
+			State:  Fail,
+			Detail: fmt.Sprintf("A local resolver forwards to the tunnel, but %s doesn't resolve. local_unbound checks DNSSEC signatures, which masir's answers don't carry.", dnsProbeHost),
+			Fix:    "Turn that check off: put `server:` and `module-config: \"iterator\"` in /var/unbound/conf.d/masir.conf, then run `sudo service local_unbound restart`.",
+		}
+	}
+	return Result{State: OK, Detail: fmt.Sprintf("%s doesn't name the tunnel itself; a local resolver such as local_unbound forwards to it.", resolvConf), Summary: "through a local resolver"}
+}
+
+var tunnelName = regexp.MustCompile(`^masir[0-9]+$`)
+
+// deadTunnel returns the masir interface resolvconf still uses though it isn't up.
+func deadTunnel(ctx context.Context) string {
+	out, err := runCommand(ctx, "resolvconf", "-i")
+	if err != nil {
+		return ""
+	}
+	for _, name := range strings.Fields(string(out)) {
+		if tunnelName.MatchString(name) && !interfaceUp(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+func gatewayAddress(env Env) string {
+	address, _, _ := strings.Cut(strings.TrimSpace(env.TunGateway), "/")
+	return address
+}
+
+// peerInterfaceFor finds the tunnel by its gateway. On FreeBSD nothing has that address:
+// the interface has the next one, and routes the gateway into the tunnel.
+func peerInterfaceFor(ip string) (string, error) {
+	gateway, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "", nil
+	}
+	local := gateway.Next().String()
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "", err
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.String() == local {
+				return iface.Name, nil
+			}
+		}
+	}
+	return "", nil
+}

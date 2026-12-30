@@ -51,6 +51,12 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"This system's DNS service is stopped. Start systemd-resolved, then connect again."},
 		{status.Error(codes.FailedPrecondition, "configure system DNS: set up the DNS firewall rule: exit status 1: syntax error"),
 			"Nftables refused Masir's DNS rule. Run masir logs to see why."},
+		{status.Error(codes.FailedPrecondition, "start xray: resolvconf did not apply 10.10.20.1 to any resolver (resolvconf=NO?)"),
+			"This system's resolvconf settings keep Masir from handling DNS. Check /etc/resolvconf.conf."},
+		{status.Error(codes.FailedPrecondition, "app/proxyman/inbound: failed to start proxy > default route not found"),
+			"This computer isn't connected to a network. Connect it, then try again."},
+		{status.Error(codes.FailedPrecondition, "set up the tunnel: the tunnel needs a second routing table: add net.fibs=2"),
+			"The tunnel needs a second routing table. Add net.fibs=2 to /boot/loader.conf and restart."},
 		{status.Error(codes.FailedPrecondition, "an update is already running; pause or stop it first"),
 			"An update is already running. Pause or stop it first."},
 	} {
