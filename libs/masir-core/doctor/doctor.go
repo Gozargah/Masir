@@ -59,6 +59,11 @@ type Check struct {
 	Title string
 	Group string // "Connection", "Network", "System"; the CLI groups by it
 	Run   func(ctx context.Context, env Env) Result
+	// Present, when set, says whether the program the check is about runs on this
+	// device. Where it doesn't, the check has only that to say: the command line
+	// prints it, and the app leaves the row out (Present). It looks at the system,
+	// so it is not for the main thread.
+	Present func() bool
 }
 
 // Env is the state the program that asks already knows; Gather reads it. Checks

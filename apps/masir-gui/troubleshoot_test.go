@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ import (
 // They have the app's own names and never look at the machine.
 func fakeChecks(results map[string]doctor.Result) []doctor.Check {
 	summaries := map[string]string{"daemon": "running", "versions": "both 0.1.0", "daemon-error": "none", "xray": "v26.1.1", "proxy-port": "in use by Masir",
-		"proxy-reach": "143 ms", "tunnel": "utun4 · 10.10.20.1", "dns": "12 ms", "local-dns": "127.0.0.1:53", "tailscale-dns": "answers", "routing": "3 rules"}
+		"proxy-reach": "143 ms", "tunnel": "utun4 · 10.10.20.1", "dns": "12 ms", "local-dns": "127.0.0.1:53", "routing": "3 rules"}
 	var checks []doctor.Check
 	for _, c := range doctor.ChecksFor(doctor.App) {
 		summary, portable := summaries[c.ID]
@@ -36,12 +37,11 @@ func fakeChecks(results map[string]doctor.Result) []doctor.Check {
 
 var (
 	offResults = map[string]doctor.Result{
-		"xray":          {State: doctor.Skip, Detail: "Masir is off, so Xray is too."},
-		"proxy-port":    {State: doctor.OK, Detail: "The proxy port 127.0.0.1:7890 is free.", Summary: "free"},
-		"proxy-reach":   {State: doctor.Skip, Detail: "The proxy is not running, so there is nothing to reach."},
-		"tunnel":        {State: doctor.Skip, Detail: "The tunnel is off."},
-		"local-dns":     {State: doctor.Skip, Detail: "The tunnel is off, so Masir's own DNS is not in use."},
-		"tailscale-dns": {State: doctor.Skip, Detail: "Tailscale is not running."},
+		"xray":        {State: doctor.Skip, Detail: "Masir is off, so Xray is too."},
+		"proxy-port":  {State: doctor.OK, Detail: "The proxy port 127.0.0.1:7890 is free.", Summary: "free"},
+		"proxy-reach": {State: doctor.Skip, Detail: "The proxy is not running, so there is nothing to reach."},
+		"tunnel":      {State: doctor.Skip, Detail: "The tunnel is off."},
+		"local-dns":   {State: doctor.Skip, Detail: "The tunnel is off, so Masir's own DNS is not in use."},
 	}
 	brokenResults = map[string]doctor.Result{
 		"daemon-error": {State: doctor.Fail, Detail: "Masir couldn't connect, so no traffic goes through it.",
@@ -51,7 +51,7 @@ var (
 			Fix: "Quit that program, often another proxy or VPN app, or choose another Port Number in Settings. Then turn Masir on."},
 		"versions": {State: doctor.Warn, Detail: "The app is 0.2.0 but its background service is 0.1.0, so the update is half finished.",
 			Fix: "Update Masir in Settings. If the versions still differ, restart the service with `masir daemon restart`."},
-		"tailscale-dns": {State: doctor.Skip, Detail: "Tailscale is not running."},
+		"tunnel": {State: doctor.Skip, Detail: "The tunnel is off."},
 	}
 )
 
@@ -158,7 +158,7 @@ func TestTroubleshootingShowsWhatToDo(t *testing.T) {
 		"2 problems found", "And 1 more thing to look at. See what to do below.",
 		brokenResults["proxy-port"].Detail, brokenResults["proxy-port"].Fix,
 		"That port is busy. Choose another port. For the details, run masir logs --level error.",
-		"masir daemon restart", "Tailscale is not running.", "Skipped",
+		"masir daemon restart", "The tunnel is off.", "Skipped",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
@@ -569,4 +569,44 @@ func connectionErrorSnapshot(a *app, _ *ui.Tester) {
 	a.status.LastError = "failed to start Xray: listen tcp 127.0.0.1:7890: bind: address already in use"
 	a.status.Settings.Fallback = pb.Fallback_FALLBACK_PROXY
 	a.refreshUI()
+}
+
+// A check about another program, as Tailscale's DNS, has a row only where that
+// program runs: elsewhere all it could say is that it isn't there.
+func TestTroubleshootingListsTailscaleOnlyWhereItRuns(t *testing.T) {
+	for _, running := range []bool{false, true} {
+		a := newTestApp(ukServers())
+		connect(a)
+		rest := fakeChecks(nil)
+		tailscale := doctor.Check{ID: "tailscale-dns", Title: "Tailscale DNS", Group: "Network",
+			Present: func() bool { return running },
+			Run: func(context.Context, doctor.Env) doctor.Result {
+				return doctor.Result{State: doctor.OK, Detail: "Tailscale's DNS answers.", Summary: "answers"}
+			}}
+		// Among the others, as the real list has it.
+		useChecks(t, slices.Insert(slices.Clone(rest), len(rest)-1, tailscale)...)
+		tt := openChecks(t, a)
+		st := &a.checks
+		if st.running || st.done != len(st.checks) || len(st.results) != len(st.checks) {
+			t.Fatalf("Tailscale running %v: %d of %d done, running %v", running, st.done, len(st.checks), st.running)
+		}
+		if listed := len(st.checks) == len(rest)+1; listed != running {
+			t.Errorf("Tailscale running %v: %d checks beside the %d others", running, len(st.checks)-len(rest), len(rest))
+		}
+		if shown := tt.HasText("Tailscale DNS"); shown != running {
+			t.Errorf("Tailscale running %v: its row shows %v in %q", running, shown, tt.Texts())
+		}
+		if said := strings.Contains(st.report(a.version), "Tailscale DNS"); said != running {
+			t.Errorf("Tailscale running %v: the report names it %v", running, said)
+		}
+		if !tt.HasText("No problems found") {
+			t.Errorf("Tailscale running %v: no verdict in %q", running, tt.Texts())
+		}
+		// Each result is its own check's, with the list a row longer or not.
+		for i, c := range st.checks {
+			if want := c.Title + " is fine."; c.ID != "tailscale-dns" && st.results[i].Detail != want {
+				t.Errorf("Tailscale running %v: %s got %q", running, c.ID, st.results[i].Detail)
+			}
+		}
+	}
 }
