@@ -725,8 +725,8 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	pending[1]()
 	pending[0]()
 	rows := 0
-	for _, item := range a.ruleListItems(a.rules.rules) {
-		if item.rule != nil && item.rule.RuleTag == "new" {
+	for _, item := range a.ruleListItems() {
+		if item.rule.RuleTag == "new" {
 			rows++
 		}
 	}

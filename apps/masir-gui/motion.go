@@ -178,7 +178,7 @@ func (a *app) naturalHeight(key string) float32 {
 		return 46 + min(maxMainListHeight, rows*42+8)
 	default:
 		rows := float32(len(a.rules.rules))
-		return 46 + min(maxMainListHeight, rows*44+60)
+		return 46 + min(maxMainListHeight, rows*42+rulesHintHeight+8)
 	}
 }
 

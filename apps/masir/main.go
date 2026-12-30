@@ -414,10 +414,12 @@ func rootCmd() *cobra.Command {
 	rulesRemove := leaf("remove [names...]", "Remove rules", cmdRulesRemove, cobra.ArbitraryArgs)
 	rulesRemove.Aliases = []string{"rm"}
 	rulesRemove.ValidArgsFunction = completeRules
-	rulesMove := leaf("move <name> <position>", "Move a rule: a number, first, or last; the first match wins", cmdRulesMove, cobra.ExactArgs(2))
+	rulesMove := leaf("move <name> <where> [other]", "Move a rule: first, last, up, down, a number, or before another one", cmdRulesMove, cobra.RangeArgs(2, 3))
 	rulesMove.ValidArgsFunction = completeRuleMove
 	rulesMove.Example = "# Check this rule before every other one\n" +
 		"masir rules move netflix first\n" +
+		"# Check it right before another one, as the first match wins\n" +
+		"masir rules move netflix before streaming\n" +
 		"# Make it the third rule\n" +
 		"masir rules move netflix 3"
 	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
