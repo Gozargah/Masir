@@ -26,7 +26,9 @@ as() {
 }
 # typed is the same in a terminal, where the person types a password.
 typed() {
-	out=$( (sleep 4; printf 'masir-test\n'; sleep 6) | su - "$u" -c "script -qec '$masir $1' /dev/null" 2>&1 | tr -d '\r')
+	local terminal="script -qec '$masir $1' /dev/null"
+	command -v script >/dev/null || terminal="python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' $masir $1"
+	out=$( (sleep 4; printf 'masir-test\n'; sleep 6) | su - "$u" -c "$terminal" 2>&1 | tr -d '\r')
 	code=0
 	show "masir $1" "in a terminal"
 }
