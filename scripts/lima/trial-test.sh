@@ -11,8 +11,9 @@
 # route, which leads to the namespace for as long as this runs, and the tunnel takes them.
 set -u
 
-if [ -z "${BASH_VERSION:-}" ]; then # Alpine's bash is busybox's, and its timeout and ip don't do either
-	apk --wait 60 add -q bash python3 iproute2 coreutils openssh-client || exit 2
+# Alpine's bash is busybox's, whose timeout and ip don't do either, and the tunnel needs nft.
+if [ -z "${BASH_VERSION:-}" ] || { command -v apk && ! command -v nft; } >/dev/null; then
+	apk --wait 60 add -q bash python3 iproute2 coreutils openssh-client nftables || exit 2
 	exec /bin/bash "$0"
 fi
 [ -x /tmp/masir ] || {

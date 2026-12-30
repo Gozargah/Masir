@@ -122,8 +122,9 @@ run 0 "masir apply $work/taken.json" && port_up 7893 && ok "the same file is app
 before=$(p "masir export")
 run 0 "masir daemon restart" && [ "$(p "masir export")" = "$before" ] && ok "it survives a restart of the service" || bad "restart: exit $code: $(said)"
 if [ "$person" != root ] && p "sudo -n true" 2>/dev/null; then
+	of_root=$(ls -la /root/.config/masir 2>&1) # an earlier script may have left it
 	run 1 "sudo masir apply $work/setup.json --prune" && grep -q "masir apply $work/setup.json --prune" "$work/out" && grep -qi 'without sudo' "$work/out" &&
-		[ ! -e /root/.config/masir/settings.json ] && [ "$(p "masir export")" = "$before" ] && ok "sudo masir apply is refused, with the whole command to run instead" || bad "sudo apply: exit $code: $(said)"
+		[ "$(ls -la /root/.config/masir 2>&1)" = "$of_root" ] && [ "$(p "masir export")" = "$before" ] && ok "sudo masir apply is refused, with the whole command to run instead" || bad "sudo apply: exit $code: $(said)"
 	run 1 "sudo masir export" && ! grep -q mixedPort "$work/out" && ok "and so is sudo masir export" || bad "sudo export: exit $code: $(said)"
 fi
 
