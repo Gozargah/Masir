@@ -55,18 +55,22 @@ var (
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
 )
 
-func daemonStart(args) error {
+func daemonStart(a args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
 		if serviceAliveFn() { // starting is restarting, which would drop every connection
 			return awaitRunningService()
 		}
-		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon start", privileged: true}.run(a, func() error {
+			return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		})
 	}
 	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
 		return nil
 	}
-	return startSessionDaemon("Daemon started in the background.")
+	return daemonStarter{command: "masir daemon start", privileged: elevated()}.run(a, func() error {
+		return startSessionDaemon("Daemon started in the background.")
+	})
 }
 
 // awaitRunningService says that the service runs once its daemon answers: one that is still
@@ -250,15 +254,21 @@ func daemonStop(args) error {
 	return nil
 }
 
-func daemonRestart(args) error {
+func daemonRestart(a args) error {
 	if serviceIsInstalled() {
-		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon restart", privileged: true}.run(a, func() error {
+			return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		})
 	}
 	// Without a service this starts a session daemon, which a root client can never
 	// reach (see rootRefusal); the app and the service manager are the ways to do that.
 	if err := rootRestartRefusal(); err != nil {
 		return err
 	}
+	return daemonStarter{command: "masir daemon restart", privileged: elevated()}.run(a, restartSessionDaemon)
+}
+
+func restartSessionDaemon() error {
 	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
 		done = "Daemon restarted."
@@ -280,7 +290,9 @@ func daemonEnable(a args) error {
 	if user == "" {
 		user = currentUser()
 	}
-	return enableService(user, a.boolean("confirmed", false))
+	return daemonStarter{command: "masir daemon enable", user: user, privileged: true, installs: true}.run(a, func() error {
+		return enableService(user, a.boolean("confirmed", false) || a.boolean("yes", false))
+	})
 }
 
 // daemonLabel relabels the system service's copy of masir for SELinux and restarts
@@ -707,7 +719,7 @@ func enableService(user string, confirmed bool) error {
 		if err != nil {
 			return err
 		}
-		argv := []string{"daemon", "enable", "--user", user}
+		argv := []string{"daemon", "enable", "--user", user, "--watched"}
 		if confirmed || approved {
 			argv = append(argv, "--confirmed")
 		}
@@ -1167,7 +1179,7 @@ func asRootByHand(argv []string) string {
 	switch argv[2] {
 	case "enable", "disable", "rollback", "label", "sync-unit":
 		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
-			return a == "--confirmed" // masir's own note that it already asked
+			return a == "--confirmed" || a == "--watched" // masir's own notes to itself
 		}), " ")
 	}
 	return ""

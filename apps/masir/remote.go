@@ -15,11 +15,20 @@ import (
 // the login that started it, not for the one looking at it now.
 var remoteSession = func() bool {
 	for _, name := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
-		if os.Getenv(name) != "" {
+		if sshEnv(name) != "" {
 			return true
 		}
 	}
 	return remoteDesktop()
+}
+
+// sshEnv is a variable that sshd set for this session. sudo and su drop them, so with root
+// rights the shells this was started from are asked too.
+func sshEnv(name string) string {
+	if v := os.Getenv(name); v != "" || !elevated() {
+		return v
+	}
+	return ancestorEnv(name)
 }
 
 // replies watches whether what this system sends still reaches the person.
@@ -31,7 +40,7 @@ type replies interface {
 // watchReplies is for the session masir runs in; false when there is no way to tell. Tests
 // replace it.
 var watchReplies = func() (replies, bool) {
-	ssh, ok := parseSSHConnection(os.Getenv("SSH_CONNECTION"))
+	ssh, ok := parseSSHConnection(sshEnv("SSH_CONNECTION"))
 	if !ok {
 		return nil, false
 	}

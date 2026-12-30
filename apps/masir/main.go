@@ -109,6 +109,7 @@ func mayRunAsRoot(path string) bool {
 		"masir daemon import-desktop",
 		"masir daemon sync-self",
 		"masir daemon unit",
+		"masir daemon tries-tunnel",
 		"masir daemon sync-unit",
 		"masir daemon check",
 		"masir daemon enable",
@@ -458,12 +459,19 @@ func rootCmd() *cobra.Command {
 	getConfig := leaf("get-config", "Print the Xray config masir runs", cmdGetConfig, cobra.NoArgs)
 	getConfig.Aliases = []string{"config"}
 
-	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs)
+	// Starting a daemon turns a saved tunnel on, as connecting does.
+	onTrial := []flagSpec{
+		{names: []string{"yes", "y"}, bool: true, help: "don't ask; in a remote session, keep a tunnel that comes up"},
+		{names: []string{"confirm-within"}, help: "in a remote session: seconds to confirm a tunnel that comes up (default 20)"}}
+	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs, onTrial...)
 	restart.Aliases = []string{"reload"}
 	enable := leaf("enable", "Install as a root service (needed for TUN); asks for sudo", daemonEnable, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid to serve (default: you)"},
-		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"})
+		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"},
+		flagSpec{names: []string{"watched"}, bool: true, help: "The masir that asked for permission watches over the tunnel"})
+	addFlags(enable, onTrial)
 	_ = enable.Flags().MarkHidden("confirmed")
+	_ = enable.Flags().MarkHidden("watched")
 	enable.Aliases = []string{"install"}
 	disable := leaf("disable", "Remove the root service; asks for sudo", daemonDisable, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: you)"},
@@ -497,17 +505,19 @@ func rootCmd() *cobra.Command {
 	syncUnitCmd.Hidden = true // an update applies a definition that changed
 	checkRules := leaf("check", "Answer whether the rules on stdin can run (a daemon asks a new version this)", daemonCheck, cobra.NoArgs)
 	checkRules.Hidden = true // the daemon runs it on a downloaded version before installing it
+	triesTunnelCmd := leaf("tries-tunnel", "Answer whether this daemon can try a saved tunnel before keeping it", daemonTriesTunnel, cobra.NoArgs)
+	triesTunnelCmd.Hidden = true // another version asks the service's binary
 	importDesktop := leaf("import-desktop", "Install signed desktop components into a legacy service", daemonImportDesktop, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The signed desktop component directory"},
 		flagSpec{names: []string{"user"}, help: "The user the service serves"})
 	importDesktop.Hidden = true
 	daemonGroup := group("daemon", "Manage the masir daemon",
-		leaf("start", "Start the daemon in the background", daemonStart, cobra.NoArgs),
+		leaf("start", "Start the daemon in the background", daemonStart, cobra.NoArgs, onTrial...),
 		leaf("stop", "Stop the daemon", daemonStop, cobra.NoArgs),
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
 		leaf("label", "Relabel the service binary for SELinux and restart; asks for sudo", daemonLabel, cobra.NoArgs),
-		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
+		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, triesTunnelCmd, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
 	targets := []string{"masir\tthe app itself", "geo\tgeosite.dat and geoip.dat"}

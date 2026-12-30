@@ -26,7 +26,15 @@ type connectDaemon struct {
 	seconds  uint32
 	startErr error
 	endErr   error
-	noNet    bool // direct internet fails
+	noNet    bool   // direct internet fails
+	id       string // of the trial; empty: t1
+}
+
+func (f *connectDaemon) trialID() string {
+	if f.id == "" {
+		return "t1"
+	}
+	return f.id
 }
 
 func (f *connectDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
@@ -64,7 +72,7 @@ func (f *connectDaemon) StartTunTrial(_ context.Context, r *pb.StartTunTrialRequ
 }
 
 func (f *connectDaemon) EndTunTrial(ctx context.Context, r *pb.EndTunTrialRequest, _ ...grpc.CallOption) (*pb.EndTunTrialResponse, error) {
-	if r.TrialId != "t1" || ctx.Err() != nil {
+	if r.TrialId != f.trialID() || ctx.Err() != nil {
 		return nil, errors.New("ended with the wrong id, or too late")
 	}
 	call := "back"
@@ -144,11 +152,16 @@ func setupConnect(t *testing.T, s session) *connectDaemon {
 // connect runs the command as the shell would, and returns its output and exit status.
 func connect(t *testing.T, argv ...string) (string, int) {
 	t.Helper()
+	return runCLI(t, append([]string{"connect"}, argv...)...)
+}
+
+func runCLI(t *testing.T, argv ...string) (string, int) {
+	t.Helper()
 	old := exitStatus
 	t.Cleanup(func() { exitStatus = old })
 	exitStatus = 0
 	out, err := captureCommandOutput(t, func() error {
-		return executeCLI(context.Background(), append([]string{"connect"}, argv...))
+		return executeCLI(context.Background(), argv)
 	})
 	if err != nil {
 		exitStatus = 1
@@ -321,7 +334,7 @@ func TestATrialTheDaemonEndedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.endErr = st.Err()
-	if out, code := connect(t); code != exitRolledBack || !strings.Contains(out, "Nobody confirmed the tunnel within 20 seconds") {
+	if out, code := connect(t); code != exitRolledBack || !strings.Contains(out, "The trial ended before the tunnel was confirmed") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 }

@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+)
+
+// starting is a system whose service is about to be started.
+type starting struct {
+	session
+	up       bool // the tunnel is up already
+	noTunnel bool // the saved state has none
+	unread   bool // and can't be read
+	old      bool // the service doesn't know start requests
+	busy     bool // another command starts the daemon
+	fails    bool // the tunnel doesn't come up
+	noNet    bool
+	short    bool  // the trial is over in a moment
+	breaks   error // starting fails, after the daemon is on its way
+	confirm  bool  // the answer to starting without a trial
+}
+
+type heldRequest struct{ release func() }
+
+func (h heldRequest) Release() { h.release() }
+
+func setupStart(t *testing.T, s starting) *connectDaemon {
+	t.Helper()
+	f := setupConnect(t, s.session)
+	f.noNet = s.noNet
+	f.set(s.up, true)
+	f.st.StartedAtMs = 1
+	oldInstalled, oldAlive, oldSilent, oldRestart, oldWait := serviceIsInstalled, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn
+	oldSaved, oldHold, oldTries, oldConfirm, oldElevate, oldElevated := savedTunnel, holdStartRequest, triesTunnel, confirmUnsafely, elevate, elevated
+	oldGeo, oldSupported, oldSocket, oldFor := preflightGeoForInstall, serviceIsSupported, liveDaemonSocket, abandonedStartFor
+	t.Cleanup(func() {
+		serviceIsInstalled, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn = oldInstalled, oldAlive, oldSilent, oldRestart, oldWait
+		savedTunnel, holdStartRequest, triesTunnel, confirmUnsafely, elevate, elevated = oldSaved, oldHold, oldTries, oldConfirm, oldElevate, oldElevated
+		preflightGeoForInstall, serviceIsSupported, liveDaemonSocket, abandonedStartFor = oldGeo, oldSupported, oldSocket, oldFor
+	})
+	abandonedStartFor = 0
+	held := false
+	begin := func() error {
+		f.calls = append(f.calls, "start")
+		f.st.StartedAtMs = 2
+		f.set(true, !s.noTunnel && !s.fails)
+		if held && !s.old {
+			lasts := time.Duration(f.seconds) * time.Second
+			if s.short {
+				lasts = 50 * time.Millisecond
+			}
+			f.st.TunTrialEndsAtMs = time.Now().Add(lasts).UnixMilli()
+		}
+		return s.breaks
+	}
+	serviceIsInstalled = func() bool { return true }
+	serviceAliveFn = func() bool { return false }
+	canElevateSilentlyFn = func() bool { return true }
+	elevated = func() bool { return false }
+	restartServiceFn = begin
+	waitServiceReadyFn = func(string) error { return nil }
+	preflightGeoForInstall = func(string) error { return nil }
+	serviceIsSupported = func() bool { return true }
+	liveDaemonSocket = func() (string, bool) { return "", false }
+	elevate = func(argv ...string) error {
+		if !slices.Contains(argv, "--watched") {
+			t.Errorf("the masir with root rights would ask too: %v", argv)
+		}
+		return begin()
+	}
+	savedTunnel = func(string) (bool, error) {
+		if s.unread {
+			return false, errors.New("permission denied")
+		}
+		return !s.noTunnel, nil
+	}
+	triesTunnel = func(string) bool { return !s.old }
+	confirmUnsafely = func(string, bool) (bool, error) { f.calls = append(f.calls, "unsafe?"); return s.confirm, nil }
+	holdStartRequest = func(_ string, r startrequest.Request) (interface{ Release() }, error) {
+		if s.busy {
+			return nil, startrequest.ErrHeld
+		}
+		held, f.id, f.seconds = true, r.ID, uint32(r.Seconds)
+		return heldRequest{func() { held = false }}, nil
+	}
+	t.Cleanup(func() {
+		if held {
+			t.Error("the request outlives the command")
+		}
+	})
+	return f
+}
+
+func TestStartingASavedTunnel(t *testing.T) {
+	works, cut := fakeReplies{ok: true}, fakeReplies{ok: false}
+	attended := session{remote: true, terminal: true, answer: typeCode}
+	for name, c := range map[string]struct {
+		at    starting
+		argv  []string
+		calls string
+		exit  int
+		tun   bool
+		says  []string
+		quiet []string
+	}{
+		"local":           {calls: "start", tun: true, quiet: []string{"remote session"}},
+		"no saved tunnel": {at: starting{session: attended, noTunnel: true}, calls: "start", quiet: []string{"remote session"}},
+		"the tunnel is up already": {
+			at: starting{session: attended, up: true}, calls: "start", tun: true, quiet: []string{"remote session"}},
+		"--yes": {at: starting{session: attended}, argv: []string{"--yes"}, calls: "start", tun: true, quiet: []string{"remote session"}},
+
+		"confirmed": {
+			at: starting{session: attended}, calls: "start ask keep", tun: true, says: []string{"after 20 seconds", "The tunnel is on.", "Confirmed"}},
+		"declined": {
+			at:    starting{session: session{remote: true, terminal: true, answer: func(context.Context, func(string) error) (string, error) { return "", ui.ErrCancel }}},
+			calls: "start ask back", exit: 130},
+		"nobody answers": {
+			at:   starting{session: session{remote: true, terminal: true, answer: noAnswer}, short: true},
+			argv: []string{"--confirm-within", "5"}, calls: "start ask back", exit: exitRolledBack,
+			says: []string{"within 5 seconds", "CMD --confirm-within 60"}},
+		"the tunnel doesn't come up": {
+			at: starting{session: attended, fails: true}, calls: "start back", exit: exitRolledBack, says: []string{"didn't come up"}},
+		"starting breaks off": {
+			at: starting{session: attended, breaks: errors.New("boom")}, calls: "start back", exit: 1},
+
+		"unattended, works":   {at: starting{session: session{remote: true, path: works}}, calls: "start tunnel up reach keep", tun: true, says: []string{"Confirmed"}},
+		"unattended, cut off": {at: starting{session: session{remote: true, path: cut}}, calls: "start tunnel up reach back", exit: exitRolledBack, says: []string{"cut this session off", "CMD --yes"}},
+		"unattended, offline": {at: starting{session: session{remote: true, path: works}, noNet: true}, calls: "start tunnel up reach back", exit: exitRolledBack},
+		"unattended, no way to tell": {
+			at: starting{session: session{remote: true}}, exit: 1, says: []string{"CMD --yes", "Nothing was changed."}},
+
+		"an older service": {
+			at: starting{session: attended, old: true, confirm: true}, calls: "unsafe? start", tun: true, says: []string{"is older than this masir"}},
+		"an older service, declined": {
+			at: starting{session: attended, old: true}, calls: "unsafe?", exit: 1, says: []string{"Nothing was changed.", "masir update", "CMD --yes"}},
+		"an older service, unattended": {
+			at: starting{session: session{remote: true, path: works}, old: true}, exit: 1, says: []string{"nothing turns it off again", "Nothing was changed."}},
+		"the saved state can't be read, unattended": {
+			at: starting{session: session{remote: true, path: works}, unread: true}, exit: 1, says: []string{"CMD --yes"}},
+		"another command starts it": {at: starting{session: attended, busy: true}, exit: 1, says: []string{"Another masir command"}},
+		"a wrong number of seconds": {argv: []string{"--confirm-within", "x"}, exit: 1, says: []string{"from 5 to 600"}},
+	} {
+		for _, command := range []string{"start", "restart", "enable"} {
+			t.Run(name+"/"+command, func(t *testing.T) {
+				if c.at.old && command == "enable" {
+					t.Skip("it installs this masir")
+				}
+				f := setupStart(t, c.at)
+				out, code := runCLI(t, append([]string{"daemon", command}, c.argv...)...)
+				if code != c.exit {
+					t.Errorf("exit %d, want %d", code, c.exit)
+				}
+				if got := strings.Join(f.calls, " "); got != c.calls {
+					t.Errorf("calls %q, want %q", got, c.calls)
+				}
+				if c.calls != "" && !c.at.noTunnel && strings.Contains(c.calls, "start") && f.st.TunRunning != c.tun {
+					t.Errorf("tunnel %v, want %v", f.st.TunRunning, c.tun)
+				}
+				flat := strings.Join(strings.Fields(out), " ")
+				for _, want := range c.says {
+					if want = strings.ReplaceAll(want, "CMD", "masir daemon "+command); !strings.Contains(flat, want) {
+						t.Errorf("doesn't say %q", want)
+					}
+				}
+				for _, never := range c.quiet {
+					if strings.Contains(flat, never) {
+						t.Errorf("says %q", never)
+					}
+				}
+				if t.Failed() {
+					t.Log(out)
+				}
+			})
+		}
+	}
+}
+
+// The masir with root rights is watched by the one that asked for them.
+func TestTheElevatedMasirStartsNoTrialOfItsOwn(t *testing.T) {
+	setupStart(t, starting{session: session{remote: true, terminal: true}})
+	ran := false
+	d := daemonStarter{command: "x", privileged: true}
+	if err := d.run(args{flags: map[string][]string{"watched": {"true"}}}, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("ran=%v, %v", ran, err)
+	}
+	ran = false
+	elevatedResult = "somewhere"
+	defer func() { elevatedResult = "" }()
+	if err := d.run(args{}, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("on Windows: ran=%v, %v", ran, err)
+	}
+}
+
+// Without a service the daemon runs as the person, and can have no tunnel.
+func TestAnUnprivilegedDaemonNeedsNoTrial(t *testing.T) {
+	setupStart(t, starting{session: session{remote: true}})
+	ran := false
+	if err := (daemonStarter{command: "x"}).run(args{}, func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("ran=%v, %v", ran, err)
+	}
+}
+
+func TestADaemonThatBringsTheTunnelUpAnywayIsReported(t *testing.T) {
+	f := setupStart(t, starting{session: session{remote: true, terminal: true}})
+	f.set(true, true)
+	f.st.TunTrialEndsAtMs = 0
+	tr := &connectTrial{seconds: 20, daemon: func() (pb.DaemonServiceClient, bool) { return f, true }}
+	out := printed(t, func() {
+		if err := tr.watch(args{}, true); err != nil {
+			t.Error(err)
+		}
+	})
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), "without a trial") {
+		t.Fatalf("it pretends: %s", out)
+	}
+}
