@@ -10,11 +10,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	corelocaldns "github.com/Gozargah/Masir/libs/masir-core/localdns"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
@@ -41,6 +43,9 @@ type Manager struct {
 	// beginning of Start until they are gone, or left to the next daemon.
 	lock   func() (func(), error)
 	unlock func()
+	// note records whether the firewall rule may be there, for those who can't list the
+	// firewall's tables: the rule outlives a daemon that is killed. See package leftover.
+	note func(there bool)
 }
 
 const commandTimeout = 5 * time.Second
@@ -58,7 +63,27 @@ func New() (*Manager, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
 		lock: func() (func(), error) { return lockFile(paths.PrivilegedRunDir, "dns.lock", 0, 0o755) },
+		note: noteRule,
 	}, nil
+}
+
+func noteRule(there bool) {
+	file := filepath.Join(paths.PrivilegedRunDir, leftover.DNSNote)
+	var err error
+	if there {
+		err = os.WriteFile(file, nil, 0o644) // the lock made sure that only root can write there
+	} else if err = os.Remove(file); errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		log.Printf("system DNS: %v", err)
+	}
+}
+
+func (m *Manager) noted(there bool) {
+	if m.note != nil { // tests may have none
+		m.note(there)
+	}
 }
 
 func (m *Manager) acquire() error {

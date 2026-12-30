@@ -69,7 +69,11 @@ func (m *Manager) blockOutside(ctx context.Context, resolver string) error {
 	if prefix := tunPrefix(m.iface); prefix != "" {
 		skip = append(skip, "ip daddr "+prefix+" accept")
 	}
+	m.noted(true) // first, so that a daemon killed in between doesn't leave the rule unnoticed
 	if out, err := m.run(ctx, "nft", firewallRules(resolver, strings.Join(skip, "\n\t\t"))); err != nil {
+		if !m.blocked {
+			m.noted(false)
+		}
 		return fmt.Errorf("can't block lookups outside the tunnel: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	m.blocked = true
@@ -96,7 +100,9 @@ func (m *Manager) unblockOutside() error {
 		// Usually it isn't there, or there is no nft. Don't keep masir on for anything else.
 		if !errors.Is(err, exec.ErrNotFound) && !strings.Contains(string(out), "No such file") {
 			log.Printf("system DNS: can't check for the DNS firewall rule: %v: %s", err, strings.TrimSpace(string(out)))
+			return nil
 		}
+		m.noted(false)
 		return nil
 	}
 	return m.deleteTable()
@@ -108,6 +114,7 @@ func (m *Manager) deleteTable() error {
 	if err != nil && !strings.Contains(string(out), "No such file") {
 		return fmt.Errorf("remove the DNS firewall rule: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	m.noted(false)
 	return nil
 }
 

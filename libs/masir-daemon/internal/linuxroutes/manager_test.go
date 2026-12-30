@@ -500,3 +500,35 @@ func TestIPv6TurnedOffForTheTunnelOnly(t *testing.T) {
 		t.Errorf("routes %v, IPv6 rules %v", f.defaults, f.have[true])
 	}
 }
+
+// A daemon that is killed can't turn src_valid_mark off again. The next one that cleans up
+// does, and leaves alone what somebody else turned on.
+func TestAKilledDaemonsValidMarkIsTurnedOffLater(t *testing.T) {
+	for _, before := range []string{"0", "1"} {
+		m, _ := newFake(t)
+		m.notes = t.TempDir()
+		conf := filepath.Join(m.proc, "sys/net/ipv4/conf/all")
+		if err := os.MkdirAll(conf, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, value := range map[string]string{"rp_filter": "1", "src_valid_mark": before} {
+			if err := os.WriteFile(filepath.Join(conf, name), []byte(value), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		start(t, m)
+		next, _ := newFake(t)
+		next.proc, next.notes = m.proc, m.notes
+		for range 2 {
+			if err := next.Recover(); err != nil {
+				t.Fatal(err)
+			}
+			if data, _ := os.ReadFile(m.validMarkFile()); string(data) != before {
+				t.Errorf("src_valid_mark was %s and is %s", before, data)
+			}
+		}
+		if next.validMarkNoted() {
+			t.Error("the note is still there")
+		}
+	}
+}

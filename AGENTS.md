@@ -183,6 +183,11 @@ subscriptions while smoke-testing unless that is the change under test.
   measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
   address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
   session across every change.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
+  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
+  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
+  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
+  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

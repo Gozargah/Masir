@@ -626,3 +626,42 @@ func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
 		}
 	})
 }
+
+// Only root can list the firewall's tables, so the note tells everybody else that the rule
+// may be there. It has to outlive the daemon exactly when the rule does.
+func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
+	f := &fakeResolvectl{links: map[string]string{"dns": ""}}
+	noted := false
+	daemon := func() *Manager {
+		return &Manager{run: f.run, note: func(there bool) {
+			if there && f.blocked {
+				t.Error("noted after the rule was there")
+			}
+			noted = there
+		}}
+	}
+	m := daemon()
+	begin := func() {
+		t.Helper()
+		if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || !noted || !f.blocked {
+			t.Fatalf("start: %v, note %v, rule %v", err, noted, f.blocked)
+		}
+	}
+	begin()
+	if err := m.Stop(); err != nil || noted {
+		t.Fatalf("stop: %v, note %v", err, noted)
+	}
+	begin()
+	m.Leave() // what is left is the same as after a kill
+	if !noted {
+		t.Fatal("the note went without the rule")
+	}
+	if err := daemon().Recover(); err != nil || noted || f.blocked {
+		t.Fatalf("recover: %v, note %v, rule %v", err, noted, f.blocked)
+	}
+	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("refused"))
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || noted {
+		t.Fatalf("without the rule: %v, note %v", err, noted)
+	}
+	_ = m.Stop()
+}

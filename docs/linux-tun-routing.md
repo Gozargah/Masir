@@ -101,7 +101,9 @@ regular check notices within ten seconds.
 
 Everything goes away on disconnect and when the daemon stops. After a crash the rules stay,
 but the tunnel's table is empty without its interface, so traffic is direct; the next start
-removes them. To remove them by hand (and the firewall table, which is gone already where
+or `masir disconnect` removes them ([how it tells them from a running
+tunnel's](linux-tun-dns.md#what-a-killed-daemon-left)), and turns `src_valid_mark` off again if
+Masir turned it on. To remove them by hand (and the firewall table, which is gone already where
 the daemon could keep it to itself):
 
 ```sh

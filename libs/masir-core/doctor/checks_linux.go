@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
@@ -40,6 +41,7 @@ var (
 	mtuProbeTarget   = "1.1.1.1"
 	hasIPv6          = hasGlobalIPv6
 	lookPath         = exec.LookPath
+	findLeftover     = leftover.Look
 	dialIPv6         = func(ctx context.Context, network, address string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
@@ -51,6 +53,7 @@ func platformChecks() []Check {
 		{ID: "selinux-denials", Title: "SELinux denials", Group: "System", Run: checkAVC},
 		{ID: "xray-restarts", Title: "Xray restarts", Group: "System", Run: checkChurn},
 		{ID: "default-route", Title: "Default route", Group: "Network", Run: checkDefaultRoute},
+		{ID: "leftover", Title: "Leftovers", Group: "Network", Run: checkLeftover},
 		{ID: "inbound", Title: "Inbound connections", Group: "Network", Run: checkInbound},
 		{ID: "ipv6-path", Title: "IPv6 path", Group: "Network", Run: checkIPv6},
 		{ID: "packet-size", Title: "Packet size", Group: "Network", Run: checkMTU},
@@ -165,6 +168,22 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("Traffic to the internet goes through the tunnel (%s).", tun), Summary: tun}
+}
+
+// checkLeftover finds what a daemon that was killed left in the system's network. It breaks
+// name lookups while everything about masir looks off.
+func checkLeftover(ctx context.Context, env Env) Result {
+	if env.TunRunning {
+		return Result{State: Skip, Detail: "The tunnel is on, so its rules are in use."}
+	}
+	left := findLeftover(ctx)
+	switch {
+	case left.DNS:
+		return Result{State: Fail, Detail: left.Problem(), Fix: leftover.Fix}
+	case left.Any():
+		return Result{State: Warn, Detail: left.Problem(), Fix: leftover.Fix}
+	}
+	return Result{State: OK, Detail: "No earlier masir left anything in the system's network.", Summary: "none"}
 }
 
 // checkInbound looks for the rules that keep connections from the network out of the

@@ -90,9 +90,20 @@ func warnTunnelRoutes(st *pb.Status) {
 }
 
 func cmdDisconnect(args) error {
-	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
+	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: false})
-	}); err != nil {
+	})
+	// Also without an answer: what a killed service left stays until somebody starts it.
+	if left := findLeftover(appCtx); left.Any() && !cancelled(err) {
+		if cerr := removeLeftover(left); cerr != nil {
+			return cerr
+		}
+		if err != nil && serviceIsInstalled() && !daemonAliveFn() {
+			ui.Info("The masir service is stopped, so masir is off. `masir daemon start` starts it.")
+			return nil
+		}
+	}
+	if err != nil {
 		return err
 	}
 	st, err := currentStatus()
