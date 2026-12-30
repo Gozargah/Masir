@@ -172,6 +172,9 @@ This part is for people who work on Masir.
   looked up inside the tunnel.
 - Without a usable device, `masir-exit` is a `blackhole`. The rules are the same in both cases, so
   a missing device can't open another way out.
+- After sleep or a change of network the hop gets a new connection to WARP, as every outbound does.
+  For a moment the device has two, which WARP allows. What still works on the old one goes on, until
+  the server, the device or the transport changes. HTTP/3 or HTTP/2 stays as it was chosen.
 - The hop's handler is closed before the rest of Xray. Xray's outbound manager holds its lock
   while it closes handlers, and a hop that is still sending may need that lock to find its server.
 - `patches/xray-dialer-restart-race.patch` lets a hop that is closing dial while the next Xray

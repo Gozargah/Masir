@@ -566,6 +566,7 @@ func (s *Server) askExit(ctx context.Context, run exitRun) (seen trace, otherWor
 	ask := func(ctx context.Context) (trace, error) {
 		return s.askTrace(ctx, s.xray.DialExit, s.exitService.exitTimeout)
 	}
+	session := s.xray.ExitSession()
 	if run.was == pb.ExitHopState_EXIT_HOP_STATE_UP {
 		if seen, err = ask(ctx); err == nil || ctx.Err() != nil {
 			return seen, false, err
@@ -574,7 +575,7 @@ func (s *Server) askExit(ctx context.Context, run exitRun) (seen trace, otherWor
 	if run.was != pb.ExitHopState_EXIT_HOP_STATE_CHECKING {
 		// Its connection may have died with the network it was made on, which says nothing
 		// about the transport.
-		if err := s.xray.ResetExit(ctx); err != nil {
+		if err := s.xray.ResetExit(ctx, session); err != nil {
 			return trace{}, false, err
 		}
 	}

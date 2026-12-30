@@ -351,7 +351,7 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 
 	exit := planExit(old, next)
 	if exit.remove {
-		c.inst.cutOutbound(ctx, ExitTag)
+		c.inst.cutExit(ctx)
 	}
 	if exit.starting {
 		gone := func(tag string) bool {

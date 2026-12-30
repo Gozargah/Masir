@@ -123,10 +123,27 @@ func (c *Core) exitServerLocked(ctx context.Context) (string, error) {
 	return route.GetOutboundTag(), nil
 }
 
+// ExitSession stands for the exit hop with the connection it has, and is another one when the
+// hop is built again. Nil without a hop.
+type ExitSession outbound.Handler
+
+// ExitSession is the hop that new connections use now.
+func (c *Core) ExitSession() ExitSession {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.inst == nil {
+		return nil
+	}
+	return c.inst.Outbound.GetHandler(ExitTag)
+}
+
 // ResetExit builds the exit hop again, with a new connection to the server. The hop keeps
 // one connection for as long as it lives, and that one can be dead without either end
 // knowing: after a sleep or a change of network, or when a balancer has moved on.
-func (c *Core) ResetExit(ctx context.Context) error {
+//
+// session is the hop that was found dead. One that has taken its place since is left alone:
+// reconnecting after a change of network makes one, while a check still waits for the old.
+func (c *Core) ResetExit(ctx context.Context, session ExitSession) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.cur == nil || c.inst == nil {
@@ -134,6 +151,9 @@ func (c *Core) ResetExit(ctx context.Context) error {
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if c.inst.Outbound.GetHandler(ExitTag) != session {
+		return nil
 	}
 	ctx = context.WithoutCancel(ctx) // a hop that is taken away has to come back
 	for _, o := range c.cur.outbounds {
@@ -325,6 +345,19 @@ func (i *instance) Close() error {
 // finish.
 func (i *instance) cutOutbound(ctx context.Context, tag string) {
 	_ = i.Outbound.RemoveHandler(ctx, tag)
+}
+
+// cutExit removes the exit hop and ends its connections, also those of the hops that a change
+// of network replaced: they still go through the old server and device.
+func (i *instance) cutExit(ctx context.Context) {
+	i.cutOutbound(ctx, ExitTag)
+	i.finishing = slices.DeleteFunc(i.finishing, func(h outbound.Handler) bool {
+		if h.Tag() != ExitTag {
+			return false
+		}
+		_ = h.Close()
+		return true
+	})
 }
 
 // cutDrained ends the connections of outbounds that were already removed and are finishing.

@@ -162,7 +162,7 @@ func TestResetExitIsNeverHalfDone(t *testing.T) {
 	c := startCore(t, profile(t, "", baseOutbounds+fmt.Sprintf(`,{"tag":%q,"protocol":"blackhole"}`, ExitTag), ""))
 	for looks := range 4 {
 		before := c.inst.Outbound.GetHandler(ExitTag)
-		err := c.ResetExit(&endsAfter{context.Background(), looks})
+		err := c.ResetExit(&endsAfter{context.Background(), looks}, c.ExitSession())
 		after := c.inst.Outbound.GetHandler(ExitTag)
 		if after == nil {
 			t.Fatalf("cancelled after %d looks: the hop is gone", looks)

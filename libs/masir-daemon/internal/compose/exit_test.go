@@ -581,7 +581,7 @@ func TestExitHopKeepsHealthChecksOffTheOwnNetwork(t *testing.T) {
 					t.Fatal("the balancer doesn't find the server that works")
 				}
 				// As the daemon does: the hop's connection may still be on the first server.
-				if err := e.ResetExit(context.Background()); err != nil {
+				if err := e.ResetExit(context.Background(), e.ExitSession()); err != nil {
 					t.Fatal(err)
 				}
 			}

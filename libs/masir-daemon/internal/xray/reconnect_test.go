@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/warp/warptest"
 	mdns "github.com/miekg/dns"
 	dns "github.com/xtls/xray-core/app/dns/types"
 	xnet "github.com/xtls/xray-core/common/net"
@@ -514,5 +517,84 @@ func TestOnlyALostAddressIsANetworkChange(t *testing.T) {
 	}
 	if lostAddr(addrs("192.168.1.5/24", HoldAddress), wifi) {
 		t.Error("the end of an update's hold counts as a network change")
+	}
+}
+
+// page asks for the trace page over conn, which stays open, and returns whose address it shows.
+func page(conn net.Conn) string {
+	got := make(chan string, 1)
+	go func() {
+		defer close(got)
+		if _, err := io.WriteString(conn, "GET /cdn-cgi/trace HTTP/1.1\r\nHost: x\r\n\r\n"); err != nil {
+			return
+		}
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			return
+		}
+		body, _ := io.ReadAll(res.Body)
+		got <- string(body)
+	}()
+	select {
+	case body := <-got:
+		return body
+	case <-time.After(5 * time.Second):
+		return ""
+	}
+}
+
+// The exit hop starts afresh with the network like every outbound, behind the server's new
+// connection. What still works on the old one goes on, until the hop itself changes.
+func TestReconnectingTheExitHop(t *testing.T) {
+	change := fakeAddrs(t, "192.168.1.5/24", "192.168.7.9/24")
+	peer := warptest.NewPeer(t)
+	first, second := warptest.NewServer(t, peer), warptest.NewServer(t, peer)
+	for name, over := range map[string]warp.Transport{"HTTP/3": warp.HTTP3, "HTTP/2": warp.HTTP2} {
+		t.Run(name, func(t *testing.T) {
+			change("192.168.1.5/24", "192.168.7.9/24")
+			c := startCore(t, chainProfile(t, string(first.Outbound), peer.Device, over))
+			open := func() net.Conn {
+				t.Helper()
+				conn, err := c.Dial(context.Background(), "tcp", "203.0.113.9:80")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = conn.Close() })
+				return conn
+			}
+			through := func(what string, conn net.Conn) {
+				t.Helper()
+				if got := page(conn); !strings.Contains(got, warptest.ExitIP) {
+					t.Fatalf("%s: a site sees %q, want WARP", what, got)
+				}
+			}
+			held := open()
+			through("at first", held)
+			session := c.ExitSession()
+			change("192.168.1.5/24")
+			waitUntil(t, "the hop to start afresh", func() bool { return c.ExitSession() != session })
+			fresh := open()
+			through("after the change", fresh)
+			through("a connection from before", held)
+
+			// A check that began on the old hop finds it dead. The new one isn't to blame.
+			now := c.ExitSession()
+			if err := c.ResetExit(context.Background(), session); err != nil {
+				t.Fatal(err)
+			}
+			if c.ExitSession() != now {
+				t.Error("a check of the old hop replaced the new one")
+			} else {
+				through("after the old check", fresh)
+			}
+
+			apply(t, c, chainProfile(t, string(second.Outbound), peer.Device, over))
+			through("behind another server", open())
+			for what, conn := range map[string]net.Conn{"before the network change": held, "after it": fresh} {
+				if got := page(conn); got != "" {
+					t.Errorf("a connection from %s goes on through the server that was left", what)
+				}
+			}
+		})
 	}
 }
