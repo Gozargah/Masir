@@ -506,7 +506,7 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 				ui.Icon(iconCheck).Style(style.FontSize(12), style.TextColor(p.pinned), style.NoShrink(true))
 			}
 			a.favouriteStar(p, s, rowID)
-			latencyBadge("lat", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() { a.testServers(s); a.refreshUI() })
+			a.serverLatency("lat", s, p)
 		})
 	})
 	return row
@@ -584,10 +584,7 @@ func (a *app) serverRow(p palette) {
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 				if _, listed := a.subscriptions.byKey[s.key]; ok && listed { // a removed one can't be tested
 					a.favouriteStar(p, s, "server-row")
-					latencyBadge("active-latency", a.latency[s.key], a.testing[s.key], p, func() (int64, bool) { a.uiLatency.Get(); return a.latency[s.key], a.testing[s.key] }).OnClick(func() {
-						defer a.refreshUI()
-						a.testServers(s)
-					})
+					a.serverLatency("active-latency", s, p)
 				}
 				ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
 					ui.Icon(iconChevronDown).Style(style.FontSize(15), style.TextColor(p.tertiary)).Style(style.Rotate(func() float64 {

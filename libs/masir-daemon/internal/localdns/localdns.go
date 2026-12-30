@@ -130,8 +130,11 @@ func Start(listen, upstream string) (*Server, error) {
 	return s, nil
 }
 
+// lookupTimeout is a little more than Xray's own, so that its answer still counts.
+const lookupTimeout = 9 * time.Second
+
 func forward(ctx context.Context, req *dns.Msg, upstream string) (*dns.Msg, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, lookupTimeout)
 	defer cancel()
 	resp, err := exchange(ctx, "udp", req, upstream)
 	if err == nil && resp != nil && !resp.Truncated {
@@ -151,7 +154,7 @@ func forward(ctx context.Context, req *dns.Msg, upstream string) (*dns.Msg, erro
 // exchange asks upstream once, and gives up as soon as ctx ends: the DNS client itself
 // only looks at the context's deadline.
 func exchange(ctx context.Context, network string, req *dns.Msg, upstream string) (*dns.Msg, error) {
-	client := &dns.Client{Net: network, Timeout: 5 * time.Second}
+	client := &dns.Client{Net: network, Timeout: lookupTimeout}
 	conn, err := client.DialContext(ctx, upstream)
 	if err != nil {
 		return nil, err
@@ -166,8 +169,8 @@ func exchange(ctx context.Context, network string, req *dns.Msg, upstream string
 // can retry cleanup.
 //
 // A DNS server's shutdown waits for every lookup it still handles, and one through a slow
-// proxy server takes up to five seconds. The person who turned masir off would wait for
-// it, so those lookups end first.
+// proxy server takes seconds. The person who turned masir off would wait for it, so those
+// lookups end first.
 func (s *Server) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
