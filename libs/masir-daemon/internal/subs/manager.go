@@ -203,6 +203,8 @@ type Manager struct {
 	OnChange          func(ctx context.Context)
 	OnRefresh         func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
+	// ProbeDNS returns the plain DNS servers that latency tests ask while the TUN runs.
+	ProbeDNS func() []string
 
 	now func() time.Time
 }
@@ -605,6 +607,9 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	opt := xray.LatencyOptions{URL: probeURL, Timeout: latencyTimeout, CurrentTunName: currentTunName}
+	if m.ProbeDNS != nil {
+		opt.DNSServers = m.ProbeDNS()
+	}
 	expectedContent := make(map[string]string, len(configs))
 	for _, c := range configs {
 		expectedContent[c.ID] = configContentID(c)

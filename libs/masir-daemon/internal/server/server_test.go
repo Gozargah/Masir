@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +374,21 @@ func TestTunNeedsRoot(t *testing.T) {
 	}
 	if _, err := s.SetTunEnabled(context.Background(), &pb.SetTunEnabledRequest{Enabled: false}); err != nil {
 		t.Fatalf("turning tun off needs no root: %v", err)
+	}
+}
+
+func TestProbeKnowsTheRunningTun(t *testing.T) {
+	s := &Server{xray: xray.New("")}
+	if got := s.probeTunName(); got != "" {
+		t.Errorf("without a TUN: %q", got)
+	}
+	s.running = running{proxy: true, tun: true, tunName: "utun42"}
+	if got := s.probeTunName(); got != "utun42" {
+		t.Errorf("with a TUN: %q", got)
+	}
+	s.state.Settings.DNSServers = []string{"192.0.2.53"}
+	if got := s.probeDNS(); !slices.Equal(got, []string{"192.0.2.53"}) {
+		t.Errorf("DNS servers: %v", got)
 	}
 }
 

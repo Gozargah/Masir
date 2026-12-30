@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -51,7 +52,7 @@ func (s *Server) TestLatency(ctx context.Context, req *pb.TestLatencyRequest) (*
 	}
 
 	started := time.Now()
-	d, err := xray.MeasureDelay(ctx, []byte(req.XrayConfigJson), xray.LatencyOptions{URL: req.ProbeUrl, CurrentTunName: s.probeTunName})
+	d, err := xray.MeasureDelay(ctx, []byte(req.XrayConfigJson), xray.LatencyOptions{URL: req.ProbeUrl, CurrentTunName: s.probeTunName, DNSServers: s.probeDNS()})
 
 	if ctx.Err() != nil { // cancelled or timed out: this is an RPC-level outcome
 		return nil, status.FromContextError(ctx.Err()).Err()
@@ -88,9 +89,17 @@ func (s *Server) CancelLatencyTest(ctx context.Context, req *pb.CancelLatencyTes
 
 func (s *Server) probeTunName() string {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running.tun {
-		return s.running.tunName
+	running := s.running
+	s.mu.Unlock()
+	if running.tun && running.tunName == "" {
+		return s.xray.TunName() // Xray picked it
 	}
-	return ""
+	return running.tunName
+}
+
+// probeDNS is what a probe asks for names while the TUN has the system's resolver.
+func (s *Server) probeDNS() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.state.Settings.DNSServers)
 }

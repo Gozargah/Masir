@@ -1,5 +1,7 @@
-//go:build !darwin && !freebsd
+//go:build !darwin && !freebsd && !windows
 
 package xray
 
-func configureProbeInterface(string) error { return nil }
+const probesAvoidTun = false
+
+func configureProbeInterface(string) (bool, error) { return false, nil }
