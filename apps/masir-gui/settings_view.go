@@ -21,8 +21,8 @@ func (a *app) settingsView(p palette) {
 			ui.Column().Style(style.Gap(tw(3)), style.Padding(0, tw(4), tw(0), tw(4)), style.NoShrink(true)).Children(func() {
 				a.advancedSection(p)
 				a.dnsSection(p)
-				a.troubleshootingSection(p)
 				a.loggingSection(p)
+				a.troubleshootingSection(p)
 				a.privacySection(p)
 				a.systemSection(p)
 				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {

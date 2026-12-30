@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,14 +56,20 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
 		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
 		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
-		"TROUBLESHOOTING", "Check for Problems",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
+		"TROUBLESHOOTING", "Check for Problems",
 		"PRIVACY", "Anonymous Analytics",
 		"SYSTEM", "Beta Updates", "Restore Defaults",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
+	}
+	// The log comes first: Troubleshooting is where to go when it didn't say enough.
+	texts := tt.Texts()
+	sections := []string{"ADVANCED", "DNS & GATEWAY", "LOGGING", "TROUBLESHOOTING", "PRIVACY", "SYSTEM"}
+	if !slices.IsSortedFunc(sections, func(a, b string) int { return slices.Index(texts, a) - slices.Index(texts, b) }) {
+		t.Errorf("the sections are not in the order %q: %q", sections, texts)
 	}
 	if tt.HasText("outbounds") || tt.HasText("marzban") || tt.HasText("England") {
 		t.Errorf("settings still lists subscriptions: %q", tt.Texts())
