@@ -254,10 +254,12 @@ run_guest() {
 		done
 	else
 		guest "$vm" guest-test.sh "SUB_URL=$sub_url" "GEO=$geo" "MASIR_LIMA_DISTRO=$vm" || bad=1
-		say "   -- what a killed daemon leaves"
-		guest "$vm" leftover-test.sh || bad=1
 		guest "$vm" root-test.sh "SUB_URL=$sub_url" "GEO=$geo" || bad=1
 	fi
+	say "   -- what a killed daemon leaves"
+	for as in user root; do
+		guest "$vm" leftover-test.sh "AS=$as" || bad=1
+	done
 	for as in user root; do
 		guest "$vm" setup-test.sh "AS=$as" || bad=1
 	done

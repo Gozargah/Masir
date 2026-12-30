@@ -7,23 +7,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 )
 
-func freebsdSeams(t *testing.T, resolvconf, resolv string, up, resolves bool) {
+func freebsdSeams(t *testing.T, left bool, resolv string, resolves bool) {
 	t.Helper()
-	oldRun, oldConf, oldUp, oldLookup := runCommand, resolvConf, interfaceUp, lookupHost
-	t.Cleanup(func() { runCommand, resolvConf, interfaceUp, lookupHost = oldRun, oldConf, oldUp, oldLookup })
-	runCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
-		if name == "resolvconf" && resolvconf != "" {
-			return []byte(resolvconf), nil
-		}
-		return nil, errors.New("not found")
-	}
+	oldConf, oldLeft, oldLookup := resolvConf, findLeftover, lookupHost
+	t.Cleanup(func() { resolvConf, findLeftover, lookupHost = oldConf, oldLeft, oldLookup })
+	findLeftover = func(context.Context) leftover.Found { return leftover.Found{DNS: left} }
 	resolvConf = filepath.Join(t.TempDir(), "resolv.conf")
 	if err := os.WriteFile(resolvConf, []byte(resolv), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	interfaceUp = func(string) bool { return up }
 	lookupHost = func(context.Context, string) ([]string, error) {
 		if !resolves {
 			return nil, errors.New("server misbehaving")
@@ -37,23 +33,22 @@ func TestSystemResolver(t *testing.T) {
 	off := Env{DaemonRunning: true, TunGateway: "10.10.20.1/24"}
 	for name, tc := range map[string]struct {
 		env            Env
-		resolvconf     string
+		left           bool
 		resolv         string
-		up, resolves   bool
+		resolves       bool
 		state          State
 		summary, fixes string
 	}{
-		"connected":                      {up, "vtnet0 masir0\n", "nameserver 10.10.20.1\n", true, true, OK, "10.10.20.1", ""},
-		"connected through a forwarder":  {up, "vtnet0 masir0\n", "nameserver 127.0.0.1\n", true, true, OK, "through a local resolver", ""},
-		"a forwarder that wants DNSSEC":  {up, "vtnet0 masir0\n", "nameserver 127.0.0.1\n", true, false, Fail, "", "local_unbound restart"},
-		"off":                            {off, "vtnet0\n", "nameserver 192.0.2.1\n", false, true, OK, "system", ""},
-		"no resolvconf":                  {off, "", "nameserver 192.0.2.1\n", false, true, OK, "system", ""},
-		"killed, the next daemon is up":  {off, "vtnet0 masir0\n", "nameserver 10.10.20.1\n", false, false, Fail, "", "resolvconf -d masir0"},
-		"killed, and no daemon answers":  {Env{}, "vtnet0 masir3\n", "nameserver 10.10.20.1\n", false, false, Fail, "", "resolvconf -d masir3"},
-		"no daemon, but nothing is left": {Env{}, "vtnet0\n", "nameserver 192.0.2.1\n", false, true, OK, "system", ""},
+		"connected":                      {up, false, "nameserver 10.10.20.1\n", true, OK, "10.10.20.1", ""},
+		"connected through a forwarder":  {up, false, "nameserver 127.0.0.1\n", true, OK, "through a local resolver", ""},
+		"a forwarder that wants DNSSEC":  {up, false, "nameserver 127.0.0.1\n", false, Fail, "", "local_unbound restart"},
+		"off":                            {off, false, "nameserver 192.0.2.1\n", true, OK, "system", ""},
+		"killed, the next daemon is up":  {off, true, "nameserver 10.10.20.1\n", false, Fail, "", "masir disconnect"},
+		"killed, and no daemon answers":  {Env{}, true, "nameserver 10.10.20.1\n", false, Fail, "", "masir disconnect"},
+		"no daemon, but nothing is left": {Env{}, false, "nameserver 192.0.2.1\n", true, OK, "system", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			freebsdSeams(t, tc.resolvconf, tc.resolv, tc.up, tc.resolves)
+			freebsdSeams(t, tc.left, tc.resolv, tc.resolves)
 			r := checkSystemResolver(context.Background(), tc.env)
 			if r.State != tc.state || r.Summary != tc.summary || !strings.Contains(r.Fix, tc.fixes) {
 				t.Errorf("got %+v", r)

@@ -17,6 +17,8 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
 
+const dnsTrace = "its DNS rule in the firewall. It sends name lookups to a resolver that is gone"
+
 // These are replaced in tests.
 var (
 	runDir = paths.PrivilegedRunDir
@@ -25,7 +27,7 @@ var (
 	serviceRuns = func(ctx context.Context) bool { return service.Installed() && !service.Ended(ctx) }
 	redirected  = lookupsRedirected
 	ipRules     = func(ctx context.Context, family string) string {
-		out, _ := exec.CommandContext(ctx, "ip", family, "rule", "show").Output()
+		out, _ := exec.CommandContext(ctx, service.SystemCommand("ip"), family, "rule", "show").Output()
 		return string(out)
 	}
 )

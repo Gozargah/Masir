@@ -14,6 +14,10 @@ set -u
 	exit 2
 }
 
+# All of it has a limit, too. In the foreground: otherwise FreeBSD's timeout would end the
+# service with this script, as something it started.
+[ -n "${LIMITED:-}" ] || LIMITED=1 exec timeout --foreground -k 60 900 /bin/sh "$0"
+
 pass=0
 fail=0
 ok() {
@@ -52,6 +56,7 @@ cleanup() {
 	chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
 	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" $conf; else rm -f $conf; fi
+	rm -f /usr/local/etc/sudoers.d/zz-masir-doas
 	rm -f "$m" /usr/local/bin/geoip.dat /usr/local/bin/geosite.dat
 	pw userdel -n $u -r
 	rm -rf "$work"
@@ -114,8 +119,27 @@ within() {
 answers() { su -l $u -c 'masir status --no-check' 2>/dev/null </dev/null | grep -q 'privileged, service'; }
 tun_up() { ifconfig masir0 >/dev/null 2>&1; }
 tun_gone() { ! tun_up; }
+none_root() { ! pgrep -U 0 -f 'masir daemon run --user' >/dev/null; }
 none_left() { ! pgrep -f 'masir daemon run --user' >/dev/null; }
 
+# What a killed daemon leaves is removed as root too, so by the same way. words, if any, are
+# what masir says about the tool it uses.
+leftovers() { # words
+	typed 'masir connect --no-check --yes'
+	within 5 tun_up || bad "$rule: no tunnel to kill: $(said)"
+	pkill -9 -f 'masir daemon run'
+	sleep 1
+	if [ "$asks" = 1 ]; then
+		quiet 'masir disconnect'
+		[ "$code" = 1 ] && says "names don't resolve" && says 'only in a terminal' && says 'as root: *masir daemon cleanup' && ! says 'asks for your password' &&
+			ok "$rule: a killed daemon's leftovers, without a terminal: masir says what to do" || bad "$rule: leftovers without a terminal: exit $code: $(said)"
+	fi
+	typed 'masir disconnect'
+	[ "$code" = 0 ] && [ "$(prompts)" = "$asks" ] && says "Name lookups use the network's own DNS again" && { [ -z "${1:-}" ] || says "$1"; } && ! grep -q '^nameserver 10.10.20.1' /etc/resolv.conf &&
+		ok "$rule: masir disconnect removes them" || bad "$rule: leftovers: exit $code, $(prompts) prompts: $(said)"
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: a daemon stays"
+}
 for rule in nopass password; do
 	asks=1
 	permit="permit $u"
@@ -167,6 +191,7 @@ for rule in nopass password; do
 	[ "$code" = 0 ] && [ "$(prompts)" = $asks ] && within 5 tun_up && ok "$rule: connect without a service starts a root daemon" || bad "$rule: session: exit $code, $(prompts) prompts: $(said) $(grep -v deprecated "$home/.config/masir/masird.log" | tail -5)"
 	typed 'masir daemon stop'
 	within 10 none_left && within 5 tun_gone && ok "$rule: and masir daemon stop ends it" || bad "$rule: the session's daemon stays: $(said)"
+	leftovers
 	rm -rf "$home/.config/masir"
 done
 
@@ -174,5 +199,46 @@ rule=none
 echo "permit nopass root" >$conf
 typed 'masir daemon enable'
 want "an account without a rule" 1 0 "doas doesn't allow this account.*masir daemon enable --user $uid"
+
+# Both tools, and sudo itself decides: FreeBSD's is the port's classic one.
+chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
+echo "   -- $(sudo --version | head -1)"
+sudoers() { # line, or nothing for an account that sudo doesn't know
+	rm -f /usr/local/etc/sudoers.d/zz-masir-doas
+	[ -z "$1" ] || { umask 337; echo "$1" >/usr/local/etc/sudoers.d/zz-masir-doas; umask 022; }
+	rm -rf /var/run/sudo/ts/* /var/db/sudo/ts/*
+}
+switched="sudo doesn't allow this account, so masir uses doas"
+for asks in 0 1; do
+	[ $asks = 1 ] && permit="permit $u" || permit="permit nopass $u"
+	echo "$permit" >$conf
+	rule="not in sudoers, doas asks $asks times"
+	sudoers ''
+	for step in enable restart disable; do
+		typed "masir daemon $step"
+		want "masir daemon $step" 0 $asks "$switched"
+	done
+	leftovers "$switched"
+done
+echo "permit nopass root" >$conf
+rule="both refuse"
+typed 'masir daemon enable'
+want "both are named, with root's command" 1 0 "Neither sudo nor doas allows this account.*masir daemon enable --user $uid"
+echo "permit nopass $u" >$conf
+rule="both allow"
+sudoers "$u ALL=(ALL) PASSWD: ALL"
+typed 'masir daemon enable'
+[ "$code" = 0 ] && [ "$(prompts)" = 1 ] && ! says 'uses doas' && ok "$rule: sudo wins" || bad "$rule: enable: exit $code, $(prompts) prompts: $(said)"
+rm -rf /var/run/sudo/ts/* /var/db/sudo/ts/*
+for step in restart disable; do
+	quiet "masir daemon $step"
+	[ "$code" = 1 ] && says 'sudo can ask for your password only in a terminal' && says "as root: *masir daemon $step" && ! says 'sudo: |asks for your password' && [ -e /usr/local/etc/rc.d/masird ] &&
+		ok "$rule: without a terminal, masir daemon $step says what to do" || bad "$rule: no terminal, $step: exit $code: $(said)"
+done
+typed 'masir daemon disable'
+quiet 'masir connect --no-check --yes'
+[ "$code" = 1 ] && says 'sudo can ask for your password only in a terminal' && ! says 'asks for your password|sudo: ' && none_root && ok "$rule: nor does connect promise a prompt" || bad "$rule: connect without a terminal: exit $code: $(said)"
+typed 'masir daemon stop'
+
 printf '   %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

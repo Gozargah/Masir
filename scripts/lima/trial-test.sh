@@ -24,6 +24,17 @@ if [ -z "${BASH_VERSION:-}" ] || { command -v apk && ! command -v nft; } >/dev/n
 	apk --wait 60 add -q bash python3 iproute2 coreutils openssh-client nftables || exit 2
 	exec /bin/bash "$0"
 fi
+
+# Two tests at once would fight over the service, the port and the tools they hide. A lock whose
+# test is gone counts for nothing.
+lock=/run/masir-test
+mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || {
+	echo "FAIL: another masir test runs in this guest (pid $(cat "$lock/pid"))"
+	exit 3
+}
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
 pass=0
 fail=0
 ok() {
@@ -53,7 +64,7 @@ cleanup() {
 	for f in /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"; do [ -f "$f" ] && sed -i "/$mark/d" "$f"; done
 	rm -rf "$work"
 }
-trap cleanup EXIT
+trap 'cleanup; rm -rf "$lock"' EXIT
 cleanup
 mkdir -p "$work" /root/.ssh
 ssh-keygen -q -t ed25519 -N '' -C "$mark" -f "$work/key"

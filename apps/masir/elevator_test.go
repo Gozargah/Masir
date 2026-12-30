@@ -261,7 +261,7 @@ func TestRootsPathIsTrusted(t *testing.T) {
 		root                   bool
 	}{
 		{name: "doas", doas: "501", root: true, want: "/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin"},
-		{name: "sudo, which has its own", sudo: "501", root: true, want: mine},
+		{name: "a sudo without a secure_path", sudo: "501", root: true, want: "/usr/local/bin:/usr/bin:/usr/sbin:/sbin:/bin"},
 		{name: "a server's root", root: true, want: mine},
 		{name: "a user", want: mine},
 	} {

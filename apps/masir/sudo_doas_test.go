@@ -327,3 +327,13 @@ func TestEnglishMessagesKeepTheRestOfTheLocale(t *testing.T) {
 		}
 	}
 }
+
+// Without a terminal nothing can ask for a password, so masir doesn't say that something will.
+func TestNoPromptIsPromisedWithoutATerminal(t *testing.T) {
+	for _, terminal := range []bool{true, false} {
+		fakeDoas(t, terminal, "exit 0")
+		if got := elevationNote("1000", true); strings.Contains(got, "asks for your password") != terminal || !strings.Contains(got, "doas") {
+			t.Errorf("terminal %v: %s", terminal, got)
+		}
+	}
+}

@@ -2,14 +2,14 @@
 // daemon that ends in any other way removes it, and so does the next one that starts with
 // the rights for it. Where none starts, somebody has to be told: lookups fail until then.
 //
-// It needs no rights, so that status, doctor and disconnect can look. Only Linux has any of
-// this. See docs/linux-tun-dns.md.
+// It needs no rights, so that status, doctor and disconnect can look. Linux and FreeBSD have
+// this; see docs/linux-tun-dns.md and docs/freebsd.md.
 package leftover
 
 // Found is what was left.
 type Found struct {
-	DNS    bool // the firewall table that sends lookups to Masir's resolver
-	Routes bool // the routing rules that lead to the tunnel
+	DNS    bool // what sends the system's lookups to Masir's resolver
+	Routes bool // Linux's routing rules that lead to the tunnel
 }
 
 // Any reports whether there is something to remove.
@@ -18,7 +18,7 @@ func (f Found) Any() bool { return f.DNS || f.Routes }
 // Problem says what is there and what it does, for a person.
 func (f Found) Problem() string {
 	if f.DNS {
-		return "A masir that was killed left its DNS rule in the firewall. It sends name lookups to a resolver that is gone, so names don't resolve and the internet looks down."
+		return "A masir that was killed left " + dnsTrace + ", so names don't resolve and the internet looks down."
 	}
 	return "A masir that was killed left its routing rules behind. They lead nowhere, so traffic passes them by, but they don't belong there."
 }

@@ -32,7 +32,7 @@ var (
 	runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		// Combined output: `ping` puts "message too long" on stderr, and the MTU
 		// check needs that text to tell a local rejection from a blackhole.
-		return exec.CommandContext(ctx, name, args...).CombinedOutput()
+		return exec.CommandContext(ctx, service.SystemCommand(name), args...).CombinedOutput()
 	}
 	selinuxEnforcing = service.SelinuxEnforcing
 	binaryLabelOK    = service.LabelOK

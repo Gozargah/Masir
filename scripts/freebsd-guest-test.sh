@@ -17,6 +17,10 @@ set -u
 	exit 2
 }
 
+# All of it has a limit, too. In the foreground: otherwise FreeBSD's timeout would end the
+# service with this script, as something it started.
+[ -n "${LIMITED:-}" ] || LIMITED=1 exec timeout --foreground -k 60 900 /bin/sh "$0"
+
 here=10.55.0.1 here6=2001:db8:55::1
 client=10.66.0.2 client6=2001:db8:66::2
 work=$(mktemp -d /tmp/masir-guest.XXXXXX)
@@ -175,6 +179,25 @@ round "no firewall" crash "a crash"
 masir connect --yes --no-check >/dev/null
 masir doctor 2>&1 | grep -q 'Inbound connections.*outside the tunnel' && ok "doctor sees it" || bad "doctor doesn't see it"
 masir disconnect >/dev/null
+
+# Killed with its supervisor, so nobody starts it again. The kernel takes the interface and its
+# routes away; the system's resolver still names the tunnel until masir disconnect.
+masir connect --yes --no-check >/dev/null
+pkill -9 -F /var/run/masird.pid
+pkill -9 -f 'masir/masir daemon run'
+sleep 1
+grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "a killed daemon leaves the system's resolver" || bad "nothing was left, so this proves nothing: $(tr '\n' ' ' </etc/resolv.conf)"
+masir status --no-check >"$work/status"
+grep -q "names don't resolve" "$work/status" && ok "status says so" || bad "status: $(tail -4 "$work/status" | tr '\n' ' ')"
+masir status --json | grep -q '"leftover":{"dns":true' && ok "status --json says so" || bad "status --json: $(masir status --json | head -c 300)"
+masir doctor >"$work/doctor"
+grep -q "names don't resolve" "$work/doctor" && grep -q 'masir disconnect' "$work/doctor" && ok "doctor says so, and how to repair it" || bad "doctor: $(tail -6 "$work/doctor" | tr '\n' ' ')"
+masir disconnect >"$work/off"
+grep -q "Name lookups use the network's own DNS again" "$work/off" && ! grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "disconnect repairs it" || bad "disconnect: $(tr '\n' ' ' <"$work/off")"
+clean "after that"
+[ "$u" != root ] || ! cat "$work/status" "$work/doctor" "$work/off" | grep -iE 'sudo|doas|password' || bad "root reads about sudo, doas or a password"
+service masird onestart >/dev/null 2>&1
+sleep 2
 
 cat >"$work/pf.conf" <<EOF
 set skip on lo0

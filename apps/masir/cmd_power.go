@@ -20,6 +20,10 @@ import (
 // the tunnel is on trial first (see connectTrial).
 func cmdConnect(a args) error {
 	tun := a.boolean("tun", true) && !a.boolean("proxy", false)
+	left := findLeftover(appCtx)
+	if left.Any() {
+		ui.Warn(left.Problem())
+	}
 	var trial *connectTrial
 	if tun {
 		var err error
@@ -27,6 +31,11 @@ func cmdConnect(a args) error {
 			return err
 		}
 		if err := ensurePrivilegedFor(tunNeedsPrivilege, trial != nil); err != nil {
+			return err
+		}
+	}
+	if left.Any() {
+		if err := repairedBeforeConnect(tun); err != nil {
 			return err
 		}
 	}
@@ -192,11 +201,17 @@ func warnTunnelRoutes(st *pb.Status) {
 }
 
 func cmdDisconnect(args) error {
+	before := findLeftover(appCtx)
 	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: false})
 	})
 	// Also without an answer: what a killed service left stays until somebody starts it.
-	if left := findLeftover(appCtx); left.Any() && !cancelled(err) {
+	left := findLeftover(appCtx)
+	if before.Any() && !left.Any() { // a daemon with the rights started for this, and did it
+		ui.Warn(before.Problem())
+		ui.Info(removedLeftover(before))
+	}
+	if left.Any() && !cancelled(err) {
 		if cerr := removeLeftover(left); cerr != nil {
 			return cerr
 		}

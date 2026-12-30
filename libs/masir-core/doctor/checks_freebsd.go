@@ -7,9 +7,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
-	"regexp"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
@@ -18,12 +18,9 @@ var (
 	runCommand = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()
 	}
-	resolvConf  = "/etc/resolv.conf"
-	inboundFile = paths.InboundFile
-	interfaceUp = func(name string) bool {
-		iface, err := net.InterfaceByName(name)
-		return err == nil && iface.Flags&net.FlagUp != 0
-	}
+	resolvConf   = "/etc/resolv.conf"
+	inboundFile  = paths.InboundFile
+	findLeftover = leftover.Look
 )
 
 func platformChecks() []Check {
@@ -98,14 +95,9 @@ func routeInterface(out string) string {
 // checkSystemResolver catches what a killed daemon leaves: a resolver that points at a
 // tunnel which isn't there, so that no name resolves at all.
 func checkSystemResolver(ctx context.Context, env Env) Result {
-	// resolvconf remembers which interface it took a resolver from. That needs nothing
-	// from masir, so it works when the daemon is the thing that is gone.
-	if name := deadTunnel(ctx); name != "" {
-		return Result{
-			State:  Fail,
-			Detail: fmt.Sprintf("DNS was handed to masir's tunnel (%s), which isn't running, so no name resolves.", name),
-			Fix:    fmt.Sprintf("A daemon was killed before it could put DNS back. `resolvconf -d %s`, run as root, does it now, and so does the next `masir connect`.", name),
-		}
+	// This needs nothing from masir, so it works when the daemon is the thing that is gone.
+	if left := findLeftover(ctx); left.DNS {
+		return Result{State: Fail, Detail: left.Problem(), Fix: leftover.Fix}
 	}
 	if !statusKnown(env) {
 		return Result{State: OK, Detail: "The system resolver doesn't point to a tunnel that is gone.", Summary: "system"}
@@ -134,23 +126,6 @@ func checkSystemResolver(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("%s doesn't name the tunnel itself; a local resolver such as local_unbound forwards to it.", resolvConf), Summary: "through a local resolver"}
-}
-
-var tunnelName = regexp.MustCompile(`^masir([0-9]+|-update)$`)
-
-// deadTunnel returns the masir interface resolvconf still uses though it isn't up, or the entry
-// that an update left.
-func deadTunnel(ctx context.Context) string {
-	out, err := runCommand(ctx, "resolvconf", "-i")
-	if err != nil {
-		return ""
-	}
-	for _, name := range strings.Fields(string(out)) {
-		if tunnelName.MatchString(name) && !interfaceUp(name) {
-			return name
-		}
-	}
-	return ""
 }
 
 func gatewayAddress(env Env) string {

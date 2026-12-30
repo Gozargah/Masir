@@ -19,13 +19,15 @@ set -u
 	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
 	exit 2
 }
-# Two at once would fight over the service, the port and the tools it hides.
-lock=/run/masir-doas-test
-mkdir "$lock" 2>/dev/null || {
-	echo "FAIL: another doas-test.sh runs in this guest. If none does, remove $lock"
+# Two tests at once would fight over the service, the port and the tools they hide. A lock whose
+# test is gone counts for nothing.
+lock=/run/masir-test
+mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || {
+	echo "FAIL: another masir test runs in this guest (pid $(cat "$lock/pid"))"
 	exit 3
 }
-trap 'rmdir "$lock"' EXIT
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
 trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
 
 pass=0
@@ -95,7 +97,7 @@ cleanup() {
 	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" /etc/doas.conf; else rm -f /etc/doas.conf; fi
 	rm -rf "$work"
-	rmdir "$lock"
+	rm -rf "$lock"
 }
 trap cleanup EXIT
 
@@ -258,6 +260,29 @@ session() {
 	fi
 	typed 'masir daemon stop'
 	within 10 none_left && ok "$rule: and masir daemon stop ends it" || bad "$rule: session stop: $(said)"
+	leftovers
+}
+
+# What a killed daemon leaves is removed as root too, so by the same way. words, if any, are
+# what masir says about the tool it uses.
+leftovers() { # words
+	typed 'masir connect --no-check --yes'
+	within 5 tun_up || bad "$rule: no tunnel to kill: $(said)"
+	pkill -KILL -f '[m]asir daemon run'
+	sleep 1
+	if [ "$asks" = 1 ]; then
+		quiet 'masir disconnect'
+		[ "$code" = 1 ] && [ "$took" -lt 15 ] && says "names don't resolve" && says 'only in a terminal' && says 'as root: *masir daemon cleanup' && ! says 'asks for your password' &&
+			ok "$rule: a killed daemon's leftovers, without a terminal: masir says what to do" || bad "$rule: leftovers without a terminal: exit $code after ${took}s: $(said)"
+	fi
+	typed 'masir disconnect'
+	if [ "$code" = 0 ] && [ "$(prompts)" = "$asks" ] && says "Name lookups use the network's own DNS again" && { [ -z "${1:-}" ] || says "$1"; } && ! nft list table inet masir_dns >/dev/null 2>&1; then
+		ok "$rule: masir disconnect removes them"
+	else
+		bad "$rule: leftovers: exit $code, $(prompts) prompts: $(said)"
+	fi
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: a daemon stays: $(daemons)"
 }
 
 chosen() { [ -z "${ONLY:-}" ] || [ "$ONLY" = "$1" ]; }
@@ -432,6 +457,7 @@ steps() {
 # unasked what: sudo needs the password and has no terminal to ask on. masir says so itself, and
 # changes nothing.
 unasked() {
+	typed 'masir disconnect; masir daemon stop' # a saved tunnel would put a starting daemon on trial
 	for step in 'daemon enable' 'connect --no-check --yes'; do
 		quiet "masir $step"
 		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal.*ssh -t.*NOPASSWD.*as root: *masir daemon enable --user '"$uid" &&
@@ -446,6 +472,21 @@ unasked() {
 			ok "$rule: $1: nor masir daemon $step" || bad "$rule: $1: no terminal, masir daemon $step: exit $code after ${took}s: $(said)"
 	done
 	typed 'masir daemon disable'
+}
+# The trial of a starting daemon, where masir first finds out that sudo refuses: that may not
+# take from the trial's time, or start it twice.
+refused_trial() {
+	command -v near >/dev/null && ip netns list | grep -q '^far' || return 0
+	typed 'masir daemon enable'
+	typed 'masir connect --no-check --yes; masir daemon stop'
+	near no 'masir daemon restart --confirm-within 6'
+	[ "$code" = 31 ] && [ "$(doas_prompts)" = 1 ] && says "$switched" && [ "$(grep -c 'This is a remote session' "$out")" = 1 ] && within 5 tun_gone && ! saved_tunnel &&
+		ok "$rule: a daemon on trial that nobody confirms, through doas after sudo refused" || bad "$rule: trial, no answer: exit $code, $(doas_prompts) prompts: $(said)"
+	typed 'masir connect --no-check --yes; masir daemon stop'
+	near yes 'masir daemon restart'
+	[ "$code" = 0 ] && says 'Confirmed' && tun_up && saved_tunnel && ok "$rule: and the code keeps it" || bad "$rule: trial, code: exit $code: $(said)"
+	typed 'masir disconnect; masir daemon disable'
+	within 10 none_left || bad "$rule: the service stays: $(said)"
 }
 both() {
 	version=$(sudo --version 2>&1 | head -1)
@@ -475,6 +516,8 @@ both() {
 		ok "$rule: the tunnel's daemon, one password" || bad "$rule: session: exit $code: $(said)"
 	typed 'masir daemon stop'
 	within 10 none_left || bad "$rule: the session's daemon stays"
+	leftovers "$switched"
+	refused_trial
 	quiet 'masir daemon enable'
 	[ "$code" = 1 ] && [ "$took" -lt 5 ] && says 'doas can ask for your password only in a terminal' && [ ! -e "$definition" ] &&
 		ok "$rule: without a terminal it fails at once" || bad "$rule: no terminal, password: exit $code after ${took}s: $(said)"

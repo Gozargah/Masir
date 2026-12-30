@@ -656,6 +656,12 @@ func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
 	if !noted {
 		t.Fatal("the note went without the rule")
 	}
+	list := "nft list table " + firewallTable
+	f.setErr(list, exec.ErrNotFound)
+	if err := daemon().Recover(); err != nil || !noted {
+		t.Fatalf("without nft nobody knows whether the rule is gone: %v, note %v", err, noted)
+	}
+	f.setErr(list, nil)
 	if err := daemon().Recover(); err != nil || noted || f.blocked {
 		t.Fatalf("recover: %v, note %v, rule %v", err, noted, f.blocked)
 	}

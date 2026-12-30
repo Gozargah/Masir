@@ -14,6 +14,17 @@ set -u
 	exit 2
 }
 
+# Two tests at once would fight over the service, the port and the tools they hide. A lock whose
+# test is gone counts for nothing.
+lock=/run/masir-test
+mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || {
+	echo "FAIL: another masir test runs in this guest (pid $(cat "$lock/pid"))"
+	exit 3
+}
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
+
 pass=0
 fail=0
 ok() {
@@ -46,7 +57,7 @@ cleanup() {
 	p "masir disconnect; masir daemon disable" >/dev/null 2>&1
 	rm -rf "$work" "$cfg" # the next script expects the default port
 }
-trap cleanup EXIT
+trap 'cleanup; rm -rf "$lock"' EXIT
 rm -rf "$work"
 mkdir -m 755 "$work"
 said() { tr -s '\n ' ' ' <"$work/out" | tail -c 300; }

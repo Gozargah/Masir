@@ -32,10 +32,14 @@ const privilegeOwner = "root"
 // elevationAsk finishes "To do X, ..." with how masir gets the rights, to run argv if that is
 // known.
 func elevationAsk(argv ...string) string {
-	if tool := elevator(argv...); tool != "" {
-		return tool + " asks for your password"
+	tool := elevator(argv...)
+	switch {
+	case tool == "":
+		return "it needs root"
+	case !canAskPassword(): // it may still allow it: by a rule, or with a dialog of its own
+		return tool + " has to allow it"
 	}
-	return "it needs root"
+	return tool + " asks for your password"
 }
 
 // elevationHelp ends a command's help with how it gets the rights. Every command builds the
@@ -102,11 +106,12 @@ var accountAbove = func() string {
 	return effective // not the real one: `su` waits as root on the account's behalf
 }
 
-// keepTrustedPath leaves out of root's PATH what an ordinary account can write to. sudo gives
-// its command a PATH of its own; doas passes the person's on, where a planted systemctl or nft
-// would run as root and where the directories of root's tools can be missing.
+// keepTrustedPath leaves out of root's PATH what an ordinary account can write to. doas passes
+// the person's on, and so does a sudo without a secure_path, as Alpine's and macOS's are: a
+// planted systemctl or nft there would run as root, and the directories of root's tools, such
+// as that of ip, can be missing.
 func keepTrustedPath() {
-	if !behindUser() || elevatedFrom().Tool == "sudo" {
+	if !behindUser() {
 		return
 	}
 	var dirs []string

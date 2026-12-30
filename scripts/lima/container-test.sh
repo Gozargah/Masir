@@ -14,6 +14,17 @@ set -u
 	exit 2
 }
 
+# Two tests at once would fight over the service, the port and the tools they hide. A lock whose
+# test is gone counts for nothing.
+lock=/run/masir-test
+mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || {
+	echo "FAIL: another masir test runs in this guest (pid $(cat "$lock/pid"))"
+	exit 3
+}
+echo $$ >"$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
+
 pass=0
 fail=0
 ok() {
@@ -30,7 +41,7 @@ cleanup() {
 	docker volume rm masir-test >/dev/null 2>&1
 	docker network rm "$net" >/dev/null 2>&1
 }
-trap cleanup EXIT
+trap 'cleanup; rm -rf "$lock"' EXIT
 cleanup
 one_line() { sed '/^$/d' | head -"${1:-3}" | tr '\n' ' '; }
 
@@ -117,6 +128,15 @@ docker rm -f masir-root >/dev/null
 docker run -d --name masir-root --user root --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.conf.all.rp_filter=2 --dns 1.1.1.1 masir-test masir daemon run --user 0 >/dev/null
 sleep 2
 as_root mode direct && as_root connect --no-check && docker exec masir-root ip link | grep -qE ' u?tun[0-9]+:' && ok "connect brings the tunnel up for root" || bad "connect: $(one_line </tmp/root.out)"
+docker rm -f masir-root >/dev/null
+# A daemon that is killed beside the container's program leaves its rules in the container's
+# network, and no service manager starts another one.
+docker run -d --name masir-root --user root --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.conf.all.rp_filter=2 --dns 1.1.1.1 masir-test sleep 600 >/dev/null
+names() { docker exec masir-root timeout 8 wget -T 6 -qO /dev/null http://example.com/ 2>&1 | grep -q 'bad address' && return 1 || return 0; }
+as_root mode direct && as_root connect --no-check && docker exec masir-root pkill -KILL -f 'daemon run'
+sleep 1
+! names && as_root status --no-check && says "names don't resolve" && ok "status names what a killed daemon left" || bad "after a kill: $(one_line </tmp/root.out)"
+as_root disconnect && says "Name lookups use the network's own DNS again." && names && ok "disconnect repairs it without a service manager" || bad "disconnect after a kill: $(one_line </tmp/root.out)"
 docker rm -f masir-root >/dev/null
 ! grep -qiE 'sudo|normal user|password' "$said" && ok "root never reads about sudo or another account" || bad "root was told: $(grep -iE 'sudo|normal user|password' "$said" | sort -u | one_line)"
 
