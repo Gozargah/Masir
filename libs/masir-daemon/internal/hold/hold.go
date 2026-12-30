@@ -41,8 +41,9 @@ const (
 	// askTimeout is for the running daemon, which may be busy applying a change.
 	askTimeout = 3 * time.Second
 	// startTimeout bounds what a hold that doesn't come up adds to a restart. The tunnel
-	// still runs meanwhile.
-	startTimeout = 5 * time.Second
+	// still runs meanwhile, so it can be generous: a small Windows server needed ten
+	// seconds during an update, and five with nothing else going on.
+	startTimeout = 20 * time.Second
 	// closeLimit and dnsLimit end the process if its cleanup hangs. The system does the
 	// rest of the first. The commands of the second have limits of their own.
 	closeLimit = 15 * time.Second

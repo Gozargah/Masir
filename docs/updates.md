@@ -179,7 +179,7 @@ restarts the service.
   macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
   as after a crash (`masir daemon start`). On Linux systemd ends it
   when the new version crashes, so the network is back sooner there.
-- An update never depends on it. If it can't start within five seconds, the daemon logs why
+- An update never depends on it. If it can't start within 20 seconds, the daemon logs why
   and restarts as it did before.
 - On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
   one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a
