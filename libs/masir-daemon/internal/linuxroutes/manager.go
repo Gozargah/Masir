@@ -38,10 +38,12 @@ var errNoFamily = errors.New("address family not supported")
 type Manager struct {
 	kernel kernel
 	run    func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
+	hold   func(ctx context.Context, rules string) (release func(), err error)
 	proc   string // /proc
 
 	mu       sync.Mutex
 	tun      string // empty while the tunnel is down
+	release  func() // ends the process that holds the table, if one does
 	marking  bool   // replies are marked; without nft, rules for the own addresses stand in
 	validate bool   // this process turned on src_valid_mark
 	lastErr  string
@@ -52,6 +54,7 @@ type Manager struct {
 func newManager(k kernel) *Manager {
 	return &Manager{
 		kernel: k,
+		hold:   holdTable,
 		proc:   "/proc",
 		run: func(ctx context.Context, stdin, name string, args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
@@ -187,9 +190,18 @@ func (m *Manager) mark(ctx context.Context) error {
 	}
 	strict := m.strictFilter()
 	rules := markRules(m.tun, m.existingPorts(), foreignMarks(foreign), strict)
-	if out, err := m.run(ctx, rules, "nft", "-f", "-"); err != nil {
-		return fmt.Errorf("can't mark replies to connections from the network: %w: %s", err, bytes.TrimSpace(out))
+	if err := m.dropTable(ctx); err != nil {
+		return fmt.Errorf("can't mark replies to connections from the network: %w", err)
 	}
+	release, err := m.hold(ctx, "table "+markTable+" {\n\tflags owner\n"+rules+"}\n")
+	if err != nil {
+		// Linux before 5.12, for example.
+		log.Printf("tunnel routes: a reload of the firewall can end connections from the network: %v", err)
+		if out, err := m.run(ctx, "table "+markTable+" {\n"+rules+"}\n", "nft", "-f", "-"); err != nil {
+			return fmt.Errorf("can't mark replies to connections from the network: %w: %s", err, bytes.TrimSpace(out))
+		}
+	}
+	m.release = release
 	m.marking = true
 	if strict {
 		// Without this the kernel ignores the mark when it checks where a packet came from.
@@ -267,10 +279,8 @@ func (m *Manager) remove() error {
 		}
 	}
 	m.marking = false
-	// Adding it first makes the removal succeed when it isn't there.
-	out, err := m.run(context.Background(), "add table "+markTable+"\ndelete table "+markTable+"\n", "nft", "-f", "-")
-	if err != nil && !errors.Is(err, exec.ErrNotFound) {
-		errs = append(errs, fmt.Errorf("remove the firewall table: %w: %s", err, bytes.TrimSpace(out)))
+	if err := m.dropTable(context.Background()); err != nil && !errors.Is(err, exec.ErrNotFound) {
+		errs = append(errs, err)
 	}
 	if m.validate {
 		m.validate = false
@@ -279,6 +289,19 @@ func (m *Manager) remove() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (m *Manager) dropTable(ctx context.Context) error {
+	if m.release != nil {
+		m.release()
+		m.release = nil
+	}
+	// Adding it first makes the removal succeed when it isn't there.
+	out, err := m.run(ctx, "add table "+markTable+"\ndelete table "+markTable+"\n", "nft", "-f", "-")
+	if err != nil {
+		return fmt.Errorf("remove the firewall table: %w: %s", err, bytes.TrimSpace(out))
+	}
+	return nil
 }
 
 func (m *Manager) existingPorts() ports {

@@ -121,7 +121,7 @@ type ports struct {
 	udpServers, udpClients []uint16
 }
 
-// markRules is the nftables table that marks the replies to connections from the network,
+// markRules are the chains of the nftables table that marks the replies to connections from the network,
 // for services of this machine and for ones it forwards to, such as a container's
 // published port.
 //
@@ -166,19 +166,15 @@ func markRules(tun string, p ports, foreign []rule, strict bool) string {
 
 	both(fmt.Sprintf(`ct direction reply ct mark and %#x == 0 meta mark set meta mark or %#x`, tunnelMark, tunroute.ReplyMark))
 
-	return fmt.Sprintf(`add table %[1]s
-delete table %[1]s
-table %[1]s {
-	chain prerouting {
+	return fmt.Sprintf(`	chain prerouting {
 		type filter hook prerouting priority -140; policy accept;
-		%[2]s
+		%s
 	}
 	chain output {
 		type route hook output priority -140; policy accept;
-		%[3]s
+		%s
 	}
-}
-`, markTable, strings.Join(pre, "\n\t\t"), strings.Join(out, "\n\t\t"))
+`, strings.Join(pre, "\n\t\t"), strings.Join(out, "\n\t\t"))
 }
 
 func set(ports []uint16) string {

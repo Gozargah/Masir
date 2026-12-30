@@ -23,6 +23,7 @@ type fakeSystem struct {
 	defaults map[bool]string
 	table    string // what nft holds of Masir's
 	noNft    bool
+	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
 	failAdd  int // the priority that can't be added
 	log      []string
@@ -98,11 +99,27 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 	case strings.Contains(stdin, "table inet masir_tun {"):
 		f.log = append(f.log, "nft on")
 		f.table = stdin
-	default:
+	case f.table != "":
 		f.log = append(f.log, "nft off")
 		f.table = ""
 	}
 	return nil, nil
+}
+
+func (f *fakeSystem) hold(_ context.Context, rules string) (func(), error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.owned || !strings.Contains(rules, "\tflags owner\n") {
+		return nil, errors.New("not supported")
+	}
+	f.log = append(f.log, "nft held")
+	f.table = rules
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.log = append(f.log, "nft released")
+		f.table = ""
+	}, nil
 }
 
 func (f *fakeSystem) steps() string {
@@ -121,7 +138,7 @@ func newFake(t *testing.T) (*Manager, *fakeSystem) {
 		f.have[true] = append(f.have[true], r)
 	}
 	m := newManager(f)
-	m.run, m.proc = f.nft, t.TempDir()
+	m.run, m.hold, m.proc = f.nft, f.hold, t.TempDir()
 	return m, f
 }
 
@@ -168,6 +185,19 @@ func TestStopRemovesEverythingAndTheMarksLast(t *testing.T) {
 	}
 	if steps := strings.Split(f.steps(), "\n"); !strings.Contains(steps[0], "lookup 7353") || steps[len(steps)-1] != "nft off" {
 		t.Fatalf("order: %v", steps)
+	}
+}
+
+func TestAHeldTableStaysUntilTheRoutesAreGone(t *testing.T) {
+	m, f := newFake(t)
+	f.owned = true
+	start(t, m)
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	steps := strings.Split(f.steps(), "\n")
+	if steps[0] != "nft held" || steps[len(steps)-1] != "nft released" || slices.Contains(steps, "nft on") {
+		t.Fatalf("steps: %q", steps)
 	}
 }
 
@@ -280,10 +310,7 @@ func TestTailscalesPacketsGoIntoTheTunnel(t *testing.T) {
 func TestMarkRules(t *testing.T) {
 	got := markRules("utun10", ports{tcpServers: []uint16{22, 443}, tcpClients: []uint16{40000}, udpServers: []uint16{51820}, udpClients: []uint16{50000}},
 		[]rule{{mark: 0x1, mask: 0xffffffff}}, true)
-	want := `add table inet masir_tun
-delete table inet masir_tun
-table inet masir_tun {
-	chain prerouting {
+	want := `	chain prerouting {
 		type filter hook prerouting priority -140; policy accept;
 		iifname "utun10" ct direction original ct mark set ct mark or 0x1000
 		iifname { "lo", "utun10" } accept
@@ -303,7 +330,6 @@ table inet masir_tun {
 		ct mark and 0x2000 != 0 meta mark set meta mark or 0x2000 accept
 		ct direction reply ct mark and 0x1000 == 0 meta mark set meta mark or 0x2000
 	}
-}
 `
 	if got != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", got, want)

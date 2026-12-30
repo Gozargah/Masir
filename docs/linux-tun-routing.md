@@ -66,7 +66,8 @@ connection that it doesn't know with a reset.
 
 Everything goes away on disconnect and when the daemon stops. After a crash the rules stay,
 but the tunnel's table is empty without its interface, so traffic is direct; the next start
-removes them. By hand:
+removes them. To remove them by hand (and the firewall table, which is gone already where
+the daemon could keep it to itself):
 
 ```sh
 sudo ip rule del pref 32765; sudo ip rule del pref 32764; sudo ip rule del pref 32763
@@ -74,9 +75,15 @@ sudo ip -6 rule del pref 32765; sudo ip -6 rule del pref 32764; sudo ip -6 rule 
 sudo nft delete table inet masir_tun
 ```
 
-A reload of the firewall can remove the table, and systemd-networkd removes rules that it
-doesn't know. The kernel tells the daemon about both, and it adds them again at once. It
-also looks every ten seconds.
+A reload of the system's firewall removes the tables of others. A reply that leaves before
+the table is back would end its connection, so the table belongs to a process, `nft -i`,
+which the daemon keeps running: Linux lets nobody else remove such a table. It needs Linux
+5.12; before that the daemon adds a table that was removed, which can be too late for a busy
+connection. The process ignores the signal that systemd sends to the whole service, and ends
+with the daemon.
+
+systemd-networkd removes routing rules that it doesn't know. The kernel tells the daemon, and
+it adds them again at once. It also looks every ten seconds.
 
 ## Without nft
 

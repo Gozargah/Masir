@@ -143,11 +143,11 @@ as_user() { su - "$u" -c "/usr/local/bin/masir $*"; }
 # Ask a service for its first line, as a new connection from the internet. $1 is the
 # client's address, $2 the server's and $3 its port.
 banner() { peer timeout 6 bash -c "exec 3<>/dev/tcp/$1/$2 && { [ $2 = 22 ] || printf 'GET / HTTP/1.0\r\n\r\n' >&3; } && head -1 <&3" 2>/dev/null | tr -d '\r\n'; }
-# An SSH session in which the server speaks twice a second, so that it notices a reset.
+# An SSH session in which the server speaks all the time, so that a reset ends it at once.
 hold() {
 	peer ssh -n -i /run/masir-inbound/key -o BatchMode=yes -o StrictHostKeyChecking=no \
 		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@$1" \
-		'while :; do echo tick; sleep 0.5; done' >"/run/masir-inbound/$2" 2>&1 &
+		'while :; do echo tick; sleep 0.05; done' >"/run/masir-inbound/$2" 2>&1 &
 }
 # The session is alive if it got further in the last seconds.
 alive() {
@@ -155,7 +155,7 @@ alive() {
 	before=$(wc -l <"/run/masir-inbound/$1")
 	sleep 3
 	after=$(wc -l <"/run/masir-inbound/$1")
-	[ "$after" -ge $((before + 3)) ]
+	[ "$after" -ge $((before + 20)) ]
 }
 # Packets to a public address that pass by the tunnel, for a connection of this machine.
 bypass() {
@@ -285,12 +285,16 @@ check_inbound() {
 	*) bad "a container's own traffic passes by the tunnel" ;;
 	esac
 
-	# What a restart of nftables.service does.
-	nft flush ruleset
-	publish
+	# What a restart of nftables.service does. One lost packet is enough to end a session.
+	for _ in $(seq 20); do
+		nft flush ruleset
+		publish
+		sleep 0.1
+	done
+	alive held4 && ok "the SSH session survives reloads of the firewall" || bad "the SSH session died on a reload of the firewall"
+	pkill -KILL -x nft
 	sleep 1
-	nft list table inet masir_tun >/dev/null 2>&1 && ok "the marks come back after the firewall is reloaded" || bad "the marks do not come back after the firewall is reloaded"
-	alive held4 && ok "the SSH session survives the reload" || bad "the SSH session died on the reload"
+	nft list table inet masir_tun >/dev/null 2>&1 && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
 	# What a restart of systemd-networkd does.
 	ip rule del pref 32765
 	sleep 1

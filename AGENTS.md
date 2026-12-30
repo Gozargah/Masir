@@ -163,7 +163,8 @@ subscriptions while smoke-testing unless that is the change under test.
   `docs/linux-tun-routing.md`); never put one in the main table, where it takes the replies
   of SSH and published ports with it. `inet masir_tun` marks replies with one bit
   (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
-  routes and remove them after: Xray resets a connection it doesn't know. The mark `0x353`
+  routes and remove them after: Xray resets a connection it doesn't know. That is also why
+  a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
   stays exact, because `inet masir_dns` compares all of it. `make lima-test` holds an SSH
   session across every change.
 - **Signature checks fail closed.** A build without an update key refuses every release;
