@@ -117,6 +117,7 @@ type app struct {
 	// startFailedTold says a notice already carried it to someone on another page.
 	startFailedTold bool
 	status          *pb.Status
+	localProxy      localProxy // where the app updater's requests go while it runs
 	refreshRev      uint64
 	listRefresh     uint64
 	down, up        uint64 // bytes per second
@@ -471,6 +472,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	a.reachable = true
 	a.clearStartError()
 	a.status = st
+	a.localProxy.follow(st) // before observeUpdates, which may ask the app feed
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false
 		a.connection.generation++
@@ -519,6 +521,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.localProxy.follow(nil)
 	a.refreshRev = 0 // what changes until the next status isn't announced; fetch the lists then
 	a.trackStarConnection()
 	a.down, a.up = 0, 0
