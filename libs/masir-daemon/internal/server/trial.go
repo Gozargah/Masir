@@ -11,7 +11,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -25,13 +28,19 @@ const (
 // tunTrial is a tunnel that is on until somebody shows that they still reach this machine.
 // The daemon ends it by itself, because a client whose session the tunnel cut off can't.
 //
-// While it lasts, Server.state is what runs, and the files hold what was there before it
-// (see saved). So a restart, a crash or a reboot goes back too.
+// While it lasts, Server.state is what runs, and the files hold what comes after it if nobody
+// confirms (see saved). So a restart, a crash or a reboot goes back too.
 type tunTrial struct {
 	id               string
-	power, tun, idle bool // what was there before
+	power, tun, idle bool // what comes back
 	ends             time.Time
 	timer            *time.Timer
+}
+
+// goBackTo sets what comes back from what was there. That is never a tunnel that is on: the
+// next start would bring it up with nobody to confirm it, and keep the person out for good.
+func (t *tunTrial) goBackTo(set store.Settings, idle bool) {
+	t.power, t.tun, t.idle = set.Power, set.Tun && !set.Power, idle
 }
 
 // saved is st as the files should have it: without the trial. A nil trial changes nothing.
@@ -78,7 +87,7 @@ func (s *Server) startTrial(ctx context.Context, lasts time.Duration) (string, e
 			if before != nil {
 				t.power, t.tun, t.idle = before.power, before.tun, before.idle
 			} else {
-				t.power, t.tun, t.idle = set.Power, set.Tun, s.idle.Load()
+				t.goBackTo(set, s.idle.Load())
 			}
 			s.trial = t
 			s.idle.Store(false)
@@ -95,9 +104,7 @@ func (s *Server) startTrial(ctx context.Context, lasts time.Duration) (string, e
 				before.timer.Stop()
 			}
 			s.trialFromIdle.Store(t.idle)
-			t.ends = time.Now().Add(lasts)
-			t.timer = time.AfterFunc(lasts, func() { s.trialExpired(t) })
-			s.changes.notify() // the apply told watchers before there was an end to report
+			s.startTrialClock(t, lasts)
 		},
 	})
 	if errors.Is(err, errNothingToTry) {
@@ -108,6 +115,45 @@ func (s *Server) startTrial(ctx context.Context, lasts time.Duration) (string, e
 	}
 	s.Log("info", fmt.Sprintf("tunnel turned on for %s, until it is confirmed", lasts))
 	return t.id, nil
+}
+
+// startTrialClock ends t after lasts. Expects s.mu held.
+func (s *Server) startTrialClock(t *tunTrial, lasts time.Duration) {
+	t.ends = time.Now().Add(lasts)
+	t.timer = time.AfterFunc(lasts, func() { s.trialExpired(t) })
+	s.changes.notify() // the apply told watchers before there was an end to report
+}
+
+// mayTunnel is a variable for tests, whose daemon isn't root.
+var mayTunnel = func(id identity.Identity) bool { return id.Privileged }
+
+// tryAtBootLocked puts the saved tunnel on trial when a person's command started this daemon
+// and waits to have it confirmed; nil when nobody does, as at a boot of the machine or when a
+// service manager brings a crashed daemon back. The caller applies s.state, then starts the
+// clock. Expects s.mu held.
+func (s *Server) tryAtBootLocked() (*tunTrial, time.Duration) {
+	set := s.state.Settings
+	if s.idle.Load() || !mayTunnel(s.id) || !set.Power || !set.Tun {
+		return nil, 0
+	}
+	req, ok := startrequest.Live(s.dir)
+	if !ok {
+		return nil, 0
+	}
+	t := &tunTrial{id: req.ID}
+	t.goBackTo(set, false)
+	// Before the tunnel comes up, so that no way for this daemon to end leaves a tunnel to
+	// the next one.
+	without := t.saved(s.state)
+	if err := store.SaveDiff(s.dir, s.state, without); err != nil {
+		s.state = without
+		s.Log("error", "the tunnel stays off, because it couldn't be tried safely: save state: "+err.Error())
+		return nil, 0
+	}
+	// The next daemon has nothing to try. A file that can't be removed doesn't change that.
+	_ = userfs.Remove(startrequest.Path(s.dir))
+	s.trial = t
+	return t, time.Duration(min(max(req.Seconds, minTrialSeconds), maxTrialSeconds)) * time.Second
 }
 
 // errNothingToTry stops a trial of a tunnel that is on and saved already. It is a status so
@@ -166,10 +212,7 @@ func (s *Server) rollbackTrialLocked(why string) {
 	t := s.trial
 	s.state = t.saved(s.state)
 	s.dropTrialLocked()
-	// What was there before can itself ask for the tunnel, when it had failed to start. Then
-	// masir stays down for this process and the saved choice is left alone, as for any idle
-	// daemon: bringing the tunnel up again would keep the person out.
-	s.idle.Store(t.idle || t.power && t.tun)
+	s.idle.Store(t.idle)
 	ctx := context.Background()
 	if err := s.applyLocked(ctx, s.state, false); err != nil {
 		// Xray puts back what ran when a change fails, and that was the tunnel.

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -21,7 +22,7 @@ func cmdConnect(a args) error {
 	var trial *connectTrial
 	if tun {
 		var err error
-		if trial, err = newConnectTrial(a); err != nil {
+		if trial, err = newConnectTrial(a, "masir connect", "masir connect --proxy"); err != nil {
 			return err
 		}
 		if err := ensurePrivilegedFor(tunNeedsPrivilege, trial != nil); err != nil {
@@ -88,6 +89,9 @@ func connectOnTrial(a args, trial *connectTrial) error {
 		return trial.back("masir couldn't tell what runs, so it turned the tunnel off again.", advice{})
 	}
 	sayConnected(sp, st)
+	if st.TunTrialEndsAtMs != 0 {
+		trial.ends = time.UnixMilli(st.TunTrialEndsAtMs)
+	}
 	if trial.id == "" { // the session came through this tunnel
 		sayRouting(st)
 		return checkConnection(a, st)

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -33,8 +34,13 @@ func processAt(pid int) (process, bool) {
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "environ"))
 	for v := range bytes.SplitSeq(env, []byte{0}) {
-		if c, ok := bytes.CutPrefix(v, []byte("SSH_CONNECTION=")); ok {
-			p.sshConnection = string(c)
+		name, value, _ := strings.Cut(string(v), "=")
+		if value == "" || !slices.Contains(sshVariables, name) {
+			continue
+		}
+		p.ssh = true
+		if name == "SSH_CONNECTION" {
+			p.sshConnection = value
 		}
 	}
 	return p, true

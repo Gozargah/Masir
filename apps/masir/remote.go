@@ -10,11 +10,14 @@ import (
 	"time"
 )
 
+// sshVariables are what sshd sets for a session.
+var sshVariables = []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}
+
 // remoteSession reports whether the person reaches this system over the network, where a
 // tunnel that takes the wrong traffic cuts them off. A tmux or screen session answers for
 // the login that started it, not for the one looking at it now.
 var remoteSession = func() bool {
-	for _, name := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+	for _, name := range sshVariables {
 		if os.Getenv(name) != "" {
 			return true
 		}
@@ -35,10 +38,10 @@ func sshConnection() string {
 }
 
 // sshAbove looks for an SSH session among the processes that led to this one, and for its
-// connection. `su -`, `sudo su -` and `sudo -i` start with a clean environment, and that is
-// how many people become root on a server: sshd's variables are gone, and the session can be
-// cut off all the same. The connection is only known where the system shows it, which takes
-// root or the same account.
+// connection. sudo drops sshd's variables, and `su -`, `sudo su -` and `sudo -i` start with a
+// clean environment, which is how many people become root on a server. The session can be cut
+// off all the same. The connection is only known where the system shows it, which takes root
+// or the same account.
 var sshAbove = func() (ssh bool, connection string) {
 	for pid := os.Getppid(); pid > 1; {
 		p, ok := processAt(pid)
@@ -48,19 +51,21 @@ var sshAbove = func() (ssh bool, connection string) {
 		if p.sshConnection != "" {
 			return true, p.sshConnection
 		}
+		ssh = ssh || p.ssh
 		if strings.HasPrefix(p.name, "sshd") || p.name == "dropbear" {
 			return true, ""
 		}
 		pid = p.parent
 	}
-	return false, ""
+	return ssh, ""
 }
 
 // process is what sshAbove has to know about one.
 type process struct {
 	name          string // the kernel's, which can be cut short
 	parent        int
-	sshConnection string // from its environment, when it can be read
+	ssh           bool // sshd's variables are in its environment, when that can be read
+	sshConnection string
 }
 
 // replies watches whether what this system sends still reaches the person.

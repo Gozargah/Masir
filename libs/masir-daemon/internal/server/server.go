@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"slices"
@@ -215,8 +216,13 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	if err := update.RecoverGeo(s.xray.AssetDir()); err != nil {
 		s.diagnostic(ctx, "warn", "Recover geo data", err)
 	}
+	trial, lasts := s.tryAtBootLocked()
 	if err := s.reconcileLocked(ctx); err != nil {
 		log.Printf("start xray: %v", err)
+	}
+	if trial != nil {
+		s.startTrialClock(trial, lasts)
+		s.Log("info", fmt.Sprintf("the saved tunnel is on trial for %s: a command started this daemon and waits for it to be confirmed", lasts))
 	}
 	// Boot is the handover, and it ends with this first apply: whatever the daemon this
 	// one replaced was holding, it has either let go or the apply above reported it. A

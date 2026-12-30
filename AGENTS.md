@@ -121,11 +121,17 @@ subscriptions while smoke-testing unless that is the change under test.
   anything. Meanwhile `s.state` is what runs, and every save goes through `trial.saved`, so a
   restart, a crash or `BeginShutdown` goes back by itself. An explicit `SetPower` or
   `SetTunEnabled` ends the trial and is saved. When a trial ends the tunnel must be down
-  whatever else fails, even if the saved state asks for it (then the daemon idles). The CLI
+  whatever else fails, and saved as off (`goBackTo`): the next start has nobody to ask. The CLI
   asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
   a frozen terminal still arrive. Whether a session is remote can't be read from the
   environment alone: `su -` clears it, so `sshAbove` asks the processes above. Keep both RPCs separate from `SetPower`: an older daemon
   must refuse a trial, not ignore a field and keep the tunnel.
+- **A person's command is on trial, a boot is not.** `masir daemon start`, `restart` and
+  `enable` go through `daemonStarter`, which keeps a start request
+  (`libs/masir-core/startrequest`) locked while it runs; `Boot` begins the trial only while
+  that lock is held. Never decide by the file, its age or an argument in a service
+  definition: those outlive the command, and a boot would then lose its tunnel. It works the
+  same under every service manager, so keep it out of the systemd, launchd and Windows code.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps
