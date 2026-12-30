@@ -399,6 +399,83 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	}
 }
 
+// A drag made while a reset is on its way waits for its answer: the daemon would else be free
+// to make the move first, and then undo it.
+func TestAServerMoveWaitsForAReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		refused    error
+	}{
+		{"reset", "a1 a3 a2 a4 m1 m2 b1 b2 b3", nil},
+		{"refused", "a2 a4 a1 a3 m1 m2 b1 b2 b3", status.Error(codes.Unavailable, "gone")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d, _ := orderedServers(t)
+			a.openSubscription("a")
+			a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a4"}, "a1"})
+			d.refuseReset = tc.refused
+			var queue []func()
+			a.async = func(fn func()) { queue = append(queue, fn) }
+			a.subscriptionAction("reset-order", nil)
+			// A list that comes meanwhile doesn't end the wait.
+			a.async = func(fn func()) { fn() }
+			a.refreshLists()
+			a.async = func(fn func()) { queue = append(queue, fn) }
+			a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a2"}, "a4"})
+			if shownServers(a) != "a2 a4 a1 a3 m1 m2 b1 b2 b3" {
+				t.Fatalf("before the daemon answered: %s", shownServers(a))
+			}
+			// Calls on their way at once reach the daemon in any order; this is the worst one.
+			for len(queue) > 0 {
+				last := len(queue) - 1
+				fn := queue[last]
+				queue = queue[:last]
+				fn()
+			}
+			if want := []string{"a:a4>a1", "a:reset", "a:a2>a4"}; !slices.Equal(d.moves, want) {
+				t.Fatalf("sent %q, want %q", d.moves, want)
+			}
+			if shownServers(a) != tc.want || len(a.serverOrders) != 0 {
+				t.Fatalf("servers = %s, want %s; still waiting for %v", shownServers(a), tc.want, a.serverOrders)
+			}
+		})
+	}
+}
+
+// A reset asked for while servers move comes after the move on its way, takes the place of
+// those that wait, and goes before the ones made after it.
+func TestAResetWaitsForAServerMove(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		a, d, tt := orderedServers(t)
+		a.openSubscription("a")
+		tt.Frame()
+		tt.Advance(time.Second)
+		dragOnto(t, tt, "Use Node a4", "Use Node a1", false)
+		release := held(a)
+		dragOnto(t, tt, "Use Node a3", "Use Node a4", false)
+		dragOnto(t, tt, "Use Node a2", "Use Node a3", false)
+		click(t, tt, "Reset to the provider's order")
+		if !a.subscriptionPage.busy || len(d.moves) != 1 {
+			t.Fatalf("the reset was ignored, or didn't wait: sent %q", d.moves)
+		}
+		a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a2"}, "a1"})
+		want := "a2 a1 a3 a4 m1 m2 b1 b2 b3"
+		if gone { // the move on its way is refused, which no longer matters
+			for _, servers := range []map[string][]*pb.SubscriptionConfig{d.configs, d.provider} {
+				servers["a"] = slices.DeleteFunc(slices.Clone(servers["a"]), func(c *pb.SubscriptionConfig) bool { return c.Id == "a3" })
+			}
+			want = "a2 a1 a4 m1 m2 b1 b2 b3"
+		}
+		release()
+		if want := []string{"a:a4>a1", "a:a3>a4", "a:reset", "a:a2>a1"}; !slices.Equal(d.moves, want) {
+			t.Fatalf("sent %q, want %q", d.moves, want)
+		}
+		if shownServers(a) != want || a.subscriptionPage.busy || len(a.notices) != 0 || len(a.serverOrders) != 0 {
+			t.Fatalf("servers = %s, want %s; notices %q, still waiting for %v", shownServers(a), want, a.notices, a.serverOrders)
+		}
+	}
+}
+
 // Thousands of servers make the rows on screen and no more, a drag builds nothing, and the
 // drop leaves the list where it was scrolled to.
 func TestManyServersStayCheapToDrag(t *testing.T) {

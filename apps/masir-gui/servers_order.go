@@ -13,8 +13,8 @@ import (
 // of a subscription change it by dragging a row among its own subscription's; Favourites
 // and every other list of servers follow it.
 
-// serverOrder is the order of the servers of a subscription. It is kept only while a move or
-// a removal is on its way: without one, the order is what the daemon listed.
+// serverOrder is the order of the servers of a subscription. It is kept only while a move, a
+// reset or a removal is on its way: without one, the order is what the daemon listed.
 func (a *app) serverOrder(sub string) *orderedList {
 	if o := a.serverOrders[sub]; o != nil {
 		return o
@@ -50,7 +50,7 @@ func (a *app) showServerOrder(sub string, order []string) {
 // moves it hasn't confirmed.
 func (a *app) fetchedServerOrders(subs []*pb.Subscription, servers []server) ([]*pb.Subscription, []server) {
 	for id, o := range a.serverOrders {
-		if len(o.pending) == 0 && len(o.leaving) == 0 {
+		if !o.sending && len(o.leaving) == 0 {
 			delete(a.serverOrders, id)
 			continue
 		}
