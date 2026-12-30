@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
 // Seams: the tests replace these instead of touching the real machine.
@@ -17,6 +19,7 @@ var (
 		return exec.CommandContext(ctx, name, args...).CombinedOutput()
 	}
 	resolvConf  = "/etc/resolv.conf"
+	inboundFile = paths.InboundFile
 	interfaceUp = func(name string) bool {
 		iface, err := net.InterfaceByName(name)
 		return err == nil && iface.Flags&net.FlagUp != 0
@@ -26,6 +29,7 @@ var (
 func platformChecks() []Check {
 	return []Check{
 		{ID: "default-route", Title: "Default route", Group: "Network", Run: checkDefaultRoute},
+		{ID: "inbound", Title: "Inbound connections", Group: "Network", Run: checkInbound},
 		{ID: "system-resolver", Title: "System resolver", Group: "Network", Run: checkSystemResolver},
 	}
 }
@@ -53,6 +57,32 @@ func checkDefaultRoute(ctx context.Context, env Env) Result {
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("Traffic to the internet goes through the tunnel (%s).", tun), Summary: tun}
+}
+
+// checkInbound tells what the daemon found out when the tunnel came up.
+func checkInbound(_ context.Context, env Env) Result {
+	if !env.TunRunning {
+		return Result{State: Skip, Detail: "The tunnel is off."}
+	}
+	raw, err := os.ReadFile(inboundFile)
+	if err != nil {
+		return Result{State: Skip, Detail: "The daemon doesn't say whether connections from other networks stay outside the tunnel."}
+	}
+	switch strings.TrimSpace(string(raw)) {
+	case paths.InboundPFState:
+		return Result{
+			State:  Warn,
+			Detail: "pf blocks the replies to connections from other networks while the tunnel runs, so SSH and other services of this machine can't be reached from there.",
+			Fix:    "Its states are bound to an interface. Add `pass out quick on masir0 no state` to its rules, reload them, and reconnect masir.",
+		}
+	case paths.InboundNoUDP:
+		return Result{
+			State:  Warn,
+			Detail: "UDP services of this machine don't answer clients on other networks while the tunnel runs. TCP services, such as SSH, do.",
+			Fix:    "masir can't open /dev/bpf, which shows it who asked. In a jail, unhide it in devfs.rules.",
+		}
+	}
+	return Result{State: OK, Detail: "Connections from the network to this machine stay outside the tunnel.", Summary: "outside the tunnel"}
 }
 
 // routeInterface reads the interface from what `route -n get` prints.
@@ -106,9 +136,10 @@ func checkSystemResolver(ctx context.Context, env Env) Result {
 	return Result{State: OK, Detail: fmt.Sprintf("%s doesn't name the tunnel itself; a local resolver such as local_unbound forwards to it.", resolvConf), Summary: "through a local resolver"}
 }
 
-var tunnelName = regexp.MustCompile(`^masir[0-9]+$`)
+var tunnelName = regexp.MustCompile(`^masir([0-9]+|-update)$`)
 
-// deadTunnel returns the masir interface resolvconf still uses though it isn't up.
+// deadTunnel returns the masir interface resolvconf still uses though it isn't up, or the entry
+// that an update left.
 func deadTunnel(ctx context.Context) string {
 	out, err := runCommand(ctx, "resolvconf", "-i")
 	if err != nil {

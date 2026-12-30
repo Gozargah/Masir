@@ -30,7 +30,7 @@ func (c *Core) EnableSystemDNS(adopt bool, _ func() bool) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.systemDNS = &tunDNSGuard{manager: m}
+	c.systemDNS = &tunDNSGuard{manager: m, opened: noteInbound}
 	return nil
 }
 
@@ -61,6 +61,8 @@ type tunDNSGuard struct {
 	// opening is set from before until the TUN that is about to open closes the previous
 	// one. The right to change the DNS must not lapse in between.
 	opening bool
+	// opened runs once a TUN is up.
+	opened func(context.Context)
 }
 
 func (g *tunDNSGuard) before(p *Profile) error {
@@ -93,6 +95,9 @@ func (g *tunDNSGuard) after(ctx context.Context, p *Profile) error {
 			g.gateway = a.Addr().String()
 			break
 		}
+	}
+	if g.opened != nil {
+		g.opened(ctx)
 	}
 	return g.manager.Started(ctx)
 }

@@ -75,22 +75,72 @@ listener, as Linux and macOS have.
 
 ### Connections from outside
 
-While the tunnel runs, a machine on another network can't reach a server on this one: the
-reply to a foreign address is routed into the tunnel. Machines on the same network can. This
-matters most for ssh to a remote server: **connect to it from its own network, use proxy mode,
-or add the rule below first.**
+While the tunnel runs, the traffic that this machine starts goes into it, and the
+connections that others open to this machine stay outside: an SSH session from another
+network goes on when you connect, and new ones work. Nobody has to set anything up.
 
-pf can send replies back the way the connection came. With `vtnet0` as the interface and
-`192.0.2.1` as its gateway, in `/etc/pf.conf`:
+FreeBSD routes a packet by its destination only, so the replies come out of the tunnel's
+interface with everything else. The daemon recognises them there and sends them out again
+unchanged, through FIB 1 (`patches/xray-tun-freebsd-replies.patch`). It never touches a
+firewall, so this works with pf off, with pf or ipfw on and rules of your own, and across a
+reload of them. It is in place before the tunnel's routes and goes away after them. The
+interface belongs to the process (`TUNSTRANSIENT`), so a daemon that is killed takes it and its
+routes along, and replies leave directly then as well. A release without `TUNSTRANSIENT` keeps
+the interface's IPv6 routes until the daemon is back, and IPv6 goes nowhere until then.
 
-```
-pass in quick on vtnet0 reply-to (vtnet0 192.0.2.1) inet from any to (vtnet0) keep state
-```
+What counts as a reply:
 
-This was tried with TCP, UDP and ping. masir doesn't do it for you: the rule has to stand in
-the main ruleset, which belongs to the machine's administrator, and an anchor there isn't
-evaluated unless that ruleset names it. Giving the interface FIB 1 instead helps ping only,
-since a server answers in the table its own socket uses.
+- **TCP:** the packets of a connection whose first packet came from outside. For a connection
+  that is older than the tunnel, the daemon looks whether a program listens on its port here.
+- **UDP:** the packets of an exchange in which the other side was first. The daemon watches the
+  first bytes of incoming UDP packets on the interface of the default route (`/dev/bpf`) to
+  know that. So a program that binds the machine's own address to reach out, as browsers do
+  for WebRTC, still goes into the tunnel.
+- **ICMP:** answers to a ping, and errors.
+- Connections that this machine forwards, such as to a jail behind a pf `rdr` rule, count as
+  well. With IPv6 only the machine's own addresses do.
+
+Limits:
+
+- A UDP service that listens on all addresses and doesn't choose the source address of its
+  answers (OpenVPN without `multihome`, some game servers) answers from the tunnel's address,
+  so its clients on other networks get nothing. Binding it to the machine's address helps.
+- A connection from before the tunnel started whose program has stopped listening ends.
+- Protocols other than TCP, UDP and ICMP (GRE, IPsec) aren't recognised.
+- A reply passes your firewall twice, on `masir0` and on the way out. pf's states cover both
+  as long as they aren't bound to an interface (`set state-policy if-bound`). With a ruleset
+  that does that and blocks by default, add `pass out quick on masir0 no state`; without
+  it `masir connect` and `masir doctor` warn. They know the rules from when the tunnel came up,
+  not from a later reload.
+- Replies pass through the daemon, so a large upload from this machine to a client on another
+  network costs more CPU and is slower than without the tunnel.
+- During an update, connections pause while the new version starts, usually under a second
+  and a few on a busy machine, and go on.
+
+If the machine can't open what this needs (raw sockets, in a jail without
+`allow.raw_sockets`), the tunnel doesn't start, and the error says why. Without `/dev/bpf` it
+starts, UDP services don't answer clients on other networks, and `masir connect` and
+`masir doctor` say so.
+
+Three other ways were tried or weighed. pf's `reply-to` works, but only in the main ruleset:
+masir would have to edit rules that belong to the administrator, or turn pf on, and a reload
+would lock people out. ipfw's `fwd` and `setfib` need a module whose default rule drops
+everything, and a `flush` takes them away. Giving the interface FIB 1 (`ifconfig vtnet0 fib 1`)
+helps ping only, because a server answers in the table of its own socket.
+
+### Latency tests
+
+A latency test measures the real network and never goes through masir's own tunnel. Its
+connections use FIB 1, and it asks the plain DNS servers of the settings (`dnsServers`)
+itself, over FIB 1 too, instead of the system's resolver, which is the tunnel. See
+[latency probes](latency-probes.md).
+
+### Updates
+
+An update holds traffic while the new version starts, as on the other systems
+([updates](updates.md)). `masir daemon hold` has an interface of its own, `masir1`, until the
+new daemon has `masir0`. The system's resolver keeps pointing into the tunnel meanwhile: the
+daemon that stops leaves an entry `masir-update` in `resolvconf`, which the next one removes.
 
 ## Testing
 
@@ -107,3 +157,17 @@ sh scripts/with-xray.sh sh -c 'cd libs/masir-daemon &&
 Copy the binary into the guest beside the package's `testdata` and run it there.
 `scripts/lima/cli/build.sh freebsd DIR` builds a signed release to update to, which
 `scripts/lima/cli/fixtures.py releases` serves in the guest.
+
+`scripts/freebsd-guest-test.sh` checks the tunnel in a guest that has no masir service and
+keeps pf off. Two jails play the router and a client on another network, so it needs no
+internet. It checks connections from outside before, during and after the tunnel, across a
+crash and with pf across a reload, that nothing is left behind, and that a latency test stays
+out of the tunnel:
+
+```sh
+sh scripts/with-xray.sh sh -c 'cd apps/masir &&
+  GOOS=freebsd GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/masir .'
+limactl copy /tmp/masir build/geo/geoip.dat build/geo/geosite.dat \
+  scripts/freebsd-guest-test.sh fbsd-test:/tmp/
+limactl shell fbsd-test sudo sh /tmp/freebsd-guest-test.sh
+```

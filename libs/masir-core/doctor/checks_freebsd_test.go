@@ -68,3 +68,34 @@ func TestRouteInterface(t *testing.T) {
 		t.Errorf("interface = %q", got)
 	}
 }
+
+func TestCheckInbound(t *testing.T) {
+	old := inboundFile
+	t.Cleanup(func() { inboundFile = old })
+	inboundFile = filepath.Join(t.TempDir(), "inbound")
+	on := Env{TunRunning: true}
+	if r := checkInbound(context.Background(), on); r.State != Skip {
+		t.Errorf("nothing said: %+v", r)
+	}
+	for says, want := range map[string]struct {
+		state State
+		text  string
+	}{
+		"ok\n":       {OK, ""},
+		"if-bound\n": {Warn, "pass out quick on masir0 no state"},
+		"udp\n":      {Warn, "/dev/bpf"},
+	} {
+		if err := os.WriteFile(inboundFile, []byte(says), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := checkInbound(context.Background(), on); r.State != want.state || !strings.Contains(r.Fix, want.text) {
+			t.Errorf("%q: %+v", says, r)
+		}
+		if r := checkInbound(context.Background(), Env{}); r.State != Skip {
+			t.Errorf("tunnel off: %+v", r)
+		}
+	}
+	if names := TunnelRoutes(); len(names) != 2 {
+		t.Errorf("connect runs %d checks", len(names))
+	}
+}

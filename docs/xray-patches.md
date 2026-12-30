@@ -156,3 +156,12 @@ app rules were ignored until the minute was over.
 `patches/xray-tun-freebsd-escape-routes.patch` keeps FreeBSD's second routing table empty after
 a disconnect. The route monitor could write its routes again while the tunnel closed, and they
 then named a gateway the next network may not have.
+
+`patches/xray-tun-freebsd-replies.patch` keeps the connections that others open to a FreeBSD
+machine outside the tunnel. The system sends their replies into the TUN, as it routes by
+destination only. The TUN's reader tells them from what the machine opened itself
+(`proxy/tun/replies.go`, tested on every system) and sends them on through raw sockets that use
+the second routing table, before Xray's stack sees them. See [FreeBSD](freebsd.md). It also
+sets that table up before the TUN's routes and clears it after them, names the interface of a
+link-local IPv6 gateway in it (without that every IPv6 connection of Xray's own failed), and
+lets the system remove the TUN when the process dies.

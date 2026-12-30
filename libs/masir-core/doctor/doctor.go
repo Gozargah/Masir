@@ -10,6 +10,7 @@ package doctor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -89,6 +90,13 @@ type Report struct {
 // the ones only a specific OS can answer.
 func Checks() []Check {
 	return append(baseChecks(), platformChecks()...)
+}
+
+// TunnelRoutes returns the checks that say whether the tunnel, once it is up, has the
+// machine's traffic and leaves alone the connections that came in. They are quick and send
+// nothing, so connecting runs them too. Only Linux and FreeBSD have any.
+func TunnelRoutes() []Check {
+	return slices.DeleteFunc(Checks(), func(c Check) bool { return c.ID != "default-route" && c.ID != "inbound" })
 }
 
 // checkTimeout bounds one check; a var so tests can shorten it.
