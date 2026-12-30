@@ -783,10 +783,11 @@ func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) 
 		selfUpdateHint(job, src, self)
 		return true, nil
 	}
+	argv := updateSelfArgs(job, src, self)
 	ui.Note(fmt.Sprintf("The daemon is updated to %s, but your copy of masir at %s is owned by %s.\n"+
-		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk()),
+		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk(thisMasir(argv)...)),
 		ui.Yellow("▲ One more step"))
-	err := elevate(updateSelfArgs(job, src, self)...)
+	err := elevate(argv...)
 	switch {
 	case err == nil:
 		trackSelfUpdate("sudo", true, job, nil)
@@ -989,10 +990,11 @@ func syncServiceCopy(job *pb.UpdateJob) error {
 		return nil
 	}
 	if !elevated() {
+		argv := []string{"daemon", "sync-service", "--from", src, "--user", servedUser("")}
 		ui.Note(fmt.Sprintf("masir's system service runs its own copy at %s, which only %s can change.\n"+
-			"To update it to %s as well, so the service doesn't start the old version, "+elevationAsk()+".",
+			"To update it to %s as well, so the service doesn't start the old version, "+elevationAsk(thisMasir(argv)...)+".",
 			dst, privilegeOwner, job.Version), ui.Yellow("▲ Updating the system service"))
-		if err := elevate("daemon", "sync-service", "--from", src, "--user", servedUser("")); err != nil {
+		if err := elevate(argv...); err != nil {
 			if !errors.Is(err, errReported) {
 				ui.Warn(fmt.Sprintf("The service still has the old version (%s). `masir daemon enable` updates it.", message(err)))
 			}

@@ -59,6 +59,9 @@ func TestWhichToolMasirAsks(t *testing.T) {
 				t.Errorf("said %q", got)
 			}
 			help := map[string]string{"sudo": "; asks for sudo", "doas": "; asks for doas", "": "; needs root"}[tc.want]
+			if tc.name == "both" {
+				help = "; asks for sudo or doas"
+			}
 			if got := elevationHelp(); got != help {
 				t.Errorf("help ends in %q, want %q", got, help)
 			}
@@ -313,7 +316,7 @@ func TestAnUpdateAsksForRootOnce(t *testing.T) {
 }
 
 // Through PAM doas asks on stderr, before it says anything about the answer there.
-func TestDoasWordsAfterAPrompt(t *testing.T) {
+func TestToolWordsAfterAPrompt(t *testing.T) {
 	for name, tc := range map[string]struct {
 		pieces []string
 		own    bool
@@ -328,13 +331,15 @@ func TestDoasWordsAfterAPrompt(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var shown strings.Builder
-			w := &doasWords{command: &shown}
+			w := &toolWords{prefix: "doas: ", command: &shown}
 			for _, p := range tc.pieces {
 				if n, err := w.Write([]byte(p)); n != len(p) || err != nil {
 					t.Fatal(n, err)
 				}
 			}
-			w.flush()
+			if !w.own() {
+				_ = w.release()
+			}
 			if w.own() != tc.own || shown.String() != tc.shown {
 				t.Errorf("own %v, shown %q; want %v, %q", w.own(), shown.String(), tc.own, tc.shown)
 			}

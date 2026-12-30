@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,28 +21,35 @@ import (
 const privilegeName = "root"
 
 // elevationNote explains, before it happens, how masir gets privileges.
-func elevationNote() string {
-	return "masir starts its daemon as root for this session; " + elevationAsk() + "."
+func elevationNote(user string, idle bool) string {
+	argv, _ := sessionDaemon(user, idle)
+	return "masir starts its daemon as root for this session; " + elevationAsk(argv...) + "."
 }
 
 // privilegeOwner is who may change the service's files.
 const privilegeOwner = "root"
 
-// elevationAsk finishes "To do X, ..." with how masir gets the rights.
-func elevationAsk() string {
-	if tool := elevator(); tool != "" {
+// elevationAsk finishes "To do X, ..." with how masir gets the rights, to run argv if that is
+// known.
+func elevationAsk(argv ...string) string {
+	if tool := elevator(argv...); tool != "" {
 		return tool + " asks for your password"
 	}
 	return "it needs root"
 }
 
-// elevationHelp ends a command's help with how it gets the rights.
+// elevationHelp ends a command's help with how it gets the rights. Every command builds the
+// help, so it doesn't ask sudo whether it allows this account.
 func elevationHelp() string {
-	switch tool := elevator(); {
+	switch sudo, doas := rootTools(); {
 	case elevated():
 		return ""
-	case tool != "":
-		return "; asks for " + tool
+	case sudo && doas:
+		return "; asks for sudo or doas"
+	case sudo:
+		return "; asks for sudo"
+	case doas:
+		return "; asks for doas"
 	}
 	return "; needs root"
 }
@@ -186,6 +194,27 @@ func canElevateSilently() bool {
 	return tool != "" && exec.Command(tool, "-n", "true").Run() == nil
 }
 
+// sessionDaemon is the command that startElevatedDaemon runs as root.
+func sessionDaemon(user string, idle bool) ([]string, error) {
+	exe, err := self()
+	argv := []string{exe, "daemon", "run", "--user", user}
+	if idle {
+		argv = append(argv, "--idle")
+	}
+	return argv, err
+}
+
+// writtenSince is what the file holds after the first offset bytes, up to 4 KB of it.
+func writtenSince(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 4096))
+	return string(b)
+}
+
 // startElevatedDaemon starts `masir daemon run` as root in the background, serving
 // user, its output going to log. It isn't a service: it lasts until it's stopped or
 // the machine restarts.
@@ -195,24 +224,30 @@ func canElevateSilently() bool {
 // always find none. Its -b flag then starts the daemon in the background and returns.
 // doas has no such flag, so there the root copy of masir does that itself.
 func startElevatedDaemon(user string, idle bool, log *os.File) error {
-	exe, err := self()
+	argv, err := sessionDaemon(user, idle)
 	if err != nil {
 		return err
-	}
-	argv := []string{exe, "daemon", "run", "--user", user}
-	if idle {
-		argv = append(argv, "--idle")
 	}
 	if elevated() {
 		return startDetached(argv, log)
 	}
-	if elevator() == "doas" {
+	if chooseElevator(argv...) == "doas" {
 		return runDoas(append(argv, "--detach", log.Name()), os.Stdout)
 	}
-	cmd := exec.Command("sudo", append([]string{"-b", "--"}, argv...)...)
+	cmd := sudoCommand(argv, "-b")
 	cmd.Stdin = os.Stdin // the password prompt itself goes to the terminal
 	cmd.Stdout, cmd.Stderr = log, log
+	before, _ := log.Seek(0, io.SeekEnd)
 	if err := cmd.Run(); err != nil {
+		// Read from the log: the daemon keeps what it was given as stderr, so that can't be a pipe.
+		said := writtenSince(log.Name(), before)
+		if sudoRefused(err, said) {
+			chooseElevator()
+			return runDoas(append(argv, "--detach", log.Name()), os.Stdout)
+		}
+		if failure := sudoAsksInVain(said, argv); failure != nil {
+			return failure
+		}
 		// sudo running and exiting non-zero means the prompt was cancelled or the
 		// password was wrong; sudo missing or unable to start is a broken setup.
 		var exit *exec.ExitError

@@ -1,9 +1,11 @@
 """typed.py PASSWORD CODE ACCOUNT command...: runs it on a terminal of its own, as ACCOUNT if
 that isn't empty, types PASSWORD at every password prompt and, with CODE yes, the code that
 keeps a tunnel on trial. Prints what was on the screen, then how many prompts there were, and
-exits as the command did. LIMIT is how many seconds it may take, 60 if unset: then the command
-is stopped with whatever it started, and the exit status is 124."""
-import fcntl, os, pty, pwd, re, select, signal, struct, sys, termios, time
+exits as the command did.
+
+What hasn't ended after LIMIT seconds (60 if unset) is stopped with whatever it started. The
+last lines are then TIMED OUT and what ran, and the exit status is 124."""
+import fcntl, os, pty, pwd, re, select, signal, struct, subprocess, sys, termios, time
 
 password, code, account, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 limit = float(os.environ.get("LIMIT", "60"))
@@ -17,7 +19,7 @@ if pid == 0:
         os.setgid(who.pw_gid)
         os.setuid(who.pw_uid)
         os.chdir(who.pw_dir)
-        path = "/usr/local/bin:/usr/bin:/bin"
+        path = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # as the system's own login shells have it
         os.environ.clear()
         os.environ.update(HOME=who.pw_dir, USER=account, LOGNAME=account, SHELL="/bin/sh", PATH=path, TERM="xterm")
     os.execvp(argv[0], argv)
@@ -49,7 +51,7 @@ while time.time() < end and not closed:
             data = b""
         closed = not data
         seen += data.decode(errors="replace")
-    elif ended(0):  # what it left in the background can keep the terminal open
+    elif ended(0):  # `sudo -b` keeps the terminal open after the command
         break
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen)
     asked = len(re.findall(r"(?i)(?:doas \(|\[sudo)[^\n]*(?:password|authenticate)[^\n]*:", text))
@@ -65,22 +67,24 @@ while time.time() < end and not closed:
         time.sleep(0.3)
         os.write(fd, b"\r")
 
-text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen).replace("\r", "\n")
-print(text)
-late = status is None and not closed
-if not late and not ended(5):
-    late = True
+print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen).replace("\r", "\n"))
+print(f"PROMPTS={prompts}")
+late = ""
+if status is None and not closed:
+    late = f"no end after {limit:g} s"
+elif not ended(10):
+    late = "it closed its terminal and runs on"
 if late:
+    running = subprocess.run(["ps", "-eo", "pid,ppid,user,args"], capture_output=True, text=True, timeout=5).stdout
+    print(f"TIMED OUT: {late}. Running:")
+    print("\n".join(l for l in running.splitlines() if re.search("masir|sudo|doas", l) and not re.search("typed.py|-test.sh", l)))
     # A session of its own, so its group is all it started and didn't detach.
-    for sign in (signal.SIGTERM, signal.SIGKILL):
+    for sign in signal.SIGTERM, signal.SIGKILL:
         try:
             os.killpg(pid, sign)
         except ProcessLookupError:
             pass
         if ended(2):
             break
-    last = [line for line in text.split("\n") if line.strip()][-6:]
-    print(f"TIMED OUT: still running after {limit:.0f} seconds, with this on the screen:", *last, sep="\n  ")
-print(f"PROMPTS={prompts}")
 sys.stdout.flush()
 os._exit(124 if late else status)  # never wait for anything else

@@ -91,7 +91,7 @@ Some things are checked after **every** command, whatever the scenario is about:
 | | V10 | Connect from a remote session: no answer, the code, giving up, no terminal |
 | | V11 | Start, restart and install the service from a remote session, with a saved tunnel |
 | | V07–V09 | The service stops while masir is used; remove it; a user without sudo |
-| | V11 | Linux: `doas` where there is no sudo |
+| | V11–V12 | Linux: `doas` where there is no sudo, and where sudo refuses the account |
 | updates | U01 | Check for a release: declined, rate limited, GitHub down |
 | | U02–U03 | Geo data: slow, paused, resumed, stopped; a damaged download |
 | | U04–U05 | Update with the service, roll back; update without it |

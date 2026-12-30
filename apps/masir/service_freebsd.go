@@ -54,5 +54,10 @@ func restartService() error {
 	if elevated() {
 		return hostService().restart()
 	}
-	return asRootDo("service", service.RCName, rcRestartVerb(hostService().running()))
+	return asRootDo(restartCommand()...)
+}
+
+// restartCommand is what restartService runs as root.
+func restartCommand() []string {
+	return []string{"service", service.RCName, rcRestartVerb(hostService().running())}
 }

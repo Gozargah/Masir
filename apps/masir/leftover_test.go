@@ -88,9 +88,11 @@ func TestDisconnectRepairsWhatAKilledDaemonBroke(t *testing.T) {
 
 func TestDisconnectWithoutRootSaysHowToRepair(t *testing.T) {
 	broken := leftover.Found{DNS: true}
-	asked := leftBehind(t, broken, false, false, nil)
+	refused := needsTerminal("sudo", "let sudoers allow it with `NOPASSWD`", thisMasir([]string{"daemon", "cleanup"}))
+	asked := leftBehind(t, broken, false, false, refused)
 	out, code := disconnect(t)
-	if code != 1 || *asked != 0 || !strings.Contains(out, "names don't resolve") || !strings.Contains(out, cleanupCommand()) || strings.Contains(out, "Disconnected") {
+	if code != 1 || *asked != 1 || !strings.Contains(out, "names don't resolve") || !strings.Contains(out, "only in a terminal") ||
+		!strings.Contains(out, "masir daemon cleanup") || strings.Contains(out, "Disconnected") {
 		t.Errorf("without a terminal: exit %d, asked %d times:\n%s", code, *asked, out)
 	}
 	asked = leftBehind(t, broken, true, false, errReported) // a wrong password

@@ -239,9 +239,15 @@ func uninstallService() error {
 	return nil
 }
 
+// restartCommand is what restartService runs as root.
+func restartCommand() []string {
+	return []string{"launchctl", "kickstart", "-k", "system/" + service.Label}
+}
+
 func restartService() error {
+	argv := restartCommand()
 	if elevated() {
-		return run("launchctl", "kickstart", "-k", "system/"+service.Label)
+		return run(argv[0], argv[1:]...)
 	}
-	return asRootDo("launchctl", "kickstart", "-k", "system/"+service.Label)
+	return asRootDo(argv...)
 }

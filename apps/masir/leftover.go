@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os/exec"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
@@ -30,16 +29,13 @@ func daemonCleanup(args) error {
 // removeLeftover says what a killed daemon broke and repairs it, as root.
 func removeLeftover(left leftover.Found) error {
 	ui.Warn(left.Problem())
-	if !elevated() && !interactiveFn() && !canElevateSilentlyFn() {
-		return advised("Removing it needs "+privilegeName+", and there is no terminal here to ask for the password in.",
-			"Remove it with:", cleanupCommand())
-	}
 	done := "Removed what the killed masir left."
 	if left.DNS {
 		done += " Name lookups use the network's own DNS again."
 	}
-	err := elevatedStep("Removing it", "Couldn't remove it", done, func() error {
-		if err := elevate("daemon", "cleanup"); err != nil {
+	cleanup := []string{"daemon", "cleanup"}
+	return elevatedStep(thisMasir(cleanup), "Removing it", "Couldn't remove it", done, func() error {
+		if err := elevate(cleanup...); err != nil {
 			return err
 		}
 		if findLeftover(appCtx).Any() {
@@ -47,23 +43,6 @@ func removeLeftover(left leftover.Found) error {
 		}
 		return nil
 	})
-	if err != nil && !cancelled(err) {
-		if _, missing := exec.LookPath("sudo"); missing == nil {
-			ui.Message("To remove it yourself, run:")
-			ui.Command(cleanupCommand())
-		}
-	}
-	return err
-}
-
-// cleanupCommand is for a terminal. It names this executable: sudo doesn't look in every
-// directory that a person's shell does.
-func cleanupCommand() string {
-	exe, err := self()
-	if err != nil {
-		return "sudo masir daemon cleanup"
-	}
-	return "sudo " + quoteArg(exe) + " daemon cleanup"
 }
 
 func warnLeftover(left leftover.Found) {
