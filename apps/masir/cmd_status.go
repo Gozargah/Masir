@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -261,16 +260,8 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 	}()
 	wg.Wait()
 	// Its own check: the direct probe looks names up outside the tunnel, so it can work.
-	conn.NamesFail = st.TunRunning && !namesResolve()
+	conn.NamesFail = st.TunRunning && !localdns.NamesResolve(appCtx)
 	return conn
-}
-
-// namesResolve reports whether this system can look up a host name.
-var namesResolve = func() bool {
-	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
-	defer cancel()
-	_, err := net.DefaultResolver.LookupHost(ctx, "www.gstatic.com")
-	return err == nil
 }
 
 // probeInternet measures the internet without masir's routing. It has to run in the

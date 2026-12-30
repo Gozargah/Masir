@@ -150,6 +150,14 @@ func TestSnapshots(t *testing.T) {
 			a.connection = connectionState{resultUntil: time.Now().Add(3 * time.Second), checked: true, internetOK: true, proxyTested: true, identity: a.connectionIdentity()}
 			a.refreshUI()
 		}},
+		{"connection-names-fail", true, func(a *app, tt *ui.Tester) {
+			a.status.Settings.Power = true
+			a.status.XrayRunning, a.status.TunRunning = true, true
+			a.status.ProxyRunning, a.status.ProxyAddress = true, "127.0.0.1:7890"
+			a.refreshUI()
+			a.connection = connectionState{resultUntil: time.Now().Add(3 * time.Second), checked: true, internetOK: true, proxyOK: true, proxyTested: true, namesFail: true, identity: a.connectionIdentity()}
+			a.refreshUI()
+		}},
 		{"connection-testing", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power = true
 			a.refreshUI()

@@ -37,7 +37,7 @@ lookup fails and doesn't use the system's resolver. Without the TUN, probes use 
 resolver as before.
 
 Because of this, the direct probe can work while names don't resolve inside the tunnel.
-`masir status` checks that separately.
+`masir status` and the app's connection check look a name up on their own for that.
 
 ## Limits
 
