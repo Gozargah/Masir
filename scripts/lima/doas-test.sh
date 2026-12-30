@@ -6,6 +6,8 @@
 #   ONLY=persist sh doas-test.sh    # one part: nopass, persist, password, narrow, shim, neither,
 #                                 # ssh or both
 #
+# Run it with a limit, `timeout -k 90 600 sh doas-test.sh`; each step has its own.
+#
 # Lima needs sudo for its own account, so sudo stays and only that account's group may run it
 # while this runs: for the test's account the machine has none. Commands run on a terminal of
 # their own, with the password typed at the prompt, and some without a terminal. The tunnel's
@@ -17,6 +19,14 @@ set -u
 	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
 	exit 2
 }
+# Two at once would fight over the service, the port and the tools it hides.
+lock=/run/masir-doas-test
+mkdir "$lock" 2>/dev/null || {
+	echo "FAIL: another doas-test.sh runs in this guest. If none does, remove $lock"
+	exit 3
+}
+trap 'rmdir "$lock"' EXIT
+trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
 
 pass=0
 fail=0
@@ -72,7 +82,7 @@ fi
 doas_bin=$(command -v doas)
 [ ! -f /etc/doas.conf ] || cp -p /etc/doas.conf "$work/doas.conf"
 cleanup() {
-	"$m" daemon disable --user "$uid" >/dev/null 2>&1
+	timeout -k 2 40 "$m" daemon disable --user "$uid" >/dev/null 2>&1 </dev/null
 	pkill -f '[m]asir daemon run --user'
 	ip netns pids far 2>/dev/null | xargs -r kill 2>/dev/null
 	ip netns del far 2>/dev/null
@@ -85,6 +95,7 @@ cleanup() {
 	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" /etc/doas.conf; else rm -f /etc/doas.conf; fi
 	rm -rf "$work"
+	rmdir "$lock"
 }
 trap cleanup EXIT
 
@@ -97,8 +108,10 @@ install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 cat >"$work/typed.py" <<'PY'
 """typed.py PASSWORD CODE ACCOUNT command...: runs it on a terminal of its own, as ACCOUNT if
 that isn't empty, types PASSWORD at every password prompt and, with CODE yes, the code that
-keeps a tunnel on trial. Prints what was on the screen, then how many prompts there were."""
-import fcntl, os, pty, pwd, re, select, struct, sys, termios, time
+keeps a tunnel on trial. Prints what was on the screen, then how many prompts there were. What
+hasn't ended after LIMIT seconds is killed, and the last lines are TIMED OUT and what ran."""
+import fcntl, os, pty, pwd, re, select, signal, struct, subprocess, sys, termios, time
+limit = float(os.environ.get("LIMIT", 60))
 password, code, account, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 pid, fd = pty.fork()
 if pid == 0:
@@ -114,7 +127,16 @@ if pid == 0:
         os.environ.clear()
         os.environ.update(HOME=who.pw_dir, USER=account, LOGNAME=account, SHELL="/bin/sh", PATH=path, TERM="xterm")
     os.execvp(argv[0], argv)
-seen, prompts, typed, status, end = "", 0, False, None, time.time() + 60
+
+def ended(seconds):
+    until = time.time() + seconds
+    while time.time() < until:
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            return status
+        time.sleep(0.1)
+
+seen, prompts, typed, status, late, end = "", 0, False, None, "", time.time() + limit
 while time.time() < end:
     if select.select([fd], [], [], 0.3)[0]:
         try:
@@ -142,11 +164,28 @@ while time.time() < end:
         os.write(fd, m.group(1).encode())
         time.sleep(0.3)
         os.write(fd, b"\r")
+else:
+    late = f"no end after {limit:g} s"
 print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen).replace("\r", "\n"))
 print(f"PROMPTS={prompts}")
+if status is None and not late:
+    status = ended(10)
+    if status is None:
+        late = "it closed its terminal and runs on"
+if late:
+    running = subprocess.run(["ps", "-eo", "pid,ppid,user,args"], capture_output=True, text=True, timeout=5).stdout
+    print(f"TIMED OUT: {late}. Running:")
+    print("\n".join(l for l in running.splitlines() if re.search("masir|sudo|doas", l) and not re.search("typed.py|doas-test", l)))
+    sys.stdout.flush()
+    for sig in signal.SIGTERM, signal.SIGKILL:
+        try:
+            os.killpg(pid, sig)
+        except ProcessLookupError:
+            pass
+        if ended(2) is not None:
+            break
+    sys.exit(124)
 os.close(fd)
-if status is None:
-    _, status = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(status) & 255)
 PY
 
@@ -156,15 +195,33 @@ typing=$password
 typed() {
 	python3 "$work/typed.py" "$typing" no "$u" sh -c "$1; exit \$?" >"$out" 2>&1
 	code=$?
+	in_time "$1"
 }
 quiet() {
 	began=$(date +%s)
-	setsid timeout 40 su - "$u" -c "$1" >"$out" 2>&1 </dev/null
+	setsid timeout -k 2 40 su - "$u" -c "$1" >"$out" 2>&1 </dev/null
 	code=$?
 	took=$(($(date +%s) - began))
+	case $code in 124 | 137 | 143) echo "TIMED OUT: no end after ${took} s" >>"$out" ;; esac
+	in_time "$1"
+}
+# in_time fails a step that never ended, whatever is checked next, and shows what was on its
+# screen. The same step twice ends the run: every later one would only wait as well.
+stuck=""
+in_time() {
+	grep -q '^TIMED OUT' "$out" || return 0
+	bad "${rule:-}: $1: never ended. The screen's last lines, and what ran:"
+	tail -n 25 "$out" | cut -c1-200 | sed 's/^/         /'
+	case $stuck in
+	*"|$1|"*)
+		printf '   STOP  the same step never ended twice\n   %d passed, %d failed\n' "$pass" "$fail"
+		exit 1
+		;;
+	esac
+	stuck="$stuck|$1|"
 }
 prompts() { sed -n 's/^PROMPTS=//p' "$out"; }
-flat() { grep -v '^PROMPTS=' "$out" | sed 's/│/ /g' | tr -s '\r\n ' ' '; } # lines wrap on a terminal
+flat() { sed '/^PROMPTS=/d; /^TIMED OUT/,$d' "$out" | sed 's/│/ /g' | tr -s '\r\n ' ' '; } # lines wrap on a terminal
 said() { flat | tail -c 400; }
 says() { flat | grep -qE -- "$1"; }
 # want what exit prompts words: checks the last typed command.
@@ -183,7 +240,7 @@ within() {
 		sleep 0.2
 	done
 }
-status() { su - "$u" -c 'masir status --no-check' 2>/dev/null </dev/null; }
+status() { timeout -k 2 15 su - "$u" -c 'masir status --no-check' 2>/dev/null </dev/null; }
 answers() { status | grep -q 'privileged, service'; }
 session_up() { status | grep -q '[^n]privileged'; }
 proxy_up() { grep -qiE ':1ED2 0+:0000 0A' /proc/net/tcp /proc/net/tcp6; } # 7890, listening
@@ -197,13 +254,13 @@ definition=/etc/init.d/masird
 [ ! -d /run/systemd/system ] || definition=/etc/systemd/system/masird.service
 
 echo "   host: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"')"
-"$m" daemon disable >/dev/null 2>&1
+timeout -k 2 40 "$m" daemon disable >/dev/null 2>&1 </dev/null
 pkill -f '[m]asir daemon run --user' && sleep 1 # what an interrupted run left
 if [ -n "$sudo_was" ]; then
 	# The account that Lima made is in a group of its own.
 	lima=$(awk -F: -v u="$u" '$3>=500 && $3<65534 && $6 ~ /^\/home\// && $1 != u {print $4; exit}' /etc/passwd)
 	chgrp "$lima" "$sudo_bin" && chmod 4750 "$sudo_bin"
-	su - "$u" -c 'command -v sudo && sudo -n true' >/dev/null 2>&1 && bad "$u can still run sudo" || ok "the account has no sudo that it can run"
+	timeout -k 2 15 su - "$u" -c 'command -v sudo && sudo -n true' >/dev/null 2>&1 && bad "$u can still run sudo" || ok "the account has no sudo that it can run"
 fi
 
 rules() { # name rule
@@ -333,8 +390,8 @@ if chosen neither; then
 	want "and the help says so" 0 0 'needs root'
 	chmod 4755 "$doas_bin"
 	# What it told root to run, by a root that no tool made.
-	env -i HOME=/root PATH="$PATH" "$m" daemon enable --user "$uid" --confirmed >"$out" 2>&1 && within 10 answers && ok "$rule: root's command installs it" || bad "$rule: root's command: $(said)"
-	env -i HOME=/root PATH="$PATH" "$m" daemon disable --user "$uid" >"$out" 2>&1 && none_left && ok "$rule: and removes it" || bad "$rule: root's removal: $(said)"
+	timeout -k 2 60 env -i HOME=/root PATH="$PATH" "$m" daemon enable --user "$uid" --confirmed >"$out" 2>&1 && within 10 answers && ok "$rule: root's command installs it" || bad "$rule: root's command: $(said)"
+	timeout -k 2 60 env -i HOME=/root PATH="$PATH" "$m" daemon disable --user "$uid" >"$out" 2>&1 && none_left && ok "$rule: and removes it" || bad "$rule: root's removal: $(said)"
 fi
 
 if chosen ssh; then # a real SSH session
@@ -355,6 +412,7 @@ if chosen ssh; then # a real SSH session
 		python3 "$work/typed.py" "$password" "$1" "" ip netns exec far ssh -tt -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@10.213.0.1" "$2" >"$out" 2>&1
 		code=$?
+		in_time "$2"
 	}
 	near no true
 	[ "$code" = 0 ] && ok "$rule: the account logs in" || bad "$rule: no login: $(said)"
@@ -401,6 +459,24 @@ steps() {
 		esac && [ "$code" = 0 ] && [ "$(sudo_prompts)" = "$2" ] && [ "$(doas_prompts)" = "$3" ] && ok "$rule: $1: masir daemon $step" ||
 			bad "$rule: $1: masir daemon $step: exit $code, sudo asked $(sudo_prompts) (want $2), doas $(doas_prompts) (want $3): $(said)"
 	done
+}
+# unasked what: sudo needs the password and has no terminal to ask on. masir says so itself, and
+# changes nothing.
+unasked() {
+	for step in 'daemon enable' 'connect --no-check --yes'; do
+		quiet "masir $step"
+		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal.*ssh -t.*NOPASSWD.*as root: *masir daemon enable --user '"$uid" &&
+			! says 'sudo: |uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ! pgrep -u 0 -f '[m]asir daemon run --user' >/dev/null &&
+			ok "$rule: $1: without a terminal, masir $step says what to do" || bad "$rule: $1: no terminal, masir $step: exit $code after ${took}s: $(said)"
+	done
+	quiet 'masir daemon stop' # connect leaves the account's own idle daemon, which enable would ask about
+	typed 'masir daemon enable'
+	for step in restart disable; do
+		quiet "masir daemon $step"
+		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal' && says "as root: *masir daemon $step" && ! says 'sudo: ' && [ -e "$definition" ] &&
+			ok "$rule: $1: nor masir daemon $step" || bad "$rule: $1: no terminal, masir daemon $step: exit $code after ${took}s: $(said)"
+	done
+	typed 'masir daemon disable'
 }
 both() {
 	version=$(sudo --version 2>&1 | head -1)
@@ -456,8 +532,10 @@ both() {
 	typed 'masir daemon enable'
 	typing=$password
 	[ "$code" = 1 ] && [ "$(sudo_prompts)" -ge 2 ] && ! says 'uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ok "$rule: a wrong password doesn't switch to doas" || bad "$rule: wrong password: exit $code: $(said)"
-	quiet 'masir daemon enable'
-	[ "$code" = 1 ] && [ "$took" -lt 5 ] && ! says 'uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ok "$rule: nor does a missing terminal, which fails at once" || bad "$rule: no terminal: exit $code after ${took}s: $(said)"
+	unasked "doas is there"
+	chmod 0700 "$doas_bin"
+	unasked "sudo alone"
+	chmod 4755 "$doas_bin"
 	sudoers "$u ALL=(ALL:ALL) NOPASSWD: ALL"
 	steps "sudo without a password" 0 0 '!uses doas|doas asks'
 

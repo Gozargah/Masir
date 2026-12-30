@@ -101,9 +101,12 @@ installed, stopped, started, restarted and removed, and the tunnel's daemon star
 service; without a terminal masir has to say what to do at once. Then a rule for masir alone, no
 rule, no `doas.conf`, a script that calls itself `sudo`, neither tool, and the tunnel's trial
 over SSH, also from a `doas su -` shell. At the end sudo is back for everybody, and the account
-is unknown to sudo, allowed by both tools, refused by both, or allowed only another command;
+is unknown to sudo, allowed by both tools, refused by both, or allowed only another command.
+Allowed with a password but without a terminal, masir has to say what to do itself, with and
+without `doas` there.
 Ubuntu repeats that with classic sudo after its own sudo-rs. `ONLY=persist` picks one part. Where `doas` isn't
-packaged for `apk` or `apt` it is a `SKIP`.
+packaged for `apk` or `apt` it is a `SKIP`. A step that doesn't end is killed after a minute and
+fails with what was on its screen; when the same step does so twice, the run stops.
 
 Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
 OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
