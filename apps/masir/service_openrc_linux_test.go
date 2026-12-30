@@ -49,9 +49,15 @@ func TestOpenRCScriptKeepsFiveCapabilities(t *testing.T) {
 		if err := os.WriteFile(script, []byte(openrcScript("/x/masir", 1000)), 0o755); err != nil {
 			t.Fatal(err)
 		}
+		// A program and not a function: dash, which is sh on Debian and Ubuntu, allows no
+		// hyphen in a function's name.
+		fake := "#!/bin/sh\nexit " + map[bool]string{true: "0", false: "1"}[supported] + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "supervise-daemon"), []byte(fake), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		cmd := exec.Command("sh", "-c", `ewarn() { echo "warned"; }; modprobe() { :; }
-supervise-daemon() { return `+map[bool]string{true: "0", false: "1"}[supported]+`; }
 RC_SVCNAME=masird; . "$0"; start_pre; echo "caps=$capabilities"`, script)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)
