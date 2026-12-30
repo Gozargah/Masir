@@ -26,7 +26,8 @@ type fakeSystem struct {
 	holder   chan struct{}
 	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
-	failAdd  int // the priority that can't be added
+	only4    bool // no interface has an IPv6 address
+	failAdd  int  // the priority that can't be added
 	log      []string
 	changed  func()
 	watching chan struct{}
@@ -78,7 +79,13 @@ func (f *fakeSystem) clearTable(v6 bool) error {
 }
 
 func (f *fakeSystem) addresses(string) ([]netip.Addr, error) {
-	return []netip.Addr{netip.MustParseAddr("10.200.0.1"), netip.MustParseAddr("2001:db8::1")}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	addresses := []netip.Addr{netip.MustParseAddr("10.200.0.1")}
+	if !f.only4 {
+		addresses = append(addresses, netip.MustParseAddr("2001:db8::1"))
+	}
+	return addresses, nil
 }
 
 func (f *fakeSystem) watch(ctx context.Context, changed func()) {
@@ -142,7 +149,18 @@ func newFake(t *testing.T) (*Manager, *fakeSystem) {
 	}
 	m := newManager(f)
 	m.run, m.hold, m.proc = f.nft, f.hold, t.TempDir()
+	setIPv6(t, m, "0")
 	return m, f
+}
+
+// setIPv6 writes the tunnel's disable_ipv6 setting and returns its file.
+func setIPv6(t *testing.T, m *Manager, disabled string) string {
+	t.Helper()
+	file := filepath.Join(m.proc, "sys/net/ipv6/conf/utun10/disable_ipv6")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(file), 0o755), os.WriteFile(file, []byte(disabled+"\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	return file
 }
 
 func start(t *testing.T, m *Manager) {
@@ -430,5 +448,55 @@ func TestStrictReversePathFilter(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(valid); string(data) != "0" {
 		t.Fatalf("src_valid_mark = %q after the stop", data)
+	}
+}
+
+// Many servers turn IPv6 off with disable_ipv6. The kernel still has routing rules for it
+// then, but refuses a route.
+func TestIPv6TurnedOff(t *testing.T) {
+	m, f := newFake(t)
+	setIPv6(t, m, "1")
+	f.only4 = true
+	start(t, m)
+	if f.defaults[false] != "utun10" || f.defaults[true] != "" || len(f.have[true]) != len(ordinary) {
+		t.Fatalf("routes %v, IPv6 rules %v", f.defaults, f.have[true])
+	}
+	f.log = nil
+	m.mu.Lock()
+	m.repair(context.Background())
+	m.mu.Unlock()
+	if f.steps() != "" || m.lastErr != "" {
+		t.Fatalf("repaired what isn't missing: %q %s", f.steps(), m.lastErr)
+	}
+
+	// Somebody turns it on, and off again, while the tunnel runs.
+	for _, tc := range []struct {
+		disabled string
+		rules    int
+	}{{"0", 3}, {"1", 0}} {
+		setIPv6(t, m, tc.disabled)
+		if err := m.Start(context.Background(), "utun10"); err != nil {
+			t.Fatal(err)
+		}
+		if n := len(f.have[true]) - len(ordinary); n != tc.rules {
+			t.Errorf("disable_ipv6=%s: %d rules, want %d", tc.disabled, n, tc.rules)
+		}
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Off for new interfaces only: what the machine's other interface sends would go around
+// the tunnel.
+func TestIPv6TurnedOffForTheTunnelOnly(t *testing.T) {
+	m, f := newFake(t)
+	file := setIPv6(t, m, "1")
+	start(t, m)
+	if data, _ := os.ReadFile(file); string(data) != "0" {
+		t.Errorf("disable_ipv6 = %q", data)
+	}
+	if f.defaults[true] != "utun10" || len(f.have[true]) != len(ordinary)+3 {
+		t.Errorf("routes %v, IPv6 rules %v", f.defaults, f.have[true])
 	}
 }

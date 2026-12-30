@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/netip"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/xtls/xray-core/proxy/tun"
 
@@ -19,7 +21,7 @@ const noResolver = "192.0.2.2"
 // block opens the TUN that takes the traffic. It is Xray's, as the daemon's is, so it
 // works wherever that one does. What arrives there is dropped.
 func block(keepDNS bool) (io.Closer, error) {
-	t, err := tun.NewTun(config(runtime.GOOS, compose.TunName(), keepDNS))
+	t, err := tun.NewTun(config(runtime.GOOS, compose.TunName(), keepDNS, compose.NoIPv6()))
 	if err != nil {
 		return nil, err
 	}
@@ -33,8 +35,11 @@ func block(keepDNS bool) (io.Closer, error) {
 	return t, nil // Linux connections go on afterwards, and Windows ends them itself
 }
 
-func config(goos, name string, keepDNS bool) *tun.Config {
+func config(goos, name string, keepDNS, noIPv6 bool) *tun.Config {
 	c := &tun.Config{Name: name, MTU: 1500, AutoSystemRoutingTable: routes(goos)}
+	if noIPv6 { // the system refuses such a route, and one refusal fails the hold
+		c.AutoSystemRoutingTable = slices.DeleteFunc(c.AutoSystemRoutingTable, func(r string) bool { return strings.Contains(r, ":") })
+	}
 	switch goos {
 	case "linux":
 		// Without an address the system picks one from another interface for new

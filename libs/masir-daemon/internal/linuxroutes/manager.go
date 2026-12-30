@@ -31,7 +31,7 @@ type kernel interface {
 	watch(ctx context.Context, changed func())
 }
 
-// errNoFamily means that the kernel runs without IPv6.
+// errNoFamily means that the kernel runs without IPv6 (ipv6.disable=1).
 var errNoFamily = errors.New("address family not supported")
 
 // Manager owns the routes and rules that bring traffic into the tunnel.
@@ -240,10 +240,19 @@ func (m *Manager) sync(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("read the routing rules: %w", err)
 		}
-		if err := m.kernel.setDefault(v6, m.tun); err != nil {
-			return fmt.Errorf("route traffic to the tunnel: %w", err)
+		var want []rule
+		carry := !v6
+		if v6 {
+			if carry, err = m.carryIPv6(); err != nil {
+				return fmt.Errorf("turn on IPv6 for the tunnel: %w", err)
+			}
 		}
-		want := wantedRules(v6, have, addresses)
+		if carry {
+			if err := m.kernel.setDefault(v6, m.tun); err != nil {
+				return fmt.Errorf("route traffic to the tunnel: %w", err)
+			}
+			want = wantedRules(v6, have, addresses)
+		}
 		for _, r := range want {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -263,6 +272,32 @@ func (m *Manager) sync(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// carryIPv6 reports whether the tunnel has to take IPv6 traffic in, and makes sure that it
+// can. Where IPv6 is off there is none, and the system refuses a route for it.
+func (m *Manager) carryIPv6() (bool, error) {
+	setting := filepath.Join(m.proc, "sys/net/ipv6/conf", m.tun, "disable_ipv6")
+	data, err := os.ReadFile(setting)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if strings.TrimSpace(string(data)) == "0" {
+		return true, nil
+	}
+	// It is off for new interfaces, but another one can still have it, and what leaves there
+	// would go around the tunnel.
+	addresses, err := m.kernel.addresses(m.tun)
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(addresses, netip.Addr.Is6) {
+		return false, nil
+	}
+	return true, os.WriteFile(setting, []byte("0"), 0o644)
 }
 
 // remove takes away everything, first what leads to the tunnel and last the marks, so that

@@ -7,13 +7,17 @@ package compose
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -44,6 +48,7 @@ type Input struct {
 	Proxy                bool            // the mixed proxy inbound
 	Tun                  bool            // the TUN inbound
 	TunName              string          // interface name; empty lets Xray pick
+	NoIPv6               bool            // the TUN can't have an IPv6 address, see NoIPv6
 	LogDir               string          // where Xray writes its error log; empty keeps it on stdout
 	Active               json.RawMessage // the selected config's outbound; nil when nothing is selected
 	ActiveProfile        *subs.OutboundProfile
@@ -233,7 +238,7 @@ func Build(in Input) (Output, error) {
 	if in.Tun {
 		tunDNS := []string{localdns.Address()}
 		gateways := []string{st.Settings.TunGateway}
-		if st.Settings.TunGateway != "" {
+		if st.Settings.TunGateway != "" && !in.NoIPv6 {
 			// Provide an IPv6 ULA gateway prefix to match the ::/0 route and ensure
 			// IPv6 traffic has a valid interface address.
 			gateways = append(gateways, "fd00::1/64")
@@ -427,6 +432,25 @@ func TunName() string {
 			return name
 		}
 	}
+}
+
+// ipv6Setting is what Linux gives new interfaces. It is missing when the kernel runs
+// without IPv6 (ipv6.disable=1).
+var ipv6Setting = "/proc/sys/net/ipv6/conf/default/disable_ipv6"
+
+// NoIPv6 reports whether this system refuses IPv6 on a new interface such as the TUN. Many
+// servers have it turned off, and an address or a route that is refused would keep the
+// tunnel from starting. There is no IPv6 traffic to take in then; if another interface does
+// have it, linuxroutes turns it on for the TUN.
+func NoIPv6() bool {
+	if goos != "linux" {
+		return false
+	}
+	data, err := os.ReadFile(ipv6Setting)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return strings.TrimSpace(string(data)) != "0"
 }
 
 type obj = map[string]any

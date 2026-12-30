@@ -1460,3 +1460,31 @@ func TestProfileScopeNamesItsServerAndDirectOutbounds(t *testing.T) {
 		}
 	}
 }
+
+func TestTunWithoutIPv6(t *testing.T) {
+	oldOS, oldSetting := goos, ipv6Setting
+	defer func() { goos, ipv6Setting = oldOS, oldSetting }()
+	goos = "linux"
+	ipv6Setting = filepath.Join(t.TempDir(), "disable_ipv6")
+	for _, tc := range []struct {
+		setting, gateway string
+	}{
+		{"", `["10.10.20.1/24"]`}, // ipv6.disable=1: the kernel has no such setting
+		{"1\n", `["10.10.20.1/24"]`},
+		{"0\n", `["10.10.20.1/24","fd00::1/64"]`},
+	} {
+		if tc.setting != "" {
+			if err := os.WriteFile(ipv6Setting, []byte(tc.setting), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, c := build(t, Input{State: testState(t), Tun: true, TunName: "utun42", NoIPv6: NoIPv6()})
+		if gw, _ := json.Marshal(c.Inbounds[0]["settings"].(map[string]any)["gateway"]); string(gw) != tc.gateway {
+			t.Errorf("disable_ipv6=%q: gateway = %s, want %s", tc.setting, gw, tc.gateway)
+		}
+	}
+	goos = "darwin"
+	if ipv6Setting = "/nonexistent"; NoIPv6() {
+		t.Error("only Linux has this setting")
+	}
+}
