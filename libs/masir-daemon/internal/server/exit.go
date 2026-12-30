@@ -226,6 +226,9 @@ func (s *Server) prepareExit(ctx context.Context) error {
 	}
 	s.exitRegister.Lock()
 	defer s.exitRegister.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err // taken back while it waited; one that has begun goes on, see registerExit
+	}
 	// Somebody else may have asked for the same while this call waited.
 	if ok, err := usable(); ok || err != nil {
 		return err

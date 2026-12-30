@@ -1276,3 +1276,40 @@ func TestExitHopThatCannotComeBackBlocksTraffic(t *testing.T) {
 	e.selectServer(e.server.Outbound)
 	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
 }
+
+// Requests for the first registration wait for each other. One that was taken back meanwhile
+// must not begin another when the one before it has failed: it would hold up the next.
+func TestExitRegistrationThatNobodyWaitsFor(t *testing.T) {
+	e := newExitTest(t, nil)
+	e.selectServer(e.server.Outbound)
+	on(t, e.Server)
+	var asked atomic.Int64
+	began, release := make(chan struct{}, 8), make(chan struct{})
+	e.api.refuse(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		began <- struct{}{}
+		<-release
+		w.WriteHeader(http.StatusForbidden)
+	})
+	first := make(chan error, 1)
+	go func() { first <- e.setHop(pb.ExitHop_EXIT_HOP_WARP) }()
+	<-began
+	ctx, takeBack := context.WithCancel(context.Background())
+	second := make(chan error, 1)
+	go func() {
+		hop := pb.ExitHop_EXIT_HOP_WARP
+		_, err := e.UpdateSettings(ctx, &pb.UpdateSettingsRequest{ExitHop: &hop})
+		second <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // it waits for the first
+	takeBack()
+	close(release)
+	wantRefusal(t, <-first, codes.Unavailable, "status 403")
+	wantRefusal(t, <-second, codes.Canceled, "")
+	if n := asked.Load(); n != 1 {
+		t.Fatalf("Cloudflare was asked %d times, want 1", n)
+	}
+	if st := e.status().ExitHop; !strings.Contains(st.Error, "status 403") {
+		t.Errorf("the reason of the first is gone: %v", st)
+	}
+}
