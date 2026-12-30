@@ -35,6 +35,8 @@ type Core struct {
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
+	stalled       time.Time          // when connections were last opened afresh for DNS
+	stopWatch     context.CancelFunc // ends watchNetwork for inst
 
 	prepareMu sync.Mutex // taken before mu; one Prepare at a time
 	standby   *standby   // nil while Xray runs
@@ -278,6 +280,9 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 	}
 	steps.Mark(ctx, "build")
 
+	if inst.dns != nil {
+		inst.dns.stalled = func() { c.reconnect(inst, dnsStalled, "DNS stopped answering") }
+	}
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		return err
@@ -294,6 +299,9 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 		c.stopLocked()
 		return err
 	}
+	watch, stop := context.WithCancel(context.Background())
+	c.stalled, c.stopWatch = time.Time{}, stop
+	go c.watchNetwork(watch, inst)
 	return nil
 }
 
@@ -303,6 +311,10 @@ func (c *Core) stopLocked() error {
 		err = c.systemDNS.close()
 	}
 	c.generation++
+	if c.stopWatch != nil {
+		c.stopWatch()
+		c.stopWatch = nil
+	}
 	if c.retireTimer != nil {
 		c.retireTimer.Stop()
 		c.retireTimer = nil

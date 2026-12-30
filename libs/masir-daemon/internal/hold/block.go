@@ -10,13 +10,10 @@ import (
 	"github.com/xtls/xray-core/proxy/tun"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
 
-// address is the block's own, where the system needs one to route through an interface. It
-// is reserved for documentation, so no network uses it.
-const address = "192.0.2.1/30"
-
-// noResolver is an address in the block, where a lookup gets no answer.
+// noResolver is an address in xray.HoldAddress's network, where a lookup gets no answer.
 const noResolver = "192.0.2.2"
 
 // block opens the TUN that takes the traffic. It is Xray's, as the daemon's is, so it
@@ -44,7 +41,7 @@ func config(goos, name string, keepDNS bool) *tun.Config {
 		// connections. They keep it when the hold ends, so they go on instead of hanging.
 	case "windows":
 		c.Name, c.Desc = "Masir Hold", "Masir"
-		c.Gateway = []string{address}
+		c.Gateway = []string{xray.HoldAddress}
 		// For a system with IPv6 half off, where the routes don't take it: see the daemon's
 		// own TUN. Elsewhere it does nothing.
 		c.AutoSystemWfpBlockLeak = []string{"misconfigtun"}
@@ -55,7 +52,7 @@ func config(goos, name string, keepDNS bool) *tun.Config {
 			c.DNS = []string{noResolver} // the filter needs one that it lets lookups go to
 		}
 	default:
-		c.Gateway = []string{address}
+		c.Gateway = []string{xray.HoldAddress}
 	}
 	return c
 }
