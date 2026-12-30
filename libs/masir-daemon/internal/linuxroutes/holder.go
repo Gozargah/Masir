@@ -49,8 +49,10 @@ func holdTable(ctx context.Context, rules string) (release func(), ended <-chan 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for {
-		out, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", "masir_tun").Output()
-		if err == nil && bytes.Contains(out, []byte("flags owner")) {
+		// The caller removed any other table of this name. An nft or a kernel that doesn't know
+		// the owner flag refuses the whole table.
+		out, err := exec.CommandContext(ctx, "nft", "list", "tables").Output()
+		if err == nil && bytes.Contains(out, []byte("table "+markTable+"\n")) {
 			return release, gone, nil
 		}
 		if text := problems.String(); strings.Contains(text, "Error") {

@@ -168,7 +168,9 @@ func (m *Manager) watch(ctx context.Context, done chan struct{}) {
 // repair puts back what something else removed: a reload of the system's firewall drops
 // the table, and systemd-networkd drops rules that it doesn't know. The caller holds m.mu.
 func (m *Manager) repair(ctx context.Context) {
-	if _, err := m.run(ctx, "", "nft", "list", "table", "inet", "masir_tun"); err != nil && ctx.Err() == nil {
+	// Only the names: nothing here depends on how nft prints a table.
+	tables, err := m.run(ctx, "", "nft", "list", "tables")
+	if (err != nil || !bytes.Contains(tables, []byte("table "+markTable+"\n"))) && ctx.Err() == nil {
 		was := m.marking
 		if err := m.mark(ctx); err == nil {
 			log.Print("tunnel routes: the firewall table was missing; added it")
@@ -176,7 +178,7 @@ func (m *Manager) repair(ctx context.Context) {
 			log.Printf("tunnel routes: %v", err)
 		}
 	}
-	err := m.sync(ctx)
+	err = m.sync(ctx)
 	if ctx.Err() != nil {
 		return
 	}

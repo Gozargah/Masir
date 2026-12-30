@@ -176,7 +176,7 @@ leftovers() {
 	ip -6 rule
 	ip route show table 7353 2>/dev/null
 	ip -6 route show table 7353 2>/dev/null
-	nft list table inet masir_tun 2>/dev/null
+	nft list tables 2>/dev/null | grep masir_tun
 }
 check_inbound() {
 	command -v nft >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1 || {
@@ -224,7 +224,8 @@ check_inbound() {
 	sleep 2
 	as_user connect >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' || bad "no tunnel for the inbound checks: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
-	nft list table inet masir_tun 2>/dev/null | grep -q 'flags owner' && ok "the marks belong to the daemon" || bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)"
+	nft delete table inet masir_tun 2>/dev/null && bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)" ||
+		ok "nobody but the daemon can remove the marks"
 	alive held4 && ok "an SSH session survives connect" || bad "an SSH session died on connect"
 	case "$(banner 10.200.0.1 22)" in SSH-*) ok "a new connection from the internet reaches a service" ;; *) bad "a new connection from the internet gets no answer" ;; esac
 	[ "$(peer timeout 20 ssh -n -i /run/masir-inbound/key -o BatchMode=yes -o StrictHostKeyChecking=no \
@@ -341,7 +342,7 @@ check_inbound() {
 	sleep 3
 	pkill -KILL -x nft
 	sleep 1
-	nft list table inet masir_tun >/dev/null 2>&1 && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
+	nft list tables | grep -qx 'table inet masir_tun' && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
 	as_user disconnect >/dev/null 2>&1
 
 	pkill -f 'http.server 80$' 2>/dev/null

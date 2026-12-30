@@ -95,8 +95,9 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 	case f.noNft:
 		return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
 	case args[0] == "list" && f.table == "":
-		return []byte("Error: No such file or directory"), errors.New("exit status 1")
+		return []byte("table inet masir_dns\n"), nil
 	case args[0] == "list":
+		return []byte("table inet masir_dns\ntable inet masir_tun\n"), nil
 	case strings.Contains(stdin, "table inet masir_tun {"):
 		f.log = append(f.log, "nft on")
 		f.table = stdin
