@@ -105,6 +105,7 @@ func TestStartSentence(t *testing.T) {
 		"a port is 1-65535":       "A port is 1-65535",
 		`ip "1.2": not an IP`:     `IP "1.2": not an IP`,
 		"masir isn't installed":   "masir isn't installed",
+		"doas isn't set up":       "doas isn't set up",
 		"allowLan is on or off":   "allowLan is on or off",
 		"--level is debug":        "--level is debug",
 		"`masir sub` has no such": "`masir sub` has no such",

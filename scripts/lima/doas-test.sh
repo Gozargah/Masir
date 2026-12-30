@@ -3,7 +3,7 @@
 # account that has doas and can't run sudo.
 #
 #   sh doas-test.sh                 # everything
-#   ONLY=persist sh doas-test.sh    # one part: nopass, persist, password, narrow, shim or ssh
+#   ONLY=persist sh doas-test.sh    # one part: nopass, persist, password, narrow, shim, neither or ssh
 #
 # Lima needs sudo for its own account, so sudo stays and only that account's group may run it
 # while this runs: for the test's account the machine has none. Commands run on a terminal of
@@ -68,6 +68,7 @@ if sudo_bin=$(command -v sudo); then
 	sudo_bin=$(readlink -f "$sudo_bin")
 	sudo_was=$(stat -c '%u:%g %a' "$sudo_bin")
 fi
+doas_bin=$(command -v doas)
 [ ! -f /etc/doas.conf ] || cp -p /etc/doas.conf "$work/doas.conf"
 cleanup() {
 	"$m" daemon disable --user "$uid" >/dev/null 2>&1
@@ -79,6 +80,7 @@ cleanup() {
 	if [ -n "$sudo_was" ]; then
 		chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
 	fi
+	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" /etc/doas.conf; else rm -f /etc/doas.conf; fi
 	rm -rf "$work"
 }
@@ -89,14 +91,24 @@ install -m 0755 /tmp/masir "$m"
 install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 
 cat >"$work/typed.py" <<'PY'
-"""typed.py PASSWORD CODE command...: runs it on a terminal of its own, types PASSWORD at every
-password prompt and, with CODE yes, the code that keeps a tunnel on trial. Prints what was on
-the screen, then how many prompts there were."""
-import fcntl, os, pty, re, select, struct, sys, termios, time
-password, code, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+"""typed.py PASSWORD CODE ACCOUNT command...: runs it on a terminal of its own, as ACCOUNT if
+that isn't empty, types PASSWORD at every password prompt and, with CODE yes, the code that
+keeps a tunnel on trial. Prints what was on the screen, then how many prompts there were."""
+import fcntl, os, pty, pwd, re, select, struct, sys, termios, time
+password, code, account, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
 pid, fd = pty.fork()
 if pid == 0:
     fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
+    if account:  # not with su, whose -c takes the terminal away on some systems
+        who = pwd.getpwnam(account)
+        os.fchown(0, who.pw_uid, -1)
+        os.initgroups(account, who.pw_gid)
+        os.setgid(who.pw_gid)
+        os.setuid(who.pw_uid)
+        os.chdir(who.pw_dir)
+        path = "/usr/local/bin:/usr/bin:/bin"
+        os.environ.clear()
+        os.environ.update(HOME=who.pw_dir, USER=account, LOGNAME=account, SHELL="/bin/sh", PATH=path, TERM="xterm")
     os.execvp(argv[0], argv)
 seen, prompts, typed, end = "", 0, False, time.time() + 60
 while time.time() < end:
@@ -132,7 +144,7 @@ PY
 # was said in $out and the exit status in $code.
 typing=$password
 typed() {
-	python3 "$work/typed.py" "$typing" no su - "$u" -c "$1" >"$out" 2>&1
+	python3 "$work/typed.py" "$typing" no "$u" sh -c "$1; exit \$?" >"$out" 2>&1
 	code=$?
 }
 quiet() {
@@ -188,7 +200,7 @@ rules() { # name rule
 	[ "$rule" != nopass ] || asks=0
 	printf '%s\n' "$2" >"$work/new.conf"
 	install -m 0600 "$work/new.conf" /etc/doas.conf
-	rm -rf "$home/.config/masir"
+	rm -rf "$home/.config/masir" /usr/local/lib/masir
 }
 
 service_rounds() {
@@ -245,7 +257,7 @@ service_rounds() {
 # works depends on the guest, so only the daemon counts here.
 session() {
 	if [ "$asks" = 1 ]; then
-		quiet 'masir connect --no-check'
+		quiet 'masir connect --no-check --yes'
 		[ "$code" = 1 ] && [ "$took" -lt 15 ] && says 'only in a terminal' && ok "$rule: connect without a service or a terminal says what to do" ||
 			bad "$rule: connect without a terminal: exit $code after ${took}s: $(said)"
 		typing=wrong
@@ -300,6 +312,20 @@ if chosen shim; then # Alpine's doas-sudo-shim: a script called sudo that knows 
 	rm /usr/local/bin/sudo
 fi
 
+if chosen neither; then
+	rules password "permit $u"
+	rule=neither
+	chmod 0700 "$doas_bin"
+	typed 'masir daemon enable'
+	want "without sudo or doas, it gives root's command" 1 0 "neither sudo nor doas is installed.*run this as root: *masir daemon enable --user $uid"
+	typed 'masir daemon enable --help'
+	want "and the help says so" 0 0 'needs root'
+	chmod 4755 "$doas_bin"
+	# What it told root to run, by a root that no tool made.
+	env -i HOME=/root PATH="$PATH" "$m" daemon enable --user "$uid" --confirmed >"$out" 2>&1 && within 10 answers && ok "$rule: root's command installs it" || bad "$rule: root's command: $(said)"
+	env -i HOME=/root PATH="$PATH" "$m" daemon disable --user "$uid" >"$out" 2>&1 && none_left && ok "$rule: and removes it" || bad "$rule: root's removal: $(said)"
+fi
+
 if chosen ssh; then # a real SSH session
 	rules password "permit $u"
 	rule=ssh
@@ -315,7 +341,7 @@ if chosen ssh; then # a real SSH session
 	ip -n far addr add 10.213.0.2/24 dev eth0
 	ip -n far link set eth0 up
 	near() { # code command: over SSH, on a terminal
-		python3 "$work/typed.py" "$password" "$1" ip netns exec far ssh -tt -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
+		python3 "$work/typed.py" "$password" "$1" "" ip netns exec far ssh -tt -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@10.213.0.1" "$2" >"$out" 2>&1
 		code=$?
 	}
@@ -331,11 +357,14 @@ if chosen ssh; then # a real SSH session
 	within 10 tun_gone && within 5 none_left && ok "$rule: masir daemon stop ends it" || bad "$rule: the session's daemon stays"
 
 	# doas clears sshd's variables, and `su -` those of doas.
-	near no "doas su - root -c 'env; masir connect --no-check --confirm-within 6'"
+	near no "doas su - root -c 'env; masir connect --no-check --confirm-within 6; exit \$?'"
 	says 'SSH_CONNECTION|DOAS_USER' && bad "$rule: the root shell has a trace, so this proves nothing: $(said)"
 	[ "$code" = 31 ] && says 'Type [0-9]{3} to keep' && within 5 tun_gone && ok "$rule: a root shell from doas su - is still a remote session" || bad "$rule: doas su -: exit $code: $(said)"
-	near no "doas su - root -c 'masir daemon stop'"
+	near no "doas su - root -c 'masir daemon stop; exit \$?'"
 	within 5 none_left || bad "$rule: root's daemon stays"
+	# With busybox's su nothing is left between the account's shell and masir.
+	near no "doas su - root -c 'exec masir status --no-check'"
+	if says "can't tell whose masir" || [ "$code" != 1 ]; then ok "$rule: masir started by doas su - itself: exit $code"; else bad "$rule: exec: exit $code: $(said)"; fi
 	near no "doas sh -c 'masir connect --no-check; true'"
 	says 'without doas' && ok "$rule: a root shell that keeps the account is refused" || bad "$rule: doas sh: exit $code: $(said)"
 fi

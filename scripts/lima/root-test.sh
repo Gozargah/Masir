@@ -204,8 +204,8 @@ check "root restarts the user's service" r daemon restart
 check "root removes it without --user" r daemon disable
 [ ! -e "$unit" ] && ok "the user's service is gone" || bad "$unit is still there"
 
-if grep -qiE 'sudo|password' "$said"; then
-	bad "root was told about sudo: $(grep -iE 'sudo|password' "$said" | sort -u | head -3 | tr '\n' ' ')"
+if grep -qiE 'sudo|doas|password' "$said"; then
+	bad "root was told about sudo: $(grep -iE 'sudo|doas|password' "$said" | sort -u | head -3 | tr '\n' ' ')"
 else
 	ok "root never reads about sudo or a password"
 fi

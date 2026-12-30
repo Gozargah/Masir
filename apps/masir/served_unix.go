@@ -123,6 +123,9 @@ func asAccount(uid, cmd string) string {
 // rootShell opens a shell that is root's own. `sudo -i` and `doas -s` don't: they leave the
 // account behind, and masir takes its commands for that one's.
 func rootShell() string {
+	if elevated() && elevatedFrom().Tool == "doas" {
+		return "doas su -" // what this account may use, even beside a sudo
+	}
 	if tool := elevator(); tool != "" {
 		return tool + " su -"
 	}

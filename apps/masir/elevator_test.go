@@ -203,6 +203,7 @@ func TestWhoIsBehindDoas(t *testing.T) {
 			stubRoot(t, true, "")
 			t.Setenv("DOAS_USER", tc.doasUser)
 			accountAbove = func() string { return tc.above }
+			tools(t, map[string]string{"sudo": realSudo, "doas": realSudo})
 			if got := callingUser(); got != tc.uid {
 				t.Errorf("the account behind it is %q, want %q", got, tc.uid)
 			}
@@ -216,6 +217,9 @@ func TestWhoIsBehindDoas(t *testing.T) {
 			ue, _ := asUserError(err)
 			if ue == nil || !strings.HasPrefix(ue.headline, tc.headline) || !strings.Contains(ue.advice.text, tc.again) || !slices.Contains(ue.advice.cmds, "masir status") {
 				t.Errorf("refusal:\n%v", err)
+			}
+			if tc.service == "0" && tc.doasUser != "" && !slices.Contains(ue.advice.cmds, "doas su -") {
+				t.Errorf("the way to a root shell isn't doas's:\n%v", err)
 			}
 			if err := daemonEnable(args{}); err == nil {
 				t.Error("an install without --user picked an account")

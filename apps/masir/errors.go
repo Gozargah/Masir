@@ -77,10 +77,10 @@ func sentence(msg string) string {
 }
 
 // startSentence gives a headline its capital. Names that are written in lowercase keep it:
-// masir itself, a setting's key, a flag.
+// masir itself, sudo and doas, a setting's key, a flag.
 func startSentence(s string) string {
 	first, _, _ := strings.Cut(s, " ")
-	if first == "masir" || strings.ContainsFunc(first, func(r rune) bool { return r < 'a' || r > 'z' }) {
+	if first == "masir" || first == "sudo" || first == "doas" || strings.ContainsFunc(first, func(r rune) bool { return r < 'a' || r > 'z' }) {
 		return s
 	}
 	if first == "ip" {

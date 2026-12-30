@@ -209,6 +209,8 @@ run_guest() {
 		scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/trial-test.sh" "lima-$vm:/tmp/" </dev/null &&
 			ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo bash /tmp/trial-test.sh" </dev/null || bad=1
 	fi
+	say "   -- doas instead of sudo"
+	guest "$vm" "$root/scripts/lima/doas-test.sh" || bad=1
 	[ "$containers" = 0 ] || run_containers "$vm" || bad=1
 	return "$bad"
 }
