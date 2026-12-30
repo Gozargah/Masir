@@ -162,11 +162,12 @@ alive() {
 }
 # Packets to a public address that pass by the tunnel, for a connection of this machine.
 bypass() {
+	# Without the mark: Xray connects directly itself where a rule says so, and must.
 	nft -f - <<-EOF
 		table inet masir_test {
 		 chain out {
 		  type filter hook postrouting priority 10;
-		  oifname "pub0" ip daddr 198.51.100.0/24 counter
+		  oifname "pub0" ip daddr 198.51.100.0/24 meta mark != 0x353 counter
 		 }
 		}
 	EOF
