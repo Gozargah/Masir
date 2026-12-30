@@ -670,7 +670,8 @@ func TestADaemonThatDiedWhileSavingUndoesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal, _ := json.Marshal(map[string]any{"files": map[string]any{"settings.json": old, "inbounds.json": nil}})
-	for name, data := range map[string][]byte{setupJournal: journal, "settings.json": []byte(strings.Replace(string(old), "7890", "7999", 1)), "inbounds.json": []byte(`[{"tag":"half"}]`)} {
+	for name, data := range map[string][]byte{setupJournal: journal, "settings.json": []byte(strings.Replace(string(old), "7890", "7999", 1)), "inbounds.json": []byte(`[{"tag":"half"}]`),
+		".outbounds.json-0123456789ab": nil, ".apply-undo.json-0123456789ab": nil, ".xray.json-0123456789ab": nil, ".other.json-0123456789ab": nil} {
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -684,6 +685,9 @@ func TestADaemonThatDiedWhileSavingUndoesIt(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, setupJournal)); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the journal is still there: %v", err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".*-0123456789ab")); len(left) != 1 || filepath.Base(left[0]) != ".other.json-0123456789ab" {
+		t.Errorf("only its own temporary files are the daemon's to delete, but these are left: %q", left)
 	}
 }
 

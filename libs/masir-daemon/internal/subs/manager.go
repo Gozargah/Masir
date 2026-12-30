@@ -230,28 +230,16 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 }
 
 // removeLeftovers deletes what a crash during a save left behind: a hidden copy of a
-// subscription or of the selection, credentials included, that outlives what it was a
-// copy of. What can't be deleted now is tried again at the next start.
+// subscription or of the selection that outlives what it was a copy of.
 func (m *Manager) removeLeftovers() {
-	remove := func(dir string, ours func(target string) bool) {
-		entries, err := userfs.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if target, ok := userfs.TempTarget(e.Name()); ok && e.Type().IsRegular() && ours(target) {
-				_ = userfs.Remove(filepath.Join(dir, e.Name()))
-			}
-		}
-	}
-	remove(m.dir, func(target string) bool {
+	userfs.RemoveLeftovers(m.dir, func(target string) bool {
 		id, ok := strings.CutSuffix(target, ".json")
 		return ok && validID(id)
 	})
 	// The selection is saved in a folder that other files are saved in too, by writers
 	// that may be at work: only its own copies are this manager's to delete.
 	active := filepath.Base(m.activePath)
-	remove(filepath.Dir(m.activePath), func(target string) bool { return target == active })
+	userfs.RemoveLeftovers(filepath.Dir(m.activePath), func(target string) bool { return target == active })
 }
 
 func (m *Manager) List() ([]Subscription, error) {

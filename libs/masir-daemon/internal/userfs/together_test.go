@@ -4,8 +4,10 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 )
 
@@ -139,5 +141,64 @@ func TestWhatCouldNotBeUndoneIsUndoneLater(t *testing.T) {
 	_ = os.Chmod(filepath.Dir(a), 0o700)
 	if err := RecoverTogether(journal); err != nil || read(t, a) != "old" || read(t, journal) != "(none)" {
 		t.Errorf("a has %q, %v", read(t, a), err)
+	}
+}
+
+// The process is killed for real, before and after each of the files is replaced.
+func TestAProcessThatDiesLeavesAllOrNothing(t *testing.T) {
+	names := []string{"a", "b", "c"}
+	if dir := os.Getenv("MASIR_TEST_DIE_IN"); dir != "" {
+		n, _ := strconv.Atoi(os.Getenv("MASIR_TEST_DIE_AT"))
+		rename = func(from, to string) error {
+			if n--; n < 0 {
+				p, _ := os.FindProcess(os.Getpid())
+				_ = p.Kill()
+				select {}
+			}
+			return Rename(from, to)
+		}
+		var files []File
+		for _, name := range names {
+			files = append(files, File{filepath.Join(dir, name), []byte("new")})
+		}
+		if err := WriteTogether(filepath.Join(dir, "undo.json"), files); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for at := range len(names) + 1 {
+		dir := t.TempDir()
+		for _, name := range names[:2] { // c is a new file
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(os.Args[0], "-test.run=^TestAProcessThatDiesLeavesAllOrNothing$")
+		cmd.Env = append(os.Environ(), "MASIR_TEST_DIE_IN="+dir, "MASIR_TEST_DIE_AT="+strconv.Itoa(at))
+		out, err := cmd.CombinedOutput()
+		if died := at < len(names); (err != nil) != died {
+			t.Fatalf("at %d: %v\n%s", at, err, out)
+		}
+		for i, name := range names {
+			if replaced := read(t, filepath.Join(dir, name)) == "new"; replaced != (i < at) {
+				t.Fatalf("at %d: it didn't die where the test wants it to", at)
+			}
+		}
+		if err := RecoverTogether(filepath.Join(dir, "undo.json")); err != nil {
+			t.Fatal(err)
+		}
+		RemoveLeftovers(dir, func(string) bool { return true })
+		want := []string{"old", "old", "(none)"}
+		if at == len(names) {
+			want = []string{"new", "new", "new"}
+		}
+		for i, name := range names {
+			if got := read(t, filepath.Join(dir, name)); got != want[i] {
+				t.Errorf("at %d: %s has %q", at, name, got)
+			}
+		}
+		if left, _ := os.ReadDir(dir); len(left) > 3 || (at < 3 && len(left) != 2) {
+			t.Errorf("at %d: left behind: %v", at, left)
+		}
 	}
 }

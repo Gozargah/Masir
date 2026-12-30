@@ -167,6 +167,9 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	if err := userfs.RecoverTogether(filepath.Join(dir, setupJournal)); err != nil {
 		return fmt.Errorf("undo a setup that wasn't saved whole: %w", err)
 	}
+	userfs.RemoveLeftovers(dir, func(target string) bool {
+		return target == setupJournal || target == renderedConfig || store.IsFile(target)
+	})
 	st, err := store.Load(dir)
 	if err != nil {
 		return err

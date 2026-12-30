@@ -212,7 +212,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	// xray.json is output: what runs (or would), for people to read. Never read back.
 	if raw, err := p.Marshal(); err == nil {
 		s.config = raw
-		if err := userfs.WriteOutput(filepath.Join(s.dir, "xray.json"), raw); err != nil {
+		if err := userfs.WriteOutput(filepath.Join(s.dir, renderedConfig), raw); err != nil {
 			s.Log("warn", "write xray.json: "+err.Error())
 		}
 	}

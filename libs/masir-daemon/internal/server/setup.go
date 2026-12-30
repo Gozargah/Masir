@@ -28,6 +28,9 @@ import (
 // setupJournal is where the files a setup replaces are kept until all of them are saved.
 const setupJournal = "apply-undo.json"
 
+// renderedConfig is the copy of what Xray runs, for people to read.
+const renderedConfig = "xray.json"
+
 // setupTries is how often a setup is planned again because what it changes was changed
 // meanwhile, by a refresh in the background or another client.
 const setupTries = 3

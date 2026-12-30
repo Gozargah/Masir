@@ -258,6 +258,21 @@ func TempTarget(name string) (string, bool) {
 	return m[1], true
 }
 
+// RemoveLeftovers deletes the temporary files in dir that a process that died during a write
+// left behind: hidden copies, credentials included, of the files that ours names. No write to
+// those files may be going on. What can't be deleted now is left for the next time.
+func RemoveLeftovers(dir string, ours func(target string) bool) {
+	entries, err := ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if target, ok := TempTarget(e.Name()); ok && e.Type().IsRegular() && ours(target) {
+			_ = Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 // mkdirAllIn creates the missing directories of rel inside root, mode 0700 for the last
 // and 0755 for the ones above it, handing each it creates to uid:gid.
 func mkdirAllIn(root *os.Root, rel string, uid, gid int, chown bool) error {

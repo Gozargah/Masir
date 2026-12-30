@@ -326,6 +326,11 @@ const (
 	outboundsFile = "outbounds.json"
 )
 
+// IsFile reports whether name is one of the files that a State is saved in.
+func IsFile(name string) bool {
+	return name == settingsFile || name == routingFile || name == inboundsFile || name == outboundsFile
+}
+
 // Load reads the state from dir. Missing files mean defaults; missing settings keep their defaults.
 func Load(dir string) (State, error) {
 	st := State{Settings: DefaultSettings()}
