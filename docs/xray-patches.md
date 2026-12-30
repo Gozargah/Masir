@@ -128,8 +128,11 @@ address. Before Xray looks for the program behind a connection it checks that th
 address is this machine's, against a list it keeps for a minute. When something had filled
 that list just before the TUN started or got another address (a request on the proxy port is
 enough), every connection through the TUN counted as another machine's and no app rule
-matched until the minute was over. An address that isn't on the list now makes Xray read
-the addresses again.
+matched until the minute was over. The TUN handler now drops the list once the interface has
+its address (`ForgetLocalIPs`), on every system. An address that something else adds, such as
+DHCP or a new container bridge, is found within a second: a list older than that is read
+again before it says no. So connections forwarded from containers or from the LAN, whose
+addresses are never on the list, read it once a second and not each time.
 
 `patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
 locked copy of its probe results, which routing can read while probes update them. The
