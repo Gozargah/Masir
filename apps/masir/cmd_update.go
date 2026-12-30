@@ -786,11 +786,7 @@ func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) 
 	ui.Note(fmt.Sprintf("The daemon is updated to %s, but your copy of masir at %s is owned by %s.\n"+
 		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk()),
 		ui.Yellow("▲ One more step"))
-	args := syncSelfArgs(src, self, selfUpdateSnapshot(src))
-	if serviceNeedsRoot(job) { // in the same step: doas may ask for the password every time
-		args = append(args, "--service-user", servedUser(""))
-	}
-	err := elevateFn(args...)
+	err := elevate(updateSelfArgs(job, src, self)...)
 	switch {
 	case err == nil:
 		trackSelfUpdate("sudo", true, job, nil)
@@ -806,8 +802,15 @@ func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) 
 	return true, nil
 }
 
-// elevateFn is elevate, replaceable in tests on every OS.
-var elevateFn = elevate
+// updateSelfArgs are the arguments of that step. It brings the service up to date too if that
+// needs root as well: doas may ask for the password every time.
+func updateSelfArgs(job *pb.UpdateJob, src, self string) []string {
+	argv := syncSelfArgs(src, self, selfUpdateSnapshot(src))
+	if serviceNeedsRoot(job) {
+		argv = append(argv, "--service-user", servedUser(""))
+	}
+	return argv
+}
 
 // serviceNeedsRoot reports whether syncServiceBinary would still ask for root after job.
 func serviceNeedsRoot(job *pb.UpdateJob) bool {
