@@ -630,7 +630,8 @@ message UpdateSubscriptionRequest { string id = 1; }
 message UpdateSubscriptionResponse { Subscription subscription = 1; }
 
 // Streams one result per config as each finishes; results are also saved.
-// Empty config_ids tests every config. Cancel the stream to stop early.
+// Empty config_ids tests every config. Ids the subscription doesn't have get no result;
+// NOT_FOUND if it has none of them. Cancel the stream to stop early.
 message TestSubscriptionLatencyRequest {
   string subscription_id = 1;
   repeated string config_ids = 2;

@@ -1026,6 +1026,25 @@ func instantResults(t *testing.T, n int, build func(i int) error) (*Manager, *Su
 	return m, s
 }
 
+// A refresh can drop a server between a client's list and its request. The others are still
+// tested; only a request with nothing left to test is refused.
+func TestLatencySkipsServersThatLeft(t *testing.T) {
+	m, s := instantResults(t, 3, func(int) error { return errors.New("no probe") })
+	var got []string
+	report := func(id string, _ Latency) { got = append(got, id) }
+	if err := m.TestLatency(t.Context(), s.ID, []string{"c0", "gone", "c2"}, "", nil, report); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"c0", "c2"}) {
+		t.Fatalf("tested %v", got)
+	}
+	got = nil
+	if err := m.TestLatency(t.Context(), s.ID, []string{"gone", "gone too"}, "", nil, report); !errors.Is(err, ErrNotFound) || len(got) != 0 {
+		t.Fatalf("nothing left to test: %v, tested %v", err, got)
+	}
+}
+
 func TestLatencyResultsShareWrites(t *testing.T) {
 	const n = 500
 	m, s := instantResults(t, n, func(int) error { return errors.New("no route") })

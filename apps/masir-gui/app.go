@@ -134,9 +134,13 @@ type app struct {
 	latency   map[serverKey]int64
 	latencyAt map[serverKey]int64
 	testing   map[serverKey]bool
-	// latencyGen advances when config content rotates, so delayed probe results
+	// latencyGen advances when config content rotates or leaves the list, so delayed probe results
 	// from the previous content cannot be recorded under the same key.
 	latencyGen map[serverKey]uint64
+	// fastest is the search for the fastest server that is running, or nil.
+	fastest *fastestPick
+	// fastestNote is how the last search ended without switching, shown where it ran.
+	fastestNote fastestNote
 	// latencyFloor is the last expiry in Unix milliseconds; awaySince is when the panel
 	// closed or lost focus, zero while it has the person's attention.
 	latencyFloor int64
@@ -392,6 +396,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 	// rulesPanelRows binds the rules list's key and labels to the items of the
 	// list it is about to build.
 	a.serversList.Key = func(i int) any {
+		if a.isFastestArea(i) {
+			return fastestAreaKey
+		}
 		if i < 0 || i >= len(a.serverItems) {
 			return nil
 		}
@@ -401,6 +408,9 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		return i >= 0 && i < len(a.serverItems) && a.serverItems[i].group != nil
 	}
 	a.serversList.Label = func(i int) string {
+		if a.isFastestArea(i) {
+			return "Fastest server"
+		}
 		if i < 0 || i >= len(a.serverItems) {
 			return ""
 		}
@@ -487,6 +497,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	}
 	a.pend.caughtUp()
 	a.pend.caughtUpUpdateChannel(st)
+	a.checkFastest()
 	if !wasReachable {
 		a.analyticsRetries = 0
 		a.analyticsRetryAt = time.Time{}
@@ -651,6 +662,20 @@ func (a *app) refreshLists() {
 				rowsChanged := !sameServerRows(a.subscriptions.servers, servers, a.subscriptions.errors, subErrors)
 				previousConnection := a.connectionIdentity()
 				rotatedContent := false
+				forgetLatency := func(k serverKey) {
+					delete(a.latency, k)
+					delete(a.latencyAt, k)
+					if a.latencyGen == nil {
+						a.latencyGen = map[serverKey]uint64{}
+					}
+					a.latencyGen[k]++
+					rotatedContent = true
+				}
+				for k := range a.subscriptions.byKey {
+					if _, ok := byKey[k]; !ok {
+						forgetLatency(k) // it can come back with other content
+					}
+				}
 				for _, s := range servers {
 					old, ok := a.subscriptions.byKey[s.key]
 					if !ok {
@@ -660,17 +685,14 @@ func (a *app) refreshLists() {
 					if oldContent == "" || newContent == "" || oldContent == newContent {
 						continue
 					}
-					delete(a.latency, s.key)
-					delete(a.latencyAt, s.key)
-					if a.latencyGen == nil {
-						a.latencyGen = map[serverKey]uint64{}
-					}
-					a.latencyGen[s.key]++
-					rotatedContent = true
+					forgetLatency(s.key)
 				}
 				a.subscriptions.subscriptions = subs
 				a.subscriptions.servers = servers
 				a.subscriptions.byKey = byKey
+				if len(servers) == 0 {
+					a.stopFastest() // the page that says so has no place for a search, or its Stop
+				}
 				if st := &a.subscriptionPage; st.refreshFailed {
 					for _, sub := range subs {
 						if sub.Id == st.id && sub.CheckedAtMs > st.refreshCheckedAt {

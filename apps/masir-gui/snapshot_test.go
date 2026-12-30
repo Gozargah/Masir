@@ -716,6 +716,58 @@ func TestSnapshots(t *testing.T) {
 			}})
 		}
 	}
+	for _, dark := range []bool{true, false} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		list := func(a *app) {
+			a.favourites = map[string]bool{"s1/c1": true, "s1/c2": true}
+			a.favouritesRev++
+			a.open = sectionServers
+		}
+		for name, do := range map[string]func(a *app, tt *ui.Tester){
+			"idle": func(*app, *ui.Tester) {},
+			"running": func(a *app, _ *ui.Tester) {
+				k := serverKey{"s1", "c1"}
+				a.testing[k] = true
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{k: true}, total: 2}
+			},
+			"unmatched": func(a *app, _ *ui.Tester) {
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{{"s1", "c1"}: true}, total: 2}
+				a.query = "nowhere"
+			},
+			"none": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "No server responded", problem: true}
+			},
+			"expired": func(a *app, _ *ui.Tester) {
+				a.expireLatency(time.Now())
+				a.fastestNote = fastestNote{title: "The results are too old now. Try again."}
+			},
+			"refused": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "Couldn't test the servers", hint: "Try again in a moment.", problem: true}
+			},
+			"filtered": func(a *app, _ *ui.Tester) { a.query = "Germany" },
+			"long": func(a *app, tt *ui.Tester) {
+				a.d.(*fakeDaemon).configs["s1"] = append(ukServers().configs["s1"], manyConfigs(30)...)
+				a.refreshLists()
+				a.refreshUI()
+				tt.Frame()
+				tt.Advance(time.Second)
+				a.serversList.ScrollToEnd()
+			},
+		} {
+			shots = append(shots, struct {
+				name string
+				dark bool
+				do   func(*app, *ui.Tester)
+			}{"servers-fastest-" + name + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
+				list(a)
+				do(a, tt)
+				a.refreshUI()
+			}})
+		}
+	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10

@@ -119,8 +119,12 @@ func rowName(it serverListItem) string {
 // serverRows are the rows of the server list on screen.
 func serverRows(a *app, tt *ui.Tester) map[string]ui.Rect {
 	out := map[string]ui.Rect{}
+	size := len(a.serverItems)
+	if a.showsFastest() {
+		size++ // the list ends with the fastest-server area, which is no server
+	}
 	for _, el := range tt.AccessAll() {
-		if i := el.PosInSet - 1; el.SetSize == len(a.serverItems) && i >= 0 && i < len(a.serverItems) && el.Bounds.H > 0 {
+		if i := el.PosInSet - 1; el.SetSize == size && i >= 0 && i < len(a.serverItems) && el.Bounds.H > 0 {
 			out[rowName(a.serverItems[i])] = el.Bounds
 		}
 	}
