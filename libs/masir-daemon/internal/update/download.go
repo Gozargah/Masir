@@ -36,15 +36,19 @@ const proxyRest = 30 * time.Second
 // Rest is shared by the Clients of one proxy. The zero value is ready.
 type Rest struct{ until atomic.Int64 }
 
-func (r *Rest) resting() bool { return r != nil && time.Now().UnixNano() < r.until.Load() }
+// Resting reports whether requests start on the direct path now.
+func (r *Rest) Resting() bool { return r != nil && time.Now().UnixNano() < r.until.Load() }
 
-func (r *Rest) start() {
+// Start begins the rest: the proxy failed where the direct path answered.
+func (r *Rest) Start() {
 	if r != nil {
 		r.until.Store(time.Now().Add(proxyRest).UnixNano())
 	}
 }
 
-func (r *Rest) end() {
+// End puts the proxy first again. Its owner calls it when the proxy is another one than the
+// one that failed: a new server, or Xray started again.
+func (r *Rest) End() {
 	if r != nil {
 		r.until.Store(0)
 	}
@@ -66,7 +70,7 @@ func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
 		return fn(SecureHTTPClient(c.Direct))
 	}
 	first, second, other := c.Proxy, c.Direct, "directly"
-	if c.Rest.resting() {
+	if c.Rest.Resting() {
 		first, second, other = c.Direct, c.Proxy, "through the proxy"
 	}
 	err := fn(SecureHTTPClient(first))
@@ -77,9 +81,9 @@ func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
 		return fmt.Errorf("%w (%s: %w)", err, other, serr)
 	}
 	if second == c.Direct {
-		c.Rest.start()
+		c.Rest.Start()
 	} else {
-		c.Rest.end() // the proxy answered where the direct path didn't
+		c.Rest.End() // the proxy answered where the direct path didn't
 	}
 	return nil
 }
