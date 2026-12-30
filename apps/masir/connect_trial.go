@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
@@ -76,6 +79,9 @@ func (t *connectTrial) announce() {
 // start brings the tunnel up on trial. When it was on already, there is no trial and id
 // stays empty.
 func (t *connectTrial) start() error {
+	// A closing terminal hangs up twice, once from the system and once from the shell. The
+	// first one cancels appCtx; the second mustn't end masir before it said no.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP)
 	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.StartTunTrialResponse, error) {
 		return c.StartTunTrial(ctx, &pb.StartTunTrialRequest{Seconds: uint32(t.seconds)})
 	})
