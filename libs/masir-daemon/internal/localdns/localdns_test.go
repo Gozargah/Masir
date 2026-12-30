@@ -94,7 +94,8 @@ func TestUpstreamFailureReturnsServfail(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	c := &dns.Client{Net: "udp", Timeout: 7e9}
+	// Windows doesn't report the closed port, so the lookup takes all the time it has.
+	c := &dns.Client{Net: "udp", Timeout: lookupTimeout + 2*time.Second}
 	req := new(dns.Msg)
 	req.SetQuestion("example.test.", dns.TypeA)
 	resp, _, err := c.Exchange(req, listen)

@@ -299,10 +299,13 @@ func TestANameThatDoesntAnswerKeepsTheConnection(t *testing.T) {
 	}
 	wg.Wait()
 	time.Sleep(200 * time.Millisecond)
+	c.mu.RLock()
+	stalled := c.stalled
+	c.mu.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.current.DNS != client {
-		t.Fatal("slow names replaced a DNS client that works")
+	if d.current.DNS != client || !stalled.IsZero() {
+		t.Fatal("slow names made a DNS server that works look silent")
 	}
 }
 
@@ -508,5 +511,8 @@ func TestOnlyALostAddressIsANetworkChange(t *testing.T) {
 	}
 	if lostAddr(addrs("192.168.1.5/24", "10.10.20.2/24"), wifi) {
 		t.Error("turning the tunnel off counts as a network change")
+	}
+	if lostAddr(addrs("192.168.1.5/24", HoldAddress), wifi) {
+		t.Error("the end of an update's hold counts as a network change")
 	}
 }

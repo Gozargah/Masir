@@ -32,6 +32,11 @@ const (
 	stallRetry = time.Minute
 )
 
+// HoldAddress is that of the TUN which holds traffic while an update restarts the daemon, on
+// systems where it needs one. It is reserved for documentation, so no network uses it. It goes
+// away once the new daemon's tunnel runs, which isn't a network change.
+const HoldAddress = "192.0.2.1/30"
+
 // localAddrs is replaced in tests.
 var localAddrs = net.InterfaceAddrs
 
@@ -107,10 +112,10 @@ func usableAddrs(list []net.Addr, tunnel []netip.Prefix) []netip.Addr {
 	return addrs
 }
 
-// tunnelPrefixes are the networks of the TUN inbounds. Turning the tunnel on or off changes
-// this machine's addresses, but not its network.
+// tunnelPrefixes are the networks of the TUN inbounds and of an update's hold. Turning the
+// tunnel on or off changes this machine's addresses, but not its network.
 func tunnelPrefixes(inbounds []item) []netip.Prefix {
-	var prefixes []netip.Prefix
+	prefixes := []netip.Prefix{netip.MustParsePrefix(HoldAddress).Masked()}
 	for _, in := range inbounds {
 		var tun struct {
 			Protocol string `json:"protocol"`

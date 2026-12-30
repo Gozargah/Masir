@@ -1,9 +1,9 @@
 diff --git a/app/dns/doh_connections.go b/app/dns/doh_connections.go
 new file mode 100644
-index 0000000..d8a57a0
+index 0000000..ac700b8
 --- /dev/null
 +++ b/app/dns/doh_connections.go
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,173 @@
 +package dns
 +
 +import (
@@ -77,7 +77,11 @@ index 0000000..d8a57a0
 +	if c.list[0] == used {
 +		i = 1
 +	}
-+	if c.list[i] == nil || c.list[i].silent() {
++	if c.list[i] != nil && c.list[i].silent() {
++		c.list[i].CloseIdleConnections() // release does the rest once nothing uses it
++		c.list[i] = nil
++	}
++	if c.list[i] == nil {
 +		c.list[i] = c.open()
 +	}
 +	return c.list[i]
