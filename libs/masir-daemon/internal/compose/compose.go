@@ -234,19 +234,21 @@ func Build(in Input) (Output, error) {
 		tunDNS := []string{localdns.Address()}
 		gateways := []string{st.Settings.TunGateway}
 		if st.Settings.TunGateway != "" {
-			// Provide an IPv6 ULA gateway prefix to match the ::/0 routing in
-			// autoSystemRoutingTable and ensure IPv6 traffic has a valid interface address.
+			// Provide an IPv6 ULA gateway prefix to match the ::/0 route and ensure
+			// IPv6 traffic has a valid interface address.
 			gateways = append(gateways, "fd00::1/64")
 		}
 		settings := obj{
 			"autoOutboundsInterface": "auto",
-			"autoSystemRoutingTable": []string{"0.0.0.0/0", "::/0"},
 			"dns":                    tunDNS,
 			"gateway":                gateways,
 			"mtu":                    1500,
 		}
 		if in.TunName != "" {
 			settings["name"] = in.TunName
+		}
+		if goos != "linux" { // there the daemon owns the routes, see internal/linuxroutes
+			settings["autoSystemRoutingTable"] = []string{"0.0.0.0/0", "::/0"}
 		}
 		switch goos {
 		case "windows":

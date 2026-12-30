@@ -27,13 +27,20 @@ func (c *Core) EnableSystemDNS() error {
 	if err := m.Recover(); err != nil {
 		return err
 	}
-	c.systemDNS = &macDNS{
+	dns := &macDNS{
 		manager: m,
 		startLocal: func(listen, upstream string) (localServer, error) {
 			return localdns.Start(listen, upstream)
 		},
 		checkLocal: localdns.Check,
 		checkRoute: systemdns.CheckTunRoute,
+	}
+	c.systemDNS = dns
+	if r := tunRoutes(); r != nil {
+		if err := r.manager.Recover(); err != nil {
+			log.Printf("tunnel routes: %v", err) // they lead nowhere without the tunnel
+		}
+		c.systemDNS = &routedDNS{routes: r, dns: dns}
 	}
 	return nil
 }

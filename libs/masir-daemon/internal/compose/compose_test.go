@@ -355,6 +355,18 @@ func TestBuildInbounds(t *testing.T) {
 		t.Errorf("tun gateway should include ipv4 and ipv6, got %s", gw)
 	}
 
+	// On Linux the daemon owns the routes: one that Xray added too would send the replies to
+	// connections from the network into the tunnel.
+	for _, os := range []string{"linux", "darwin", "windows"} {
+		goos = os
+		_, c := build(t, Input{State: st, Tun: true, TunName: "utun42"})
+		settings, _ := c.Inbounds[0]["settings"].(map[string]any)
+		if _, routes := settings["autoSystemRoutingTable"]; routes != (os != "linux") {
+			t.Errorf("%s: Xray adds routes = %v", os, routes)
+		}
+	}
+	goos = runtime.GOOS
+
 	_, off := build(t, Input{State: st})
 	if len(off.Inbounds) != 0 {
 		t.Errorf("proxy off should have no inbounds, got %v", off.Inbounds)
