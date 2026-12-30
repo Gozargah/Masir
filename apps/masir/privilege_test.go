@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -80,5 +81,22 @@ func TestRootCannotRestartASessionDaemon(t *testing.T) {
 	elevated = func() bool { return true }
 	if err := rootRestartRefusal(); err == nil {
 		t.Fatal("a root client restarted a session daemon")
+	}
+}
+
+// The advice can be run as it is: with the file, the flags, and quotes where a shell needs
+// them.
+func TestRootRefusalRepeatsTheWholeCommand(t *testing.T) {
+	old := elevated
+	t.Cleanup(func() { elevated = old })
+	elevated = func() bool { return true }
+
+	_, diagnostic, code := runJSONCommand(t, &setupDaemon{}, "apply", "my setup.json", "--dry-run", "--prune")
+	if code != 1 || !strings.Contains(diagnostic, "masir apply 'my setup.json' --dry-run --prune") {
+		t.Errorf("exit %d: %s", code, diagnostic)
+	}
+	_, diagnostic, _ = runJSONCommand(t, &setupDaemon{}, "sub", "add", "https://p.example/a?b=1&c=2")
+	if !strings.Contains(diagnostic, "masir sub add 'https://p.example/a?b=1&c=2'") {
+		t.Errorf("%s", diagnostic)
 	}
 }
