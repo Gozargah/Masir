@@ -96,6 +96,7 @@ type app struct {
 	subscriptions        subscriptionStore
 	favourites           map[string]bool
 	favouriteMeta        map[string]favouriteMeta
+	favouriteOrder       []string // by favouriteID, once the person has moved one; favourites.go
 	favouritesRev        uint64
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds

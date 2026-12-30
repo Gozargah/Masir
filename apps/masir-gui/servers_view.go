@@ -242,11 +242,16 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 		items = append(items, serverListItem{group: g})
 		height += 30
 		collapsed := folds.collapsed(a, g.id)
-		for _, s := range favs {
-			if !collapsed || (keepActive && s.key == active) {
+		for place, s := range favs {
+			switch {
+			case !collapsed:
+				items = append(items, serverListItem{srv: s, inFavourites: true, in: g, place: place})
+			case keepActive && s.key == active:
 				items = append(items, serverListItem{srv: s, inFavourites: true})
-				height += 38
+			default:
+				continue
 			}
+			height += 38
 		}
 	}
 	for i := range groups {
@@ -329,8 +334,8 @@ type serverListItem struct {
 	group        *serverGroup
 	srv          server
 	inFavourites bool
-	// in is the subscription's group when all of it is listed, and place where the server
-	// is in it: what dragging a row needs.
+	// in is the server's group, a subscription's or Favourites, when all of it is listed,
+	// and place where the server is in it: what dragging a row needs.
 	in    *serverGroup
 	place int
 }
