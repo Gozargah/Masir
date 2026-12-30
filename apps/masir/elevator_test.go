@@ -118,6 +118,10 @@ func TestDoasRunsTheCommand(t *testing.T) {
 	if err != nil {
 		t.Errorf("a command that leaves a process: %v %q", err, out)
 	}
+	fakeDoas(t, true, "kill -INT $$")
+	if printed(t, func() { err = asRootDo("true") }); !cancelled(err) {
+		t.Errorf("Ctrl-C at the password: %v", err)
+	}
 }
 
 // What doas says is the only way to tell its refusal from the command's failure.

@@ -139,11 +139,11 @@ masir connect                                          # turn masir on (TUN mode
 masir status                                           # see what's running
 ```
 
-`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS and Linux (unless it remembers you), Windows shows its permission prompt. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
+`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo, or `doas` where there is no sudo, asks for your password on macOS and Linux (unless it remembers you), Windows shows its permission prompt. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
 
-On macOS and Linux, run commands as the account that uses Masir, without `sudo`; Masir
-asks for permission when needed. On a server where you log in as root, run the same
-commands as root: Masir then serves root and never needs `sudo`. One machine's service
+On macOS and Linux, run commands as the account that uses Masir, without `sudo` or `doas`;
+Masir asks for permission when needed. On a server where you log in as root, run the same
+commands as root: Masir then serves root and needs neither. One machine's service
 serves one account, and any other account, root included, is told which one that is. If a service is installed but stopped, start it with
 `masir daemon start`. The CLI reuses the service rather than starting a separate daemon.
 
@@ -178,7 +178,7 @@ received what the command printed; if its output goes somewhere else, and on mac
 that the way back to the client hasn't moved into the tunnel. Where it can't tell at all, it
 refuses before changing anything; use `--yes` or `--proxy` there. In tmux or screen, what
 counts is where the session was started. Becoming root or another user with `su` or
-`sudo su -` doesn't make a session local.
+`sudo su -` (or `doas su -`) doesn't make a session local.
 
 `masir connect` also tests the connection, and its exit status says how it went:
 

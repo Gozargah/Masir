@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -73,10 +75,19 @@ func runDoas(argv []string, stdout *os.File) error {
 		return nil
 	case !errors.As(err, &exit):
 		return fmt.Errorf("run doas: %w", err)
+	case interrupted(exit):
+		return context.Canceled
 	case said.own():
 		return doasFailure(said.held.String(), argv)
 	}
 	return errReported
+}
+
+// interrupted reports whether Ctrl-C ended a program. masir gets the same signal, but doas can
+// be gone before masir has noticed its own.
+func interrupted(exit *exec.ExitError) bool {
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGINT
 }
 
 // doasWords passes on what the command run by doas writes to stderr, and keeps what doas

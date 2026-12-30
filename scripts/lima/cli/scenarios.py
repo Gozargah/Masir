@@ -781,7 +781,7 @@ def v11(r):
         r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", ASKS), prompt_visible(r, "daemon enable"),
               *password(), want="installed as a system service", timeout=60)
         r.run("masir daemon restart", ("wait", ASKS), prompt_visible(r, "daemon restart"), *password(), want="(?i)service restarted", timeout=40)
-        r.run("masir daemon restart", ("wait", ASKS), ("key", "C-c"), exit=(1, 130), timeout=20)
+        r.run("masir daemon restart", ("wait", ASKS), ("key", "C-c"), exit=130, timeout=20, want="Cancelled")
         r.run("masir status --no-check", want="service")
         r.run("doas masir status", ("wait", ASKS), *password(), exit=1, want="without doas")
         r.run("doas masir connect", exit=1, want="without doas")  # `persist`: the same shell isn't asked twice
@@ -870,7 +870,7 @@ def u06(r):
     if MAC:
         return
     r.fresh()
-    machine.doas_only("e2e-updates", True)
+    machine.doas_only("e2e-updates", True, "permit")  # a second question would show
     try:
         r.run("masir daemon enable", ("wait", ASKS), *password(), want="installed", timeout=60)
         r.run("masir update", ("wait", "Install masir"), ("key", "Enter"), ("wait", ASKS, 30), prompt_visible(r, "update"),
