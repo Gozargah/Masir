@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -353,6 +354,7 @@ type guiSettings struct {
 	CollapsedSubscriptions []string                 `json:"collapsed_subscriptions,omitempty"`
 	FavouriteServers       []string                 `json:"favourite_servers,omitempty"`
 	FavouriteConfigs       map[string]favouriteMeta `json:"favourite_configs,omitempty"`
+	FavouriteOrder         []string                 `json:"favourite_order,omitempty"`
 	ServerScrollKey        string                   `json:"server_scroll_key,omitempty"`
 	ServerScrollRow        int                      `json:"server_scroll_row,omitempty"`
 	RuleScrollKey          string                   `json:"rule_scroll_key,omitempty"`
@@ -391,6 +393,12 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(favourites)
+	var favouriteOrder []string
+	for _, id := range a.favouriteOrder {
+		if a.favourites[id] {
+			favouriteOrder = append(favouriteOrder, id)
+		}
+	}
 	channel := ""
 	if a.rememberedChannel != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
 		channel = updateChannelString(a.rememberedChannel)
@@ -403,6 +411,7 @@ func (a *app) currentGUISettings() guiSettings {
 		CollapsedSubscriptions: collapsed,
 		FavouriteServers:       favourites,
 		FavouriteConfigs:       favouriteConfigs,
+		FavouriteOrder:         favouriteOrder,
 		ServerScrollKey:        a.serverScrollKey,
 		ServerScrollRow:        a.serverScrollRow,
 		RuleScrollKey:          a.ruleScrollKey,
@@ -471,12 +480,18 @@ func (a *app) loadGUISettings() {
 	}
 	a.favourites = map[string]bool{}
 	a.favouriteMeta = map[string]favouriteMeta{}
+	a.favouriteOrder = nil
 	for _, id := range s.FavouriteServers {
 		if _, ok := parseFavouriteID(id); ok {
 			a.favourites[id] = true
 			if m, ok := s.FavouriteConfigs[id]; ok {
 				a.favouriteMeta[id] = m
 			}
+		}
+	}
+	for _, id := range s.FavouriteOrder {
+		if a.favourites[id] && !slices.Contains(a.favouriteOrder, id) {
+			a.favouriteOrder = append(a.favouriteOrder, id)
 		}
 	}
 	a.favouritesRev++

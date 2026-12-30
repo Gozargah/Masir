@@ -1,3 +1,55 @@
+diff --git a/ui/dragdrop.go b/ui/dragdrop.go
+index f63faa4..3d65229 100644
+--- a/ui/dragdrop.go
++++ b/ui/dragdrop.go
+@@ -147,9 +147,11 @@ type shownValue struct {
+ type copyless interface{ noCopy() bool }
+ 
+ // copyHolder is a dragShower that says where the copy of the source shows,
+-// in place of under the pointer at at, or false for nowhere: a row a list
+-// reorders moves up and down alone.
+-type copyHolder interface{ holdCopy(at Point) (Point, bool) }
++// in place of under the pointer at at, and the part of clip it shows in, or
++// false for nowhere: a row a list reorders moves up and down alone.
++type copyHolder interface {
++	holdCopy(at Point, clip Rect) (Point, Rect, bool)
++}
+ 
+ // dragSource returns the element's record, made the first time.
+ func (el Element) dragSource() *dragSource {
+@@ -488,9 +490,10 @@ func (d *dragger) paint(p *Painter) {
+ 	}
+ 	n := e.n(a.src)
+ 	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
+-	opacity := float32(0.75)
++	window := Rect{0, 0, e.width, e.height}
++	opacity, clip := float32(0.75), window
+ 	if h, ok := a.shower.(copyHolder); ok {
+-		if at, ok = h.holdCopy(at); !ok {
++		if at, clip, ok = h.holdCopy(at, window); !ok {
+ 			return
+ 		}
+ 		// Over the rows it passes in its own column, their text would
+@@ -498,11 +501,16 @@ func (d *dragger) paint(p *Painter) {
+ 		opacity = 1
+ 	}
+ 	saved, savedClip, savedLift := p.opacity, p.clip, p.lift
+-	p.opacity, p.clip, p.copying, p.lift = opacity, Rect{0, 0, e.width, e.height}, true, a.src
++	p.opacity, p.clip, p.copying, p.lift = opacity, clip, true, a.src
+ 	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+-		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
++		show := func() { p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false) }
++		if clip == window {
++			show()
++		} else {
++			p.Clip(clip, 0, show)
++		}
+ 	}
+-	p.opacity, p.copying, p.lift = saved, false, savedLift
++	p.opacity, p.clip, p.copying, p.lift = saved, window, false, savedLift
+ 	if s := a.shower; s != nil {
+ 		s.dragPaint(p)
+ 	}
 diff --git a/ui/list.go b/ui/list.go
 index 65b7370..3ebb3b6 100644
 --- a/ui/list.go
@@ -13,17 +65,18 @@ index 65b7370..3ebb3b6 100644
  	// (DragLabel).
  	out      func(rows []int) any
 diff --git a/ui/list_reorder.go b/ui/list_reorder.go
-index 6eec2e4..1fd854d 100644
+index 6eec2e4..beca7e2 100644
 --- a/ui/list_reorder.go
 +++ b/ui/list_reorder.go
-@@ -48,6 +48,15 @@ func (l *ListElement[T, K]) Reorder(move func(rows []int, to int)) *ListElement[
+@@ -48,6 +48,16 @@ func (l *ListElement[T, K]) Reorder(move func(rows []int, to int)) *ListElement[
  	return l
  }
  
 +// ReorderWithin keeps a row dragged (Reorder) among the rows from first up
 +// to end that within returns for it, as those of its section: with the
 +// pointer beyond them it goes to the nearest place there, and only they make
-+// room for it.
++// room for it. Its copy stays over them too, below the header pinned at the
++// top (Header), and the list scrolls no further than shows them.
 +func (l *ListElement[T, K]) ReorderWithin(within func(row int) (first, end int)) *ListElement[T, K] {
 +	l.within = within
 +	return l
@@ -32,7 +85,7 @@ index 6eec2e4..1fd854d 100644
  // MoveItems returns items with those at the indexes of rows, in order,
  // moved before the item at index to, or to the end for len(items): what
  // a list's Reorder does. It makes a new slice.
-@@ -78,6 +87,7 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
+@@ -78,6 +88,7 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
  // reorderRow makes row r drag the rows to reorder.
  func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
  	r.element().DragFrom(func() any {
@@ -40,7 +93,17 @@ index 6eec2e4..1fd854d 100644
  		row, list := l.c.e.absRect(r.node), l.c.e.absRect(l.id)
  		d := &rowDrag{e: l.c.e, list: l.id, gen: l.gen, left: row.X - list.X, high: row.H,
  			rows: l.dragged(r.i), end: l.v.endRoom, scroll: l.v.scrollBy, user: l.v.noteUser}
-@@ -120,6 +130,10 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
+@@ -87,6 +98,9 @@ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
+ 			}
+ 			l.v.followRoom()
+ 		}
++		if l.within != nil {
++			d.section = l.section
++		}
+ 		return d
+ 	})
+ }
+@@ -120,9 +134,31 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
  	if y >= v.top(i)+v.height(i)/2 {
  		i++
  	}
@@ -51,12 +114,104 @@ index 6eec2e4..1fd854d 100644
  	return i
  }
  
++// section returns the top and the bottom of the rows the row dragged may go
++// among (ReorderWithin), in the window, whether they are in view or not, and
++// where the view begins below the header pinned at its top.
++func (l *ListElement[T, K]) section() (top, bottom, view float32) {
++	v := l.v
++	view = v.e.absRect(v.id).Y
++	_, t, _, _ := v.e.style(v.id).edges()
++	first, end := l.within(l.from)
++	at := float64(view+t) - v.top(v.anchor) - v.off
++	top = float32(at + v.top(first))
++	bottom = float32(at + v.top(end-1) + v.height(end-1))
++	if v.stuck != nil {
++		r := v.e.absRect(v.stuck.node)
++		view = max(view, r.Y+r.H)
++	}
++	return top, bottom, view
++}
++
+ // contentY returns where y, in the window, is in the list's content.
+ func (l *ListElement[T, K]) contentY(y float32) float64 {
+ 	v := l.v
+@@ -143,6 +179,9 @@ type rowDrag struct {
+ 	// room has the other rows make room where the pointer is, and end puts
+ 	// them back.
+ 	room, end func()
++	// section says where the rows it stays among are, nil for all the list
++	// (ListElement.section).
++	section func() (top, bottom, view float32)
+ 	// scroll scrolls the list; p is where the pointer is, speed how fast
+ 	// the list scrolls near an edge, and stop stops it.
+ 	scroll func(float64) bool
+@@ -192,12 +231,26 @@ func (d *rowDrag) step() {
+ 	if d.speed == 0 {
+ 		return
+ 	}
+-	if d.scroll(float64(d.speed)) && d.user != nil {
++	if by := d.reach(d.speed); by != 0 && d.scroll(float64(by)) && d.user != nil {
+ 		d.user()
+ 	}
+ 	d.stop = d.e.schedule(16*time.Millisecond, d.step)
+ }
+ 
++// reach returns how much of by the list scrolls: no more than shows the last
++// of the rows the row dragged stays among.
++func (d *rowDrag) reach(by float32) float32 {
++	if d.section == nil || !d.e.alive(d.list, d.gen) {
++		return by
++	}
++	top, bottom, view := d.section()
++	if by < 0 {
++		return max(by, min(top-view, 0))
++	}
++	r := d.e.absRect(d.list)
++	return min(by, max(bottom-r.Y-r.H, 0))
++}
++
+ // keeps keeps the list the rows' target wherever the pointer goes, as the
+ // copy of the row stays in it.
+ func (d *rowDrag) keeps(Point) nodeID {
+@@ -207,15 +260,26 @@ func (d *rowDrag) keeps(Point) nodeID {
+ 	return d.list
+ }
+ 
+-// holdCopy moves the copy of the row up and down alone, inside the list:
+-// at is where it would follow the pointer. It is false once the list is
+-// gone, as its items were shown anew.
+-func (d *rowDrag) holdCopy(at Point) (Point, bool) {
++// holdCopy moves the copy of the row up and down alone, inside the list and
++// over the rows it stays among: at is where it would follow the pointer. It
++// is false once the list is gone, as its items were shown anew.
++func (d *rowDrag) holdCopy(at Point, clip Rect) (Point, Rect, bool) {
+ 	if !d.e.alive(d.list, d.gen) {
+-		return at, false
++		return at, clip, false
+ 	}
+ 	r := d.e.absRect(d.list)
+-	return Point{r.X + d.left, max(min(at.Y, r.Y+r.H-d.high), r.Y)}, true
++	from, to := r.Y, r.Y+r.H
++	if d.section == nil {
++		return Point{r.X + d.left, max(min(at.Y, to-d.high), from)}, clip, true
++	}
++	top, bottom, from := d.section()
++	y := max(min(at.Y, to-d.high), from)
++	y = max(min(y, bottom-d.high), top)
++	if y < from || y+d.high > to {
++		// The wheel scrolled those rows out of view, and it goes with them.
++		clip.Y, clip.H = from, to-from
++	}
++	return Point{r.X + d.left, y}, clip, true
+ }
+ 
+ // scrollsItself says the list scrolls itself as the rows near its edges.
 diff --git a/ui/masir_reorder_within_test.go b/ui/masir_reorder_within_test.go
 new file mode 100644
-index 0000000..b35a3a4
+index 0000000..418866d
 --- /dev/null
 +++ b/ui/masir_reorder_within_test.go
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,199 @@
 +package ui
 +
 +import (
@@ -64,6 +219,7 @@ index 0000000..b35a3a4
 +	"testing"
 +	"time"
 +
++	"github.com/egoist/mygo/internal/scene"
 +	"github.com/egoist/mygo/style"
 +)
 +
@@ -126,5 +282,132 @@ index 0000000..b35a3a4
 +				t.Errorf("after the drop the rows show %s from their places", shifts)
 +			}
 +		})
++	}
++}
++
++// sections shows three sections of rows 30 high, A, B and C, each a header
++// and as many rows as n says, in a view 210 high below 40 of something else.
++func sections(n [3]int, header bool) (tt *Tester, l *ListElement[string, string]) {
++	var names []string
++	var heads []int
++	for s, rows := range n {
++		heads = append(heads, len(names))
++		names = append(names, string(rune('A'+s)))
++		for i := range rows {
++			names = append(names, fmt.Sprintf("%c%02d", 'a'+s, i))
++		}
++	}
++	heads = append(heads, len(names))
++	tt = NewTester(func() {
++		Column().Style(style.Padding(40, 0, 0)).Children(func() {
++			l = List(names, func(s string) string { return s }, func(s string, r ListRow) {
++				r.Element().Style(style.Background(roomColor(s)))
++				Text(s)
++			}).RowHeight(30).Style(style.Width(200), style.Height(210)).
++				Reorder(func([]int, int) {}).
++				ReorderWithin(func(row int) (int, int) {
++					i := 0
++					for heads[i+1] <= row {
++						i++
++					}
++					return heads[i] + 1, heads[i+1]
++				})
++			if header {
++				l.Header(func(s string) bool { return len(s) == 1 })
++			}
++		})
++	}, 300, 400)
++	return tt, l
++}
++
++// The copy of the row dragged stays over the rows it may go among, and never
++// over a header or the rows of another section.
++func TestReorderedRowShowsWithinItsSection(t *testing.T) {
++	tt, _ := sections([3]int{2, 2, 1}, true) // A at 40, B at 130, C at 220
++	for _, tc := range []struct{ to, at float32 }{
++		{175, 160}, {190, 175}, {60, 160}, {-50, 160}, {200, 185}, {230, 190}, {390, 190},
++	} {
++		tt.Press(Point{60, 175}, 0) // the middle of b00
++		tt.MoveTo(Point{60, 180})
++		tt.MoveTo(Point{60, tc.to})
++		tt.Advance(time.Second)
++		if at := roomPainted(tt, "b00"); len(at) != 1 || at[0] != tc.at {
++			t.Errorf("pointer at %v: the row shows at %v, want %v", tc.to, at, tc.at)
++		}
++		tt.Key(0, KeyEscape)
++		tt.Release(Point{60, tc.to})
++	}
++}
++
++// Held at an edge, the list scrolls until the section ends there and no
++// further, and the copy stays below the header pinned at the top.
++func TestReorderScrollsNoFurtherThanTheSection(t *testing.T) {
++	for _, header := range []bool{true, false} {
++		tt, l := sections([3]int{20, 20, 20}, header)
++		row := func(name string) float32 { return tt.e.absRect(rowNodeOf(tt, name)).Y }
++		l.ScrollTo(30, style.Start) // b08
++		tt.Advance(time.Second)
++		at := row("b11") + 15
++		tt.Press(Point{60, at}, 0)
++		top := float32(40)
++		if header {
++			top = 70
++		}
++		hold := func(y float32) {
++			tt.MoveTo(Point{60, y})
++			for range 80 {
++				tt.Frame()
++				if at := roomPainted(tt, "b11"); len(at) != 1 || at[0] < top || at[0]+30 > 250 {
++					t.Fatalf("header %v, pointer at %v: the row shows at %v", header, y, at)
++				}
++			}
++		}
++		hold(-100)
++		if y := row("b00"); y != top || roomPainted(tt, "b11")[0] != top {
++			t.Errorf("header %v: scrolled up, the section begins at %v and the row shows at %v, want %v", header, y, roomPainted(tt, "b11"), top)
++		}
++		hold(400)
++		if y := row("b19"); y != 220 || roomPainted(tt, "b11")[0] != 220 {
++			t.Errorf("header %v: scrolled down, the section's last row is at %v and the row shows at %v", header, y, roomPainted(tt, "b11"))
++		}
++		tt.Release(Point{60, 400})
++	}
++}
++
++// Scrolled out of view by the wheel, the section takes the copy with it: it
++// never shows over the others, or outside the list.
++func TestReorderedRowLeavesTheViewWithItsSection(t *testing.T) {
++	tt, l := sections([3]int{4, 20, 20}, true)
++	p := Point{60, 145}
++	tt.Press(Point{60, 115}, 0) // a01
++	tt.MoveTo(p)
++	shown := 0 // the frames it shows in
++	for range 60 {
++		l.ScrollBy(7)
++		tt.Frame()
++		c := sceneColor(tt.e.theme.Resolve(roomColor("a01")))
++		_, bottom, view := l.section()
++		k := tt.e.scale
++		clips := []Rect{{0, 0, 300 * k, 400 * k}}
++		for _, op := range tt.scene().Ops {
++			last := clips[len(clips)-1]
++			switch {
++			case op.Kind == scene.OpPushClip:
++				clips = append(clips, last.Intersect(Rect(op.Rect)))
++			case op.Kind == scene.OpPopClip:
++				clips = clips[:len(clips)-1]
++			case op.Color == c:
++				at := last.Intersect(Rect(op.Rect))
++				if at.H > 0 && (at.Y/k < view || (at.Y+at.H)/k > bottom) {
++					t.Fatalf("the row shows at %v of %v; its section ends at %v below %v", at, op.Rect, bottom, view)
++				}
++				if at.H > 0 {
++					shown++
++				}
++			}
++		}
++	}
++	if _, bottom, _ := l.section(); bottom > 0 || shown == 0 || shown == 60 {
++		t.Fatalf("the section still ends at %v, and the row showed in %d frames", bottom, shown)
 +	}
 +}

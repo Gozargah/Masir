@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -212,33 +213,135 @@ func TestDraggingAServerWithinItsGroup(t *testing.T) {
 	}
 }
 
-// Favourites, in the list and in the tray's menu, follow their subscriptions' order.
+func shownFavourites(a *app) string {
+	var ids []string
+	for _, s := range a.favouriteServers() {
+		ids = append(ids, s.key.cfg)
+	}
+	return strings.Join(ids, " ")
+}
+
+// Favourites, in the list and in the tray's menu, follow their subscriptions' order until
+// one of them is moved.
 func TestFavouritesFollowTheServers(t *testing.T) {
 	a, d, tt := orderedServers(t)
 	a.toggleFavourite(serverKey{"a", "a3"})
 	a.serverRowsRev++ // a favourite added in the list joins the group at its next change
 	a.refreshUI()
 	tt.Advance(time.Second)
-	favourites := func() string {
-		var ids []string
-		for _, s := range a.favouriteServers() {
-			ids = append(ids, s.key.cfg)
-		}
-		return strings.Join(ids, " ")
-	}
-	dragServer(t, a, tt, "favourite a3", "favourite a2", false)
-	dragServer(t, a, tt, "favourite b1", "a2", true)
+	dragServer(t, a, tt, "favourite b1", "a2", true) // where it is, as far as its group goes
 	dragServer(t, a, tt, "My Servers", "a1", false)
-	if len(d.moves) != 0 || favourites() != "a2 a3 b1" {
-		t.Fatalf("moves %q, favourites %s", d.moves, favourites())
+	if len(d.moves) != 0 || len(a.favouriteOrder) != 0 || shownFavourites(a) != "a2 a3 b1" {
+		t.Fatalf("moves %q, favourites %s, order %q", d.moves, shownFavourites(a), a.favouriteOrder)
 	}
 	tray := a.trayMenuState()
 	dragServer(t, a, tt, "a3", "a1", false)
 	a.serversList.ScrollTo(0, s.Start)
 	tt.Advance(time.Second)
 	rows := serverRows(a, tt)
-	if favourites() != "a3 a2 b1" || rows["favourite a3"].Y >= rows["favourite a2"].Y || a.trayMenuState() == tray {
-		t.Fatalf("favourites %s, rows %v", favourites(), rows)
+	if shownFavourites(a) != "a3 a2 b1" || rows["favourite a3"].Y >= rows["favourite a2"].Y || a.trayMenuState() == tray {
+		t.Fatalf("favourites %s, rows %v", shownFavourites(a), rows)
+	}
+}
+
+// A favourite is dragged among the favourites, whatever their subscriptions. The order is
+// the app's own: it is kept with the stars, and the subscriptions keep theirs.
+func TestDraggingAFavourite(t *testing.T) {
+	a, d, tt := orderedServers(t)
+	a.guiSettingsFile = filepath.Join(t.TempDir(), "gui-settings.json")
+	a.toggleFavourite(serverKey{"a", "a3"})
+	a.serverRowsRev++
+	a.refreshUI()
+	tt.Advance(time.Second)
+	servers, active := shownServers(a), a.status.ActiveConfigId
+	for _, tc := range []struct {
+		row, to string
+		after   bool
+		want    string
+	}{
+		{"favourite b1", "favourite a2", false, "b1 a2 a3"},
+		{"favourite a2", "favourite a3", true, "b1 a3 a2"},
+		{"favourite b1", "a2", true, "a3 a2 b1"}, // as far as its group goes
+		{"favourite b1", "Favourites", false, "b1 a3 a2"},
+		{"favourite a3", "favourite a3", true, "b1 a3 a2"},
+	} {
+		tray := a.trayMenuState()
+		was := shownFavourites(a)
+		dragServer(t, a, tt, tc.row, tc.to, tc.after)
+		if shownFavourites(a) != tc.want || (a.trayMenuState() == tray) != (was == tc.want) {
+			t.Fatalf("%s to %s: favourites %s, want %s", tc.row, tc.to, shownFavourites(a), tc.want)
+		}
+	}
+	a.serversList.ScrollTo(0, s.Start)
+	tt.Advance(time.Second)
+	rows := serverRows(a, tt)
+	if !(rows["favourite b1"].Y < rows["favourite a3"].Y && rows["favourite a3"].Y < rows["favourite a2"].Y && rows["favourite a2"].Y < rows["Alpha"].Y) {
+		t.Fatalf("the list doesn't show the order: %v", rows)
+	}
+	if len(d.moves) != 0 || shownServers(a) != servers || a.status.ActiveConfigId != active || len(a.notices) != 0 {
+		t.Fatalf("moves %q, servers %s, notices %q", d.moves, shownServers(a), a.notices)
+	}
+	// Their subscription's order no longer matters.
+	dragServer(t, a, tt, "a2", "a1", false)
+	if strings.Join(d.moves, " ") != "a:a2>a1" || shownFavourites(a) != "b1 a3 a2" {
+		t.Fatalf("moves %q, favourites %s", d.moves, shownFavourites(a))
+	}
+	// Starred later, a server goes last; one unstarred by mistake is back at its place.
+	a.toggleFavourite(serverKey{"a", "a1"})
+	a.toggleFavourite(serverKey{"a", "a3"})
+	if shownFavourites(a) != "b1 a2 a1" {
+		t.Fatalf("favourites %s", shownFavourites(a))
+	}
+	a.toggleFavourite(serverKey{"a", "a3"})
+	a.toggleFavourite(serverKey{"a", "a2"})
+	if shownFavourites(a) != "b1 a3 a1" {
+		t.Fatalf("favourites %s", shownFavourites(a))
+	}
+	next := newTestApp(d.fakeDaemon)
+	next.guiSettingsFile = a.guiSettingsFile
+	next.loadGUISettings()
+	if shownFavourites(next) != "b1 a3 a1" || slices.Contains(next.favouriteOrder, "a/a2") {
+		t.Fatalf("the next launch shows %s, order %q", shownFavourites(next), next.favouriteOrder)
+	}
+	// A server that comes back from its provider with another ID keeps its place, and one
+	// whose subscription can't be read has it again after.
+	d.configs["a"] = slices.Clone(d.configs["a"])
+	for i, c := range d.configs["a"] {
+		if c.Id == "a3" {
+			d.configs["a"][i] = &pb.SubscriptionConfig{Id: "a9", Name: c.Name, Protocol: c.Protocol}
+		}
+	}
+	a.refreshLists()
+	if shownFavourites(a) != "b1 a9 a1" {
+		t.Fatalf("after the refresh: %s", shownFavourites(a))
+	}
+	subs := d.subs
+	d.subs, d.failedSubs = d.subs[:2], []string{"b"}
+	a.refreshLists()
+	a.moveFavourite(a.favouriteServers(), 1, 0)
+	if shownFavourites(a) != "a1 a9" {
+		t.Fatalf("without Beta: %s", shownFavourites(a))
+	}
+	d.subs, d.failedSubs = subs, nil
+	a.refreshLists()
+	if shownFavourites(a) != "b1 a1 a9" {
+		t.Fatalf("with Beta again: %s", shownFavourites(a))
+	}
+}
+
+// Favourites need nothing of the daemon to be moved.
+func TestFavouritesAreDraggedWithAnOlderDaemon(t *testing.T) {
+	a, d, tt := orderedServers(t)
+	a.d = d.fakeDaemon
+	a.refreshLists()
+	tt.Advance(time.Second)
+	if a.movableServers {
+		t.Fatal("the daemon moves servers")
+	}
+	dragServer(t, a, tt, "favourite b1", "favourite a2", false)
+	dragServer(t, a, tt, "a4", "a3", false)
+	if shownFavourites(a) != "b1 a2" || len(d.moves) != 0 || !strings.Contains(shownServers(a), "a3 a4") {
+		t.Fatalf("favourites %s, servers %s, moves %q", shownFavourites(a), shownServers(a), d.moves)
 	}
 }
 
