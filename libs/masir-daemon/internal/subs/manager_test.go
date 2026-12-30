@@ -192,7 +192,8 @@ func TestStartRemovesOnlyWhatACrashedSaveLeft(t *testing.T) {
 	for _, e := range entries {
 		got = append(got, e.Name())
 	}
-	want := append(slices.Clone(keep), folder)
+	// order.json is the one file a start adds: the places of the two subscriptions.
+	want := append(slices.Clone(keep), folder, "order.json")
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("after a start:\n got %q\nwant %q", got, want)

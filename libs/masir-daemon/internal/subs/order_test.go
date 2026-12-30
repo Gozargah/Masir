@@ -130,11 +130,92 @@ func TestRefusedMoveChangesNothing(t *testing.T) {
 
 func TestMoveToTheSamePlaceWritesNothing(t *testing.T) {
 	m, _, ids := orderedManager(t, "a", "b")
+	if err := os.Remove(m.orderPath()); err != nil { // the places saved as they were added
+		t.Fatal(err)
+	}
 	if moved, err := m.Move([]string{ids["a"]}, ids["b"]); moved || err != nil {
 		t.Fatalf("move = %v, %v", moved, err)
 	}
 	if _, err := os.Stat(m.orderPath()); !os.IsNotExist(err) {
 		t.Fatalf("an order was saved for nothing: %v", err)
+	}
+}
+
+// A subscription's age, which places it until something is moved, is in its own file. Its
+// place is saved when it is added, so a file that can't be read for a while, and a move made
+// meanwhile, don't send it to the end.
+func TestUnreadableSubscriptionKeepsItsPlaceBeforeAnyMove(t *testing.T) {
+	m, _, ids := orderedManager(t, "a", "b", "c")
+	saved, err := m.readOrder()
+	if want := []string{ids["a"], ids["b"], ids["c"]}; err != nil || !slices.Equal(saved.Subscriptions, want) {
+		t.Fatalf("saved order = %v, %v; want %v", saved.Subscriptions, err, want)
+	}
+	breakAndMove(t, m, ids)
+}
+
+// breakAndMove makes b unreadable, moves c first, repairs b and wants it after a still.
+func breakAndMove(t *testing.T, m *Manager, ids map[string]string) {
+	t.Helper()
+	raw, err := os.ReadFile(m.path(ids["b"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.path(ids["b"]), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder(t, m, "a c")
+	mustMove(t, m, ids["a"], ids["c"])
+	wantOrder(t, m, "c a")
+	if err := os.WriteFile(m.path(ids["b"]), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder(t, m, "c a b")
+}
+
+// Subscriptions added by a daemon that saved no place until the first move get theirs at
+// the start.
+func TestSubscriptionsFromBeforeGetTheirPlacesAtTheStart(t *testing.T) {
+	m, _, ids := orderedManager(t, "a", "b", "c")
+	if err := os.Remove(m.orderPath()); err != nil {
+		t.Fatal(err)
+	}
+	m = restarted(t, m)
+	saved, err := m.readOrder()
+	if want := []string{ids["a"], ids["b"], ids["c"]}; err != nil || !slices.Equal(saved.Subscriptions, want) {
+		t.Fatalf("saved order = %v, %v; want %v", saved.Subscriptions, err, want)
+	}
+	breakAndMove(t, m, ids)
+}
+
+// A new subscription and a start keep what is saved: an order the person made, the order of
+// a subscription's servers, and a file that isn't an order, which is theirs to repair until
+// a move replaces it.
+func TestKeepingPlacesLeavesTheSavedOrderAlone(t *testing.T) {
+	m, p, ids := orderedManager(t, "a", "b")
+	mustMove(t, m, ids["a"], ids["b"])
+	saved, err := m.readOrder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Servers = map[string][]string{ids["a"]: {"x", "y"}}
+	if err := m.writeOrder(saved); err != nil {
+		t.Fatal(err)
+	}
+	ids["c"] = addNamed(t, m, p, "c")
+	m = restarted(t, m)
+	wantOrder(t, m, "b a c")
+	saved, err = m.readOrder()
+	if want := []string{ids["b"], ids["a"], ids["c"]}; err != nil || !slices.Equal(saved.Subscriptions, want) || !slices.Equal(saved.Servers[ids["a"]], []string{"x", "y"}) {
+		t.Fatalf("saved = %+v, %v; want %v and the servers of a", saved, err, want)
+	}
+
+	if err := os.WriteFile(m.orderPath(), []byte("{not an order"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	addNamed(t, m, p, "d")
+	restarted(t, m)
+	if raw, _ := os.ReadFile(m.orderPath()); string(raw) != "{not an order" {
+		t.Fatalf("a file that isn't an order was replaced without a move: %s", raw)
 	}
 }
 
