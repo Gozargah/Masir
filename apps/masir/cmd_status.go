@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -244,7 +243,12 @@ func showConnectivity(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row int, r probeResult)) *connectivity {
 	conn := &connectivity{ProxyName: st.ActiveConfigName}
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		// Its own check: the direct probe looks names up outside the tunnel, so it can work.
+		conn.NamesFail = st.TunRunning && !namesResolve(appCtx)
+	}()
 	go func() {
 		defer wg.Done()
 		conn.SubscriptionIssue = subscriptionIssue(c, st)
@@ -264,17 +268,10 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 		}
 	}()
 	wg.Wait()
-	conn.NamesFail = !conn.Internet.OK && st.TunRunning && !namesResolve()
 	return conn
 }
 
-// namesResolve reports whether this system can look up a host name.
-var namesResolve = func() bool {
-	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
-	defer cancel()
-	_, err := net.DefaultResolver.LookupHost(ctx, "www.gstatic.com")
-	return err == nil
-}
+var namesResolve = localdns.NamesResolve // replaced in tests
 
 // probeInternet measures the internet without masir's routing. It has to run in the
 // daemon: while TUN is on, a request from the CLI goes back into Xray and follows the
@@ -385,10 +382,10 @@ func (c *connectivity) verdict() {
 		return
 	}
 	switch {
-	case c.Internet.OK && c.Proxy.OK:
-		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK && c.NamesFail:
 		fmt.Println(ui.Red("✖") + " The proxy works, but host names don't resolve. `masir doctor` checks DNS.")
+	case c.Internet.OK && c.Proxy.OK:
+		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK:
 		fmt.Println(ui.Yellow("▲") + " The proxy works, but direct internet doesn't (expected on filtered networks).")
 	case c.Internet.OK && c.Proxy.Skipped == "" && c.SubscriptionIssue != "":

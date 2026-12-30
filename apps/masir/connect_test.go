@@ -27,6 +27,7 @@ type connectDaemon struct {
 	startErr error
 	endErr   error
 	noNet    bool   // direct internet fails
+	noNames  bool   // names don't resolve in the tunnel, though the probes work
 	id       string // of the trial; empty: t1
 }
 
@@ -126,7 +127,7 @@ func setupConnect(t *testing.T, s session) *connectDaemon {
 	daemonDial = func() (pb.DaemonServiceClient, error) { return f, nil }
 	remoteSession = func() bool { return s.remote }
 	interactiveFn = func() bool { return s.terminal }
-	namesResolve = func() bool { return !f.noNet }
+	namesResolve = func(context.Context) bool { return !f.noNet && !f.noNames }
 	trialCode = func() string { return "482" }
 	askCode = func(ctx context.Context, msg string, validate func(string) error) (string, error) {
 		if s.answer == nil {
@@ -379,6 +380,27 @@ func TestTheDaemonForATrialStartsWithoutASavedTunnel(t *testing.T) {
 	}
 }
 
+// The probes look names up outside the tunnel, so they work while nothing else on the system
+// does. That is not a tunnel to keep unasked.
+func TestNamesThatFailInTheTunnel(t *testing.T) {
+	f := setupConnect(t, session{})
+	f.noNames = true
+	if out, code := connect(t); code != exitNoConnectivity || !f.st.TunRunning {
+		t.Errorf("exit %d, tunnel %v: %s", code, f.st.TunRunning, out)
+	}
+	f = setupConnect(t, session{remote: true, path: fakeReplies{ok: true}})
+	f.noNames = true
+	if out, code := connect(t); code != exitRolledBack || f.st.TunRunning {
+		t.Errorf("unattended: exit %d, tunnel %v: %s", code, f.st.TunRunning, out)
+	}
+	// Without the tunnel nothing goes through it, so nobody asks.
+	f = setupConnect(t, session{})
+	f.noNames = true
+	if out, code := connect(t, "--proxy"); code != 0 {
+		t.Errorf("proxy mode: exit %d: %s", code, out)
+	}
+}
+
 func TestConnectivityFailed(t *testing.T) {
 	good, bad, none := probeResult{OK: true}, probeResult{Error: "timeout"}, probeResult{Skipped: "no proxy selected"}
 	for _, c := range []struct {
@@ -388,6 +410,7 @@ func TestConnectivityFailed(t *testing.T) {
 		{&connectivity{Internet: good, Proxy: good}, false},
 		{&connectivity{Internet: bad, Proxy: good}, false}, // a filtered network
 		{&connectivity{Internet: bad, Proxy: good, NamesFail: true}, true},
+		{&connectivity{Internet: good, Proxy: good, NamesFail: true}, true},
 		{&connectivity{Internet: good, Proxy: bad}, true},
 		{&connectivity{Internet: bad, Proxy: bad}, true},
 		{&connectivity{Internet: good, Proxy: none}, false},
