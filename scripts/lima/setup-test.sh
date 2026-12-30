@@ -38,7 +38,7 @@ cleanup() {
 	[ -z "$listener" ] || kill "$listener" 2>/dev/null
 	chattr -i "$cfg" 2>/dev/null
 	p "masir disconnect; masir daemon disable" >/dev/null 2>&1
-	rm -rf "$work"
+	rm -rf "$work" "$cfg" # the next script expects the default port
 }
 trap cleanup EXIT
 rm -rf "$work"
