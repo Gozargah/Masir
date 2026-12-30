@@ -422,9 +422,10 @@ func rootCmd() *cobra.Command {
 		"masir rules move netflix before streaming\n" +
 		"# Make it the third rule\n" +
 		"masir rules move netflix 3"
-	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
+	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes, and which rule decides", cmdRulesTest, cobra.ExactArgs(1),
 		flagSpec{names: []string{"port"}, help: "Destination port (default 443)"},
-		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"})
+		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"},
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"})
 	rulesTest.Example = "# Where does Netflix go?\n" +
 		"masir rules test netflix.com\n" +
 		"# Check a UDP destination\n" +

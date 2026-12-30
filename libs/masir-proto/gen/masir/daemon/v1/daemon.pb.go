@@ -3674,8 +3674,14 @@ type TestRoutingResponse struct {
 	Matched     bool                   `protobuf:"varint,2,opt,name=matched,proto3" json:"matched,omitempty"`
 	// A configured user rule won, excluding built-in routes and the default.
 	MatchedUserRule bool `protobuf:"varint,3,opt,name=matched_user_rule,json=matchedUserRule,proto3" json:"matched_user_rule,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// The rule that won: the person's rule when matched_user_rule is set, else one Masir adds.
+	// Those start with "masir-", which the person's can't: "masir-default-route" and
+	// "masir-proxy-default-route" are where traffic goes when no rule matches, the others are
+	// built-in routes. Empty when nothing matched, when the rules changed during the test, and
+	// from an older daemon.
+	RuleTag       string `protobuf:"bytes,4,opt,name=rule_tag,json=ruleTag,proto3" json:"rule_tag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *TestRoutingResponse) Reset() {
@@ -3727,6 +3733,13 @@ func (x *TestRoutingResponse) GetMatchedUserRule() bool {
 		return x.MatchedUserRule
 	}
 	return false
+}
+
+func (x *TestRoutingResponse) GetRuleTag() string {
+	if x != nil {
+		return x.RuleTag
+	}
+	return ""
 }
 
 type TaggedConfig struct {
@@ -8332,11 +8345,12 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x04port\x18\x03 \x01(\rR\x04port\x12\x18\n" +
 	"\anetwork\x18\x04 \x01(\tR\anetwork\x12\x1f\n" +
 	"\vinbound_tag\x18\x05 \x01(\tR\n" +
-	"inboundTag\"~\n" +
+	"inboundTag\"\x99\x01\n" +
 	"\x13TestRoutingResponse\x12!\n" +
 	"\foutbound_tag\x18\x01 \x01(\tR\voutboundTag\x12\x18\n" +
 	"\amatched\x18\x02 \x01(\bR\amatched\x12*\n" +
-	"\x11matched_user_rule\x18\x03 \x01(\bR\x0fmatchedUserRule\"4\n" +
+	"\x11matched_user_rule\x18\x03 \x01(\bR\x0fmatchedUserRule\x12\x19\n" +
+	"\brule_tag\x18\x04 \x01(\tR\aruleTag\"4\n" +
 	"\fTaggedConfig\x12\x10\n" +
 	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x12\n" +
 	"\x04json\x18\x02 \x01(\tR\x04json\"\x15\n" +
