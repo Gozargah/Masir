@@ -189,6 +189,9 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 		return
 	}
 	sort.Strings(subIDs)
+	if !quiet {
+		a.latencyTests += len(subIDs)
+	}
 	// The subscriptions share the daemon's slots, so one can wait while another's servers
 	// are measured: a result from any of them shows that the test is moving.
 	ctx, cancel := context.WithCancel(parent)
@@ -250,7 +253,7 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					if !done[cfg] {
 						key := serverKey{id, cfg}
 						if a.latencyGen[key] == generation[key] {
-							if result := saved[cfg]; result.GetTestedAtMs() > a.latencyAt[key] {
+							if result := saved[cfg]; a.newerLatency(key, result.GetTestedAtMs()) {
 								a.recordLatency(key, result)
 							}
 						}
@@ -259,6 +262,9 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				}
 				if !quiet && err != nil && !errors.Is(err, io.EOF) {
 					a.fail("Couldn't complete the latency test: ", err)
+				}
+				if !quiet {
+					a.latencyTestEnded()
 				}
 				bump(a.uiLatency)
 			})

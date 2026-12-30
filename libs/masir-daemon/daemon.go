@@ -28,6 +28,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-core/transport"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/hold"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/server"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
@@ -103,6 +104,7 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	// is visible instead of the log opening mid-flight at the first takeover.
 	starting := fmt.Sprintf("starting: user=%q idle=%v %s", userFlag, idle, identity.Process())
 	log.Print(starting)
+	self, _ := os.Executable() // now, as in Run
 	defer func() {
 		if err != nil {
 			log.Printf("stopped: %v", err)
@@ -164,6 +166,9 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 			log.Printf("write wintun.dll beside the executable: %v", err)
 		}
 	}
+	// Something may be keeping traffic in while this daemon replaces another one. That one
+	// then left the system's DNS as it was, for this one to take over.
+	held := id.Privileged && hold.Active()
 	xc := xray.New(assets)
 	defer xc.Close() // tears down the TUN and the proxy on every exit path
 	// Masir's DNS is IPv4-only. Make the patched TUN refuse IPv6 TCP with RST
@@ -173,14 +178,39 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	_ = os.Setenv("MASIR_TUN_BLOCK_IPV6", "1")
 	if id.Privileged {
 		stage = "system_dns"
-		if err := xc.EnableSystemDNS(); err != nil {
+		if err := xc.EnableSystemDNS(held, hold.Active); err != nil {
 			lis.Close()
 			return false, false, fmt.Errorf("recover system DNS: %w", err)
 		}
 	}
+	if held {
+		recoverDNS := func() {
+			if err := xc.RecoverSystemDNS(); err != nil {
+				log.Printf("recover system DNS: %v", err)
+			}
+		}
+		defer func() {
+			if err != nil && !hold.Active() {
+				recoverDNS() // this start failed, and the next one may not come
+			} // else the end of the hold does it, and names must not leak until then
+		}()
+		go func() {
+			hold.Wait(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			recoverDNS() // in case the tunnel didn't come up
+			if err := xc.CheckHeldRoute(ctx); err != nil {
+				log.Printf("system DNS: names may not resolve: %v; another VPN may use that address", err)
+			}
+		}()
+	}
 	daemon := server.New(xc, id)
 	if idle {
 		daemon.StartIdle()
+	}
+	if id.Privileged {
+		daemon.HoldTrafficWith(func() { holdTraffic(self, id) })
 	}
 	defer daemon.CloseAnalytics()
 	defer func() {

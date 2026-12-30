@@ -498,13 +498,16 @@ func serverTitle(name string) (flag, title, detail string) {
 	return flag, rest, ""
 }
 
-// speed formats bytes per second as the footer shows them: "12KB/s".
+// speed formats bytes per second as the footer shows them: "12KB/s". Only no traffic at
+// all is "0KB/s"; a trickle keeps a decimal, or it would look like a dead connection.
 func speed(bps uint64) string {
 	switch {
 	case bps >= 10<<20:
 		return fmt.Sprintf("%.0fMB/s", float64(bps)/(1<<20))
 	case bps >= 1<<20:
 		return fmt.Sprintf("%.1fMB/s", float64(bps)/(1<<20))
+	case bps > 0 && bps < 1<<10:
+		return fmt.Sprintf("%.1fKB/s", max(float64(bps)/1024, 0.1))
 	default:
 		return fmt.Sprintf("%.0fKB/s", float64(bps)/1024)
 	}
