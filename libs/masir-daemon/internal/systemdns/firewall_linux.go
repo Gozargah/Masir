@@ -72,6 +72,7 @@ func (m *Manager) blockOutside(ctx context.Context, resolver string) error {
 	if out, err := m.run(ctx, "nft", firewallRules(resolver, strings.Join(skip, "\n\t\t"))); err != nil {
 		return fmt.Errorf("can't block lookups outside the tunnel: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	m.blocked = true
 	return nil
 }
 

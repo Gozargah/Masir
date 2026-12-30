@@ -32,6 +32,7 @@ type Manager struct {
 	synced   bool // applied mode matches primary
 	active   bool
 	unlinked bool // no systemd-resolved: the firewall rule alone brings lookups to Masir
+	blocked  bool // the firewall rule was there, so it has to stay
 	stopping bool
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -303,9 +304,10 @@ func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
 			return
 		case <-t.C:
 			m.mu.Lock()
-			if m.active && m.iface == name && m.unlinked {
+			if m.active && m.iface == name && m.blocked {
 				m.keepBlocked(ctx)
-			} else if m.active && m.iface == name {
+			}
+			if m.active && m.iface == name && !m.unlinked {
 				primary, err := m.detectTailscalePrimary(ctx)
 				if err == nil && (!m.synced || primary != m.primary) {
 					if err := m.applyMode(ctx, name, primary); err == nil {
@@ -339,7 +341,7 @@ func (m *Manager) Leave() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cancel, m.done = nil, nil
-	m.active, m.unlinked, m.synced = false, false, false
+	m.active, m.unlinked, m.blocked, m.synced = false, false, false, false
 	m.iface, m.servers = "", nil
 	m.release()
 }
@@ -381,13 +383,14 @@ func (m *Manager) Stop() error {
 		if err := m.deleteTable(); err != nil {
 			return err // still active, so a later Stop tries again
 		}
-		m.active, m.unlinked = false, false
+		m.active, m.unlinked, m.blocked = false, false, false
 		m.iface, m.servers = "", nil
 		return nil
 	}
 	if err := m.unblockOutside(); err != nil {
 		return err // still active, so a later Stop tries again
 	}
+	m.blocked = false
 	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
 		// Keep active/iface/servers so a later Stop retries the revert.
 		return fmt.Errorf("revert systemd-resolved link %s: %w", name, err)
