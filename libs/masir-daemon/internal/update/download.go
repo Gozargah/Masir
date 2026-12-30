@@ -93,15 +93,17 @@ func (r *Rest) End() {
 	r.proxy++
 }
 
-// answered ends the rest because the proxy answered where the direct path didn't. The
-// proxy is still the same one.
-func (r *Rest) answered() {
+// answeredFor ends the rest because the proxy named answered where the direct path didn't.
+// When it has been replaced since, that says nothing about the one that rests now.
+func (r *Rest) answeredFor(proxy uint64) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.until = time.Time{}
+	if proxy == r.proxy {
+		r.until = time.Time{}
+	}
 }
 
 func (c Clients) userAgent() string {
@@ -134,7 +136,7 @@ func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
 	if second == c.Direct {
 		c.Rest.startFor(proxy)
 	} else {
-		c.Rest.answered()
+		c.Rest.answeredFor(proxy)
 	}
 	return nil
 }

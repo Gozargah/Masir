@@ -199,3 +199,24 @@ func TestAFailureOfAReplacedProxyStartsNoRest(t *testing.T) {
 		t.Fatal("a proxy that failed where the direct path answered doesn't rest")
 	}
 }
+
+// The other way round: a request that began while the old proxy rested gets its answer
+// through that old proxy after a new one has failed and rests. The new one keeps resting.
+func TestAnAnswerOfAReplacedProxyEndsNoRest(t *testing.T) {
+	url := fileServer(t)
+	rest := &Rest{}
+	rest.Start()
+	direct := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		rest.End()   // another server is selected meanwhile,
+		rest.Start() // and it fails where the direct path answers
+		return nil, errors.New("filtered")
+	})}
+	var proxy counted
+	c := Clients{Direct: direct, Proxy: proxy.client(), Rest: rest}
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if !rest.Resting() {
+		t.Fatal("an answer through the proxy before ended the rest of the one that runs now")
+	}
+}
