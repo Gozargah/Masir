@@ -100,3 +100,61 @@ func TestBeginShutdownBoundsCollectionWaitingForStateLock(t *testing.T) {
 		t.Fatal("shutdown did not signal stopped")
 	}
 }
+
+func TestOnlyARestartHoldsTraffic(t *testing.T) {
+	for _, restart := range []bool{true, false} {
+		s := newTestServer(t)
+		on(t, s)
+		held := 0
+		s.HoldTrafficWith(func() {
+			held++
+			if !s.xray.Running() {
+				t.Error("traffic is held only after the tunnel went down")
+			}
+		})
+		s.restart.Store(restart)
+		s.BeginShutdown()
+		if want := map[bool]int{true: 1, false: 0}[restart]; held != want {
+			t.Errorf("restart=%v held traffic %d times, want %d", restart, held, want)
+		}
+	}
+}
+
+func TestStatusHasNoTunnelOnceShutdownClosedIt(t *testing.T) {
+	s := newTestServer(t)
+	s.mu.Lock()
+	s.running.tun = true
+	s.mu.Unlock()
+	tun := func() bool {
+		r, err := s.GetStatus(t.Context(), &pb.GetStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.GetStatus().GetTunRunning()
+	}
+	s.restart.Store(true)
+	s.HoldTrafficWith(func() {
+		if !tun() {
+			t.Error("the hold would find no tunnel to hold traffic for")
+		}
+	})
+	s.BeginShutdown()
+	if tun() {
+		t.Error("the tunnel is down, but the status says it runs")
+	}
+}
+
+func TestShutdownChecksAgainWhetherTrafficIsHeld(t *testing.T) {
+	old := trafficHeld
+	defer func() { trafficHeld = old }()
+	s := newTestServer(t)
+	var down []bool
+	trafficHeld = func() bool {
+		down = append(down, s.down.Load())
+		return len(down) == 1
+	}
+	s.BeginShutdown()
+	if len(down) != 2 || down[0] || !down[1] {
+		t.Fatalf("asked with the tunnel reported down: %v, want before and after", down)
+	}
+}
