@@ -36,7 +36,7 @@ func desktopCommands() []*cobra.Command {
 		flagSpec{names: []string{"version"}, help: "The release version"},
 		flagSpec{names: []string{"format"}, help: "deb or rpm"},
 		flagSpec{names: []string{"dir"}, help: "Where to put the files"},
-		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try when direct fails"})
+		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try first"})
 	fetch.Hidden = true
 	install := leaf("install-package", "Install a verified desktop package as root", installPackageCommand, cobra.NoArgs,
 		flagSpec{names: []string{"package"}, help: "The downloaded package"},

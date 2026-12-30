@@ -57,6 +57,27 @@ sets the proxy's address, and each request reads it.
 A packaged Linux app downloads through the bundled CLI instead (see
 [Linux packages](#linux-packages-debrpm)).
 
+## The path the daemon's requests take
+
+The daemon asks GitHub for the release of Masir and of the geo data, and downloads the
+checksum list, its signature and the archives (`update.Clients`). It follows the same
+order as the app:
+
+- **While its proxy runs**, a request goes through it, and directly when that fails. A
+  status that isn't success counts as a failure, so a `403` or `429` through the proxy is
+  asked for once more directly.
+- **Without a running proxy** it goes directly. The daemon never starts the proxy or
+  connects for an update.
+- **When the proxy fails and the direct path answers**, requests start directly for 30
+  seconds, with the proxy as the backup, so the requests of one update don't each wait for
+  a dead server. The proxy's connection has 15 seconds for its handshake and 30 for a
+  response's headers.
+- **A download that breaks** is continued on the other path with a `Range` request, from
+  the bytes already on disk.
+
+The Linux package download of the bundled CLI (`desktop fetch-package --proxy`) uses the
+same clients and so the same order.
+
 ## Update channels (Stable / Beta)
 
 Masir supports `stable` (default) and `beta` update channels for application, daemon,
@@ -316,8 +337,9 @@ can't be asked.
 
 1. **Download, as the person.** The bundled CLI's `desktop fetch-package` downloads the
    package, `checksums-desktop.txt` and its `.minisig` into the app's cache
-   (`~/.cache/<App>/updates/<version>`). It tries directly first. It then tries Masir's
-   local proxy, but only when the proxy is already running: the update never starts it.
+   (`~/.cache/<App>/updates/<version>`). It goes through Masir's local proxy first,
+   but only when the proxy is already running: the update never starts it. It tries
+   directly when the proxy fails, and when no proxy runs.
    A paused download resumes, and downloads of other versions are deleted. The CLI
    verifies the signed list and the package before it reports success, and refuses a
    signed package of another version or format than the one asked for.

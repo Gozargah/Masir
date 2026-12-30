@@ -180,12 +180,23 @@ func TestFetchDesktopPackageResumesAPartialFile(t *testing.T) {
 	}
 }
 
-func TestFetchDesktopPackageFallsBackToTheProxy(t *testing.T) {
+func TestFetchDesktopPackageGoesThroughTheProxy(t *testing.T) {
 	pkg := []byte("a masir package")
 	base, _ := releaseServer(t, pkg, pkg)
 	r := fetchReq(base, t.TempDir())
 	r.Clients.Direct = &http.Client{Transport: failing{}}
 	r.Clients.Proxy = http.DefaultClient
+	if _, err := FetchDesktopPackage(context.Background(), r, func(int64, int64) {}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFetchDesktopPackageFallsBackToTheDirectPath(t *testing.T) {
+	pkg := []byte("a masir package")
+	base, _ := releaseServer(t, pkg, pkg)
+	r := fetchReq(base, t.TempDir())
+	r.Clients.Proxy = &http.Client{Transport: failing{}}
+	r.Clients.Rest = &Rest{}
 	if _, err := FetchDesktopPackage(context.Background(), r, func(int64, int64) {}); err != nil {
 		t.Fatal(err)
 	}
