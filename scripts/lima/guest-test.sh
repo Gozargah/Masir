@@ -194,13 +194,33 @@ if [ -n "${SUB_URL:-}" ]; then
 				done
 				[ "$missed" = 0 ] && ok "an app rule matches a program's first request, 10 times of 10" ||
 					bad "the app rule missed the first request $missed times of 10: $(tail -1 /tmp/rule.log)"
-				# Xray keeps the machine's addresses for a minute, and has just read them.
-				su - "$u" -c "/usr/local/bin/masir settings set gateway 10.10.21.1/24" >/dev/null 2>&1
-				su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
-				ip -4 -br addr | grep -qF 10.10.21.1/ && fetch && ok "an app rule matches as soon as the tunnel has another address" ||
-					bad "the app rule did not match after the tunnel's address changed"
-				su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				# Xray keeps a list of the machine's addresses. Connections forwarded from a container,
+				# which has none of them, make it read the list again just before the tunnel's changes.
+				ip netns add masir-test
+				ip link add masir-test0 type veth peer name masir-test1 netns masir-test
+				ip addr add 10.200.200.1/24 dev masir-test0
+				ip link set masir-test0 up
+				ip -n masir-test addr add 10.200.200.2/24 dev masir-test1
+				ip -n masir-test link set masir-test1 up
+				ip -n masir-test route add default via 10.200.200.1
+				forward=$(sysctl -n net.ipv4.ip_forward)
+				sysctl -qw net.ipv4.ip_forward=1
+				(while :; do ip netns exec masir-test curl -s -m 0.1 -o /dev/null http://198.51.100.9/; done) &
+				container=$!
+				missed=0
+				for net in 21 22 23 24 25; do
+					su - "$u" -c "/usr/local/bin/masir settings set gateway 10.10.$net.1/24" >/dev/null 2>&1
+					su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+					ip -4 -br addr | grep -qF "10.10.$net.1/" && fetch || missed=$((missed + 1))
+					su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				done
+				kill "$container"
+				wait "$container" 2>/dev/null
+				[ "$missed" = 0 ] && ok "an app rule matches as soon as the tunnel has another address, 5 times of 5" ||
+					bad "the app rule did not match after the tunnel's address changed, $missed times of 5"
 				su - "$u" -c "/usr/local/bin/masir settings reset gateway" >/dev/null 2>&1
+				sysctl -qw "net.ipv4.ip_forward=$forward"
+				ip netns delete masir-test
 			fi
 			nft delete table ip masir_test_app
 		fi
