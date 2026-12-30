@@ -57,6 +57,13 @@ func (d *ruleOrderDaemon) RemoveRouting(_ context.Context, r *pb.RemoveRoutingRe
 	return &pb.RemoveRoutingResponse{}, nil
 }
 
+func (d *ruleOrderDaemon) AlterRouting(_ context.Context, r *pb.AlterRoutingRequest, _ ...grpc.CallOption) (*pb.AlterRoutingResponse, error) {
+	d.rules = slices.Clone(d.rules)
+	i := slices.IndexFunc(d.rules, func(rule *pb.RoutingRule) bool { return rule.RuleTag == r.RuleTag })
+	d.rules[i] = &pb.RoutingRule{RuleTag: r.GetNewRuleTag(), RuleJson: r.GetRuleJson(), Target: r.GetTarget()}
+	return &pb.AlterRoutingResponse{}, nil
+}
+
 // orderedRules has a rule of every kind, the kinds mixed, and shows them.
 func orderedRules(t *testing.T, rules ...*pb.RoutingRule) (*app, *ruleOrderDaemon, *ui.Tester) {
 	t.Helper()
@@ -376,6 +383,29 @@ func TestRuleEditsKeepTheOrderOfAMove(t *testing.T) {
 	o.forget("gone")
 	if got := strings.Join(o.order(), " "); got != "new sea ay" {
 		t.Fatalf("after removing a rule: %s", got)
+	}
+}
+
+// The list may come with a rule's new name before the answer to the save does.
+func TestAMoveFollowsARuleRenamedByARefresh(t *testing.T) {
+	a, d, _ := orderedRules(t)
+	a.editRule(a.ruleByTag("bank"))
+	a.rulePage.name = "savings"
+	release := held(a)
+	a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"})
+	move := release
+	release = held(a)
+	a.saveRule()
+	post := a.post
+	var answer func()
+	a.post = func(fn func()) { answer = fn }
+	release()
+	a.post, a.async = post, func(fn func()) { fn() }
+	a.refreshLists()
+	answer()
+	move()
+	if shownRules(a) != "ports shop savings music iran" || strings.Join(ruleTags(d.rules), " ") != shownRules(a) || len(a.notices) != 0 {
+		t.Fatalf("rules %s, the daemon's %v, sent %q, notices %q", shownRules(a), ruleTags(d.rules), d.moves, a.notices)
 	}
 }
 

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -56,13 +55,9 @@ func cmdServerMove(a args) error {
 	if err != nil {
 		return err
 	}
-	// Where it is now, by the list the move was made on.
-	order := slices.DeleteFunc(configIDs(s), func(id string) bool { return id == cfg.Id })
-	at := slices.Index(order, before)
-	if at < 0 {
-		at = len(order)
-	}
-	ui.Success(ui.Visual(fmt.Sprintf("Server %q is now #%d of %d in %q.", cfg.Name, at+1, len(s.configs), s.sub.Name)))
+	now, _ := loadNodes()
+	its, _, _ := findNode(now, nodeKey(s.sub.Id, cfg.Id))
+	sayMoved("server", cfg.Name, fmt.Sprintf(" in %q", s.sub.Name), configIDs(its), cfg.Id)
 	return nil
 }
 

@@ -362,10 +362,11 @@ func (a *app) saveRule() {
 				for i, r := range a.rules.rules {
 					if r.RuleTag == original {
 						a.rules.rules[i] = updated
-						a.ruleOrder.edited(original, name)
 						break
 					}
 				}
+				// Moves name the rule as it was even if a refresh already brought its new name.
+				a.ruleOrder.edited(original, name)
 			}
 			a.indexRules()
 			if original != "" && (reviewOriginal == original || (a.path == ruleDetailsPath && current)) {

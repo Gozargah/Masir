@@ -37,14 +37,28 @@ func cmdSubMove(a args) error {
 	if err != nil {
 		return err
 	}
-	// Where it is now, by the list the move was made on.
-	order := slices.DeleteFunc(slices.Clone(all), func(o subNodes) bool { return o.sub.Id == s.sub.Id })
-	at := slices.IndexFunc(order, func(o subNodes) bool { return o.sub.Id == before })
-	if at < 0 {
-		at = len(order)
-	}
-	ui.Success(ui.Visual(fmt.Sprintf("Subscription %q is now #%d of %d.", s.sub.Name, at+1, len(all))))
+	now, _ := loadSubs()
+	sayMoved("subscription", s.sub.Name, "", subIDs(now), s.sub.Id)
 	return nil
+}
+
+// sayMoved reports a move that was made, and the place of id in ids, the list as it is after
+// it: another client may have changed it since the move was asked for. When ids lacks it, as
+// when the list couldn't be read, no place is given. in ends the sentence.
+func sayMoved(kind, name, in string, ids []string, id string) {
+	text := fmt.Sprintf("Moved %s %q%s.", kind, name, in)
+	if at := slices.Index(ids, id); at >= 0 {
+		text = fmt.Sprintf("%s %q is now #%d of %d%s.", strings.ToUpper(kind[:1])+kind[1:], name, at+1, len(ids), in)
+	}
+	ui.Success(ui.Visual(text))
+}
+
+func subIDs(all []subNodes) []string {
+	ids := make([]string, len(all))
+	for i, s := range all {
+		ids[i] = s.sub.Id
+	}
+	return ids
 }
 
 // subPlace returns the ID of the subscription s goes before, or "" for the end.
@@ -65,11 +79,7 @@ func subPlace(all []subNodes, s subNodes, where, other string) (string, error) {
 		}
 		return o.sub.Id, nil
 	}
-	ids := make([]string, len(all))
-	for i, o := range all {
-		ids[i] = o.sub.Id
-	}
-	return namedPlace(ids, s.sub.Id, where)
+	return namedPlace(subIDs(all), s.sub.Id, where)
 }
 
 // namedPlace returns the one of ids that id goes before for the place where, or "" for the

@@ -164,6 +164,20 @@ func TestMyServersMovesAndStartsLastWhenRefilled(t *testing.T) {
 	wantOrder(t, m, "a b My Servers")
 }
 
+// A hand-edited order may name a subscription twice, and one that is removed goes entirely.
+func TestRemovedSubscriptionLeavesARepeatedOrder(t *testing.T) {
+	m, _, ids := orderedManager(t, "a", "b")
+	content := fmt.Sprintf(`{"subscriptions":[%q,%q,%q,%q]}`, LocalID, ids["a"], LocalID, ids["b"])
+	if err := os.WriteFile(m.orderPath(), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.forgetOrder(LocalID)
+	saved, err := m.readOrder()
+	if want := []string{ids["a"], ids["b"]}; err != nil || !slices.Equal(saved.Subscriptions, want) {
+		t.Fatalf("saved order = %v, %v; want %v", saved.Subscriptions, err, want)
+	}
+}
+
 func TestUnreadableSubscriptionKeepsItsPlace(t *testing.T) {
 	m, _, ids := orderedManager(t, "a", "b", "c")
 	mustMove(t, m, "", ids["a"])

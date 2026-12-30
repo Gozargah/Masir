@@ -20,6 +20,26 @@ type moveSubsDaemon struct {
 	jsonCommandDaemon
 	refuse error
 	moves  []string // "ids>before"
+	onMove func()   // what another client does just before the move
+	gone   error    // what listing says after a move
+}
+
+func (d *moveSubsDaemon) ListSubscriptions(ctx context.Context, r *pb.ListSubscriptionsRequest, o ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
+	if d.gone != nil && len(d.moves) > 0 {
+		return nil, d.gone
+	}
+	return d.jsonCommandDaemon.ListSubscriptions(ctx, r, o...)
+}
+
+// movedBefore is list with the item id before the one named, or last, as the daemon moves it.
+func movedBefore[T any](list []T, itemID func(T) string, id, before string) []T {
+	i := slices.IndexFunc(list, func(v T) bool { return itemID(v) == id })
+	out := slices.Delete(slices.Clone(list), i, i+1)
+	at := slices.IndexFunc(out, func(v T) bool { return itemID(v) == before })
+	if at < 0 {
+		at = len(out)
+	}
+	return slices.Insert(out, at, list[i])
 }
 
 func newMoveSubsDaemon(t *testing.T) *moveSubsDaemon {
@@ -41,7 +61,14 @@ func newMoveSubsDaemon(t *testing.T) *moveSubsDaemon {
 
 func (d *moveSubsDaemon) MoveSubscriptions(_ context.Context, r *pb.MoveSubscriptionsRequest, _ ...grpc.CallOption) (*pb.MoveSubscriptionsResponse, error) {
 	d.moves = append(d.moves, strings.Join(r.Ids, ",")+">"+r.BeforeId)
-	return &pb.MoveSubscriptionsResponse{}, d.refuse
+	if d.refuse != nil {
+		return nil, d.refuse
+	}
+	if d.onMove != nil {
+		d.onMove()
+	}
+	d.subs = movedBefore(d.subs, (*pb.Subscription).GetId, r.Ids[0], r.BeforeId)
+	return &pb.MoveSubscriptionsResponse{}, nil
 }
 
 func TestSubMove(t *testing.T) {
@@ -68,6 +95,23 @@ func TestSubMove(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(d.moves, []string{tc.move}) || !strings.Contains(out, tc.says) {
 			t.Errorf("sub move %s: moves %q, %v, output %q", tc.args, d.moves, err, out)
 		}
+	}
+}
+
+// The place it reports is the one it has, whatever another client did since it listed them.
+func TestSubMoveWhileTheListChanges(t *testing.T) {
+	d := newMoveSubsDaemon(t)
+	d.onMove = func() { d.subs = append([]*pb.Subscription{{Id: "id5", Name: "New"}}, d.subs...) }
+	move := func() (string, error) {
+		return captureCommandOutput(t, func() error { return cmdSubMove(args{pos: []string{"Sweden", "before", "Alpha"}}) })
+	}
+	if out, err := move(); err != nil || !strings.Contains(out, `"Sweden" is now #4 of 5.`) {
+		t.Errorf("one was added meanwhile: %v, output %q", err, out)
+	}
+	d = newMoveSubsDaemon(t)
+	d.gone = status.Error(codes.Unavailable, "gone")
+	if out, err := move(); err != nil || !strings.Contains(out, `Moved subscription "Sweden".`) {
+		t.Errorf("the list can't be read after the move: %v, output %q", err, out)
 	}
 }
 
