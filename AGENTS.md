@@ -132,6 +132,11 @@ subscriptions while smoke-testing unless that is the change under test.
   removal must name the uid the service serves (`--user`, or sudo's `SUDO_UID` as the
   daemon's own fallback): sudo sets the real uid to 0, so `os.Getuid()` names root, which
   no daemon serves, and the port wait would refuse after the service was already gone.
+- **A network change makes shared connections untrustworthy.** After sleep or a move to
+  another network, the DoH connection and an outbound's shared ones die silently, and Xray
+  takes a minute to notice. `internal/xray/reconnect.go` renews them on a lost address,
+  after sleep, and when DNS goes silent. It must drain old outbounds, not close them, and
+  never answer a lookup outside the DoH path. See `docs/macos-tun-dns.md`.
 - **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
   before the old daemon's goes away, so nothing leaves around the tunnel until the new one
   runs. Work that restarts the service for an update goes through `holdTrafficFn`

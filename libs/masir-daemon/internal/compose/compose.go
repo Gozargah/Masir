@@ -273,7 +273,15 @@ func Build(in Input) (Output, error) {
 	if !doh.isIP && !slices.Contains(domains, "full:"+doh.host) {
 		domains = append(domains, "full:"+doh.host)
 	}
-	dnsServers := []any{obj{"address": st.Settings.DoHDNS}}
+	dnsServers := []any{obj{
+		"address": st.Settings.DoHDNS,
+		// On a poor line an answer can take longer than Xray's four seconds, and an error
+		// is worse than a wait. Eight is the longest Xray keeps asking.
+		"timeoutMs": 8000,
+		// An address from the last day beats an error when no new answer comes in time:
+		// see patches/xray-dns-retry.patch.
+		"serveStale": true, "serveExpiredTTL": 24 * 60 * 60,
+	}}
 	for _, s := range st.Settings.DNSServers {
 		// Bootstrap is only for these names, never a direct fallback for DoH.
 		dnsServers = append(dnsServers, obj{"address": s, "domains": domains, "skipFallback": true, "finalQuery": true, "tag": "dns-bootstrap"})
