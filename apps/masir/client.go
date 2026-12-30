@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -265,10 +266,15 @@ func showError(err error) {
 
 var portRe = regexp.MustCompile(`:(\d{2,5}): bind: address already in use`)
 
+var lookPath = exec.LookPath
+
 // explain turns errors that come from the system into what to do about them.
 func explain(msg string) advice {
 	lower := strings.ToLower(msg)
 	switch {
+	case containedFn() && strings.Contains(lower, "failed to start proxy") &&
+		(strings.Contains(lower, "operation not permitted") || strings.Contains(lower, "no such file or directory")):
+		return containerTunAdvice // the capability or the device is missing
 	case strings.Contains(lower, "failed to add system route") && strings.Contains(lower, "file exists"):
 		return advice{"Another VPN or TUN app already routes your traffic. Quit it, then run:", []string{"masir connect"}}
 	case strings.Contains(lower, "local dns") && (strings.Contains(lower, "address already in use") || strings.Contains(lower, "only one usage of each socket address")):
@@ -276,6 +282,9 @@ func explain(msg string) advice {
 	case strings.Contains(lower, "local dns") && strings.Contains(lower, "permission denied"):
 		return advice{"The daemon isn't allowed to use port 53 for its local DNS. Install the service again to give it that permission:", []string{"masir daemon enable"}}
 	case strings.Contains(lower, "needs systemd-resolved or nftables"):
+		if _, err := lookPath("apk"); err == nil { // Alpine has no systemd-resolved to turn on
+			return advice{"Masir can't keep DNS inside the tunnel on this system. Install nftables as root, then connect again:", []string{"apk add nftables"}}
+		}
 		return advice{text: "Masir can't keep DNS inside the tunnel on this system. Install nftables or turn on systemd-resolved, then connect again."}
 	case strings.Contains(lower, "/etc/resolv.conf still points to it"):
 		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{asRootCommand("systemctl start systemd-resolved")}}

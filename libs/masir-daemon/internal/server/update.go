@@ -625,6 +625,10 @@ func (s *Server) cachedRelease(ch store.UpdateChannel, force bool, maxAge time.D
 	return proto.Clone(rc.release).(*pb.ReleaseInfo)
 }
 
+// contained is service.Contained, replaceable in tests. An update there would last until the
+// container is created again, and then the older masir meets the newer one's data.
+var contained = service.Contained
+
 func (s *Server) StartUpdate(_ context.Context, req *pb.StartUpdateRequest) (*pb.StartUpdateResponse, error) {
 	r, err := s.runner(req.Target)
 	if err != nil {
@@ -636,6 +640,9 @@ func (s *Server) StartUpdate(_ context.Context, req *pb.StartUpdateRequest) (*pb
 	}
 	var task update.Task
 	if req.Target == pb.UpdateTarget_UPDATE_TARGET_MASIR {
+		if contained() {
+			return nil, status.Error(codes.FailedPrecondition, "masir is part of this container's image; update the image instead")
+		}
 		ch, err := s.resolveUpdateChannel(req.GetChannel())
 		if err != nil {
 			return nil, err

@@ -12,6 +12,13 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 )
 
+// These tests are about systemd, whatever runs the machine they are on.
+func installLinuxService(path, text string) error { return systemdService.install(path, text) }
+
+func applyLinuxServiceDefinition(path, text string, retry bool) (bool, error) {
+	return systemdService.apply(path, text, retry)
+}
+
 // The daemon ends its streams and exits on SIGTERM; the unit only needs a bound for a stop
 // that can't finish, so `systemctl stop`/`restart` never waits systemd's 90s default.
 func TestServiceUnitBoundsTheStop(t *testing.T) {

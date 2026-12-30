@@ -90,6 +90,8 @@ If you are on a headless server or prefer using the command line only:
 
    On Windows, extract the zip into a folder such as `%LOCALAPPDATA%\masir` and add that folder to your `PATH`.
 
+The same archive runs on Alpine and in containers; [Containers and Linux without systemd](docs/containers.md) has what differs there, and a tested Dockerfile.
+
 ---
 
 ### macOS Quarantine
@@ -365,7 +367,7 @@ Masir's daemon can run as root (for TUN), so it is built not to be a way for oth
 |---|---|---|---|
 | Proxy mode | yes | yes | yes |
 | TUN mode | yes | yes | yes |
-| System service | launchd | systemd | Windows service |
+| System service | launchd | systemd, OpenRC | Windows service |
 | Updates | yes | yes | yes |
 
 On Windows, TUN runs on the [Wintun](https://www.wintun.net) driver, built into `masir.exe` and written beside the service's copy when it starts, and Masir keeps DNS queries inside the tunnel with Xray's Windows Filtering Platform rules, so lookups can't leak through other network adapters. Windows TUN support is new: if something doesn't work on your setup, please open an issue with the output of `masir logs`.

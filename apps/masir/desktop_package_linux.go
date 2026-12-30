@@ -283,7 +283,7 @@ func reconcilePackageServiceUnit(user string) (bool, error) {
 	var restarted bool
 	err := syncServiceUnitWith(user, func(path, text string) error {
 		return applyHeld(path, text, user, false, func() (err error) {
-			restarted, err = applyLinuxServiceDefinition(path, text, false)
+			restarted, err = replaceServiceDefinition(path, text, false)
 			return err
 		})
 	})
@@ -455,10 +455,15 @@ func liveServiceVersion(user string) (string, error) {
 	return res.GetStatus().GetVersion(), nil
 }
 
-// restartInstalledService restarts the running service through systemd, which runs the
-// binary on disk. try-restart never starts a unit that isn't running.
+// restartInstalledService restarts the running service through its manager, which runs the
+// binary on disk. It never starts a service that isn't running.
 func restartInstalledService() error {
-	if out, err := rootCommand("/usr/bin/systemctl", "try-restart", "masird.service").CombinedOutput(); err != nil {
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	argv := s.TryRestart()
+	if out, err := rootCommand(argv[0], argv[1:]...).CombinedOutput(); err != nil {
 		return fmt.Errorf("restart the service: %w: %s", err, lastLine(string(out)))
 	}
 	return nil

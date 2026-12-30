@@ -31,8 +31,8 @@ make lima-cli-test                                 # the CLI in a real terminal,
 ```
 
 - `make gui-local` builds only `go env GOOS`/`GOARCH`. Use it constantly.
-- `make lima-test` boots Ubuntu, Arch and Fedora (SELinux) guests with Lima and checks the
-  Linux unit, its capabilities, the sandbox, the TUN and the takeover guard
+- `make lima-test` boots Ubuntu, Arch, Fedora (SELinux) and Alpine (OpenRC) guests with Lima
+  and checks the Linux service, its capabilities, the sandbox, the TUN and the takeover guard
   (`scripts/lima-test.sh`, `docs/lima.md`). It needs `limactl` and, for the Arch guest on
   Apple Silicon, QEMU; it is not part of `make test`. Run it when a change touches
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
@@ -184,6 +184,14 @@ subscriptions while smoke-testing unless that is the change under test.
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
   seconds of silence that blames an untouched log made a working daemon look broken.
+- **The Linux service goes through `service.Manager`.** systemd and OpenRC implement it
+  (`libs/masir-core/service`), and `Current()` picks the one that runs; nothing else names an
+  init system's commands. The OpenRC script keeps the unit's five capabilities, but its
+  `supervise-daemon` restarts a clean exit too: a daemon that a client stops signals its
+  supervisor (`StopSelf`) before it exits. Don't have it run `rc-service stop` instead, which
+  races a restart and leaves a supervisor that nothing can stop. In a container without an
+  init system (`service.Contained`) the daemon is what the container runs: the CLI never
+  replaces it, takes over from it or updates it. See `docs/containers.md`.
 - **The Linux unit is sandboxed.** `ProtectSystem=full` makes `/usr` read-only, so the unit
   lists the service's install directory in `ReadWritePaths`: an update replaces the service
   binary and the geo data there. `CapabilityBoundingSet` is exactly `CAP_CHOWN

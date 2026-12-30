@@ -51,31 +51,70 @@ func serviceUnit(bin string, uid int) string {
 	return fmt.Sprintf(unitTemplate, bin, uid, service.InstallDir())
 }
 
-// serviceDefinition is the file systemd reads for bin serving uid.
-func serviceDefinition(bin string, uid int) string { return serviceUnit(bin, uid) }
+// linuxService is masir's service under one init system: the manager that runs it, and the
+// definition that manager reads.
+type linuxService struct {
+	service.Manager
+	definition func(bin string, uid int) string
+}
 
-// applyServiceDefinition writes text to the unit and reloads systemd. It restarts the
-// service when the file changed, so a new sandbox (capabilities, ProtectSystem) applies
-// now instead of at some later reinstall. It must run as root, outside the unit.
+var (
+	systemdService = linuxService{service.Systemd{}, serviceUnit}
+	openrcService  = linuxService{service.OpenRC{}, openrcScript}
+)
+
+// currentLinuxService is the service of the init system that runs here.
+func currentLinuxService() (linuxService, error) {
+	switch m := service.Current().(type) {
+	case service.Systemd:
+		return systemdService, nil
+	case service.OpenRC:
+		return openrcService, nil
+	case nil:
+		return linuxService{}, noService(callingUser())
+	default:
+		return linuxService{}, fmt.Errorf("masir has no service definition for %s", m.Name())
+	}
+}
+
+// do runs one of the manager's commands, if it needs one for the step.
+func (s linuxService) do(argv []string) error {
+	if len(argv) == 0 {
+		return nil
+	}
+	return run(argv[0], argv[1:]...)
+}
+
+// serviceDefinition is the file the init system reads for bin serving uid, or "" when
+// there is no init system to read one.
+func serviceDefinition(bin string, uid int) string {
+	s, err := currentLinuxService()
+	if err != nil {
+		return ""
+	}
+	return s.definition(bin, uid)
+}
+
+// applyServiceDefinition writes text to the definition and has the init system read it. It
+// restarts the service when the file changed, so a new sandbox (capabilities,
+// ProtectSystem) applies now instead of at some later reinstall. It must run as root,
+// outside the service.
 func applyServiceDefinition(path, text string, retry bool) error {
-	_, err := applyLinuxServiceDefinition(path, text, retry)
+	_, err := replaceServiceDefinition(path, text, retry)
 	return err
+}
+
+func replaceServiceDefinition(path, text string, retry bool) (restarted bool, err error) {
+	s, err := currentLinuxService()
+	if err != nil {
+		return false, err
+	}
+	return s.apply(path, text, retry)
 }
 
 type linuxServiceState struct {
 	active  bool
 	enabled bool
-}
-
-func systemctlOK(args ...string) bool {
-	return exec.Command("systemctl", args...).Run() == nil
-}
-
-func linuxServiceStateNow() linuxServiceState {
-	return linuxServiceState{
-		active:  systemctlOK("is-active", "--quiet", "masird.service"),
-		enabled: systemctlOK("is-enabled", "--quiet", "masird.service"),
-	}
 }
 
 // withLinuxRollbackError keeps the original failure as the wrapped cause while
@@ -87,49 +126,38 @@ func withLinuxRollbackError(cause, rollbackErr error) error {
 	return fmt.Errorf("%w (rolling back the service definition failed: %v)", cause, rollbackErr)
 }
 
-// rollbackLinuxServiceDefinition restores the previous unit (or removes the new one),
-// reloads systemd, restores enable/active state, and surfaces every rollback failure.
-func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) (back bool, err error) {
+// rollback restores the previous definition (or removes the new one), has the manager read
+// it, restores enable/active state, and surfaces every rollback failure. back reports
+// whether the service was started again, whatever else failed.
+func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) (back bool, err error) {
 	var errs []error
+	try := func(what string, argv []string) {
+		if err := s.do(argv); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+		}
+	}
+	reload := func() { try("reload "+s.Name(), s.Reload()) }
 	if hadOld {
-		if err := writeFileAtomic(path, old, 0o644); err != nil {
+		if err := writeFileAtomic(path, old, s.DefinitionMode()); err != nil {
 			errs = append(errs, fmt.Errorf("restore the previous service definition: %w", err))
 		}
-	} else if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		errs = append(errs, fmt.Errorf("remove the failed service definition: %w", err))
-	}
-	if !hadOld {
+		reload()
+		if restoreEnabled && prior.enabled {
+			try("enable the previous service", s.Enable())
+		} else if restoreEnabled {
+			try("disable the failed service", s.Disable())
+		}
+	} else {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove the failed service definition: %w", err))
+		}
 		if restoreEnabled {
-			if err := run("systemctl", "disable", "masird.service"); err != nil {
-				errs = append(errs, fmt.Errorf("disable the failed service: %w", err))
-			}
+			try("disable the failed service", s.Disable())
 		}
-		if err := run("systemctl", "daemon-reload"); err != nil {
-			errs = append(errs, fmt.Errorf("reload systemd: %w", err))
-		}
-		if prior.active {
-			if err := run("systemctl", "restart", "masird.service"); err != nil {
-				errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
-			} else {
-				back = true
-			}
-		}
-		return back, errors.Join(errs...)
-	}
-	if err := run("systemctl", "daemon-reload"); err != nil {
-		errs = append(errs, fmt.Errorf("reload systemd: %w", err))
-	}
-	if restoreEnabled {
-		if prior.enabled {
-			if err := run("systemctl", "enable", "masird.service"); err != nil {
-				errs = append(errs, fmt.Errorf("enable the previous service: %w", err))
-			}
-		} else if err := run("systemctl", "disable", "masird.service"); err != nil {
-			errs = append(errs, fmt.Errorf("disable the failed service: %w", err))
-		}
+		reload()
 	}
 	if prior.active {
-		if err := run("systemctl", "restart", "masird.service"); err != nil {
+		if err := s.do(s.Restart()); err != nil {
 			errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
 		} else {
 			back = true
@@ -138,7 +166,9 @@ func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior 
 	return back, errors.Join(errs...)
 }
 
-func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool, err error) {
+// apply replaces the definition when text differs, and reports whether it restarted the
+// service. retry reloads and restarts it for an unchanged definition too.
+func (s linuxService) apply(path, text string, retry bool) (restarted bool, err error) {
 	old, oldErr := os.ReadFile(path)
 	hadOld := oldErr == nil
 	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
@@ -148,35 +178,35 @@ func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool,
 		if !retry {
 			return false, nil
 		}
-		if err := run("systemctl", "daemon-reload"); err != nil {
+		if err := s.do(s.Reload()); err != nil {
 			return false, err
 		}
-		if exec.Command("systemctl", "is-active", "--quiet", "masird.service").Run() == nil {
-			err := run("systemctl", "restart", "masird.service")
+		if s.Active() {
+			err := s.do(s.Restart())
 			return err == nil, err
 		}
 		return false, nil
 	}
-	prior := linuxServiceState{active: systemctlOK("is-active", "--quiet", "masird.service")}
+	prior := linuxServiceState{active: s.Active()}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return false, err
 	}
-	if err := writeFileAtomic(path, []byte(text), 0o644); err != nil {
+	if err := writeFileAtomic(path, []byte(text), s.DefinitionMode()); err != nil {
 		return false, err
 	}
 	fail := func(cause error) (bool, error) {
-		back, rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, false)
+		back, rb := s.rollback(path, old, hadOld, prior, false)
 		err := withLinuxRollbackError(cause, rb)
 		if back { // even if something else of the rollback failed
 			err = serviceBackError{err}
 		}
 		return false, err
 	}
-	if err := run("systemctl", "daemon-reload"); err != nil {
+	if err := s.do(s.Reload()); err != nil {
 		return fail(err)
 	}
 	if prior.active {
-		if err := run("systemctl", "restart", "masird.service"); err != nil {
+		if err := s.do(s.Restart()); err != nil {
 			return fail(err)
 		}
 		return true, nil
@@ -215,13 +245,17 @@ func installService(bin, user string) error {
 	if err != nil {
 		return fail("the service's user must be a uid, not %q", user)
 	}
-	return installLinuxService(service.DefinitionPath(), serviceUnit(bin, uid))
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	return s.install(s.DefinitionPath(), s.definition(bin, uid))
 }
 
-// installLinuxService writes the unit and enables and starts it. A failure after
-// writing restores a previous unit or removes the new one, and disables it so an
+// install writes the definition and enables and starts the service. A failure after
+// writing restores a previous definition or removes the new one, and disables it so an
 // installed definition isn't left unenabled or unloaded.
-func installLinuxService(path, text string) error {
+func (s linuxService) install(path, text string) error {
 	old, oldErr := os.ReadFile(path)
 	hadOld := oldErr == nil
 	if oldErr != nil && !errors.Is(oldErr, fs.ErrNotExist) {
@@ -232,41 +266,63 @@ func installLinuxService(path, text string) error {
 	}
 	var prior linuxServiceState
 	if hadOld {
-		prior = linuxServiceStateNow()
+		prior = linuxServiceState{active: s.Active(), enabled: s.Enabled()}
 	}
-	if err := writeFileAtomic(path, []byte(text), 0o644); err != nil {
+	if err := writeFileAtomic(path, []byte(text), s.DefinitionMode()); err != nil {
 		return err
 	}
-	fail := func(cause error) error {
-		_, rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, true)
-		return withLinuxRollbackError(cause, rb)
-	}
-	if err := run("systemctl", "daemon-reload"); err != nil {
-		return fail(err)
-	}
-	if err := run("systemctl", "enable", "masird.service"); err != nil {
-		return fail(err)
-	}
-	if err := run("systemctl", "restart", "masird.service"); err != nil {
-		return fail(err)
+	for _, argv := range [][]string{s.Reload(), s.Enable(), s.Restart()} {
+		if err := s.do(argv); err != nil {
+			_, rb := s.rollback(path, old, hadOld, prior, true)
+			return withLinuxRollbackError(err, rb)
+		}
 	}
 	return nil
 }
 
 func uninstallService() error {
-	_ = exec.Command("systemctl", "disable", "--now", "masird.service").Run()
-	if err := os.Remove(service.DefinitionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	return s.uninstall(s.DefinitionPath())
+}
+
+// uninstall stops and disables the service and removes its definition. The definition
+// stays while the service runs: without it nothing could stop the service any more.
+func (s linuxService) uninstall(path string) error {
+	stopErr := s.quietly(s.Stop())
+	_ = s.quietly(s.Disable())
+	if stopErr != nil && s.Active() {
+		return fmt.Errorf("the masir service didn't stop: %w", stopErr)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	// Drop the fcontext rule labelServiceBinary added; best effort — semanage may be
 	// absent, and the rule names a path this removal is about to empty anyway.
 	_ = exec.Command("semanage", "fcontext", "-d", service.BinaryPath()).Run()
-	return run("systemctl", "daemon-reload")
+	return s.do(s.Reload())
+}
+
+// quietly is do without the command's own words on the terminal: they go into the error.
+func (s linuxService) quietly(argv []string) error {
+	if len(argv) == 0 {
+		return nil
+	}
+	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", argv[0], err, lastLine(string(out)))
+	}
+	return nil
 }
 
 func restartService() error {
-	if elevated() {
-		return run("systemctl", "restart", "masird.service")
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
 	}
-	return sudo("systemctl", "restart", "masird.service")
+	if elevated() {
+		return s.do(s.Restart())
+	}
+	return sudo(s.Restart()...)
 }
