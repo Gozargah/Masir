@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime"
 	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
@@ -16,15 +17,21 @@ import (
 
 // EnableSystemDNS is called only by the privileged daemon, after it owns its
 // socket. Tests and temporary latency-test instances never alter system DNS.
-func (c *Core) EnableSystemDNS() error {
+//
+// It restores what a crashed daemon left, unless adopt says that the previous one left it
+// for this one (see CloseHeld). Then RecoverSystemDNS has to follow. held reports whether
+// something else has the routes for now, to keep traffic in.
+func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	m, err := systemdns.New()
 	if err != nil {
 		return err
 	}
-	if err := m.Recover(); err != nil {
-		return err
+	if adopt {
+		m.Adopt()
+	} else if err := m.Recover(); err != nil && !(runtime.GOOS == "linux" && errors.Is(err, systemdns.ErrInUse)) {
+		return err // on Linux another user's daemon never kept this one from starting
 	}
 	c.systemDNS = &macDNS{
 		manager: m,
@@ -32,7 +39,40 @@ func (c *Core) EnableSystemDNS() error {
 			return localdns.Start(listen, upstream)
 		},
 		checkLocal: localdns.Check,
-		checkRoute: systemdns.CheckTunRoute,
+		checkRoute: func(ctx context.Context, name, server string) error {
+			err := systemdns.CheckTunRoute(ctx, name, server)
+			if err != nil && held() {
+				return errRouteHeld // the route leads there on purpose, and here afterwards
+			}
+			return err
+		},
+	}
+	return nil
+}
+
+// errRouteHeld says that a route can only be checked once traffic isn't held anymore.
+var errRouteHeld = errors.New("traffic is held")
+
+// CheckHeldRoute makes the check of the TUN's DNS route that Start had to leave out. The
+// tunnel runs by now, so what to do about a route that leads elsewhere is up to the caller.
+func (c *Core) CheckHeldRoute(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m, ok := c.systemDNS.(*macDNS)
+	if !ok || m.unchecked == nil || m.active == "" {
+		return nil
+	}
+	check := m.unchecked
+	m.unchecked = nil
+	return check(ctx)
+}
+
+// RecoverSystemDNS restores the system's DNS unless a tunnel is using it.
+func (c *Core) RecoverSystemDNS() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := c.systemDNS.(*macDNS); ok && m.active == "" && !m.pending {
+		return m.manager.Recover()
 	}
 	return nil
 }
@@ -43,9 +83,13 @@ type macDNS struct {
 	manager interface {
 		Start(context.Context, string, []string) error
 		Stop() error
+		Recover() error
+		Leave()
 	}
 	startLocal func(listen, upstream string) (localServer, error)
 	checkLocal func(listen string) error
+	// unchecked is checkRoute for the running tunnel, when it couldn't be done yet.
+	unchecked  func(context.Context) error
 	checkRoute func(context.Context, string, string) error
 	server     localServer
 	active     string
@@ -87,8 +131,14 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 	if err != nil {
 		return fmt.Errorf("configure system DNS: %w", err)
 	}
+	m.unchecked = nil
 	if m.checkRoute != nil {
-		if err := m.checkRoute(ctx, name, strings.TrimSuffix(upstream, ":53")); err != nil {
+		check := func(ctx context.Context) error {
+			return m.checkRoute(ctx, name, strings.TrimSuffix(upstream, ":53"))
+		}
+		if err := check(ctx); errors.Is(err, errRouteHeld) {
+			m.unchecked = check
+		} else if err != nil {
 			return fmt.Errorf("configure system DNS: %w", err)
 		}
 		steps.Mark(ctx, "DNS route")
@@ -133,6 +183,21 @@ func (m *macDNS) settle() {
 	if s, ok := m.manager.(interface{ Settle() }); ok {
 		s.Settle()
 	}
+}
+
+// leave closes the local resolver without giving the system's DNS back.
+func (m *macDNS) leave() {
+	if m.active == "" || m.pending {
+		return // nothing taken over, or a restore that close has to finish
+	}
+	m.manager.Leave()
+	if m.server != nil {
+		if err := m.server.Close(); err != nil {
+			log.Printf("system DNS: close local DNS: %v", err)
+		}
+		m.server = nil
+	}
+	m.active = ""
 }
 
 func (m *macDNS) close() error {

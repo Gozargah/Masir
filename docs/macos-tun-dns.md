@@ -30,6 +30,12 @@ domains, are preserved. A service that has no DNS protocol yet gets one added,
 and a DNS protocol that is inactive (`__INACTIVE__`) is re-enabled for the
 override.
 
+An update is the exception: while `masir daemon hold` keeps traffic in
+([updates](updates.md#traffic-while-the-service-restarts)), the stopping daemon leaves the
+override and its journal, and the next one takes both over without restoring in between.
+Names don't resolve meanwhile. If no tunnel comes up, the hold or the new daemon restores
+from the journal.
+
 Original **configured** addresses are recorded by service UUID in
 `/var/db/masir-dns/recovery.json`, before preferences are committed. The record
 also carries whether the protocol was inactive and whether Masir had to create
@@ -52,6 +58,42 @@ Masir override. If the user, administrator or another VPN replaces those address
 while connected, Masir logs a warning and leaves that service alone until the TUN
 reconnects; that service may then resolve outside Masir. This avoids fighting
 external configuration and overwriting a person's new settings at disconnect.
+
+## Slow and lossy networks
+
+This part and the next are the same on macOS, Windows and Linux. An app shows a failed lookup
+as "name not resolved", so a lookup tries hard before it fails
+(`patches/xray-dns-retry.patch`), and always over DoH through the proxy:
+
+- Without an answer after 1.5 seconds, and again after 5, it also asks over a second
+  connection, which then stays ready. The first answer counts, and a silent connection is
+  replaced.
+- An address that expired within the last day is used when no new answer comes within a
+  second. A new answer always wins, also one that says the name is gone.
+- It fails after eight seconds, where Xray's default is four.
+
+## Changing networks and sleep
+
+Lookups share one connection to the DoH server, and XHTTP, gRPC and QUIC share theirs to
+the proxy server. When the computer moves to another network, those connections often die
+without being closed. Xray notices after a minute of silence.
+
+`internal/xray/reconnect.go` therefore replaces the connection for DNS and the outbounds,
+so that new connections start afresh, when:
+
+- an address of this computer is gone (checked every two seconds; the tunnel's own
+  addresses don't count, and neither does a new address);
+- the computer slept, which shows as a check that comes more than 15 seconds late;
+- lookups for two different names wait four seconds while the DNS server sends nothing at
+  all. This covers what the first two miss, such as a router that restarted, or a system
+  that keeps an address while its network is down. It happens at most once a minute: on an
+  overloaded line, or without a network, reconnecting more often doesn't help.
+
+What DNS already found stays in its cache. Connections already open keep the outbound they
+use until they end, so one that still works isn't cut. WireGuard is the exception: two
+tunnels with one key would take the server's session from each other, so the old one
+closes at once. It is replaced only after a network change or sleep. Lookups still never
+fall back to plain or direct DNS. The daemon's log says `opening new connections` and why.
 
 ## Scope and limitations
 
