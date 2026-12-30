@@ -3,7 +3,8 @@
 While the tunnel runs, the daemon points systemd-resolved's link for the TUN at Masir's
 loopback listener and makes it the default for every name. Tailscale's link is left alone.
 What happens to a lookup after that is the same on every platform; see the policy in
-[macOS TUN DNS](macos-tun-dns.md).
+[macOS TUN DNS](macos-tun-dns.md). How the rest of the traffic gets into the tunnel is in
+[Linux TUN routing](linux-tun-routing.md).
 
 That isn't enough on its own. systemd-resolved still asks a network's own resolver about
 names under that network's search domain, and an application whose lookup failed tries the
