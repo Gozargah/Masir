@@ -70,6 +70,7 @@ type app struct {
 	uiMenu    *ui.Signal[uint64]
 	uiNotices *ui.Signal[uint64]
 	uiUpdates *ui.Signal[uint64]
+	uiChecks  *ui.Signal[uint64]
 	hoverKey  string
 	frameLive bool
 	frameLoop *ui.FrameLoop
@@ -107,6 +108,7 @@ type app struct {
 	ruleGeoIP            ruleGeoState
 	rules                ruleStore
 	updates              updateStore
+	checks               checkState
 
 	// What the daemon last said.
 	reachable  bool
@@ -353,6 +355,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		uiMenu:         ui.NewSignal(uint64(0)),
 		uiNotices:      ui.NewSignal(uint64(0)),
 		uiUpdates:      ui.NewSignal(uint64(0)),
+		uiChecks:       ui.NewSignal(uint64(0)),
 		uiTexts:        map[*string]*ui.Signal[string]{},
 		d:              d,
 		binary:         binary,
