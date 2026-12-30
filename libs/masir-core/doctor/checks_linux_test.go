@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 )
 
 // linuxSeams restores the Linux-only seams after the test.
@@ -312,6 +314,27 @@ func TestLinuxAppWording(t *testing.T) {
 	for _, env := range wordingEnvs(App) {
 		for _, c := range platformChecks() {
 			checkAppWords(t, c.ID, c.Run(context.Background(), env))
+		}
+	}
+}
+
+func TestLeftoversOfAKilledDaemonAreAProblem(t *testing.T) {
+	old := findLeftover
+	t.Cleanup(func() { findLeftover = old })
+	for _, c := range []struct {
+		left leftover.Found
+		tun  bool
+		want State
+	}{
+		{leftover.Found{DNS: true, Routes: true}, false, Fail},
+		{leftover.Found{Routes: true}, false, Warn},
+		{leftover.Found{}, false, OK},
+		{leftover.Found{DNS: true}, true, Skip},
+	} {
+		findLeftover = func(context.Context) leftover.Found { return c.left }
+		got := checkLeftover(context.Background(), Env{TunRunning: c.tun})
+		if got.State != c.want || (c.want == Fail || c.want == Warn) != strings.Contains(got.Fix, "masir disconnect") {
+			t.Errorf("%+v, tunnel %v: %+v", c.left, c.tun, got)
 		}
 	}
 }

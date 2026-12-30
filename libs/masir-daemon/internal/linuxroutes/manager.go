@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 )
 
 // kernel is the part of the system's routing that the Manager changes.
@@ -40,13 +42,14 @@ type Manager struct {
 	run    func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
 	hold   func(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error)
 	proc   string // /proc
+	notes  string // where a note outlives this process, or empty
 
 	mu       sync.Mutex
 	tun      string // empty while the tunnel is down
 	release  func() // ends the process that holds the table, if one does
 	ended    <-chan struct{}
 	marking  bool // replies are marked; without nft, rules for the own addresses stand in
-	validate bool // this process turned on src_valid_mark
+	validate bool // Masir turned on src_valid_mark, this process or one that was killed
 	lastErr  string
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -329,13 +332,25 @@ func (m *Manager) remove() error {
 	if err := m.dropTable(context.Background()); err != nil && !errors.Is(err, exec.ErrNotFound) {
 		errs = append(errs, err)
 	}
-	if m.validate {
+	if m.validate || m.validMarkNoted() {
 		m.validate = false
 		if err := os.WriteFile(m.validMarkFile(), []byte("0"), 0o644); err != nil {
 			errs = append(errs, err)
+		} else if m.notes != "" {
+			_ = os.Remove(m.validMarkNote())
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func (m *Manager) validMarkNote() string { return filepath.Join(m.notes, leftover.ValidMarkNote) }
+
+func (m *Manager) validMarkNoted() bool {
+	if m.notes == "" {
+		return false
+	}
+	_, err := os.Stat(m.validMarkNote())
+	return err == nil
 }
 
 func (m *Manager) dropTable(ctx context.Context) error {
@@ -391,6 +406,9 @@ func (m *Manager) validMarkFile() string {
 func (m *Manager) validateMark() {
 	data, err := os.ReadFile(m.validMarkFile())
 	if err == nil && strings.TrimSpace(string(data)) == "0" {
+		if m.notes != "" {
+			_ = os.WriteFile(m.validMarkNote(), nil, 0o644)
+		}
 		if err = os.WriteFile(m.validMarkFile(), []byte("1"), 0o644); err == nil {
 			m.validate = true
 		}

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netlink/nl"
@@ -14,7 +15,11 @@ import (
 )
 
 // New returns a Manager for this machine's routing.
-func New() *Manager { return newManager(system{}) }
+func New() *Manager {
+	m := newManager(system{})
+	m.notes = paths.PrivilegedRunDir
+	return m
+}
 
 // system talks to the kernel over netlink, for which CAP_NET_ADMIN is enough.
 type system struct{}

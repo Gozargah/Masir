@@ -41,8 +41,10 @@ The table goes away with the tunnel, except while an update restarts the service
 stays until the new daemon replaces it, or until `masir daemon hold` gives up
 ([updates](updates.md#traffic-while-the-service-restarts)). After a crash it stays until the
 daemon starts again, so lookups fail rather than leak. The service restarts by itself. If a
-daemon that somebody started with `sudo` crashes, one without those rights can't remove the
-table; `sudo nft delete table inet masir_dns` removes it by hand.
+daemon that somebody started with `sudo` is killed, none with those rights comes after it, and
+names stop resolving. `masir status` and `masir doctor` say so, and `masir disconnect` removes
+the table and the [routing rules](linux-tun-routing.md#lifecycle) as root, through
+`masir daemon cleanup`. By hand it is `sudo nft delete table inet masir_dns`.
 
 Limits:
 
@@ -59,3 +61,26 @@ Limits:
 `scripts/lima-test.sh` counts the DNS packets that leave while connected and after
 disconnecting. To see it yourself, run `tcpdump -ni eth0 port 53` and look
 up a name that doesn't exist.
+
+## What a killed daemon left
+
+`status`, `doctor` and `disconnect` run without root, which alone can list the firewall's
+tables. So the daemon keeps a note, `/run/masir/dns-rule`, for as long as its table may be
+there. With the note, masir asks an address that nobody has (192.0.2.53) for the root's name
+servers: the table sends that to Masir's resolver, where the system refuses it at once. After
+a reload of the firewall the table is gone, and nothing comes back, or an answer from a router
+that answers every DNS packet. The routing rules can be listed by anybody.
+
+Nothing counts as left over, and `masir daemon cleanup` refuses to remove anything, while
+
+- a process has `/run/masir/dns.lock`: every daemon does while its tunnel is up, whoever it
+  serves, and the system drops it with the process;
+- a process has `/run/masir/hold.lock`: an update holds traffic for the next daemon;
+- something listens on 127.0.2.2:53: a daemon from before the first lock;
+- the service is installed and systemd calls it anything but `inactive` or `failed`. Between a
+  crash and its restart it is `activating`.
+
+Who has a lock is in `/proc/locks`, which needs no rights. The cleanup takes `dns.lock` itself,
+so no daemon can set up a tunnel meanwhile, and looks at the rest again after it has it.
+
+`scripts/lima/leftover-test.sh` kills daemons in a guest and checks all of this.

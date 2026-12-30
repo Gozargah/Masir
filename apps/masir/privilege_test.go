@@ -52,6 +52,7 @@ func TestSudoMayRunTheDaemonAndServiceCommands(t *testing.T) {
 		"masir daemon enable",
 		"masir daemon disable",
 		"masir daemon rollback",
+		"masir daemon cleanup",
 		"masir daemon restart",
 		"masir desktop install-package",
 	} {

@@ -3,6 +3,7 @@
 package service
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,18 @@ func (o OpenRC) Status() Info {
 // supervisor is gone.
 func (OpenRC) Active() bool {
 	return succeeds(sbin("rc-service"), "--quiet", openrcService, "status")
+}
+
+// Ended: OpenRC keeps a service "started" while its supervisor lives, also between a crash and
+// the restart, and "starting" or "stopping" while a person's command is at it. A supervisor
+// that gave up, or was killed itself, starts nothing again.
+func (o OpenRC) Ended(context.Context) bool {
+	for _, state := range []string{"starting", "stopping"} {
+		if exists(filepath.Join(openrcRunDir, state, openrcService)) {
+			return false
+		}
+	}
+	return !o.Active()
 }
 
 func (OpenRC) Enabled() bool { return len(openrcRunlevels()) > 0 }

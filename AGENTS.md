@@ -272,6 +272,11 @@ subscriptions while smoke-testing unless that is the change under test.
     the latency probes do. See `docs/freebsd.md`.
 - **A process that outlives an update asks `paths.Executable`**, not `os.Executable`: FreeBSD
   can't answer that once the file was replaced.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
+  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
+  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
+  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
+  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

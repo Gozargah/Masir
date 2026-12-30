@@ -25,6 +25,9 @@ type Manager interface {
 	Status() Info
 	Active() bool
 	Enabled() bool
+	// Ended reports whether the service is stopped for good: it won't start its daemon again
+	// by itself, as it does within a moment after a crash. When that isn't clear, it is no.
+	Ended(ctx context.Context) bool
 	// Supervised reports whether the manager started this process as masir's service.
 	Supervised() bool
 
@@ -116,6 +119,12 @@ func Supervised() bool {
 func StopSelf() bool {
 	m := Current()
 	return m != nil && m.Supervised() && m.StopSelf()
+}
+
+// Ended reports whether the installed service is stopped for good; see Manager.
+func Ended(ctx context.Context) bool {
+	m := Current()
+	return m != nil && m.Ended(ctx)
 }
 
 // Output says where the installed service's output goes.

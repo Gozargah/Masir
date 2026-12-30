@@ -1234,7 +1234,7 @@ func asRootByHand(argv []string) string {
 		return ""
 	}
 	switch argv[2] {
-	case "enable", "disable", "rollback", "label", "sync-unit":
+	case "enable", "disable", "rollback", "label", "sync-unit", "cleanup":
 		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
 			return a == "--confirmed" || a == "--watched" // masir's own notes to itself
 		}), " ")
