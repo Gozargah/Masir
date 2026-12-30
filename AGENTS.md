@@ -36,6 +36,9 @@ make lima-cli-test                                 # the CLI in a real terminal,
   (`scripts/lima-test.sh`, `docs/lima.md`). It needs `limactl` and, for the Arch guest on
   Apple Silicon, QEMU; it is not part of `make test`. Run it when a change touches
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
+- `make lima-test` also runs `scripts/lima/root-test.sh`: masir used by a server's root,
+  without sudo. Run it when a change touches `rootRefusal`, `servedUser` or whom a daemon
+  serves.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -129,16 +132,30 @@ subscriptions while smoke-testing unless that is the change under test.
   once. A pending apply must not restart Xray after `BeginShutdown` closed it (`shuttingDown`),
   or it would bind the proxy port the shutdown had just released.
   `libs/masir-daemon/ports` is the one place that knows which ports Xray binds. The
-  removal must name the uid the service serves (`--user`, or sudo's `SUDO_UID` as the
-  daemon's own fallback): sudo sets the real uid to 0, so `os.Getuid()` names root, which
-  no daemon serves, and the port wait would refuse after the service was already gone.
-- **On Unix the CLI is a client, not a supervisor, and never runs as root.** A root
-  `masir` reads root's config directory and looks for root's socket, while the daemon it
-  starts serves `SUDO_UID`: they never meet, and the command waits out a timeout it
-  cannot win. Every command except the daemon, its update helpers and service management
-  refuses to run as root (`rootRefusal`). Don't add a command to `mayRunAsRoot` to make
-  one case work: either the command is an elevated helper, or it should run as the
-  person. Windows is exempt: UAC keeps the same account and there is one pipe.
+  removal must name the uid the service serves (`servedUser`: `--user`, else the uid in the
+  installed definition, else sudo's `SUDO_UID`, else root when root is the person): sudo
+  sets the real uid to 0, so `os.Getuid()` names root, and the stop and the port wait would
+  look at a daemon that isn't there. `sync-unit` keeps the definition's uid whoever runs it.
+- **On Unix the CLI is a client of the person's own daemon, and `sudo masir` is not the
+  person.** Sockets and config are keyed by uid. Three cases:
+  - *A regular account's command through sudo* (euid 0, `SUDO_UID` set and not 0) is
+    refused (`rootRefusal`), except the daemon, its update helpers and service management
+    (`mayRunAsRoot`): the client would be root, with root's socket and settings, while the
+    person's daemon serves `SUDO_UID`. Don't add a command to `mayRunAsRoot` to make one
+    case work: either it is an elevated helper, or it should run as the person.
+  - *Root that is the person* (euid 0, `SUDO_UID` empty or 0: a server's root login) is an
+    ordinary client (`rootIsPerson`, `paths.RootIsPerson`). Its daemon serves uid 0 on
+    `/var/run/masir/0.sock`, its config directory comes from the passwd entry and not
+    `$HOME`, and it never calls `sudo`, which such a server may not have.
+  - *An account that masir on this machine doesn't serve* is refused by name
+    (`otherUserRefusal`): the service's definition, or a root daemon that answers, belongs to
+    somebody else. A `sudo su -` shell keeps no trace of its account and counts as root, so
+    this is what stops it from starting a second root daemon beside a desktop's service.
+    `enableRefusal` keeps an install from taking the service over between root and a user.
+
+  A root daemon still needs to be told whom it serves: `daemon run` with neither `--user`
+  nor `SUDO_UID` fails rather than serve root. Windows is exempt from all of it: UAC keeps
+  the same account and there is one pipe.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
