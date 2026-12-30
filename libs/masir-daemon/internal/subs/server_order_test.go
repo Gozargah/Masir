@@ -151,8 +151,8 @@ func TestProviderServersKeepTheUsersOrder(t *testing.T) {
 	// Until something moves, the provider's order is followed and nothing is saved.
 	refresh(t, m, p, sub, "B A C D")
 	wantServers(t, m, sub, "B A C D", false)
-	if _, err := os.Stat(m.orderPath()); !os.IsNotExist(err) {
-		t.Fatalf("an order was saved for nothing: %v", err)
+	if saved, err := m.readOrder(); err != nil || len(saved.Servers) != 0 {
+		t.Fatalf("an order of servers was saved for nothing: %v, %v", saved.Servers, err)
 	}
 
 	mustMoveServers(t, m, sub, ids["B"], ids["D"], ids["C"])
@@ -361,8 +361,8 @@ func TestMyServersAreReorderedThemselves(t *testing.T) {
 	if !s.UpdatedAt.Equal(before.UpdatedAt) || s.Configs[0].ID != own[2].ID || string(s.Configs[0].SourceJSON) != string(own[2].SourceJSON) {
 		t.Fatal("the move changed more than the order")
 	}
-	if _, err := os.Stat(m.orderPath()); !os.IsNotExist(err) {
-		t.Fatalf("the order of My Servers was saved beside it: %v", err)
+	if saved, err := m.readOrder(); err != nil || len(saved.Servers) != 0 {
+		t.Fatalf("the order of My Servers was saved beside it: %v, %v", saved.Servers, err)
 	}
 	m = restarted(t, m)
 	wantServers(t, m, LocalID, "C A B", false)
