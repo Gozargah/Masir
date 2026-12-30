@@ -52,13 +52,19 @@ within() {
 one_daemon() { [ "$(masirs | wc -l)" = 2 ]; } # it and its supervisor
 healthy() { started && answers && one_daemon; }
 gone() { ! masirs >/dev/null; }
+tun_up() { ip link 2>/dev/null | grep -qE ' (tun|utun)[0-9]*:'; }
+connected=/var/tmp/masir-connected # the last run left the tunnel on; /tmp is empty after a boot
 
 if [ "${PHASE:-}" = boot ]; then
 	within 30 healthy && ok "the service started at boot" || bad "the service did not start at boot: $(rc-service masird status 2>&1)"
+	if [ -e "$connected" ]; then
+		within 15 tun_up && ok "the tunnel came back with it" || bad "no tunnel after the boot: $(tail -2 /var/log/masird.log | tr '\n' ' ')"
+	fi
 	finish
 fi
 
 if [ "${PHASE:-}" = remove ]; then
+	rm -f "$connected"
 	as_user "masir connect --proxy" >/dev/null 2>&1
 	as_user "masir daemon disable" >/tmp/disable.log 2>&1 && ok "masir daemon disable" || bad "daemon disable: $(tail -2 /tmp/disable.log | tr '\n' ' ')"
 	gone && ok "neither the daemon nor its supervisor is left" || bad "still running: $(ps -o pid,args | grep '[d]aemon run')"
@@ -70,6 +76,7 @@ fi
 
 echo "   host: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"') · kernel $(uname -r) · $(rc-status --version)"
 echo "   user: $u (uid $uid)"
+rm -f "$connected"
 sysctl -qw net.ipv4.ip_unprivileged_port_start=1024 # as on real machines; Lima sets 0
 
 install -m 0755 /tmp/masir /usr/local/bin/masir
@@ -143,7 +150,6 @@ node=$(as_user "masir sub list --nodes" 2>/dev/null | awk '{for (i=2; i<=NF; i++
 }
 as_user "masir use '$node'; masir disconnect" >/dev/null 2>&1
 
-tun_up() { ip link 2>/dev/null | grep -qE ' (tun|utun)[0-9]*:'; }
 lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
 # Ask the network's resolver for example.com's AAAA record, which Xray answers without the
 # server: a reply while the tunnel is up is masir's.
@@ -171,6 +177,8 @@ if ! command -v nft >/dev/null; then
 		bad "apk add nftables: $(tail -1 /tmp/apk.log)"
 		finish
 	}
+else
+	note "something else needs nftables here; a system without it is not tested"
 fi
 as_user "timeout 60 masir connect" >/tmp/connect.log 2>&1
 tun_up && ok "TUN is up after masir connect" || bad "no tun device: $(tail -3 /tmp/connect.log | tr '\n' ' ')"
@@ -212,4 +220,6 @@ rc-service --quiet masird start
 within 10 healthy
 as_user "masir disconnect" >/dev/null 2>&1
 ! tun_up && ask_lan udp && ok "DNS is the network's again after masir disconnect" || bad "after disconnect: $(ip -4 route show default | tr '\n' ' ')"
+as_user "timeout 60 masir connect" >/dev/null 2>&1
+tun_up && touch "$connected" # for PHASE=boot
 finish
