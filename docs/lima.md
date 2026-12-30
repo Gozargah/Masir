@@ -81,10 +81,6 @@ The guests with systemd run `scripts/lima/guest-test.sh` as root:
   in the guest, and is a `SKIP` without them.
 - A latency measurement leaves by the network interface and not by the tunnel, also for a
   config that sets a socket mark of its own.
-- After a `kill -9`, `scripts/lima/leftover-test.sh` runs next: `status`, `doctor` and
-  `disconnect` name the DNS rule that is left, `disconnect` removes it with and without a
-  terminal, and nothing is removed while a daemon, a restarting service or an update's hold
-  uses it. The script gives the guest's user a password for that, and takes it back.
 - masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
   `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
   and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
@@ -107,8 +103,13 @@ so `masir daemon stop` has to keep it stopped, also when a restart follows at on
 is then rebooted, where the service and the tunnel must come back, and the service removed.
 All of that runs twice: for the regular user, and for a root login that the service serves.
 
-Every guest then runs two scripts for both kinds of person, the regular user and a root login:
+Every guest then runs three scripts for both kinds of person, the regular user and a root login:
 
+- `scripts/lima/leftover-test.sh`: after a `kill -9`, `status`, `doctor`, `connect` and
+  `disconnect` name what is left, `disconnect` removes it with and without a terminal, and
+  nothing is removed while a daemon, a restarting service or an update's hold uses it. One daemon
+  is killed while its tunnel is on trial. Root never reads about sudo or a password. The script
+  gives the guest's user a password, and takes it back.
 - `scripts/lima/setup-test.sh`: `masir export` and `masir apply` against the service. A setup is
   applied, and applying it or its export again changes nothing. A file that can't be right, a
   subscription that can't be downloaded, a taken port and files that can't be saved each end
@@ -144,7 +145,8 @@ mode with the documented options, DNS leaks, app rules, a clean `docker stop`, a
 an image whose user is root. Alpine's
 strict `rp_filter` makes it the harder host.
 
-Every script has a limit in the guest, a command on a terminal has one of a minute, and the
+Tests that use the service, the port or the tunnel take a lock, `/run/masir-test`, so two can't
+run in one guest at once. Every script has a limit in the guest, a command on a terminal has one of a minute, and the
 whole run stops after two hours (`MASIR_LIMA_LIMIT`, in seconds). The second command that hangs
 ends its script.
 

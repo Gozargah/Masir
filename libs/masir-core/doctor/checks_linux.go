@@ -180,12 +180,8 @@ func checkLeftover(ctx context.Context, env Env) Result {
 	if env.TunRunning {
 		return Result{State: Skip, Detail: "The tunnel is on, so its rules are in use."}
 	}
-	left := findLeftover(ctx)
-	switch {
-	case left.DNS:
-		return Result{State: Fail, Detail: left.Problem(), Fix: leftover.Fix}
-	case left.Any():
-		return Result{State: Warn, Detail: left.Problem(), Fix: leftover.Fix}
+	if left := findLeftover(ctx); left.Any() {
+		return leftBehind(env, left)
 	}
 	return Result{State: OK, Detail: "No earlier masir left anything in the system's network.", Summary: "none"}
 }

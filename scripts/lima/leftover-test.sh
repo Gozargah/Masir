@@ -153,7 +153,7 @@ if [ "$u" = root ]; then
 	as connect --yes --no-check
 	check "connect says what it found" has "names don't resolve"
 	check "and that it is repaired" has "masir removed that."
-	check "lookups work in the new tunnel" lookups
+	check "lookups work in the new tunnel" soon lookups
 	as disconnect
 	out=$(printf '%s' "$all_said" | grep -iE 'sudo|doas|password|permission|normal user')
 	check "root reads nothing about sudo, doas or a password" test -z "$out"

@@ -304,7 +304,14 @@ func TestLinuxAppWording(t *testing.T) {
 	for range 7 {
 		env.XrayStarts = append(env.XrayStarts, time.Now())
 	}
+	oldLeft := findLeftover
+	t.Cleanup(func() { findLeftover = oldLeft })
+	findLeftover = func(context.Context) leftover.Found { return leftover.Found{DNS: true, Routes: true} }
 	for _, c := range platformChecks() {
+		env := env
+		if c.ID == "leftover" {
+			env.TunRunning = false // or what is there is in use
+		}
 		r := c.Run(context.Background(), env)
 		if r.State != Warn && r.State != Fail {
 			t.Errorf("%s = %+v, want the problem this test sets up", c.ID, r)

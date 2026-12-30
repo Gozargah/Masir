@@ -52,6 +52,9 @@ func TestWhichToolMasirAsks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tools(t, tc.programs)
+			ask := canAskPassword
+			t.Cleanup(func() { canAskPassword = ask })
+			canAskPassword = func() bool { return true }
 			if got := elevator(); got != tc.want {
 				t.Errorf("elevator = %q, want %q", got, tc.want)
 			}

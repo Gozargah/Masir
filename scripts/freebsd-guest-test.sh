@@ -190,7 +190,7 @@ grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "a killed daemon leaves 
 masir status --no-check >"$work/status"
 grep -q "names don't resolve" "$work/status" && ok "status says so" || bad "status: $(tail -4 "$work/status" | tr '\n' ' ')"
 masir status --json | grep -q '"leftover":{"dns":true' && ok "status --json says so" || bad "status --json: $(masir status --json | head -c 300)"
-masir doctor >"$work/doctor"
+masir doctor | sed 's/│//g' | tr -s ' \n' ' ' >"$work/doctor" # it wraps its lines
 grep -q "names don't resolve" "$work/doctor" && grep -q 'masir disconnect' "$work/doctor" && ok "doctor says so, and how to repair it" || bad "doctor: $(tail -6 "$work/doctor" | tr '\n' ' ')"
 masir disconnect >"$work/off"
 grep -q "Name lookups use the network's own DNS again" "$work/off" && ! grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "disconnect repairs it" || bad "disconnect: $(tr '\n' ' ' <"$work/off")"

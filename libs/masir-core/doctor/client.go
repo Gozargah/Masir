@@ -39,6 +39,9 @@ var appTitles = map[string]string{
 	"default-route":   "Default Route",
 	"ipv6-path":       "IPv6",
 	"packet-size":     "Packet Size",
+	"inbound":         "Incoming Connections",
+	"leftover":        "Leftovers",
+	"system-resolver": "System DNS",
 }
 
 // ChecksFor returns this platform's checks, titled for the program that shows them.

@@ -71,8 +71,12 @@ listener, as Linux and macOS have.
   redirected. [Linux](linux-tun-dns.md) catches that with nftables; here, as on
   [macOS](macos-tun-dns.md), it leaves in plain text.
 - After a crash the resolver points to a tunnel that is gone, so nothing resolves, until the
-  service has started the daemon again. If the daemon can't start, `sudo resolvconf -d masir0`
-  puts DNS back. `masir doctor` recognizes this state without a daemon.
+  service has started the daemon again. Where none starts, `masir status` and `masir doctor` say
+  so, and `masir disconnect` puts DNS back, as on [Linux](linux-tun-dns.md#what-a-killed-daemon-left).
+  By hand it is `resolvconf -d masir0`, as root. That is all a killed daemon leaves that matters:
+  the kernel takes `masir0` and its routes away with the process, masir never changes pf, and the
+  default route that stays in FIB 1 is used by nobody. The repair removes that too. While the
+  service's `daemon(8)` lives, or a tunnel is up, nothing counts as left over.
 
 ### Connections from outside
 
@@ -180,4 +184,5 @@ not confirmed, without a terminal, and with pf rules that make the tunnel cut th
 
 `scripts/freebsd-doas-test.sh`, copied and run the same way, is masir for an account that has
 `doas` and can't run `sudo`: with `nopass`, with a password typed in a terminal, and without a
-terminal. It installs the `doas` package.
+terminal. Then sudo refuses that account, or allows it with a password, and masir falls back to
+`doas` or says what to do. It installs the `doas` package. Each script stops after 15 minutes.

@@ -96,8 +96,8 @@ func routeInterface(out string) string {
 // tunnel which isn't there, so that no name resolves at all.
 func checkSystemResolver(ctx context.Context, env Env) Result {
 	// This needs nothing from masir, so it works when the daemon is the thing that is gone.
-	if left := findLeftover(ctx); left.DNS {
-		return Result{State: Fail, Detail: left.Problem(), Fix: leftover.Fix}
+	if left := findLeftover(ctx); left.Any() {
+		return leftBehind(env, left)
 	}
 	if !statusKnown(env) {
 		return Result{State: OK, Detail: "The system resolver doesn't point to a tunnel that is gone.", Summary: "system"}

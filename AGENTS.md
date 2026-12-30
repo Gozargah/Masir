@@ -39,6 +39,7 @@ make lima-cli-test                                 # the CLI in a real terminal,
     privileges, TUN, routes, DNS, updates, SELinux.
   - `root-test.sh`: `rootRefusal`, `servedUser`, or whom a daemon serves.
   - `setup-test.sh`: `masir export` and `apply` against the service.
+  - `leftover-test.sh`: `libs/masir-core/leftover`, `service.Ended`, or what stays after a crash.
   - `trial-test.sh`: `masir connect`, `daemonStarter`, `remote.go` or the trial, over a real
     SSH connection.
   - `doas-test.sh`, on Ubuntu and Alpine: `elevator.go`, `asRootDo`, `elevatedFrom`, or what
@@ -47,6 +48,8 @@ make lima-cli-test                                 # the CLI in a real terminal,
 - FreeBSD (`apps/masir`, `libs/masir-core`, `libs/masir-daemon`; no desktop app) has no `make`
   target: vet with `GOOS=freebsd go vet ./...` in those modules, and try service, tunnel and DNS
   changes in a VM (`docs/freebsd.md`, `scripts/freebsd-guest-test.sh`).
+- Tests with a build tag for Linux or FreeBSD don't run on a Mac, and vet doesn't run them
+  either: cross-compile the package's tests (`GOOS=linux go test -c`) and run them in a guest.
 - **A script for a guest refuses any other machine first**, before it changes anything, and the
   host copies the file there and runs that: guest code passed through a shell on the host runs
   on the host after one wrong quote. `scripts/test-guest-guards.sh`, part of `make test`,
@@ -221,8 +224,8 @@ subscriptions while smoke-testing unless that is the change under test.
   its stderr: never count on stdout reaching what masir gave doas (`daemon run --detach LOG`).
   `persist` belongs to the process that ran doas, so each masir command can ask: keep an
   operation to one elevated call (`daemon sync-self --service-user`). It clears the environment
-  and keeps the person's `PATH`: pass everything as arguments, and leave `keepTrustedPath`
-  first in `main`. Its own words on stderr, after its prompt if that is there too, are the only
+  and keeps the person's `PATH`, as a sudo without a `secure_path` does (Alpine, macOS): pass
+  everything as arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr, after its prompt if that is there too, are the only
   way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
   the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
   only for wordings it knows, and it is no reason to use doas.
@@ -279,11 +282,13 @@ subscriptions while smoke-testing unless that is the change under test.
     the latency probes do. See `docs/freebsd.md`.
 - **A process that outlives an update asks `paths.Executable`**, not `os.Executable`: FreeBSD
   can't answer that once the file was replaced.
-- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
-  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
-  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
-  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
-  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9`,
+  Linux's `masir_dns` table, or FreeBSD's entry in resolvconf, keeps lookups from leaking, and
+  breaks them until a privileged daemon starts. `masir disconnect` removes it, through
+  `masir daemon cleanup`, and `masir connect` says so before a tunnel comes up over it. A new
+  state that outlives the daemon belongs in `libs/masir-core/leftover`, a new process that uses
+  the tunnel's state in its `InUse`, and a new service manager needs an `Ended` that says no
+  while it is about to start the daemon again. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

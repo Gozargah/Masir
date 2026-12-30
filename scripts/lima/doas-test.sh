@@ -97,6 +97,8 @@ cleanup() {
 	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" /etc/doas.conf; else rm -f /etc/doas.conf; fi
 	rm -rf "$work"
+	pkill -KILL -u "$u"
+	if command -v userdel >/dev/null; then userdel -r "$u"; else deluser --remove-home "$u"; fi >/dev/null 2>&1
 	rm -rf "$lock"
 }
 trap cleanup EXIT

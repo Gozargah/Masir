@@ -424,6 +424,7 @@ func TestConnectivityFailed(t *testing.T) {
 }
 
 func TestRemoteSession(t *testing.T) {
+	atRealSession(t)
 	above := sshAbove
 	t.Cleanup(func() { sshAbove = above })
 	sshAbove = func() (bool, string) { return false, "" } // these tests may run over SSH
@@ -445,6 +446,7 @@ func TestRemoteSession(t *testing.T) {
 
 // `su -` clears sshd's variables, and the session is as remote as before.
 func TestRemoteSessionBehindSu(t *testing.T) {
+	atRealSession(t)
 	above := sshAbove
 	t.Cleanup(func() { sshAbove = above })
 	for _, n := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {

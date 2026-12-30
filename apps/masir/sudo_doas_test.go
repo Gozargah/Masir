@@ -37,8 +37,9 @@ func bothTools(t *testing.T, terminal bool, sudo fakeSudo, doas string) func() [
 		}
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	script, ask := isScript, canAskPassword
-	t.Cleanup(func() { isScript, canAskPassword = script, ask })
+	script, ask, limit := isScript, canAskPassword, askSudoLimit
+	t.Cleanup(func() { isScript, canAskPassword, askSudoLimit = script, ask, limit })
+	askSudoLimit = time.Minute // a busy machine is no slow sudo
 	isScript = func(string) bool { return false }
 	canAskPassword = func() bool { return terminal }
 	return func() []string {

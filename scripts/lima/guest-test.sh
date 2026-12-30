@@ -426,6 +426,7 @@ if [ -n "${SUB_URL:-}" ]; then
 	if [ -z "$node" ]; then
 		bad "the test subscription did not parse: $(tail -1 /tmp/sub.log)"
 	else
+		su - "$u" -c "/usr/local/bin/masir mode proxy" >/dev/null 2>&1 # whatever the last test left
 		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1 ||
 			bad "masir use failed: $(tail -1 /tmp/use.log)"
 		su - "$u" -c "/usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
