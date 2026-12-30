@@ -320,6 +320,58 @@ func TestFailedRenewalOfAnotherServerIsNotTold(t *testing.T) {
 	}
 }
 
+// Restoring the defaults first asks the daemon for them. A choice of the exit hop that the
+// person makes in that time is the later one.
+func TestRestoredDefaultsDontUndoALaterExitHop(t *testing.T) {
+	for name, tc := range map[string]struct {
+		before, during string // the person's choices
+		want           []string
+	}{
+		"nothing else":        {"", "", []string{"exit hop EXIT_HOP_NONE"}},
+		"WARP while it loads": {"", "warp", []string{"exit hop EXIT_HOP_WARP"}},
+		"WARP before":         {"warp", "", []string{"exit hop EXIT_HOP_WARP", "exit hop EXIT_HOP_NONE"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newExitApp(exitUp)
+			f.defaultExitHop = pb.ExitHop_EXIT_HOP_NONE
+			var work []func()
+			a.async = func(fn func()) { work = append(work, fn) }
+			run := func() {
+				for len(work) > 0 {
+					fn := work[0]
+					work = work[1:]
+					fn()
+				}
+			}
+			if tc.before != "" {
+				a.setExitHop(tc.before)
+				run()
+			}
+			a.restoreDefaults()
+			asked := work
+			work = nil
+			if tc.during != "" {
+				a.setExitHop(tc.during)
+				run()
+			}
+			work = append(work, asked...)
+			run()
+			var got []string
+			for _, call := range f.calls {
+				if strings.HasPrefix(call, "exit hop") {
+					got = append(got, call)
+				}
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("the daemon heard %q, want %q", got, tc.want)
+			}
+			if !f.called("port 7890") {
+				t.Errorf("the other defaults weren't restored: %q", f.calls)
+			}
+		})
+	}
+}
+
 func TestSettingsCountRulesThatLeaveElsewhere(t *testing.T) {
 	_, a := newExitApp(func(st *pb.Status) { exitUp(st); st.ExitHop.OtherExitRules = 2 })
 	if tt := openSettings(t, a); !tt.HasText(otherExitRules(2)) {

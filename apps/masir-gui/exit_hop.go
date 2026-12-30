@@ -348,9 +348,22 @@ func (a *app) exitPathRow(p palette) {
 	})
 }
 
-// sendExitDefault adds the hop's default to a reset, for a daemon that has one.
-func sendExitDefault(req *pb.UpdateSettingsRequest, defaults *pb.Settings) {
-	if hop := defaults.GetExitHop(); hop != pb.ExitHop_EXIT_HOP_UNSPECIFIED {
-		req.ExitHop = &hop
+// restoreExitHop puts the hop back to the daemon's default, in turn with the person's own
+// choices. since is what a.pend.exitHop.gen was when they asked for the defaults: a choice
+// made after that stays.
+func (a *app) restoreExitHop(defaults *pb.Settings, since uint64) {
+	value := "none"
+	switch defaults.GetExitHop() {
+	case pb.ExitHop_EXIT_HOP_UNSPECIFIED:
+		return // an older daemon
+	case pb.ExitHop_EXIT_HOP_WARP:
+		value = "warp"
+	}
+	if a.pend.exitHop.gen != since {
+		return
+	}
+	a.exit.err = "" // about a choice that is gone
+	if a.exitHop() != value {
+		a.setExitHop(value)
 	}
 }
