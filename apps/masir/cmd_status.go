@@ -260,7 +260,8 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 		}
 	}()
 	wg.Wait()
-	conn.NamesFail = !conn.Internet.OK && st.TunRunning && !namesResolve()
+	// Its own check: the direct probe looks names up outside the tunnel, so it can work.
+	conn.NamesFail = st.TunRunning && !namesResolve()
 	return conn
 }
 
@@ -381,10 +382,10 @@ func (c *connectivity) verdict() {
 		return
 	}
 	switch {
-	case c.Internet.OK && c.Proxy.OK:
-		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK && c.NamesFail:
 		fmt.Println(ui.Red("✖") + " The proxy works, but host names don't resolve. `masir doctor` checks DNS.")
+	case c.Internet.OK && c.Proxy.OK:
+		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK:
 		fmt.Println(ui.Yellow("▲") + " The proxy works, but direct internet doesn't (expected on filtered networks).")
 	case c.Internet.OK && c.Proxy.Skipped == "" && c.SubscriptionIssue != "":
