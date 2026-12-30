@@ -20,7 +20,7 @@ func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscription
 	for i := range all {
 		out[i] = s.toPBSubscription(&all[i], req.IncludeConfigs)
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true, SupportsMovingSubscriptions: true}, nil
 }
 
 func (s *Server) GetSubscription(ctx context.Context, req *pb.GetSubscriptionRequest) (*pb.GetSubscriptionResponse, error) {
@@ -92,6 +92,20 @@ func (s *Server) RemoveSubscription(ctx context.Context, req *pb.RemoveSubscript
 	s.refreshSubscriptionCounts()
 	s.track("subscription_removed", map[string]any{})
 	return &pb.RemoveSubscriptionResponse{}, nil
+}
+
+// MoveSubscriptions reorders the list. No config is composed or applied: nothing that runs
+// follows this order. Clients refetch the list when the status revision moves on.
+func (s *Server) MoveSubscriptions(_ context.Context, req *pb.MoveSubscriptionsRequest) (*pb.MoveSubscriptionsResponse, error) {
+	moved, err := s.subs.Move(req.Ids, req.BeforeId)
+	if err != nil {
+		return nil, toStatus(err)
+	}
+	if moved {
+		s.Log("info", "subscriptions reordered")
+		s.changes.notify()
+	}
+	return &pb.MoveSubscriptionsResponse{}, nil
 }
 
 func (s *Server) UpdateSubscription(ctx context.Context, req *pb.UpdateSubscriptionRequest) (*pb.UpdateSubscriptionResponse, error) {

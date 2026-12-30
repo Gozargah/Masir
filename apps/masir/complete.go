@@ -50,6 +50,43 @@ func completeSubs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// completeSubMove offers names, and the IDs that begin with what is typed, then the places,
+// then what to go before.
+func completeSubMove(_ *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
+	const none = cobra.ShellCompDirectiveNoFileComp
+	if len(args) == 1 {
+		return []string{"first\tabove every other one", "last\tbelow every other one", "up\tone place up", "down\tone place down", "before\tright above another one"}, none
+	}
+	if len(args) > 2 || len(args) == 2 && !strings.EqualFold(args[1], "before") {
+		return nil, none
+	}
+	c, ok := runningDaemon()
+	if !ok {
+		return nil, none
+	}
+	ctx, cancel := context.WithTimeout(appCtx, rpcTimeoutShort)
+	defer cancel()
+	res, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{})
+	if err != nil {
+		return nil, none
+	}
+	return subMoveChoices(res.Subscriptions, args, typed), none
+}
+
+func subMoveChoices(subs []*pb.Subscription, args []string, typed string) []string {
+	var out []string
+	for _, s := range subs {
+		if len(args) == 2 && (s.Id == args[0] || strings.EqualFold(s.Name, args[0])) {
+			continue // it can't go before itself
+		}
+		out = append(out, s.Name+"\t"+ui.StripANSI(subHint(s)))
+		if typed != "" && strings.HasPrefix(s.Id, typed) {
+			out = append(out, s.Id+"\t"+s.Name)
+		}
+	}
+	return out
+}
+
 // completeNodes offers config ids, described by name and subscription.
 func completeNodes(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {

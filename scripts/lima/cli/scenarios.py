@@ -47,7 +47,7 @@ def b01(r):
 @scenario("B02", "basics", "Help of every command, wide and narrow")
 def b02(r):
     cmds = ["connect", "disconnect", "status", "doctor", "use", "mode", "sub", "sub add", "sub update", "sub list",
-            "sub remove", "sub test", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
+            "sub move", "sub remove", "sub test", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
             "settings", "settings set", "logs", "daemon", "daemon enable", "daemon disable", "daemon restart",
             "update", "update geo", "update pause", "get-config", "menu", "licenses", "completion"]
     r.term(width=100, height=80)
@@ -472,6 +472,28 @@ def s15(r):
           ("sleep", 1.5), r.snap("live"), ("key", "C-c"), exit=(0, 130), want="Upload")
     r.run("masir traffic --json | head -1", want='"downloadBytes"')
     r.quiet("masir disconnect")
+
+
+@scenario("S16", "subs", "Reorder subscriptions")
+def s16(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "one", name="b")
+    add(r, "names", name="c")
+
+    def order():
+        return [s["name"] for s in json.loads(r.quiet("masir sub list --json").stdout)["subscriptions"]]
+
+    r.check(order() == ["a", "b", "c"], f"new subscriptions aren't last: {order()}")
+    r.run("masir sub move c first", want="#1 of 3")
+    r.run("masir sub move a before b", want="#2 of 3")
+    r.run("masir sub move c down", want="#2 of 3")
+    r.check(order() == ["a", "c", "b"], f"the order is {order()}")
+    r.quiet("masir sub update a")
+    r.check(order() == ["a", "c", "b"], f"a refresh changed the order to {order()}")
+    r.run("masir sub move c 9", exit=1, want="first, last, up, down")
+    r.run("masir sub move c before nope", exit=1, want="nope")
+    r.run("masir sub move nope last", exit=1, want="nope")
 
 
 # --- rules -------------------------------------------------------------------------------

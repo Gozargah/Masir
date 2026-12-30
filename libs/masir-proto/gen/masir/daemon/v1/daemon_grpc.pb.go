@@ -59,6 +59,7 @@ const (
 	DaemonService_AlterSubscription_FullMethodName         = "/masir.daemon.v1.DaemonService/AlterSubscription"
 	DaemonService_RemoveSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/RemoveSubscription"
 	DaemonService_UpdateSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/UpdateSubscription"
+	DaemonService_MoveSubscriptions_FullMethodName         = "/masir.daemon.v1.DaemonService/MoveSubscriptions"
 	DaemonService_ImportLocalConfigs_FullMethodName        = "/masir.daemon.v1.DaemonService/ImportLocalConfigs"
 	DaemonService_DuplicateConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/DuplicateConfig"
 	DaemonService_AlterLocalConfig_FullMethodName          = "/masir.daemon.v1.DaemonService/AlterLocalConfig"
@@ -146,6 +147,9 @@ type DaemonServiceClient interface {
 	AlterSubscription(ctx context.Context, in *AlterSubscriptionRequest, opts ...grpc.CallOption) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(ctx context.Context, in *RemoveSubscriptionRequest, opts ...grpc.CallOption) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(ctx context.Context, in *UpdateSubscriptionRequest, opts ...grpc.CallOption) (*UpdateSubscriptionResponse, error)
+	// Changes only the order subscriptions are listed in: ids, the selection and what runs
+	// stay as they are.
+	MoveSubscriptions(ctx context.Context, in *MoveSubscriptionsRequest, opts ...grpc.CallOption) (*MoveSubscriptionsResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -620,6 +624,16 @@ func (c *daemonServiceClient) UpdateSubscription(ctx context.Context, in *Update
 	return out, nil
 }
 
+func (c *daemonServiceClient) MoveSubscriptions(ctx context.Context, in *MoveSubscriptionsRequest, opts ...grpc.CallOption) (*MoveSubscriptionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveSubscriptionsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveSubscriptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) ImportLocalConfigs(ctx context.Context, in *ImportLocalConfigsRequest, opts ...grpc.CallOption) (*ImportLocalConfigsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ImportLocalConfigsResponse)
@@ -888,6 +902,9 @@ type DaemonServiceServer interface {
 	AlterSubscription(context.Context, *AlterSubscriptionRequest) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(context.Context, *RemoveSubscriptionRequest) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error)
+	// Changes only the order subscriptions are listed in: ids, the selection and what runs
+	// stay as they are.
+	MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -1054,6 +1071,9 @@ func (UnimplementedDaemonServiceServer) RemoveSubscription(context.Context, *Rem
 }
 func (UnimplementedDaemonServiceServer) UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSubscription not implemented")
+}
+func (UnimplementedDaemonServiceServer) MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveSubscriptions not implemented")
 }
 func (UnimplementedDaemonServiceServer) ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportLocalConfigs not implemented")
@@ -1829,6 +1849,24 @@ func _DaemonService_UpdateSubscription_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_MoveSubscriptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveSubscriptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveSubscriptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveSubscriptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveSubscriptions(ctx, req.(*MoveSubscriptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_ImportLocalConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ImportLocalConfigsRequest)
 	if err := dec(in); err != nil {
@@ -2282,6 +2320,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "UpdateSubscription",
 			Handler:    _DaemonService_UpdateSubscription_Handler,
+		},
+		{
+			MethodName: "MoveSubscriptions",
+			Handler:    _DaemonService_MoveSubscriptions_Handler,
 		},
 		{
 			MethodName: "ImportLocalConfigs",

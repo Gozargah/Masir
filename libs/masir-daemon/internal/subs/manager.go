@@ -262,14 +262,19 @@ func (m *Manager) List() ([]Subscription, error) {
 // ListWithErrors returns the loadable subscriptions and the IDs of subscription
 // files that could not be loaded. A failed file is omitted from the list but
 // named in failedIDs, so callers do not mistake a load error for a removal.
+// They come in the order the user gave them, new ones last.
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listLocked()
+	saved, err := m.readOrder()
+	if err != nil {
+		m.log("warn", err.Error()) // the order is not worth losing the list for
+	}
+	return m.listLocked(saved)
 }
 
-// listLocked is ListWithErrors with m.mu held.
-func (m *Manager) listLocked() ([]Subscription, []string, error) {
+// listLocked is ListWithErrors with m.mu held, in the order saved.
+func (m *Manager) listLocked(saved []string) ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -296,7 +301,7 @@ func (m *Manager) listLocked() ([]Subscription, []string, error) {
 			delete(m.subCache, id)
 		}
 	}
-	slices.SortFunc(out, func(a, b Subscription) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	sortSaved(out, saved)
 	slices.Sort(failed)
 	return out, failed, nil
 }
@@ -454,6 +459,9 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	err := userfs.Remove(m.path(id))
 	delete(m.subCache, id)
 	delete(m.failures, id)
+	if err == nil {
+		m.forgetOrder(id)
+	}
 	m.mu.Unlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("subscription %q: %w", id, ErrNotFound)
@@ -1344,7 +1352,7 @@ func (m *Manager) checkUniqueURL(u, exceptID string) error {
 }
 
 func (m *Manager) checkUniqueURLLocked(u, exceptID string) error {
-	all, _, err := m.listLocked()
+	all, _, err := m.listLocked(nil) // the order makes no difference
 	if err != nil {
 		return err
 	}

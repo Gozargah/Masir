@@ -8,10 +8,16 @@ import (
 // listState keeps a pending scroll request until its virtualized list mounts.
 // Keys identify domain rows rather than their current position in the list.
 type listState struct {
-	scroll    *ui.ScrollState
-	Key       func(int) any
-	Header    func(int) bool
-	Label     func(int) string
+	scroll *ui.ScrollState
+	Key    func(int) any
+	Header func(int) bool
+	Label  func(int) string
+	// Reorder makes the rows draggable: rows were dropped before the row to, or last when
+	// it is the number of rows. See dragOrder.
+	Reorder func(rows []int, to int)
+	// Lifted goes with Reorder: how a row looks while it is dragged. It passes over
+	// the others, so it needs an opaque background.
+	Lifted    s.Attr
 	list      *ui.ListElement[int, any]
 	resume    *ui.ScrollState
 	resumeRow int
@@ -20,17 +26,45 @@ type listState struct {
 	align     s.Alignment
 }
 
+// liftedRow is a list row's look while it is dragged.
+func liftedRow(p palette, radius float32) s.Attr {
+	return s.Of(s.Background(p.popup), s.Radius(radius), s.Shadow(
+		s.BoxShadow{Y: 1, Blur: 2, Color: s.RGBA(0, 0, 0, 0.16)}, s.BoxShadow{Y: 6, Blur: 16, Color: s.RGBA(0, 0, 0, 0.24)}))
+}
+
 func indexedList(st *listState, count int, row func(int)) ui.Element {
 	items := make([]int, count)
 	for i := range items {
 		items[i] = i
 	}
+	reorder, lifted := st.Reorder, st.Lifted
+	// The list may be built anew under a drag, with other rows at its indexes. A drop is
+	// taken only by the list its drag began in.
+	dragged := false
 	list := ui.List(items, func(i int) any {
 		if st.Key != nil {
 			return st.Key(i)
 		}
 		return i
-	}, func(i int, _ ui.ListRow) { row(i) })
+	}, func(i int, r ui.ListRow) {
+		row(i)
+		if reorder == nil {
+			return
+		}
+		up := ui.NewSignal(false)
+		r.Element().OnDragging(func(on bool) {
+			dragged = dragged || on
+			up.Set(on)
+		}).Style(s.When(up, lifted))
+	})
+	if reorder != nil {
+		list.Reorder(func(rows []int, to int) {
+			if dragged {
+				dragged = false
+				reorder(rows, to)
+			}
+		})
+	}
 	st.list = list
 	if st.scroll == nil || st.pending {
 		st.scroll = ui.NewScrollState()
