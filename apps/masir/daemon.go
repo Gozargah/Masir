@@ -29,6 +29,22 @@ import (
 
 var errNoService = errors.New("installing the masir daemon as a service isn't supported on this OS yet")
 
+// noService says that nothing here can run a service, and how masir runs instead.
+func noService(user string) error {
+	if runtime.GOOS != "linux" {
+		return errNoService
+	}
+	if user == "" || user == "0" {
+		user = "<uid>" // the person it should serve isn't known
+	}
+	return &userError{
+		headline: "There is no service manager here to install masir into: neither systemd nor OpenRC runs this system.",
+		advice: advice{"In a container, or under a supervisor of your own, run the daemon in the foreground instead (as root for TUN mode):",
+			[]string{"masir daemon run --user " + user}},
+		cause: errNoService,
+	}
+}
+
 // Machine calls replaceable in tests so they never touch the host.
 var (
 	serviceIsInstalled = service.Installed
@@ -667,14 +683,14 @@ func enableService(user string, confirmed bool) error {
 	if user == "" {
 		user = installUser()
 	}
+	if !serviceIsSupported() {
+		return noService(user)
+	}
 	src, err := self()
 	if err != nil {
 		return err
 	}
 	if !elevated() {
-		if !serviceIsSupported() {
-			return errNoService
-		}
 		if err := preflightGeoForInstall(src); err != nil {
 			return err
 		}
@@ -692,9 +708,6 @@ func enableService(user string, confirmed bool) error {
 	}
 	if user == "" || user == "0" {
 		return advised("This needs your normal user, not root: masir asks for permission itself.", "Run it again without sudo:", "masir daemon enable")
-	}
-	if !serviceIsSupported() {
-		return errNoService
 	}
 	if err := preflightGeoForInstall(src); err != nil {
 		return err
@@ -1131,7 +1144,8 @@ func asRootByHand(argv []string) string {
 	if len(argv) == 0 {
 		return ""
 	}
-	if argv[0] == "systemctl" || argv[0] == "launchctl" {
+	switch filepath.Base(argv[0]) {
+	case "systemctl", "rc-service", "launchctl":
 		return "masir daemon restart"
 	}
 	if len(argv) < 3 || argv[1] != "daemon" {
