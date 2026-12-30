@@ -38,14 +38,15 @@ var errNoFamily = errors.New("address family not supported")
 type Manager struct {
 	kernel kernel
 	run    func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
-	hold   func(ctx context.Context, rules string) (release func(), err error)
+	hold   func(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error)
 	proc   string // /proc
 
 	mu       sync.Mutex
 	tun      string // empty while the tunnel is down
 	release  func() // ends the process that holds the table, if one does
-	marking  bool   // replies are marked; without nft, rules for the own addresses stand in
-	validate bool   // this process turned on src_valid_mark
+	ended    <-chan struct{}
+	marking  bool // replies are marked; without nft, rules for the own addresses stand in
+	validate bool // this process turned on src_valid_mark
 	lastErr  string
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -138,13 +139,22 @@ func (m *Manager) watch(ctx context.Context, done chan struct{}) {
 	t := time.NewTicker(watchInterval)
 	defer t.Stop()
 	for {
+		m.mu.Lock()
+		ended := m.ended
+		m.mu.Unlock()
+		lost := false
 		select {
 		case <-ctx.Done():
 			return
+		case <-ended:
+			lost = true
 		case <-changes:
 		case <-t.C:
 		}
 		m.mu.Lock()
+		if lost {
+			m.ended = nil // once is enough
+		}
 		m.repair(ctx)
 		m.mu.Unlock()
 		select {
@@ -193,7 +203,7 @@ func (m *Manager) mark(ctx context.Context) error {
 	if err := m.dropTable(ctx); err != nil {
 		return fmt.Errorf("can't mark replies to connections from the network: %w", err)
 	}
-	release, err := m.hold(ctx, "table "+markTable+" {\n\tflags owner\n"+rules+"}\n")
+	release, ended, err := m.hold(ctx, "table "+markTable+" {\n\tflags owner\n"+rules+"}\n")
 	if err != nil {
 		// Linux before 5.12, for example.
 		log.Printf("tunnel routes: a reload of the firewall can end connections from the network: %v", err)
@@ -201,7 +211,7 @@ func (m *Manager) mark(ctx context.Context) error {
 			return fmt.Errorf("can't mark replies to connections from the network: %w: %s", err, bytes.TrimSpace(out))
 		}
 	}
-	m.release = release
+	m.release, m.ended = release, ended
 	m.marking = true
 	if strict {
 		// Without this the kernel ignores the mark when it checks where a packet came from.
@@ -294,7 +304,7 @@ func (m *Manager) remove() error {
 func (m *Manager) dropTable(ctx context.Context) error {
 	if m.release != nil {
 		m.release()
-		m.release = nil
+		m.release, m.ended = nil, nil
 	}
 	// Adding it first makes the removal succeed when it isn't there.
 	out, err := m.run(ctx, "add table "+markTable+"\ndelete table "+markTable+"\n", "nft", "-f", "-")

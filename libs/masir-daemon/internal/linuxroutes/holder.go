@@ -14,12 +14,13 @@ import (
 )
 
 // holdTable installs rules as a table that belongs to a running nft process, and returns
-// what ends both. Nobody else can remove such a table. A reload of the system's firewall
+// what ends both. ended is closed when the process is gone, which the kernel doesn't tell
+// those who watch the firewall. Nobody else can remove such a table. A reload of the system's firewall
 // starts with "flush ruleset", and in the milliseconds until the daemon had a table back,
 // replies went into the tunnel, where Xray answers them with a reset. It needs Linux 5.12.
 //
 // The table goes away with the process, which ends when the daemon does: its input closes.
-func holdTable(ctx context.Context, rules string) (release func(), err error) {
+func holdTable(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error) {
 	// systemd sends its signal to stop to every process of the service at once. The table
 	// has to stay until the daemon has taken the routes away.
 	cmd := exec.Command("sh", "-c", `trap "" TERM INT HUP; exec nft -i`)
@@ -29,40 +30,40 @@ func holdTable(ctx context.Context, rules string) (release func(), err error) {
 	cmd.Stderr = problems
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ended := make(chan struct{})
-	go func() { _ = cmd.Wait(); close(ended) }()
+	gone := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(gone) }()
 	release = func() {
 		_ = in.Close()
 		_ = cmd.Process.Kill()
-		<-ended
+		<-gone
 	}
 	// A command is one line there.
 	if _, err := io.WriteString(in, strings.ReplaceAll(strings.TrimSpace(rules), "\n", ";")+"\n"); err != nil {
 		release()
-		return nil, err
+		return nil, nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	for {
 		out, err := exec.CommandContext(ctx, "nft", "list", "table", "inet", "masir_tun").Output()
 		if err == nil && bytes.Contains(out, []byte("flags owner")) {
-			return release, nil
+			return release, gone, nil
 		}
 		if text := problems.String(); strings.Contains(text, "Error") {
 			release()
-			return nil, errors.New(strings.TrimSpace(text))
+			return nil, nil, errors.New(strings.TrimSpace(text))
 		}
 		select {
 		case <-ctx.Done():
 			release()
-			return nil, ctx.Err()
-		case <-ended:
-			return nil, fmt.Errorf("nft ended: %s", strings.TrimSpace(problems.String()))
+			return nil, nil, ctx.Err()
+		case <-gone:
+			return nil, nil, fmt.Errorf("nft ended: %s", strings.TrimSpace(problems.String()))
 		case <-time.After(10 * time.Millisecond):
 		}
 	}

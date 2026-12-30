@@ -23,6 +23,7 @@ type fakeSystem struct {
 	defaults map[bool]string
 	table    string // what nft holds of Masir's
 	noNft    bool
+	holder   chan struct{}
 	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
 	failAdd  int // the priority that can't be added
@@ -106,20 +107,21 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 	return nil, nil
 }
 
-func (f *fakeSystem) hold(_ context.Context, rules string) (func(), error) {
+func (f *fakeSystem) hold(_ context.Context, rules string) (func(), <-chan struct{}, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.owned || !strings.Contains(rules, "\tflags owner\n") {
-		return nil, errors.New("not supported")
+		return nil, nil, errors.New("not supported")
 	}
 	f.log = append(f.log, "nft held")
 	f.table = rules
+	f.holder = make(chan struct{})
 	return func() {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.log = append(f.log, "nft released")
 		f.table = ""
-	}, nil
+	}, f.holder, nil
 }
 
 func (f *fakeSystem) steps() string {
@@ -198,6 +200,29 @@ func TestAHeldTableStaysUntilTheRoutesAreGone(t *testing.T) {
 	steps := strings.Split(f.steps(), "\n")
 	if steps[0] != "nft held" || steps[len(steps)-1] != "nft released" || slices.Contains(steps, "nft on") {
 		t.Fatalf("steps: %q", steps)
+	}
+}
+
+// The kernel doesn't say that a table went away with its process.
+func TestTheTableComesBackWhenItsProcessDies(t *testing.T) {
+	m, f := newFake(t)
+	f.owned = true
+	start(t, m)
+	<-f.watching
+	f.mu.Lock()
+	f.table = ""
+	close(f.holder)
+	f.mu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		f.mu.Lock()
+		back := f.table != ""
+		f.mu.Unlock()
+		if back {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("not repaired")
+		}
 	}
 }
 

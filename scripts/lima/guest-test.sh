@@ -292,9 +292,6 @@ check_inbound() {
 		sleep 0.1
 	done
 	alive held4 && ok "the SSH session survives reloads of the firewall" || bad "the SSH session died on a reload of the firewall"
-	pkill -KILL -x nft
-	sleep 1
-	nft list table inet masir_tun >/dev/null 2>&1 && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
 	# What a restart of systemd-networkd does.
 	ip rule del pref 32765
 	sleep 1
@@ -338,8 +335,12 @@ check_inbound() {
 	[ "$(leftovers)" = "$clean" ] && ok "stopping the service removes the routes, rules and marks" ||
 		bad "stopping the service leaves something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"
 	alive held4 && ok "the SSH session outlived everything" || bad "the SSH session died on the way"
+	# Nothing but the loss of the process that keeps the marks can end a session.
 	systemctl start masird
-	sleep 2
+	sleep 3
+	pkill -KILL -x nft
+	sleep 1
+	nft list table inet masir_tun >/dev/null 2>&1 && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
 	as_user disconnect >/dev/null 2>&1
 
 	pkill -f 'http.server 80$' 2>/dev/null
