@@ -83,6 +83,9 @@ func indexedList(st *listState, count int, row func(int)) ui.Element {
 				reorder(rows, min(max(to, first), end))
 			}
 		})
+		if st.Group != nil {
+			keepInGroup(list, group)
+		}
 	}
 	st.list = list
 	if st.scroll == nil || st.pending {
