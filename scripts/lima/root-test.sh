@@ -93,7 +93,8 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 # --- a session daemon: no service at all ---
-check "connect without a service" r connect
+# --yes: this runs over SSH, where the tunnel would be on trial (see trial-test.sh).
+check "connect without a service" r connect --yes --no-check
 check "the tunnel is up in a session daemon" tun_up
 [ -S "$sock" ] && ok "the daemon answers on root's socket" || bad "no $sock"
 r status --no-check
@@ -122,7 +123,13 @@ if [ -n "${SUB_URL:-}" ]; then
 else
 	note "no python3 and no SUB_URL: no subscription"
 fi
-check "connect through the service" r connect
+r connect --yes
+code=$?
+if [ -n "${SUB_URL:-}" ]; then # a server that doesn't answer
+	[ "$code" = 30 ] && ok "connect through the service, and hear that its server doesn't respond" || bad "connect: exit $code, want 30: $(last)"
+else
+	[ "$code" = 0 ] && ok "connect through the service" || bad "connect: exit $code: $(last)"
+fi
 check "the tunnel is up through the service" tun_up
 r status --no-check
 check "status says privileged, service" has "Active (privileged, service)"

@@ -192,11 +192,14 @@ run_guest() {
 	bad=0
 	if [ "$flags" = openrc ]; then
 		script="$root/scripts/lima/openrc-test.sh"
-		guest "$vm" "$script" "SUB_URL='$sub_url'" || bad=1
-		say "   -- after a reboot"
-		reboot_guest "$vm" && guest "$vm" "$script" PHASE=boot || bad=1
-		say "   -- masir daemon disable"
-		guest "$vm" "$script" PHASE=remove || bad=1
+		for as in user root; do
+			say "   -- for $as"
+			guest "$vm" "$script" "AS=$as" "SUB_URL='$sub_url'" || bad=1
+			say "   -- after a reboot"
+			reboot_guest "$vm" && guest "$vm" "$script" "AS=$as" PHASE=boot || bad=1
+			say "   -- masir daemon disable"
+			guest "$vm" "$script" "AS=$as" PHASE=remove || bad=1
+		done
 	else
 		guest "$vm" "$guest_script" "SUB_URL='$sub_url'" "GEO='$geo'" "MASIR_LIMA_DISTRO='$vm'" || bad=1
 		# From a file, not stdin: it starts itself again where sudo can't run.

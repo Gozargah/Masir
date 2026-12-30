@@ -144,9 +144,9 @@ if [ -n "${SUB_URL:-}" ]; then
 	else
 		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1 ||
 			bad "masir use failed: $(tail -1 /tmp/use.log)"
-		su - "$u" -c "/usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "/usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if ip -br link 2>/dev/null | grep -qE '^(tun|utun)'; then
-			ok "TUN is up after masir connect"
+			ok "TUN is up after masir connect --yes"
 		else
 			bad "no tun device after connect: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		fi
@@ -204,7 +204,7 @@ if [ -n "${SUB_URL:-}" ]; then
 			EOF
 			# Xray looks its server up once and remembers it, so count from the start.
 			[ "${1:-}" = restart ] && systemctl restart masird && sleep 5
-			[ "${1:-}" = connect ] && su - "$u" -c "/usr/local/bin/masir connect" >/dev/null 2>&1
+			[ "${1:-}" = connect ] && su - "$u" -c "/usr/local/bin/masir connect --yes" >/dev/null 2>&1
 			resolvectl flush-caches
 			timeout 12 getent hosts "leak$RANDOM.example.com" >/dev/null 2>&1
 			answered=""
@@ -342,12 +342,12 @@ if [ -n "${SUB_URL:-}" ]; then
 		echo 'nameserver 127.0.0.53' >/run/masir-test/resolv.conf
 		mount --bind /run/masir-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
 		systemctl restart masird && sleep 3
-		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		! ip -br link | grep -qE '^(tun|utun)' && grep -q 'start systemd-resolved' /tmp/connect.log &&
 			ok "masir refuses while DNS points at a stopped systemd-resolved" ||
 			bad "with DNS at a stopped systemd-resolved: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		echo "nameserver $lan" >/run/masir-test/resolv.conf
-		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if nft --version >/dev/null 2>&1; then
 			answered=""
 			for proto in udp tcp; do ask_lan "$proto" && answered="$answered $proto"; done
