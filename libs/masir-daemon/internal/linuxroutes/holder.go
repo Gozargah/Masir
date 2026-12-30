@@ -42,8 +42,7 @@ func holdTable(ctx context.Context, rules string) (release func(), ended <-chan 
 		_ = cmd.Process.Kill()
 		<-gone
 	}
-	// A command is one line there.
-	if _, err := io.WriteString(in, strings.ReplaceAll(strings.TrimSpace(rules), "\n", ";")+"\n"); err != nil {
+	if _, err := io.WriteString(in, commandLine(rules)); err != nil {
 		release()
 		return nil, nil, err
 	}
@@ -67,6 +66,12 @@ func holdTable(ctx context.Context, rules string) (release func(), ended <-chan 
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
+}
+
+// commandLine is rules as somebody would type them: a command is one line there, and with GNU
+// readline a tab completes a word.
+func commandLine(rules string) string {
+	return strings.NewReplacer("\n", ";", "\t", " ").Replace(strings.TrimSpace(rules)) + "\n"
 }
 
 // lockedBuffer collects what a running command writes.

@@ -364,6 +364,15 @@ func TestMarkRules(t *testing.T) {
 	}
 }
 
+func TestCommandLine(t *testing.T) {
+	if got, want := commandLine("table inet t {\n\tflags owner\n}\n"), "table inet t {; flags owner;}\n"; got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if line := commandLine(markRules("utun10", ports{}, nil, true)); strings.Count(line, "\n") != 1 || strings.Contains(line, "\t") {
+		t.Fatalf("not one line without tabs: %q", line)
+	}
+}
+
 func TestForeignMarks(t *testing.T) {
 	exact := rule{priority: 100, mark: 1, mask: 0xffffffff, table: 100}
 	have := append(wantedRules(false, nil, nil), exact, exact,

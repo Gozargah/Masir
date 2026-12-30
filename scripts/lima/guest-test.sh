@@ -224,6 +224,7 @@ check_inbound() {
 	sleep 2
 	as_user connect >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' || bad "no tunnel for the inbound checks: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+	nft list table inet masir_tun 2>/dev/null | grep -q 'flags owner' && ok "the marks belong to the daemon" || bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)"
 	alive held4 && ok "an SSH session survives connect" || bad "an SSH session died on connect"
 	case "$(banner 10.200.0.1 22)" in SSH-*) ok "a new connection from the internet reaches a service" ;; *) bad "a new connection from the internet gets no answer" ;; esac
 	[ "$(peer timeout 20 ssh -n -i /run/masir-inbound/key -o BatchMode=yes -o StrictHostKeyChecking=no \
