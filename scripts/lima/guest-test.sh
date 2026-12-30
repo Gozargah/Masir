@@ -4,6 +4,7 @@
 # service's ownership of its socket, and SELinux where it exists.
 #
 #   SUB_URL=https://… GEO=1 bash guest-test.sh
+#   ONLY=no-ipv6 bash guest-test.sh   # after a full run, booted with ipv6.disable=1
 #
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
@@ -179,6 +180,32 @@ leftovers() {
 	ip -6 route show table 7353 2>/dev/null
 	nft list tables 2>/dev/null | grep masir_tun
 }
+# IPv6 can be off in two ways: the disable_ipv6 sysctl, where the kernel refuses addresses
+# and routes, and the kernel parameter ipv6.disable=1, where it knows nothing of IPv6. $1
+# says which. Nothing may be tried that fails, now or by the check that runs every 10 s.
+check_without_ipv6() {
+	local since report said
+	since=$(date '+%F %T')
+	as_user connect >/tmp/connect.log 2>&1
+	ip -br link | grep -qE '^utun' && ok "$1: the tunnel comes up" || {
+		bad "$1: no tunnel: $(tail -4 /tmp/connect.log | tr '\n' ' ')"
+		return
+	}
+	case "$(ip -4 route get 1.1.1.1)" in *"dev utun"*) ok "$1: IPv4 goes into the tunnel" ;; *) bad "$1: IPv4 passes by the tunnel" ;; esac
+	[ -z "$(ip -6 rule 2>/dev/null | grep -E 'lookup 7353|fwmark')" ] || bad "$1: there are routing rules for IPv6"
+	report=$(as_user doctor 2>&1)
+	printf '%s\n' "$report" | grep -qE 'Default route: +✔' && printf '%s\n' "$report" | grep -qE 'Inbound connections: +✔' &&
+		! printf '%s\n' "$report" | grep -qE 'IPv6 path: +[^✔]' && ok "$1: doctor finds nothing wrong with the network" ||
+		bad "$1: doctor: $(printf '%s\n' "$report" | grep -E 'route|Inbound|IPv6' | tr '\n' ' ')"
+	[ "$(timeout 21 ip monitor rule 2>/dev/null | wc -l)" = 0 ] &&
+		! journalctl -u masird --since "$since" -o cat --no-pager | grep -E 'tunnel routes:|rule was removed' &&
+		ok "$1: nothing is repaired again and again" || bad "$1: the daemon keeps repairing"
+	said=$(timeout 6 /usr/local/bin/masir daemon hold --user "$uid" 2>/tmp/hold.log | head -1)
+	[ "$said" = holding ] && ok "$1: an update can hold traffic" || bad "$1: an update can't hold traffic: $said $(tail -1 /tmp/hold.log)"
+	as_user disconnect >/dev/null 2>&1
+	[ -z "$(leftovers 2>/dev/null | grep -E '7353|0x353|masir_tun')" ] && ok "$1: disconnect removes everything" ||
+		bad "$1: disconnect leaves: $(leftovers 2>/dev/null | grep -E '7353|0x353|masir_tun' | tr '\n' ' ')"
+}
 check_inbound() {
 	command -v nft >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1 || {
 		note "nft or ssh is missing; connections from the network cannot be checked"
@@ -219,7 +246,8 @@ check_inbound() {
 	esac
 
 	# Without a firewall the kernel tracks no connections yet, which is the hard case for
-	# the ones that exist already.
+	# the ones that exist already. Lima has a table of its own, which would make it.
+	nft flush ruleset
 	hold 10.200.0.1 held4
 	[ "$v6" = 1 ] && hold 2001:db8:1::1 held6
 	sleep 2
@@ -332,6 +360,23 @@ check_inbound() {
 	as_user disconnect >/dev/null 2>&1
 	umount "$nft_path"
 
+	if [ -d /proc/sys/net/ipv6 ]; then
+		local all default
+		all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6) default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)
+		sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+		check_without_ipv6 "disable_ipv6=1"
+		# Off for new interfaces, while another one has it: that traffic belongs in the tunnel.
+		sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=1
+		ip addr add 2001:db8:1::1/64 dev pub0 nodad 2>/dev/null
+		as_user connect >/tmp/connect.log 2>&1
+		case "$(ip -6 route get 2001:db8:ffff::1 2>&1)" in
+		*"dev utun"*) ok "IPv6 that only new interfaces lack goes into the tunnel" ;;
+		*) bad "IPv6 that only new interfaces lack passes by the tunnel: $(tail -2 /tmp/connect.log | tr '\n' ' ')" ;;
+		esac
+		as_user disconnect >/dev/null 2>&1
+		sysctl -qw net.ipv6.conf.all.disable_ipv6="$all" net.ipv6.conf.default.disable_ipv6="$default"
+	fi
+
 	# Stopping the daemon has to clean up as well.
 	as_user connect >/dev/null 2>&1
 	systemctl stop masird
@@ -357,6 +402,20 @@ check_inbound() {
 	sed -i '/masir-inbound-test/d' "$home/.ssh/authorized_keys"
 	rm -rf /run/masir-inbound
 }
+
+finish() {
+	printf '   %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+	[ "$fail" = 0 ]
+	exit
+}
+
+# The service and its subscription are there from the full run.
+if [ "${ONLY:-}" = no-ipv6 ]; then
+	[ -d /proc/sys/net/ipv6 ] && bad "the kernel still has IPv6, so this proves nothing"
+	check_without_ipv6 "ipv6.disable=1"
+	check_inbound
+	finish
+fi
 
 if [ -n "${SUB_URL:-}" ]; then
 	su - "$u" -c "/usr/local/bin/masir sub add '$SUB_URL' --name lima" >/tmp/sub.log 2>&1 ||
@@ -452,6 +511,10 @@ if [ -n "${SUB_URL:-}" ]; then
 			count_dns connect
 			[ "$own" -gt 0 ] && ok "Xray gets out again after a reconnect in the same daemon" ||
 				bad "Xray's own connections did not get out after a reconnect"
+			nft delete table inet masir_dns
+			sleep 5
+			nft list table inet masir_dns >/dev/null 2>&1 && ok "a removed DNS rule comes back beside systemd-resolved" ||
+				bad "a removed DNS rule does not come back beside systemd-resolved"
 		fi
 		# A restart into a new version must not let traffic out around the tunnel. Count what
 		# leaves for an address that only the prober asks, past Xray's own packets, which carry
@@ -492,12 +555,37 @@ if [ -n "${SUB_URL:-}" ]; then
 			printf '\0\0\0\0\0' >/tmp/empty.grpc
 			su - "$u" -c "curl -sS -m 15 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart"
 		}
+		# Measure the latency of a config that connects to $1; $2 is more of its outbound.
+		measure() {
+			local config='{"outbounds":[{"protocol":"freedom","settings":{"redirect":"'$1':443"}'$2'}]}' size
+			size=$(printf '%02x' ${#config}) # below 128, so one byte of protobuf
+			printf "\\0\\0\\0\\0\\x$(printf '%02x' $((${#config} + 2)))\\x0a\\x$size%s" "$config" >/tmp/measure.grpc
+			su - "$u" -c "curl -sS -m 4 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/measure.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/TestLatency" >/dev/null 2>&1
+		}
 		starts() { journalctl -u masird --since "$began" -o cat --no-pager | grep -c 'starting: user='; }
 		tunnel_up() { ip -br link | grep -qE '^(tun|utun)'; }
 		held() { pgrep -f 'daemon hold' >/dev/null; }
 		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
 			note "nft or curl with HTTP/2 is missing; restarts into a new version cannot be checked"
 		else
+			# A latency measurement is of the real network, also for a server whose config sets a
+			# mark of its own. Nothing answers at that address; the packets are what counts.
+			for sockopt in '' ',"streamSettings":{"sockopt":{"mark":255}}'; do
+				nft -f - <<-EOF
+					table inet masir_test {
+					 chain out {
+					  type filter hook postrouting priority 10;
+					  ip daddr 198.51.100.77 oifname "$dev" counter
+					  ip daddr 198.51.100.77 oifname "utun*" counter
+					 }
+					}
+				EOF
+				measure 198.51.100.77 "$sockopt"
+				set -- $(nft list table inet masir_test | awk '/daddr 198.51.100.77/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
+				nft delete table inet masir_test
+				[ "${1:-0}" -gt 0 ] && [ "${2:-0}" = 0 ] && ok "a latency measurement passes by the tunnel${sockopt:+, whatever mark its config sets}" ||
+					bad "a latency measurement${sockopt:+ with a mark of its own} sent ${1:-0} packets on $dev and ${2:-0} into the tunnel"
+			done
 			leaked systemctl restart masird || bad "a plain restart failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
 				bad "no packet left during a plain restart, so the next checks prove nothing"
@@ -636,5 +724,4 @@ else
 	note "geo update not requested (--geo)"
 fi
 
-printf '   %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
-[ "$fail" = 0 ]
+finish

@@ -6,6 +6,7 @@
 #   bash scripts/lima-test.sh                 # ubuntu, arch, fedora
 #   bash scripts/lima-test.sh arch fedora     # only these
 #   bash scripts/lima-test.sh --geo           # also update geo data in each guest
+#   bash scripts/lima-test.sh --no-reboot     # skip the part that boots without IPv6
 #   bash scripts/lima-test.sh --recreate      # delete and boot the VMs again
 #   bash scripts/lima-test.sh --keep          # leave the VMs running afterwards
 #   bash scripts/lima-test.sh --clean         # remove the test VMs afterwards
@@ -23,6 +24,7 @@ guest_script="$root/scripts/lima/guest-test.sh"
 port=${MASIR_LIMA_PORT:-8793}
 geo=0
 recreate=0
+reboot=1
 keep=0
 clean=0
 only=""
@@ -31,13 +33,14 @@ failed=""
 skipped=""
 
 usage() {
-	sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
 	exit "${1:-0}"
 }
 
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--geo) geo=1 ;;
+	--no-reboot) reboot=0 ;;
 	--recreate) recreate=1 ;;
 	--keep) keep=1 ;;
 	--clean) clean=1 ;;
@@ -148,7 +151,7 @@ ensure_vm() {
 }
 
 run_guest() {
-	vm=$1
+	vm=$1 part=${2:-}
 	cfg="$HOME/.lima/$vm/ssh.config"
 	[ -f "$cfg" ] || {
 		say "   no ssh config at $cfg"
@@ -158,8 +161,29 @@ run_guest() {
 	# images ship broken.
 	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$vm:/tmp/" </dev/null || return 1
 	ssh -F "$cfg" -o BatchMode=yes "lima-$vm" \
-		"sudo env SUB_URL='$sub_url' GEO='$geo' MASIR_LIMA_DISTRO='$vm' bash -s" \
+		"sudo env SUB_URL='$sub_url' GEO='$geo' ONLY='$part' MASIR_LIMA_DISTRO='$vm' bash -s" \
 		<"$guest_script"
+}
+
+# run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and
+# back again, because the next run uses the same guest.
+run_guest_without_ipv6() {
+	vm=$1
+	cfg="$HOME/.lima/$vm/ssh.config"
+	ipv6_boot() {
+		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo bash -s $1" <"$root/scripts/lima/ipv6-boot.sh" || return 1
+		# A guest that takes too long to shut down can't be started again until it is stopped.
+		limactl stop "$vm" </dev/null >/dev/null 2>&1 || limactl stop -f "$vm" </dev/null >/dev/null 2>&1
+		limactl start --tty=false "$vm" </dev/null >/dev/null 2>&1 && wait_ready "$vm"
+	}
+	if ! ipv6_boot off; then
+		say "   SKIP  this guest can't be booted with ipv6.disable=1"
+		return 0
+	fi
+	run_guest "$vm" no-ipv6
+	result=$?
+	ipv6_boot on || say "   note: $vm still boots without IPv6; --recreate replaces it"
+	return "$result"
 }
 
 summary() {
@@ -192,6 +216,11 @@ while IFS=$'\t' read -r distro template vmtype flags <&3; do
 	say "   log: $log (tail -f it to watch this guest)"
 	run_guest "masir-test-$distro" 2>&1 | tee "$log"
 	status=${PIPESTATUS[0]}
+	if [ "$reboot" = 1 ] && [ -n "$sub_url" ]; then
+		say "   again without IPv6 in the kernel"
+		run_guest_without_ipv6 "masir-test-$distro" 2>&1 | tee -a "$log"
+		[ "${PIPESTATUS[0]}" = 0 ] || status=1
+	fi
 	[ "$status" = 0 ] && passed="$passed $distro" || failed="$failed $distro"
 
 	if [ "$keep" = 0 ] && [ "$clean" = 1 ]; then

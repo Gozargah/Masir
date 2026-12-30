@@ -179,7 +179,9 @@ subscriptions while smoke-testing unless that is the change under test.
   (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
   routes and remove them after: Xray resets a connection it doesn't know. That is also why
   a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
-  stays exact, because `inet masir_dns` compares all of it. `make lima-test` holds an SSH
+  stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
+  measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
+  address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
   session across every change.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS

@@ -34,6 +34,7 @@ does not boot under Virtualization.framework, so the `arch` guest is pinned to Q
 make lima-test                          # ubuntu, arch, fedora
 make lima-test LIMA_FLAGS="--only arch,fedora"
 bash scripts/lima-test.sh --geo         # also run `masir update geo` in each guest
+bash scripts/lima-test.sh --no-reboot   # skip the part that boots without IPv6
 bash scripts/lima-test.sh --recreate    # delete and boot the guests again
 bash scripts/lima-test.sh --keep        # leave them running (limactl shell masir-test-arch)
 bash scripts/lima-test.sh --clean       # delete them afterwards
@@ -74,6 +75,12 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   the script looks 14 seconds later. With one that crashes it does when the script looks
   after eight. This needs `nft` and a `curl` with HTTP/2
   in the guest, and is a `SKIP` without them.
+- A latency measurement leaves by the network interface and not by the tunnel, also for a
+  config that sets a socket mark of its own.
+- masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
+  `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
+  and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
+  the boot loader.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.

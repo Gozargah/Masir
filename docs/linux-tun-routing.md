@@ -45,7 +45,8 @@ a service when it adds the table. Connections to those stay outside the tunnel. 
 machine itself had opened moves into the tunnel, which ends it.
 
 The table is added before the routes and removed after them: Xray answers a packet of a
-connection that it doesn't know with a reset.
+connection that it doesn't know with a reset. It is added before the DNS table too, since
+that one makes the kernel track connections, which must not begin without these rules.
 
 ## Others
 
@@ -61,6 +62,40 @@ connection that it doesn't know with a reset.
 - **Strict reverse path filter** (`rp_filter=1`). The kernel then drops a packet if the way
   back is another interface. Masir marks incoming packets too and turns on
   `net.ipv4.conf.all.src_valid_mark` until the tunnel stops.
+
+## Latency measurements
+
+A latency measurement is of the real network. It never goes through masir's own tunnel, also
+not while that runs: a measurement through the selected server would say nothing about
+another one.
+
+The daemon measures in a helper process, which is the same executable started again
+(`libs/masir-daemon/internal/xray/probe*.go`). As in the daemon, each socket that Xray opens
+there gets the mark `0x353` (`mark_linux.go`), so rule 32763 sends it to the main table and
+the DNS table lets it pass. The helper isn't bound to the physical interface, so the mark is
+all that keeps it out. A config can set a mark of its own (`sockopt.mark`), which Xray applies
+later; while the tunnel runs, the helper removes that.
+
+What this doesn't cover is the name of a server. The helper asks the system's resolver, and
+that is Masir's while the tunnel runs. The fastest of two requests counts, and the second one
+uses the connection of the first, so the lookup isn't part of the result.
+
+Another VPN that takes the machine's traffic takes the measurements too.
+
+## IPv6
+
+Masir has no IPv6 of its own: the tunnel takes IPv6 in to refuse it, so that programs use
+IPv4 at once instead of going around the tunnel. Where IPv6 is off, there is nothing to take
+in, and the kernel refuses what Masir would set up for it. Then the tunnel gets no IPv6
+address, route or rule:
+
+- with the sysctl `net.ipv6.conf.default.disable_ipv6=1`, which `all` sets as well;
+- with the kernel parameter `ipv6.disable=1`, or a kernel without IPv6.
+
+If only new interfaces have it off and another one has an address, the daemon turns it on for
+the tunnel. The hold during an update doesn't do that: such a machine's IPv6 leaves directly
+until the new version runs. When somebody turns IPv6 on or off while the tunnel runs, the
+regular check notices within ten seconds.
 
 ## Lifecycle
 
@@ -105,6 +140,9 @@ the daemon uses it within seconds.
   address, so its clients get nothing. Binding it to the machine's address helps. Services
   that use `IP_PKTINFO`, such as WireGuard and most DNS and QUIC servers, aren't affected.
 - Connections that the firewall excludes from tracking (`notrack`) aren't recognised.
+- If something else, such as Docker, made the kernel start to track connections while an SSH
+  session was open already, the kernel may take that session for one that this machine opened.
+  Then it ends when masir connects.
 - With the strict reverse path filter, connections that the machine forwards without NAT to
   a public address behind it are dropped.
 
