@@ -388,6 +388,9 @@ func TestConnectivityFailed(t *testing.T) {
 }
 
 func TestRemoteSession(t *testing.T) {
+	above := sshAbove
+	t.Cleanup(func() { sshAbove = above })
+	sshAbove = func() (bool, string) { return false, "" } // these tests may run over SSH
 	names := []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}
 	for _, n := range names {
 		t.Setenv(n, "")
@@ -401,6 +404,24 @@ func TestRemoteSession(t *testing.T) {
 			t.Errorf("%s doesn't count", n)
 		}
 		t.Setenv(n, "")
+	}
+}
+
+// `su -` clears sshd's variables, and the session is as remote as before.
+func TestRemoteSessionBehindSu(t *testing.T) {
+	above := sshAbove
+	t.Cleanup(func() { sshAbove = above })
+	for _, n := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+		t.Setenv(n, "")
+	}
+	const from = "192.0.2.7 51000 198.51.100.1 22"
+	sshAbove = func() (bool, string) { return true, from }
+	if !remoteSession() || sshConnection() != from {
+		t.Errorf("remote = %v, connection = %q", remoteSession(), sshConnection())
+	}
+	t.Setenv("SSH_CONNECTION", "here") // this process knows better than those above it
+	if sshConnection() != "here" {
+		t.Errorf("connection = %q", sshConnection())
 	}
 }
 

@@ -1,13 +1,44 @@
 package main
 
 import (
+	"bytes"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
 
 func remoteDesktop() bool { return false }
+
+var procDir = "/proc" // tests have their own
+
+func processAt(pid int) (process, bool) {
+	dir := filepath.Join(procDir, strconv.Itoa(pid))
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return process{}, false
+	}
+	// "pid (name) state parent …", and the name can hold spaces and parentheses.
+	from, to := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
+	if from < 0 || to < from {
+		return process{}, false
+	}
+	p := process{name: string(stat[from+1 : to])}
+	if f := strings.Fields(string(stat[to+1:])); len(f) > 1 {
+		p.parent, _ = strconv.Atoi(f[1])
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "environ"))
+	for v := range bytes.SplitSeq(env, []byte{0}) {
+		if c, ok := bytes.CutPrefix(v, []byte("SSH_CONNECTION=")); ok {
+			p.sshConnection = string(c)
+		}
+	}
+	return p, true
+}
 
 // progressOf reads the session's connection from the kernel, as `ss -ti` does; no privilege
 // is needed.

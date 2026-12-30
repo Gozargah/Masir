@@ -19,7 +19,48 @@ var remoteSession = func() bool {
 			return true
 		}
 	}
+	if ssh, _ := sshAbove(); ssh {
+		return true
+	}
 	return remoteDesktop()
+}
+
+// sshConnection is what sshd said about this session's connection, or "".
+func sshConnection() string {
+	if v := os.Getenv("SSH_CONNECTION"); v != "" {
+		return v
+	}
+	_, v := sshAbove()
+	return v
+}
+
+// sshAbove looks for an SSH session among the processes that led to this one, and for its
+// connection. `su -`, `sudo su -` and `sudo -i` start with a clean environment, and that is
+// how many people become root on a server: sshd's variables are gone, and the session can be
+// cut off all the same. The connection is only known where the system shows it, which takes
+// root or the same account.
+var sshAbove = func() (ssh bool, connection string) {
+	for pid := os.Getppid(); pid > 1; {
+		p, ok := processAt(pid)
+		if !ok {
+			break
+		}
+		if p.sshConnection != "" {
+			return true, p.sshConnection
+		}
+		if strings.HasPrefix(p.name, "sshd") || p.name == "dropbear" {
+			return true, ""
+		}
+		pid = p.parent
+	}
+	return false, ""
+}
+
+// process is what sshAbove has to know about one.
+type process struct {
+	name          string // the kernel's, which can be cut short
+	parent        int
+	sshConnection string // from its environment, when it can be read
 }
 
 // replies watches whether what this system sends still reaches the person.
@@ -31,7 +72,7 @@ type replies interface {
 // watchReplies is for the session masir runs in; false when there is no way to tell. Tests
 // replace it.
 var watchReplies = func() (replies, bool) {
-	ssh, ok := parseSSHConnection(os.Getenv("SSH_CONNECTION"))
+	ssh, ok := parseSSHConnection(sshConnection())
 	if !ok {
 		return nil, false
 	}
