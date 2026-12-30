@@ -464,6 +464,13 @@ func (a *app) selectServer(s server) { a.selectServerThen(s, nil, nil) }
 // selectServerThen selects a server and runs success on the UI completion path
 // only if this request still owns the pending choice when the daemon accepts it.
 func (a *app) selectServerThen(s server, success func(), failed func(title string, err error)) {
+	a.selectServerFor("interactive", s, success, failed)
+}
+
+// selectServerFor is every selection the app makes. reason is what the daemon counts it
+// as: a choice by hand, or the fastest, in the words the command line uses.
+func (a *app) selectServerFor(reason string, s server, success func(), failed func(title string, err error)) {
+	a.stopFastest() // the last choice is the one that counts
 	if a.open == sectionServers {
 		a.onSectionClosed(sectionServers)
 		a.open = sectionNone
@@ -485,7 +492,7 @@ func (a *app) selectServerThen(s server, success func(), failed func(title strin
 		}
 	}
 	a.mutateThen("Couldn't select that server: ", settle, revert, failed, func(ctx context.Context) error {
-		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: "interactive"})
+		_, err := a.d.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: s.key.sub, ConfigId: s.key.cfg, Reason: reason})
 		return err
 	})
 }

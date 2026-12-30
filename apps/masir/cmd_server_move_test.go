@@ -19,6 +19,7 @@ type moveServersDaemon struct {
 	jsonCommandDaemon
 	refuse error
 	moves  []string // "sub:ids>before", or "sub:reset"
+	onMove func()   // what another client does just before the move
 }
 
 func newMoveServersDaemon(t *testing.T) *moveServersDaemon {
@@ -50,7 +51,18 @@ func newMoveServersDaemon(t *testing.T) *moveServersDaemon {
 
 func (d *moveServersDaemon) MoveConfigs(_ context.Context, r *pb.MoveConfigsRequest, _ ...grpc.CallOption) (*pb.MoveConfigsResponse, error) {
 	d.moves = append(d.moves, r.SubscriptionId+":"+strings.Join(r.ConfigIds, ",")+">"+r.BeforeConfigId)
-	return &pb.MoveConfigsResponse{}, d.refuse
+	if d.refuse != nil {
+		return nil, d.refuse
+	}
+	if d.onMove != nil {
+		d.onMove()
+	}
+	for _, s := range d.subs {
+		if s.Id == r.SubscriptionId {
+			s.Configs = movedBefore(s.Configs, (*pb.SubscriptionConfig).GetId, r.ConfigIds[0], r.BeforeConfigId)
+		}
+	}
+	return &pb.MoveConfigsResponse{}, nil
 }
 
 func (d *moveServersDaemon) GetActiveConfig(context.Context, *pb.GetActiveConfigRequest, ...grpc.CallOption) (*pb.GetActiveConfigResponse, error) {
@@ -86,6 +98,18 @@ func TestServerMove(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(d.moves, []string{tc.move}) || !strings.Contains(out, tc.says) {
 			t.Errorf("server move %s: moves %q, %v, output %q", tc.args, d.moves, err, out)
 		}
+	}
+}
+
+// The place it reports is the one it has, whatever another client did since it listed them.
+func TestServerMoveWhileTheListChanges(t *testing.T) {
+	d := newMoveServersDaemon(t)
+	d.onMove = func() {
+		d.subs[0].Configs = append([]*pb.SubscriptionConfig{{Id: "c5", Name: "Oslo"}}, d.subs[0].Configs...)
+	}
+	out, err := captureCommandOutput(t, func() error { return cmdServerMove(args{pos: []string{"Paris", "before", "London"}}) })
+	if err != nil || !strings.Contains(out, `"Paris" is now #3 of 5 in "Work".`) {
+		t.Errorf("%v, output %q", err, out)
 	}
 }
 

@@ -142,14 +142,12 @@ func movable(subs []Subscription, saved, failed []string) []string {
 func (m *Manager) forgetOrder(id string) {
 	saved, err := m.readOrder()
 	if err == nil {
-		i := slices.Index(saved.Subscriptions, id)
 		_, servers := saved.Servers[id]
-		if i < 0 && !servers {
+		if !servers && !slices.Contains(saved.Subscriptions, id) {
 			return
 		}
-		if i >= 0 {
-			saved.Subscriptions = slices.Delete(saved.Subscriptions, i, i+1)
-		}
+		// All of them: a file edited by hand may repeat it.
+		saved.Subscriptions = slices.DeleteFunc(saved.Subscriptions, func(listed string) bool { return listed == id })
 		delete(saved.Servers, id)
 		err = m.writeOrder(saved)
 	}

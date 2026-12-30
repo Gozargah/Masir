@@ -6263,7 +6263,8 @@ func (x *UpdateSubscriptionResponse) GetSubscription() *Subscription {
 }
 
 // Streams one result per config as each finishes; results are also saved.
-// Empty config_ids tests every config. Cancel the stream to stop early.
+// Empty config_ids tests every config. Ids the subscription doesn't have get no result;
+// NOT_FOUND if it has none of them. Cancel the stream to stop early.
 type TestSubscriptionLatencyRequest struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	SubscriptionId string                 `protobuf:"bytes,1,opt,name=subscription_id,json=subscriptionId,proto3" json:"subscription_id,omitempty"`

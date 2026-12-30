@@ -23,12 +23,14 @@ type serverPickerKey struct {
 	hasActive bool
 	movable   bool
 	unknown   bool
+	fastest   bool // the list ends with the fastest-server area
 }
 
 func (a *app) serverPickerKey() serverPickerKey {
 	a.uiRevision.Get()
 	a.uiSubs.Get()
 	a.uiStatus.Get()
+	a.uiLatency.Get() // a search for the fastest server starts and ends with it
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	a.mainServerFolds.update(query)
 	foldRev := a.serverFoldRev
@@ -36,7 +38,7 @@ func (a *app) serverPickerKey() serverPickerKey {
 		foldRev = a.mainServerFolds.rev
 	}
 	active, ok := a.activeKey()
-	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, movable: a.movableServers, unknown: a.serversUnknown()}
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, movable: a.movableServers, unknown: a.serversUnknown(), fastest: a.showsFastest()}
 }
 
 func (a *app) serverPicker(p palette) {
@@ -73,19 +75,28 @@ func (a *app) serverPickerRows(p palette) {
 	active, _ := a.activeKey()
 	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
 	a.serverItems = items
+	rows := len(items)
+	if a.showsFastest() {
+		rows++
+	}
 
 	height := a.serverListH
 	if height <= 0 {
 		height = maxMainListHeight
 	}
 	if !hasServers {
-		ui.Column().Key("server-empty").Style(style.Height(height), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
-			if a.serversUnknown() {
-				label(serversAwaited, sizeSubhead, 18, 500, p.muted)
-				return
+		ui.Column().Key("server-empty").Style(style.Height(height)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
+				if a.serversUnknown() {
+					label(serversAwaited, sizeSubhead, 18, 500, p.muted)
+					return
+				}
+				label("No matching servers", sizeSubhead, 18, 500, p.muted)
+				label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
+			})
+			if a.showsFastest() { // a search under way, which can still be stopped
+				ui.Column().Style(style.Padding(0, tw(1.5), 0, tw(1)), style.NoShrink(true)).Children(func() { a.fastestArea(p) })
 			}
-			label("No matching servers", sizeSubhead, 18, 500, p.muted)
-			label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
 		})
 		return
 	}
@@ -117,7 +128,11 @@ func (a *app) serverPickerRows(p palette) {
 	}
 	a.reorderServers(p, items)
 	a.serversList.Menu = a.serverRowMenu(serverItemMenu(items))
-	list := containListScroll(indexedList(&a.serversList, len(items), func(i int) {
+	list := containListScroll(indexedList(&a.serversList, rows, func(i int) {
+		if a.isFastestArea(i) {
+			a.fastestArea(p)
+			return
+		}
 		it := a.serverItems[i]
 		if it.group != nil {
 			g := it.group

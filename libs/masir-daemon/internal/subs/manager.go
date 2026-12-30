@@ -604,7 +604,7 @@ func sameServers(a, b []Config) bool {
 	return maps.EqualFunc(byName(a), byName(b), slices.Equal[[]server])
 }
 
-// TestLatency probes the subscription's configs (all, or just configIDs) and
+// TestLatency probes the subscription's configs (all, or those of configIDs it has) and
 // saves each result before reporting it. Probes cut short by ctx aren't saved. report is
 // called from another goroutine, one result at a time, and never after TestLatency returns.
 func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []string, probeURL string, currentTunName func() string, report func(configID string, l Latency)) error {
@@ -622,11 +622,13 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		}
 		configs = make([]Config, 0, len(configIDs))
 		for _, id := range configIDs {
-			idx, ok := byID[id]
-			if !ok {
-				return fmt.Errorf("config %q: %w", id, ErrNotFound)
+			// One can be gone since the caller read the list. The rest are still worth testing.
+			if idx, ok := byID[id]; ok {
+				configs = append(configs, s.Configs[idx])
 			}
-			configs = append(configs, s.Configs[idx])
+		}
+		if len(configs) == 0 {
+			return fmt.Errorf("config %q: %w", configIDs[0], ErrNotFound)
 		}
 	}
 

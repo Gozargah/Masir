@@ -85,7 +85,8 @@ type orderedList struct {
 
 	daemon  []string
 	pending []orderMove
-	sending bool
+	sending bool            // a move or a reset is on its way
+	reset   func()          // the reset to send when that is answered, before the pending moves
 	leaving map[string]bool // items being removed, until the daemon answers
 	held    bool            // the next move waits for one of those answers; sending stays true
 }
@@ -205,7 +206,22 @@ func (a *app) moveOrder(o *orderedList, m orderMove) {
 	}
 }
 
+// resetOrder runs reset, an RPC that undoes the moves made so far, off the main thread once
+// the one on its way is answered. Those not sent yet are dropped, and later ones wait until
+// reset has called sendMove.
+func (a *app) resetOrder(o *orderedList, reset func()) {
+	o.pending, o.reset = nil, reset
+	if !o.sending {
+		a.sendMove(o)
+	}
+}
+
 func (a *app) sendMove(o *orderedList) {
+	if reset := o.reset; reset != nil {
+		o.reset, o.sending = nil, true
+		a.async(reset)
+		return
+	}
 	for len(o.pending) > 0 && len(o.pending[0].ids) == 0 {
 		o.pending = o.pending[1:] // what it moved is gone
 	}
@@ -219,6 +235,10 @@ func (a *app) sendMove(o *orderedList) {
 		defer cancel()
 		err := o.send(ctx, m)
 		a.post(func() {
+			if o.reset != nil {
+				a.sendMove(o) // it undoes this move, whatever came of it
+				return
+			}
 			if status.Code(err) == codes.NotFound {
 				if !reflect.DeepEqual(o.pending[0], m) {
 					// An item it names was removed or renamed here meanwhile, and the daemon had

@@ -263,7 +263,12 @@ func cmdRulesMove(a args) error {
 	if err != nil {
 		return err
 	}
-	ui.Success(ui.Visual(fmt.Sprintf("Rule %q is now #%d of %d.", tag, index+1, len(rules))))
+	now, _ := listRules()
+	tags := make([]string, len(now))
+	for i, r := range now {
+		tags[i] = r.RuleTag
+	}
+	sayMoved("rule", tag, "", tags, tag)
 	return nil
 }
 

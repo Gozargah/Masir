@@ -206,15 +206,12 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 	if st.busy || a.subscriptionRefreshing[st.id] {
 		return
 	}
-	if o := a.serverOrders[st.id]; action == "reset-order" && o != nil && len(o.pending) > 0 {
-		return // it would undo a move the daemon hasn't made yet
-	}
 	id, session, nav := st.id, st.session, a.navRev
 	st.busy, st.err = true, ""
 	if action == "remove" {
 		a.subscriptionOrder.removing(id)
 	}
-	a.async(func() {
+	send := func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		var err error
@@ -230,6 +227,9 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			if action == "remove" {
 				a.removalAnswered(&a.subscriptionOrder, id, err == nil)
 			}
+			if action == "reset-order" {
+				a.sendMove(a.serverOrder(id))
+			}
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
 			same := a.subscriptionPage.id == id && a.subscriptionPage.session == session
@@ -239,8 +239,11 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			if !same || a.navRev != nav {
 				if err != nil {
 					title, act := "Couldn't save the subscription", "Save subscription"
-					if action == "remove" {
+					switch action {
+					case "remove":
 						title, act = "Couldn't remove the subscription", "Remove subscription"
+					case "reset-order":
+						title, act = "Couldn't reset the order", "Reset server order"
 					}
 					a.actionError(title, reportError(act, err, "try again in a moment"))
 				}
@@ -272,7 +275,12 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 				}
 			}
 		})
-	})
+	}
+	if action == "reset-order" {
+		a.resetOrder(a.serverOrder(id), send)
+		return
+	}
+	a.async(send)
 }
 
 // The card opens Details; its refresh action stays on the list.

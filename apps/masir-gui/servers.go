@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -154,21 +155,31 @@ func (a *app) testServers(only ...server) {
 	if len(targets) == 0 {
 		targets = a.subscriptions.servers
 	}
+	if slices.ContainsFunc(targets, func(s server) bool { return !a.testing[s.key] }) {
+		a.releaseFastest() // the person has moved on to a test of their own
+	}
 	a.probeServers(context.Background(), false, targets)
 }
 
 // quietProbeLimit bounds a probe nobody asked for.
 const quietProbeLimit = 2 * time.Minute
 
-// latencyIdleLimit ends a test the person started once nothing has answered for this long.
+// latencyIdleLimit ends a test the person started, or a search for the fastest server, once
+// nothing has answered for this long.
 // The whole test has no limit: a server that doesn't answer holds one of the daemon's few
 // probe slots for up to 16 seconds, so a long list of them takes many minutes.
 const latencyIdleLimit = time.Minute
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
+	a.probeFor(nil, parent, quiet, targets)
+}
+
+// probeFor measures targets, skipping the ones being measured already. pick is the
+// search for the fastest server that asked for it, or nil for a plain test.
+func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
 	generation := make(map[serverKey]uint64, len(targets))
-	started := false
+	started, startedAt := false, time.Now().UnixMilli()
 	for _, s := range targets {
 		if a.testing[s.key] {
 			continue
@@ -204,6 +215,9 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 		timedOut.Store(true)
 		cancel()
 	})
+	if pick != nil {
+		pick.idle = append(pick.idle, timer)
+	}
 	var running atomic.Int32
 	running.Store(int32(len(subIDs)))
 	for _, id := range subIDs {
@@ -231,14 +245,21 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
 					a.post(func() {
+						if pick.over() {
+							return
+						}
+						result := res.Result
 						if a.latencyGen[k] == generation[k] {
-							a.recordLatency(k, res.Result)
+							a.recordLatency(k, result)
+						} else {
+							result = nil // it measured settings the server no longer has
 						}
 						delete(a.testing, k)
 						bump(a.uiLatency)
 						if active, ok := a.activeProbeTarget(); ok && active == k && res.Result.GetError() == "" {
 							a.loadSiteIcons() // the connection works
 						}
+						a.settleFastest(k, result)
 					})
 				}
 				if len(done) < len(cfgs) {
@@ -249,22 +270,46 @@ func (a *app) probeServers(parent context.Context, quiet bool, targets []server)
 				err = context.DeadlineExceeded // not a cancellation, which is what gRPC saw
 			}
 			a.post(func() { // whatever didn't answer is no longer being measured
+				if !quiet {
+					defer a.latencyTestEnded() // also for a search that is over
+				}
+				if pick.over() {
+					return
+				}
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				// A search reports once, for all its subscriptions. One the person
+				// left for a test of their own reports as that test does.
+				reported := pick != nil && a.fastest == pick
+				if reported && pick.err == nil {
+					pick.err = err
+				}
+				var left []server
 				for _, cfg := range cfgs {
 					if !done[cfg] {
 						key := serverKey{id, cfg}
+						var late *pb.LatencyResult
 						if a.latencyGen[key] == generation[key] {
 							if result := saved[cfg]; a.newerLatency(key, result.GetTestedAtMs()) {
 								a.recordLatency(key, result)
+								if result.GetTestedAtMs() >= startedAt {
+									late = result // else it is from an earlier test
+								}
 							}
 						}
 						delete(a.testing, key)
+						if s, listed := a.subscriptions.byKey[key]; listed && err != nil && late == nil && a.borrowsFastest(key) {
+							left = append(left, s)
+							continue
+						}
+						a.settleFastest(key, late)
 					}
 				}
-				if !quiet && err != nil && !errors.Is(err, io.EOF) {
+				if len(left) > 0 {
+					a.takeOverFastest(left) // and it reports what becomes of them
+				} else if !quiet && !reported && err != nil {
 					a.fail("Couldn't complete the latency test: ", err)
-				}
-				if !quiet {
-					a.latencyTestEnded()
 				}
 				bump(a.uiLatency)
 			})

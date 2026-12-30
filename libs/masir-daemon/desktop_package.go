@@ -24,8 +24,8 @@ func VerifyDesktopPackage(list, signature []byte, path, arch string) (version, f
 	return update.VerifyDesktopPackage(list, signature, path, arch)
 }
 
-// FetchDesktopPackage downloads a desktop package and its signed list into dir, directly
-// and then through proxyURL when direct fails. proxyURL is "" or a loopback URL such as
+// FetchDesktopPackage downloads a desktop package and its signed list into dir, through
+// proxyURL and then directly when that fails. proxyURL is "" or a loopback URL such as
 // "http://127.0.0.1:<port>"; it is passed only when the proxy already runs.
 func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, proxyURL string, progress func(done, total int64)) (pkg, sums, sig string, err error) {
 	// No overall timeout: a download may rightly take long.
@@ -50,6 +50,7 @@ func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, 
 			return "", "", "", fmt.Errorf("refusing proxy %s: it must be http on the loopback address", proxyURL)
 		}
 		c.Proxy = update.SecureHTTPClient(&http.Client{Transport: transport(http.ProxyURL(u))})
+		c.Rest = &update.Rest{} // the list, its signature and the package share one
 	}
 	f, err := update.FetchDesktopPackage(ctx, update.PackageRequest{
 		Base: base, Version: version, Format: format, Arch: arch, Dir: dir, Clients: c,

@@ -72,8 +72,9 @@ func TestRulesMoveWhileTheRulesChange(t *testing.T) {
 	f := &editRulesDaemon{rules: editRules("a", "b", "c"), hasMove: true}
 	f.onMove = func(f *editRulesDaemon) { f.rules = append(editRules("new"), f.rules...) }
 	useEditRulesDaemon(t, f)
-	if err := cmdRulesMove(args{pos: []string{"c", "before", "b"}}); err != nil || strings.Join(f.tags(), " ") != "new a c b" {
-		t.Fatalf("a rule added meanwhile: %v, %v", f.tags(), err)
+	out, err := captureCommandOutput(t, func() error { return cmdRulesMove(args{pos: []string{"c", "before", "b"}}) })
+	if err != nil || strings.Join(f.tags(), " ") != "new a c b" || !strings.Contains(out, `"c" is now #3 of 4.`) {
+		t.Fatalf("a rule added meanwhile: %v, %v, output %q", f.tags(), err, out)
 	}
 
 	f.onMove = func(f *editRulesDaemon) { f.rules = editRules("new", "a", "c") }
