@@ -239,8 +239,11 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			if !same || a.navRev != nav {
 				if err != nil {
 					title, act := "Couldn't save the subscription", "Save subscription"
-					if action == "remove" {
+					switch action {
+					case "remove":
 						title, act = "Couldn't remove the subscription", "Remove subscription"
+					case "reset-order":
+						title, act = "Couldn't reset the order", "Reset server order"
 					}
 					a.actionError(title, reportError(act, err, "try again in a moment"))
 				}

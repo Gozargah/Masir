@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"reflect"
 	"slices"
@@ -22,6 +23,7 @@ type serverOrderDaemon struct {
 	*fakeDaemon
 	refuse       error
 	refuseRemove error
+	refuseReset  error
 	moves        []string // "sub:ids>before"
 	provider     map[string][]*pb.SubscriptionConfig
 }
@@ -64,8 +66,8 @@ func (d *serverOrderDaemon) RemoveLocalConfig(_ context.Context, r *pb.RemoveLoc
 
 func (d *serverOrderDaemon) ResetConfigOrder(_ context.Context, r *pb.ResetConfigOrderRequest, _ ...grpc.CallOption) (*pb.ResetConfigOrderResponse, error) {
 	d.moves = append(d.moves, r.SubscriptionId+":reset")
-	if d.refuse != nil {
-		return nil, d.refuse
+	if err := cmp.Or(d.refuseReset, d.refuse); err != nil {
+		return nil, err
 	}
 	d.configs[r.SubscriptionId] = d.provider[r.SubscriptionId]
 	delete(d.provider, r.SubscriptionId)
