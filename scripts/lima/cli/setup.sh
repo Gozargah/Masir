@@ -2,7 +2,7 @@
 # Prepares the guest for the command-line scenarios; run as root, safe to run again.
 # /opt/e2e holds what the host copied: bin/masir-0.99.0, build/geo and releases/.
 set -eu
-command -v tmux >/dev/null || { apt-get update -q && apt-get install -yq tmux; } >/dev/null
+{ command -v tmux && command -v doas || { apt-get update -q && apt-get install -yq tmux opendoas; }; } >/dev/null
 # Lima lets any process bind port 53 and lets its user sudo freely; people's machines don't.
 sysctl -qw net.ipv4.ip_unprivileged_port_start=1024
 install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir

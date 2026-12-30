@@ -15,8 +15,8 @@ LANG = "en_US.UTF-8" if MAC else "C.UTF-8"
 PATH = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 TMUX = shutil.which("tmux") or "tmux"  # Homebrew's isn't on a person's PATH here
 
-# sudo's prompt: classic or sudo-rs on Linux, and macOS's own.
-ASKS = r"(?m)^Password: *$" if MAC else r"(?i)\[sudo.*(password|authenticate)"
+# sudo's prompt: classic or sudo-rs on Linux, or that of doas, and macOS's own.
+ASKS = r"(?m)^Password: *$" if MAC else r"(?i)(\[sudo|doas \().*(password|authenticate)"
 
 LABEL = "com.masir.masird"
 DEFINITION = f"/Library/LaunchDaemons/{LABEL}.plist" if MAC else "/etc/systemd/system/masird.service"
@@ -81,6 +81,19 @@ def allow_sudo(name, allowed):
         f.writelines(rules + ([rule] if allowed else []))
     os.chmod(draft, 0o440)
     os.rename(draft, SUDOERS)
+
+
+def doas_only(name, only):
+    """Linux: gives name doas and no sudo that it can run, or the usual sudo again."""
+    sudo = os.path.realpath(shutil.which("sudo"))
+    if not only:
+        os.chmod(sudo, 0o4755)
+        os.remove("/etc/doas.conf")
+        return
+    with open("/etc/doas.conf", "w") as f:
+        f.write(f"permit persist {name}\n")
+    os.chmod("/etc/doas.conf", 0o600)
+    os.chmod(sudo, 0o4700)
 
 
 def must(cmd):
