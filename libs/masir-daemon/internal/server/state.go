@@ -28,6 +28,9 @@ type changeHooks struct {
 	begin  func()            // under s.mu before the change is validated
 	abort  func()            // under s.mu when the change did not commit
 	commit func(store.State) // under s.mu once the new state is saved and installed
+	// save replaces how the new state is saved, for a change that is more than the state.
+	// It saves all of it or nothing.
+	save func(prev, next store.State) error
 }
 
 // change edits a copy of the state, applies it, and saves it only once it runs.
@@ -67,7 +70,11 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 	if err := s.applyLocked(ctx, next, true); err != nil {
 		return err
 	}
-	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
+	save := hooks.save
+	if save == nil {
+		save = func(prev, next store.State) error { return store.SaveDiff(s.dir, prev, next) }
+	}
+	if err := save(s.state, next); err != nil {
 		// Restore pre-transaction settings such as idle before rolling the runtime
 		// back. Otherwise rollback applies the old state with idle still cleared and
 		// can leave Xray running while the abort hook marks the daemon idle again.
@@ -123,7 +130,7 @@ func (s *Server) applyLocked(ctx context.Context, st store.State, attended bool)
 
 // Selection changes collect before switching the active config.
 func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, attended, collect bool) error {
-	active, err := s.subs.Active()
+	active, err := s.activeServer()
 	if err != nil {
 		return status.Error(codes.Internal, "read selection: "+err.Error())
 	}
@@ -371,7 +378,19 @@ func (s *Server) subscriptionsRefreshed(ctx context.Context) {
 	s.refreshSubscriptionCounts()
 }
 
+// activeServer and resolveTarget read the servers as they are, or as the setup that is being
+// applied leaves them. Both expect s.mu held.
+func (s *Server) activeServer() (subs.Active, error) {
+	if s.draft != nil {
+		return s.draft.Active()
+	}
+	return s.subs.Active()
+}
+
 func (s *Server) resolveTarget(t store.Target) (subs.Config, bool) {
+	if s.draft != nil {
+		return s.draft.Find(t.SubscriptionID, t.ConfigID, t.Name)
+	}
 	return s.subs.Find(t.SubscriptionID, t.ConfigID, t.Name)
 }
 

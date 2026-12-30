@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -64,6 +66,7 @@ type Server struct {
 	logs    *hub
 	changes *signal
 	subs    *subs.Manager // set by Boot
+	draft   *subs.Draft   // what subs will hold, while a setup is applied. Guarded by mu.
 
 	upd          *updates    // set by Boot
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
@@ -159,6 +162,11 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 // done keeps subscriptions fresh and retries a config that failed to start. It fails
 // only if state can't be loaded, so a UI can still connect and fix a broken config.
 func (s *Server) Boot(ctx context.Context, dir string) error {
+	// A setup that was being saved when the last daemon died is undone before anything reads
+	// a part of it.
+	if err := userfs.RecoverTogether(filepath.Join(dir, setupJournal)); err != nil {
+		return fmt.Errorf("undo a setup that wasn't saved whole: %w", err)
+	}
 	st, err := store.Load(dir)
 	if err != nil {
 		return err
