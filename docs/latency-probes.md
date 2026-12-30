@@ -1,8 +1,8 @@
 # Latency probes and the tunnel
 
-A latency probe measures the real network. While Masir's TUN runs on macOS, Windows or FreeBSD, a
-probe's connections and its name lookups leave by the physical network and don't go through
-Masir's own tunnel. `masir status` and the app's connection check use the same probes.
+A latency probe measures the real network. While Masir's TUN runs, a probe's connections leave
+by the physical network and don't go through Masir's own tunnel. Its name lookups don't either,
+except on Linux. `masir status` and the app's connection check use the same probes.
 
 Each probe is a helper process that runs Xray without a TUN of its own, so nothing about it
 is outside the tunnel by itself. The daemon tells it which interface is its TUN and which
@@ -15,6 +15,8 @@ code that Xray uses for the daemon's own sockets. When there is no such interfac
 connection fails. It never falls back to the routes. Sockets to this computer itself
 (`127.0.0.1`, `::1`) aren't bound.
 
+- **Linux**: no interface, but the mark `0x353` that the daemon's own sockets have, for which a
+  routing rule leads past the tunnel ([Linux routing](linux-tun-routing.md#latency-measurements)).
 - **macOS**: `IP_BOUND_IF`, on the interface of the best route to that address that isn't
   the TUN's.
 - **Windows**: `IP_UNICAST_IF` and `IPV6_UNICAST_IF`, on the interface that Xray picks for
@@ -40,7 +42,11 @@ running Xray does for the names of proxy servers. If those servers can't be reac
 lookup fails and doesn't use the system's resolver. Without the TUN, probes use the system's
 resolver as before.
 
-Because of this, the direct probe can work while names don't resolve inside the tunnel.
+On Linux a probe still asks the system's resolver, which is Masir's while the tunnel runs. The
+time a lookup takes isn't measured, but where names don't resolve in the tunnel, a server with a
+name can't be measured.
+
+On the other systems the direct probe can work while names don't resolve inside the tunnel.
 `masir status` and the app's connection check look a name up on their own for that.
 
 ## Limits
