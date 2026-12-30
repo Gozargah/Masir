@@ -96,7 +96,7 @@ func TestAProxyThatFailedRests(t *testing.T) {
 		t.Fatalf("proxy %d, direct %d requests, want 1 and 3", proxy.n, direct.n)
 	}
 
-	c.Rest.until.Store(time.Now().Add(-time.Second).UnixNano()) // the rest is over
+	c.Rest.until = time.Now().Add(-time.Second) // the rest is over
 	proxy.err = nil
 	if _, err := fetchSmall(context.Background(), c, url); err != nil {
 		t.Fatal(err)
@@ -169,5 +169,33 @@ func TestACancelledRequestIsNotTriedAgain(t *testing.T) {
 	}
 	if direct.n != 0 || c.Rest.Resting() {
 		t.Errorf("direct %d requests, resting %v, want 0 and false", direct.n, c.Rest.Resting())
+	}
+}
+
+// The person selects another server while a request that failed on the old one is still
+// getting its answer directly. That answer is about the old server: the new one goes first.
+func TestAFailureOfAReplacedProxyStartsNoRest(t *testing.T) {
+	url := fileServer(t)
+	rest := &Rest{}
+	proxy := counted{err: errors.New("dead server")}
+	direct := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rest.End() // another server is selected meanwhile
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	c := Clients{Direct: direct, Proxy: proxy.client(), Rest: rest}
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if rest.Resting() {
+		t.Fatal("the new proxy rests for what the one before it failed")
+	}
+
+	// The same proxy still rests when nothing replaced it.
+	c.Direct = http.DefaultClient
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if !rest.Resting() {
+		t.Fatal("a proxy that failed where the direct path answered doesn't rest")
 	}
 }

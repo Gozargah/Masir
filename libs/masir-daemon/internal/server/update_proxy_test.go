@@ -2,6 +2,11 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -14,7 +19,28 @@ import (
 func TestAnotherProxyEndsTheRestOfUpdateRequests(t *testing.T) {
 	ctx := context.Background()
 	s := newTestServer(t)
-	sub, ids := addSub(t, s, "A", "B")
+	servers := func(b string) string {
+		tagged := func(name, host string) string {
+			return strings.Replace(trojan(host), `{"protocol"`, fmt.Sprintf(`{"tag":%q,"protocol"`, name), 1)
+		}
+		return "[" + tagged("A", "a.example.com") + "," + tagged("B", b) + "]"
+	}
+	var body atomic.Value
+	body.Store(servers("b.example.com"))
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body.Load().(string))) }))
+	defer provider.Close()
+	added, err := s.AddSubscription(ctx, &pb.AddSubscriptionRequest{Url: provider.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, ids := added.Subscription.Id, map[string]string{}
+	got, err := s.GetSubscription(ctx, &pb.GetSubscriptionRequest{Id: sub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range got.Configs {
+		ids[c.Name] = c.Id
+	}
 	sel := func(name string) {
 		t.Helper()
 		if _, err := s.SelectConfig(ctx, &pb.SelectConfigRequest{SubscriptionId: sub, ConfigId: ids[name]}); err != nil {
@@ -36,6 +62,20 @@ func TestAnotherProxyEndsTheRestOfUpdateRequests(t *testing.T) {
 	sel("B")
 	if s.updProxyRest.Resting() {
 		t.Fatal("update requests still start directly after another server was selected")
+	}
+
+	// The provider moves B to another address. It is the same server in the list, and
+	// another proxy.
+	s.updProxyRest.Start()
+	body.Store(servers("b2.example.com"))
+	if _, err := s.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: sub}); err != nil {
+		t.Fatal(err)
+	}
+	if active, err := s.subs.Active(); err != nil || active.ConfigID != ids["B"] || !strings.Contains(string(active.Outbound), "b2.example.com") {
+		t.Fatalf("selection = %s %s, %v; want B at its new address", active.ConfigID, active.Outbound, err)
+	}
+	if s.updProxyRest.Resting() {
+		t.Fatal("update requests still start directly after the selected server's settings changed")
 	}
 
 	s.updProxyRest.Start()

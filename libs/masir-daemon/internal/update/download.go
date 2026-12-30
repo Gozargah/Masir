@@ -13,7 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -34,24 +34,74 @@ type Clients struct {
 const proxyRest = 30 * time.Second
 
 // Rest is shared by the Clients of one proxy. The zero value is ready.
-type Rest struct{ until atomic.Int64 }
+type Rest struct {
+	mu    sync.Mutex
+	until time.Time
+	proxy uint64 // counts the proxies there have been; see End
+}
 
 // Resting reports whether requests start on the direct path now.
-func (r *Rest) Resting() bool { return r != nil && time.Now().UnixNano() < r.until.Load() }
+func (r *Rest) Resting() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Now().Before(r.until)
+}
 
 // Start begins the rest: the proxy failed where the direct path answered.
 func (r *Rest) Start() {
 	if r != nil {
-		r.until.Store(time.Now().Add(proxyRest).UnixNano())
+		r.startFor(r.current())
+	}
+}
+
+// current names the proxy that a request is about to try.
+func (r *Rest) current() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proxy
+}
+
+// startFor is Start for a request that tried the proxy named. When that proxy has been
+// replaced since, its failure says nothing about the one that runs now.
+func (r *Rest) startFor(proxy uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if proxy == r.proxy {
+		r.until = time.Now().Add(proxyRest)
 	}
 }
 
 // End puts the proxy first again. Its owner calls it when the proxy is another one than the
-// one that failed: a new server, or Xray started again.
+// one that failed: a new server, or Xray started again. A request still on its way through
+// the old one can't start the rest again.
 func (r *Rest) End() {
-	if r != nil {
-		r.until.Store(0)
+	if r == nil {
+		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.until = time.Time{}
+	r.proxy++
+}
+
+// answered ends the rest because the proxy answered where the direct path didn't. The
+// proxy is still the same one.
+func (r *Rest) answered() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.until = time.Time{}
 }
 
 func (c Clients) userAgent() string {
@@ -69,6 +119,7 @@ func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
 	if c.Proxy == nil {
 		return fn(SecureHTTPClient(c.Direct))
 	}
+	proxy := c.Rest.current()
 	first, second, other := c.Proxy, c.Direct, "directly"
 	if c.Rest.Resting() {
 		first, second, other = c.Direct, c.Proxy, "through the proxy"
@@ -81,9 +132,9 @@ func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
 		return fmt.Errorf("%w (%s: %w)", err, other, serr)
 	}
 	if second == c.Direct {
-		c.Rest.Start()
+		c.Rest.startFor(proxy)
 	} else {
-		c.Rest.End() // the proxy answered where the direct path didn't
+		c.Rest.answered()
 	}
 	return nil
 }
