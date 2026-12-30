@@ -25,6 +25,9 @@ const Version = 1
 // Redacted stands in for a secret that was left out.
 const Redacted = "REDACTED"
 
+// PublicDNS is the default dohDns, which says nothing about whoever uses it.
+const PublicDNS = "https://1.1.1.1/dns-query"
+
 // MaxSize bounds a file. It leaves room for the rest of the request in what the daemon
 // accepts.
 const MaxSize = 15 << 20
@@ -108,8 +111,8 @@ func (f *File) HasSecrets() bool {
 
 // Redact replaces every secret: what a server needs to be used, and the address of a
 // subscription, whose path is its key. A DNS server's address can name the account too, so
-// only publicDNS, the default one, stays.
-func (f *File) Redact(publicDNS string) {
+// only the default one stays.
+func (f *File) Redact() {
 	hidden := json.RawMessage(strconv.Quote(Redacted))
 	for i := range f.Subscriptions {
 		f.Subscriptions[i].URL = Redacted
@@ -123,7 +126,7 @@ func (f *File) Redact(publicDNS string) {
 	for i := range f.Inbounds {
 		f.Inbounds[i].Config = hidden
 	}
-	if v, ok := f.Settings["dohDns"]; ok && string(v) != strconv.Quote(publicDNS) {
+	if v, ok := f.Settings["dohDns"]; ok && string(v) != strconv.Quote(PublicDNS) {
 		f.Settings["dohDns"] = hidden
 	}
 }

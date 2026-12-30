@@ -237,9 +237,15 @@ subscriptions while smoke-testing unless that is the change under test.
   moved Masir.app is repaired, and "Remove" records `cli-install=off` in app data so the
   next launch does not reinstall it. `MASIR_CLI_INSTALL=1` forces the install from a
   development build; `MASIR_NO_CLI_INSTALL=1` disables it.
-- **What a person sets up belongs in `masir export`.** A setting in `settingsTable` is there
-  by itself; anything else needs a field in `setupFile`, a step in `planSetup`, and a line in
-  `docs/setup-file.md`. A change that older files can't mean needs a new format version.
+- **What a person sets up belongs in `masir export`.** A new setting needs a line in
+  `setupfile.SettingsOf` and in the `settings` table of `internal/setup`; anything else needs
+  a field in `setupfile.File`, a step in `internal/setup`, and a line in `docs/setup-file.md`.
+  A change that older files can't mean needs a new format version.
+- **A setup is applied whole or not at all.** `ApplySetup` plans on a `subs.Draft` and a copy
+  of the state, downloads before the change, applies Xray once through `changeWith`, and saves
+  every file with `userfs.WriteTogether`; `Boot` undoes one that was cut short. Don't apply a
+  part of a setup through another request, and don't let the CLI fall back to single requests
+  when the daemon is older.
 - **Geo files are verified, not just downloaded.** `scripts/fetch-geo.sh` checks an
   existing `build/geo` file against the source sum and downloads to a temporary file; a
   killed download must never leave a truncated `.dat` that later builds reuse. Use

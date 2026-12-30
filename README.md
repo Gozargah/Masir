@@ -270,7 +270,7 @@ masir apply setup.json && masir connect
 masir export | ssh server masir apply -
 ```
 
-Applying the same file again changes nothing. The whole file is checked before anything changes, what the file doesn't have is left alone unless you pass `--prune`, and masir isn't turned on or off. **The file holds your subscription addresses and servers**, so treat it like a password; `--redact` leaves them out. The format, the exit codes and an example for provisioning a server are in [docs/setup-file.md](docs/setup-file.md).
+Applying the same file again changes nothing. All of the file is applied or, if anything goes wrong, nothing is. What the file doesn't have is left alone unless you pass `--prune`, and masir isn't turned on or off. **The file holds your subscription addresses and servers**, so treat it like a password; `--redact` leaves them out. The format, the exit codes and an example for provisioning a server are in [docs/setup-file.md](docs/setup-file.md).
 
 ## Right-to-left text
 

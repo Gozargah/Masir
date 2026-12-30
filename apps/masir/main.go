@@ -253,8 +253,8 @@ func codedReason(code int) string {
 		return "release_unreachable"
 	case exitInvalidSetup:
 		return "invalid_setup"
-	case exitSetupPartial:
-		return "partly_applied"
+	case exitSetupFetch:
+		return "subscription_unreachable"
 	case 130:
 		return "cancelled"
 	}

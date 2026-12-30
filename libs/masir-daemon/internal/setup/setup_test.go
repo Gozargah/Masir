@@ -41,6 +41,9 @@ func TestEverySettingIsReadAsItIsWritten(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v\nwant %+v", got, want)
 	}
+	if store.DefaultSettings().DoHDNS != setupfile.PublicDNS {
+		t.Error("the default DNS server isn't the one --redact leaves in")
+	}
 	// Whoever adds a setting must decide whether a file has it. Power and Tun are what
 	// `masir connect` decides.
 	if n := reflect.TypeFor[store.Settings]().NumField(); n != len(settings)+2 {

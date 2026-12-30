@@ -77,27 +77,37 @@ A field masir doesn't know is an error, so a typing mistake can't leave somethin
 
 ## Applying it
 
-`masir apply` first checks the whole file, with the same checks the daemon makes. If anything in
-it is wrong, it lists every problem and changes nothing. Then it changes only what differs, so
-applying the same file twice does nothing the second time.
+`masir apply` is one change: all of the file is applied, or nothing is. It hands the file to the
+daemon, which works in this order:
 
-It adds subscriptions and servers first, then outbounds, inbounds and settings, then rules, then
-the active server. The `routingMode` and `alwaysOnProxy` settings come last.
+1. It checks everything in the file. If anything is wrong, it lists every problem and stops.
+2. It downloads the subscriptions that are new or have a new address.
+3. It builds the whole setup, and changes Xray once.
+4. It saves everything together, once Xray runs it.
 
-- **What the file doesn't have** is left alone and listed. `--prune` removes it. This goes
-  section by section: a file without `rules` says nothing about rules, while `"rules": []`
-  says there are none. A pruned setting goes back to its default, except `analytics`, which
-  is never turned back on for you.
+Whatever fails, and however late, the saved files and the running Xray are as they were before.
+A port that is taken, a server Xray refuses and a full disk are such failures. If the machine
+loses power while saving, the daemon undoes the unfinished part when it starts.
+
+Only what differs is changed, so applying the same file twice does nothing the second time, and
+needs no network.
+
+- **What the file doesn't have** is left alone and listed. `--prune` removes it, in the same
+  change. This goes section by section: a file without `rules` says nothing about rules, while
+  `"rules": []` says there are none. A pruned setting goes back to its default, except
+  `analytics`, which is never turned back on for you.
 - **Rules** in the file come first, in the file's order. Other rules stay after them.
 - **A subscription** is recognized by its address, or else by its name, so a new address under
   the same name replaces the old one.
-- **A server that isn't there.** A rule or `active` that names a server its subscription
-  doesn't have is skipped and reported, and the rest is applied. A subscription that is already
-  here isn't refreshed for this; run `masir sub update` first if the server is new.
-- **If a step fails**, apply stops there, and lists what was applied and what wasn't. Apply the
-  file again once the cause is gone, and it does the rest.
+- **A subscription that can't be downloaded** stops the whole file with exit code `43`, and
+  nothing is changed: a setup without some of its servers is half a setup. The file may be
+  fine, so try again later.
+- **A server that isn't there.** When a rule or `active` names a server that its subscription
+  doesn't have, masir refreshes that subscription once, since the provider may have added it.
+  If the server still isn't there, the file can't be applied, and nothing is changed.
 
-`--dry-run` shows the changes and makes none:
+`--dry-run` shows the changes and makes none. The daemon does the same work, downloads
+included, and stops before the change, so it finds the same problems:
 
 ```
 + subscription "Work": provider.example, refreshed every 6h
@@ -105,17 +115,22 @@ the active server. The `routingMode` and `alwaysOnProxy` settings come last.
 + rule "ads": goes to block
 ```
 
-`--json` prints one object with `changed`, `dryRun`, `changes`, `notApplied`, `notInFile` and
-`unresolved`.
+`--json` prints one object with `changed`, `dryRun`, `changes` and `notInFile`.
+
+The daemon has to be as new as the `masir` you run. An older one can't apply a setup, and masir
+says how to update it.
 
 | Exit code | Meaning |
 |---|---|
 | `0` | The setup is in place, whether or not anything had to change |
-| `1` | Something else failed, such as an unreachable daemon or provider. Nothing was changed |
-| `30` | The file can't be applied. Nothing was changed |
-| `31` | A part of the file is applied and a part isn't, or the daemon stopped answering and it isn't known |
-| `32` | With `--exit-code` only: something changed, or would with `--dry-run` |
+| `1` | Something else failed, such as a port that is taken or an unreachable daemon. Nothing was changed |
+| `40` | The file can't be applied here. Nothing was changed; correct the file |
+| `42` | With `--exit-code` only: something changed, or would with `--dry-run` |
+| `43` | A subscription couldn't be downloaded. Nothing was changed; try again later |
 | `130` | You stopped it |
+
+If the daemon doesn't answer in time, or you stop masir while it applies, the setup may be in
+place or not, but never half of it. Apply the file again to be sure.
 
 ## Secrets
 
@@ -151,7 +166,16 @@ ln -sf /opt/masir-cli/masir /usr/local/bin/masir
 
 # The service runs as root, for TUN. Everything else runs as the account it serves.
 masir daemon enable --user "$(id -u "$user")"
-sudo -Hu "$user" /usr/local/bin/masir apply - < "$here/setup.json"
+
+# A new machine may not reach the subscription yet, which is exit code 43. Nothing is changed
+# then, so the same command can run again. Any other failure ends the script.
+tries=0
+until sudo -Hu "$user" /usr/local/bin/masir apply - < "$here/setup.json"; do
+  code=$?
+  tries=$((tries + 1))
+  if [ "$code" -ne 43 ] || [ "$tries" -ge 10 ]; then exit "$code"; fi
+  sleep 30
+done
 sudo -Hu "$user" /usr/local/bin/masir connect
 ```
 
@@ -165,4 +189,4 @@ User data can often be read by every program on the server, from the cloud's met
 Fetch `setup.json` from a secret store instead of writing it there.
 
 To keep a server in line with a file, run `masir apply` again whenever the file changes. With
-`--exit-code`, `32` says it changed something.
+`--exit-code`, `42` says it changed something.

@@ -8,293 +8,205 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
-	masird "github.com/Gozargah/Masir/libs/masir-daemon"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-daemon/setupfile"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
+// applyTimeout leaves the daemon time for each subscription: directly, then through the
+// proxy, and once more for a server that one doesn't have yet.
+const applyTimeout = 3 * time.Minute
+
 // applyResult is what apply did, for --json.
 type applyResult struct {
-	Changed    bool          `json:"changed"` // with dryRun: would change
-	DryRun     bool          `json:"dryRun"`
-	Changes    []setupChange `json:"changes"`
-	NotApplied []setupChange `json:"notApplied"` // what a failure left undone
-	NotInFile  []setupChange `json:"notInFile"`  // here, and left alone
-	Unresolved []string      `json:"unresolved"` // in the file, and can't be applied here
+	Changed   bool          `json:"changed"` // with dryRun: would change
+	DryRun    bool          `json:"dryRun"`
+	Changes   []setupChange `json:"changes"`
+	NotInFile []setupChange `json:"notInFile"` // here, and left alone
 }
 
+type setupChange struct {
+	Op     string `json:"op,omitempty"` // add, change or remove
+	Kind   string `json:"kind"`
+	Name   string `json:"name,omitempty"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// cmdApply hands the file to the daemon, which checks it and applies all of it or nothing.
 func cmdApply(a args) error {
-	from, asJSON, dry := a.arg(0), a.boolean("json", false), a.boolean("dry-run", false)
-	raw, err := readSetup(from, os.Stdin, func(path string) (io.ReadCloser, error) { return os.Open(path) })
-	if err != nil {
-		if errors.As(err, new(*codedError)) {
-			return err
-		}
-		return fail("can't read the setup: %v", err)
-	}
-	f, err := parseSetup(raw)
+	raw, err := readSetup(a.arg(0), os.Stdin)
 	if err != nil {
 		return err
 	}
-	st, err := loadSetupState()
+	dry, prune, asJSON := a.boolean("dry-run", false), a.boolean("prune", false), a.boolean("json", false)
+	c, err := daemon()
 	if err != nil {
 		return err
 	}
-	want, problems := f.check(st.status.GetPrivileged())
-	if len(problems) > 0 {
-		return badSetup(problems...)
+	ctx, cancel := context.WithTimeout(appCtx, applyTimeout)
+	defer cancel()
+	sp := &ui.Spinner{}
+	if !asJSON { // a provider can take a while to answer
+		sp = ui.Spin("Checking the setup")
 	}
-	prune := a.boolean("prune", false)
-	plan := planSetup(want, st, prune)
-	if problems := append(plan.problems, daemonProblems(want, st, plan, prune)...); len(problems) > 0 {
-		return badSetup(problems...)
-	}
-	if st.unreadable > 0 {
-		fmt.Fprintf(os.Stderr, "warning: the daemon can't read %s, so one the file has may be added again. `masir logs` says which.\n", counted(st.unreadable, "saved subscription"))
+	res, err := c.ApplySetup(ctx, &pb.ApplySetupRequest{Setup: raw, DryRun: dry, Prune: prune})
+	sp.Clear()
+	if err != nil {
+		return applyFailure(err, dry)
 	}
 
-	say := func(line string) {
-		if !asJSON {
-			fmt.Println(line)
-		}
+	if n := int(res.UnreadableSubscriptions); n > 0 {
+		fmt.Fprintf(os.Stderr, "warning: the daemon can't read %s, so one the file has may be added again. `masir logs` says which.\n", counted(n, "saved subscription"))
 	}
-	res := applyResult{DryRun: dry, Changes: []setupChange{}, NotApplied: []setupChange{}}
-	var failed error
-	if dry {
-		for _, s := range plan.steps {
-			for _, ch := range s.changes {
-				say(changeLine(ch))
-			}
-			res.Changes = append(res.Changes, s.changes...)
-		}
-	} else {
-		plan, failed = applyPlan(want, plan, prune, &res, asJSON)
-	}
-	res.Changed = len(res.Changes) > 0
-	res.NotInFile = append([]setupChange{}, plan.extras...)
-	res.Unresolved = append([]string{}, plan.unresolved...)
+	out := applyResult{Changed: len(res.Changes) > 0, DryRun: dry, Changes: setupChanges(res.Changes), NotInFile: setupChanges(res.NotInSetup)}
 	if asJSON {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)
-		if err := enc.Encode(res); err != nil {
+		if err := enc.Encode(out); err != nil {
 			return err
 		}
+	} else {
+		showApplied(out, prune)
 	}
-	if failed != nil {
-		return failed
-	}
-	if len(res.NotInFile) > 0 {
-		if prune {
-			say("\nNot in the file, and kept all the same:")
-		} else {
-			say("\nNot in the file, and left as they are (--prune removes them):")
-		}
-		for _, ch := range res.NotInFile {
-			say("  " + ui.Visual(ch.text()))
-		}
-	}
-	if len(res.Unresolved) > 0 {
-		done := "Everything else in the file is in place."
-		if dry {
-			done = "Nothing was changed."
-		}
-		return coded(exitSetupPartial, &userError{headline: "Some of the setup can't be applied here.",
-			details: hideAddresses(strings.Join(res.Unresolved, "\n")), note: done,
-			advice: advice{"The servers there are, with their names:", []string{"masir server list"}}})
-	}
-	if !asJSON {
-		applyOutcome(len(res.Changes), dry, st.settings.GetPower())
-	}
-	if res.Changed && a.boolean("exit-code", false) {
+	if out.Changed && a.boolean("exit-code", false) {
 		exitStatus = exitSetupChanged
 	}
 	return nil
 }
 
-func applyOutcome(changes int, dry, on bool) {
-	switch {
-	case changes == 0:
+func setupChanges(changes []*pb.SetupChange) []setupChange {
+	out := make([]setupChange, len(changes))
+	for i, c := range changes {
+		out[i] = setupChange{Op: c.Op, Kind: c.Kind, Name: c.Name, Detail: c.Detail}
+	}
+	return out
+}
+
+func showApplied(res applyResult, prune bool) {
+	mark := map[string]string{"add": ui.Green("+"), "change": ui.Yellow("~"), "remove": ui.Red("-")}
+	for _, ch := range res.Changes {
+		fmt.Println(mark[ch.Op] + " " + ui.Visual(ch.text()))
+	}
+	if len(res.NotInFile) > 0 {
+		if prune {
+			fmt.Println("\nNot in the file, and kept all the same:")
+		} else {
+			fmt.Println("\nNot in the file, and left as they are (--prune removes them):")
+		}
+		for _, ch := range res.NotInFile {
+			fmt.Println("  " + ui.Visual(ch.text()))
+		}
+	}
+	switch n := len(res.Changes); {
+	case n == 0:
 		ui.Success("Nothing to change: masir already matches the file.")
-	case dry:
-		ui.Info(fmt.Sprintf("%s would be made. Nothing was changed.", counted(changes, "change")))
+	case res.DryRun:
+		ui.Info(fmt.Sprintf("%s would be made. Nothing was changed.", counted(n, "change")))
 	default:
-		ui.Success(fmt.Sprintf("The setup is in place: %s.", counted(changes, "change")))
-		if !on {
+		ui.Success(fmt.Sprintf("The setup is in place: %s.", counted(n, "change")))
+		if st, err := currentStatus(); err == nil && !st.GetSettings().GetPower() {
 			ui.Info("masir is off. `masir connect` turns it on.")
 		}
 	}
 }
 
-func changeLine(ch setupChange) string {
-	mark := map[string]string{"add": ui.Green("+"), "change": ui.Yellow("~"), "remove": ui.Red("-")}[ch.Op]
-	return mark + " " + ui.Visual(ch.text())
+// text is one difference on a line: rule "ads": goes to block.
+func (ch setupChange) text() string {
+	s := ch.Kind
+	if ch.Kind == "setting" {
+		s += " " + ch.Name
+	} else if ch.Name != "" {
+		s += " " + strconv.Quote(ch.Name)
+	}
+	if ch.Detail != "" {
+		s += ": " + ch.Detail
+	}
+	return s
 }
 
-// daemonProblems asks the daemon's own code whether it would save what the plan adds or
-// changes. What is here already isn't held against the file.
-func daemonProblems(w *setupWant, st *setupState, plan *setupPlan, prune bool) []string {
-	items := func(want []setupItem) (out []masird.SetupItem) {
-		for _, it := range want {
-			out = append(out, masird.SetupItem{Tag: it.Tag, Config: it.Config})
-		}
-		return out
-	}
-	inbounds, outbounds := items(w.Inbounds), items(w.Outbounds)
-	if !prune || w.Outbounds == nil { // a rule in the file may use one that is only here
-		for _, t := range st.outbounds {
-			if !slices.ContainsFunc(w.Outbounds, func(it setupItem) bool { return it.Tag == t.Tag }) {
-				outbounds = append(outbounds, masird.SetupItem{Tag: t.Tag, Config: json.RawMessage(t.Json)})
-			}
-		}
-	}
-	rules := make([]masird.SetupRule, len(w.Rules))
-	for i, r := range w.Rules {
-		target := r.Target
-		if r.Via != nil {
-			target = "config:a/server" // looked up by the plan
-		}
-		rules[i] = masird.SetupRule{Name: r.Name, Match: r.Match, Target: target}
-	}
-	var out []string
-	for _, p := range masird.CheckSetup(st.status.GetGeoDir(), inbounds, outbounds, rules) {
-		if plan.touched[p.Kind+" "+p.Name] {
-			out = append(out, fmt.Sprintf("%s %q: %s.", capitalize(p.Kind), p.Name, strings.TrimSuffix(p.Message, ".")))
-		}
-	}
-	return out
-}
+const maxProblems = 20
 
-// applyPlan runs the plan and fills res. It returns the plan that was in force at the end,
-// for what it leaves alone, and stops at the first request the daemon refuses.
-func applyPlan(want *setupWant, plan *setupPlan, prune bool, res *applyResult, quiet bool) (*setupPlan, error) {
-	sources := slices.DeleteFunc(slices.Clone(plan.steps), func(s setupStep) bool { return !s.source })
-	rest := slices.DeleteFunc(slices.Clone(plan.steps), func(s setupStep) bool { return s.source })
-	if err := runSteps(sources, rest, res, quiet); err != nil {
-		return plan, err
-	}
-	if len(sources) > 0 {
-		// The servers are here now, so what names one can be looked up.
-		st, err := loadSetupState()
-		if err != nil {
-			return plan, stopped("Couldn't read the new state.", err, rest, res)
-		}
-		plan = planSetup(want, st, prune)
-		plan.unresolved = append(plan.unresolved, plan.problems...)
-		rest = slices.DeleteFunc(plan.steps, func(s setupStep) bool { return s.source })
-	}
-	return plan, runSteps(rest, nil, res, quiet)
-}
-
-func runSteps(steps, after []setupStep, res *applyResult, quiet bool) error {
-	sp := &ui.Spinner{}
-	defer func() { sp.Clear() }() // the lines around it say how it ended
-	for i, s := range steps {
-		if !quiet && s.source { // a provider can take a while to answer
-			doing := "Applying: " + ui.Visual(s.changes[0].text())
-			if i == 0 {
-				sp = ui.Spin(doing)
-			}
-			sp.Message(doing)
-		}
-		_, err := callOnce(func(ctx context.Context, c pb.DaemonServiceClient) (struct{}, error) {
-			return struct{}{}, s.run(ctx, c)
-		})
-		if err != nil {
-			return stopped(couldNot(s), err, append(slices.Clone(steps[i:]), after...), res)
-		}
-		if !quiet {
-			resume := ui.PauseSpinner()
-			for _, ch := range s.changes {
-				fmt.Println(changeLine(ch))
-			}
-			resume()
-		}
-		res.Changes = append(res.Changes, s.changes...)
-	}
-	return nil
-}
-
-func couldNot(s setupStep) string {
-	var names []string
-	for _, ch := range s.changes {
-		if ch.Kind == "active server" {
-			return "Couldn't switch the active server."
-		}
-		if ch.Kind == "setting" {
-			names = append(names, ch.Name)
-		} else {
-			names = append(names, fmt.Sprintf("%q", ch.Name))
-		}
-	}
-	ch := s.changes[0]
-	kind := ch.Kind
-	if len(names) > 1 {
-		kind += "s"
-	}
-	return fmt.Sprintf("Couldn't %s the %s %s.", ch.Op, kind, strings.Join(names, ", "))
-}
-
-// stopped reports a request that failed: what is applied by then, and what isn't.
-func stopped(headline string, err error, left []setupStep, res *applyResult) error {
-	for _, s := range left {
-		res.NotApplied = append(res.NotApplied, s.changes...)
-	}
-	quit := cancelled(err)
-	if quit && len(res.Changes) == 0 {
+// applyFailure says why nothing was changed, with an exit code that tells a script whether
+// to correct the file or to try again.
+func applyFailure(err error, dry bool) error {
+	if cancelled(err) {
 		return err
 	}
-	if !quit {
-		cliDiagnostic("Apply a setup", err)
-	}
-	reason, adv := describe(err)
-	if len(left) > 0 && left[0].changes[0].Kind == "subscription" {
-		reason = subscriptionFailure(err)
-		if !strings.Contains(err.Error(), "connection error") {
-			adv = advice{} // it is about refreshing one that is here
+	var problems []*errdetails.BadRequest_FieldViolation
+	for _, d := range status.Convert(err).Details() {
+		if bad, ok := d.(*errdetails.BadRequest); ok {
+			problems = bad.FieldViolations
 		}
 	}
-	switch status.Code(err) {
-	case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.FailedPrecondition, codes.Aborted:
+	show := func(text func(*errdetails.BadRequest_FieldViolation) string) string {
+		var lines []string
+		for _, p := range problems {
+			lines = append(lines, hideAddresses(text(p)))
+		}
+		if more := len(lines) - maxProblems; more > 0 {
+			lines = append(lines[:maxProblems], fmt.Sprintf("and %d more", more))
+		}
+		return strings.Join(lines, "\n")
+	}
+	const unchanged = "Nothing was changed."
+	switch errorReason(err) {
+	case "SETUP_INVALID":
+		return coded(exitInvalidSetup, &userError{headline: "This setup can't be applied.", note: unchanged, cause: err,
+			details: show(func(p *errdetails.BadRequest_FieldViolation) string { return p.Description })})
+	case "SETUP_FETCH_FAILED":
+		return coded(exitSetupFetch, &userError{headline: "Couldn't download every subscription the setup needs.", cause: err,
+			details: show(func(p *errdetails.BadRequest_FieldViolation) string {
+				return fmt.Sprintf("%q: %s", p.Field, failure.RefreshHint(errors.New(p.Description), false))
+			}),
+			note: unchanged + " Apply the file again once they can be reached."})
+	}
+
+	code := status.Code(err)
+	lost := code == codes.DeadlineExceeded || (code == codes.Unavailable && strings.Contains(err.Error(), "connection error"))
+	if lost && !dry {
+		// The daemon works on: a setup is applied whole or not at all, but which isn't known.
+		return &userError{headline: "The daemon didn't answer, so the setup may be applied or not. Either way it isn't half done.", cause: err,
+			advice: advice{"Apply the file again. What is in place already is skipped.", nil}}
+	}
+	reason, adv := describe(err)
+	switch code {
+	case codes.InvalidArgument, codes.FailedPrecondition, codes.Aborted:
 		if errorReason(err) == "" { // the daemon's own words say what to correct
 			reason = sentence(status.Convert(err).Message())
 		}
 	}
-	if quit {
-		headline, reason, adv = "Stopped before the whole setup was applied.", "", advice{}
+	if code == codes.Unimplemented {
+		return &userError{headline: "The masir daemon that is running is older than this masir, and can't apply a setup.", advice: adv, note: unchanged, cause: err}
 	}
-	lines := []string{}
-	if reason != "" {
-		lines = append(lines, hideAddresses(reason), "")
-	}
-	if len(res.Changes) > 0 {
-		lines = append(lines, "Applied:")
-		for _, ch := range res.Changes {
-			lines = append(lines, "  "+ch.text())
+	return &userError{headline: "Couldn't apply the setup.", details: hideAddresses(reason), advice: adv, note: unchanged, cause: err}
+}
+
+// readSetup reads the file, or stdin for "-". What it holds is for the daemon to judge.
+func readSetup(from string, stdin io.Reader) ([]byte, error) {
+	in := stdin
+	if from != "-" {
+		f, err := os.Open(from)
+		if err != nil {
+			return nil, fail("can't read the setup: %v", err)
 		}
+		defer f.Close()
+		in = f
 	}
-	lines = append(lines, "Not applied:")
-	for _, ch := range res.NotApplied {
-		lines = append(lines, "  "+ch.text())
+	raw, err := io.ReadAll(io.LimitReader(in, setupfile.MaxSize+1))
+	if err != nil {
+		return nil, fail("can't read the setup: %v", err)
 	}
-	// Without the daemon's answer, the request may have been carried out all the same.
-	unsure := status.Code(err) == codes.DeadlineExceeded || (status.Code(err) == codes.Unavailable && strings.Contains(err.Error(), "connection error"))
-	failure := &userError{headline: headline, details: strings.Join(lines, "\n"), advice: adv, cause: err}
-	switch {
-	case unsure:
-		failure.note = "The daemon didn't answer, so the first of these may be applied after all. Apply the file again: what is in place already is skipped."
-		return coded(exitSetupPartial, failure)
-	case len(res.Changes) == 0:
-		failure.note = "Nothing was changed."
-		return failure
-	case quit:
-		failure.note = "Apply the file again to do the rest."
-		return coded(130, failure)
+	if len(raw) > setupfile.MaxSize {
+		return nil, coded(exitInvalidSetup, &userError{headline: "This setup can't be applied.", details: "It is far larger than a setup can be.", note: "Nothing was changed."})
 	}
-	failure.note = "Apply the file again once this is solved: what is in place already is skipped."
-	return coded(exitSetupPartial, failure)
+	return slices.Clip(raw), nil
 }

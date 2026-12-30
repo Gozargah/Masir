@@ -13,11 +13,11 @@ const (
 )
 
 // Exit codes of `masir apply`, for scripts. 0 is a setup that is in place, whether or not it
-// needed changes, and 1 any other failure, which changed nothing.
+// needed changes. All of the others but exitSetupChanged mean that nothing was changed.
 const (
-	exitInvalidSetup = 30 // the file can't be applied; nothing was changed
-	exitSetupPartial = 31 // some of it is applied and some isn't
-	exitSetupChanged = 32 // with --exit-code: something changed, or would with --dry-run
+	exitInvalidSetup = 40 // the file can't be applied here
+	exitSetupChanged = 42 // with --exit-code: something changed, or would with --dry-run
+	exitSetupFetch   = 43 // a subscription couldn't be downloaded; the same file may work later
 )
 
 // codedError is an error that picks the process's exit status.
