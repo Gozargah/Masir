@@ -85,7 +85,7 @@ docker exec -u masir masir masir connect
 | `--user root`, and `--user masir` for the daemon | no TUN mode: only a root daemon makes the device |
 | `--cap-add NET_ADMIN`, `--device /dev/net/tun` | the tunnel doesn't start |
 | `--cap-add SYS_PTRACE` | app rules never match; leave it out if you have none |
-| `--sysctl net.ipv4.conf.all.rp_filter=2` | nothing gets out where the host filters strictly, as Alpine does (`rp_filter` is 1). Ubuntu, Fedora and Arch use 2 |
+| `--sysctl net.ipv4.conf.all.rp_filter=2` | nothing gets out where the host filters strictly, as Alpine does (`rp_filter` is 1). Ubuntu uses 2 and works without it |
 | `--dns 1.1.1.1` | on a network that you created, names are looked up outside the tunnel |
 
 The last one is about Docker's own resolver, `127.0.0.11`, which containers on such a network
