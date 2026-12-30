@@ -394,7 +394,7 @@ while time.time() < end:
 sys.exit("there was no request")
 PY
 	saved_tunnel() { grep -Eq '"power": *true' "$home/.config/masir/settings.json" && grep -Eq '"tun": *true' "$home/.config/masir/settings.json"; }
-	typed 'masir daemon enable'
+	typed 'masir daemon enable --yes' # a tunnel is saved, and Lima's own login is remote as well
 	want "the service for the trials" 0 1 'installed as a system service'
 	for command in start restart enable; do
 		for answer in no yes; do

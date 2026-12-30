@@ -90,6 +90,8 @@ vless://b831381d-6324-4d53-ad4f-8cda48b30811@www.example.com:443?encryption=none
 EOF
 	(cd "$sub_dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
 	server_pid=$!
+	sleep 1
+	kill -0 "$server_pid" 2>/dev/null || die "port $port is taken; MASIR_LIMA_PORT picks another"
 	sub_url="http://host.lima.internal:$port/sub"
 else
 	say "note: no python3 on the host, so the TUN step will be skipped in every guest"
@@ -162,8 +164,9 @@ guest() {
 	shell=bash
 	[ "$(head -1 "$root/scripts/lima/$script")" = '#!/bin/sh' ] && shell=sh
 	scp -q -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "$root/scripts/lima/$script" "lima-$vm:/tmp/$script" </dev/null || return 1
-	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "lima-$vm" \
-		"sudo env $(printf '%q ' "$@")$shell /tmp/$script" </dev/null
+	vars=""
+	[ $# = 0 ] || vars=$(printf '%q ' "$@")
+	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "lima-$vm" "sudo env $vars$shell /tmp/$script" </dev/null
 }
 
 # reboot waits for another boot id: SSH still answers for a moment after the command.

@@ -131,16 +131,10 @@ included, and stops before the change, so it finds the same problems:
 The daemon has to be as new as the `masir` you run. An older one can't apply a setup, and masir
 says how to update it.
 
-The numbers mean the same for [every command](../README.md#exit-status).
-
-| Exit code | Meaning |
-|---|---|
-| `0` | The setup is in place, whether or not anything had to change |
-| `1` | Something else failed, such as a port that is taken or an unreachable daemon. Nothing was changed |
-| `40` | The file can't be applied here. Nothing was changed; correct the file |
-| `42` | With `--exit-code` only: something changed, or would with `--dry-run` |
-| `43` | A subscription couldn't be downloaded. Nothing was changed; try again later |
-| `130` | You stopped it |
+The [exit status](../README.md#exit-status) says how it went. `40` means that the file has to be
+corrected, `43` that the same file may work later, and `1` that something else is in the way,
+such as a port that is taken; nothing was changed then. With `--exit-code`, `42` says that
+something was changed, or would be with `--dry-run`.
 
 If the daemon doesn't answer in time, or you stop masir while it applies, the setup may be in
 place or not, but never half of it. Apply the file again to be sure.

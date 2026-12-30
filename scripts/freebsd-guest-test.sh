@@ -10,6 +10,12 @@
 # until the script ends. Every check prints PASS or FAIL; the exit status says if any failed.
 set -u
 
+# Never on somebody's own machine.
+[ "$(uname -s)" = FreeBSD ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
+
 here=10.55.0.1 here6=2001:db8:55::1
 client=10.66.0.2 client6=2001:db8:66::2
 work=$(mktemp -d /tmp/masir-guest.XXXXXX)
@@ -20,7 +26,6 @@ bad() {
 	failed=$((failed + 1))
 }
 
-[ "$(id -u)" = 0 ] || { echo "FAIL: run it as root" && exit 2; }
 for f in masir geoip.dat geosite.dat; do
 	[ -f "/tmp/$f" ] || { echo "FAIL: /tmp/$f is missing" && exit 2; }
 done
@@ -31,6 +36,8 @@ fi
 u=$(awk -F: '$3>=500 && $3<65534 && $6 ~ /^(\/usr)?\/home\// {print $1; exit}' /etc/passwd)
 [ -n "$u" ] || { echo "FAIL: no regular user" && exit 2; }
 uid=$(id -u "$u")
+home=$(awk -F: -v u="$u" '$1 == u {print $6}' /etc/passwd)
+[ ! -e "$home/.config/masir" ] || { echo "FAIL: $home/.config/masir is there already" && exit 2; }
 masir() { su -l "$u" -c "NO_COLOR=1 $work/bin/masir $*" </dev/null 2>&1; }
 in_client() { jexec masir_client "$@"; }
 
@@ -41,6 +48,7 @@ gateway6=$(route -n get -inet6 default 2>/dev/null | awk '/gateway:/ {print $2}'
 cleanup() {
 	masir disconnect >/dev/null
 	"$work/bin/masir" daemon disable --user "$uid" >/dev/null 2>&1
+	rm -rf "$home/.config/masir" # its server would be a second one of that name next time
 	pfctl -qd 2>/dev/null
 	pfctl -qF all 2>/dev/null
 	pkill -F "$work/inetd.pid" 2>/dev/null
