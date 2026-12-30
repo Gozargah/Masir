@@ -111,6 +111,16 @@ subscriptions while smoke-testing unless that is the change under test.
 - **An idle daemon reports off but saves nothing.** `--idle` keeps Xray down for the
   process; it must not write `Power=false`. The app starts the daemon in normal mode so a
   restart doesn't silently turn masir (or the tunnel) off.
+- **A tunnel on trial is not saved until it is confirmed.** `StartTunTrial` (what `masir
+  connect` uses in a remote session) turns the tunnel on, and the daemon turns it off again
+  unless `EndTunTrial` keeps it in time: a client whose session the tunnel cut off can't undo
+  anything. Meanwhile `s.state` is what runs, and every save goes through `trial.saved`, so a
+  restart, a crash or `BeginShutdown` goes back by itself. An explicit `SetPower` or
+  `SetTunEnabled` ends the trial and is saved. When a trial ends the tunnel must be down
+  whatever else fails, even if the saved state asks for it (then the daemon idles). The CLI
+  asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
+  a frozen terminal still arrive. Keep both RPCs separate from `SetPower`: an older daemon
+  must refuse a trial, not ignore a field and keep the tunnel.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps

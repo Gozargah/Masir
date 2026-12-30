@@ -474,6 +474,17 @@ def s15(r):
     r.quiet("masir disconnect")
 
 
+@scenario("S16", "subs", "Connect with a server that doesn't respond")
+def s16(r):
+    r.fresh()
+    r.quiet("masir settings set mixedPort 7899")
+    add(r, "dead", use=True)
+    r.run("masir connect --proxy", exit=30, want=["active proxy doesn't respond", "masir stays on", "masir use --fastest", "masir disconnect"], timeout=60)
+    r.run("masir status --no-check", want="Mixed Proxy")
+    r.run("masir connect --proxy --no-check", want="Connected in proxy mode", never="Connectivity", timeout=40)
+    r.run("masir disconnect", want="Disconnected")
+
+
 # --- rules -------------------------------------------------------------------------------
 
 @scenario("R01", "rules", "Add rules with flags, right and wrong")
@@ -664,6 +675,47 @@ def v05(r):
     r.run("curl -s -m 6 -o /dev/null -w '%{http_code}\\n' https://1.1.1.1/", want="^[23]")
     r.run("masir disconnect", want="Disconnected")
     r.run("masir logs --no-follow -n 10")
+
+
+REMOTE = {"SSH_CONNECTION": "192.0.2.7 51000 198.51.100.1 22"}  # an address nobody has
+
+
+@scenario("V10", "service", "Connect from a remote session: no answer, the code, giving up", needs="V02")
+def v10(r):
+    def saved():
+        with open(f"{machine.config_dir(r.home)}/settings.json") as f:
+            return json.load(f)["power"]
+
+    def type_code(t):
+        t.type(re.search(r"Type (\d{3}) to keep", t.screen()).group(1))
+        t.key("Enter")
+
+    code = ("wait", r"Type \d{3} to keep", 30)
+    r.quiet("masir disconnect")
+    r.term(env=REMOTE)
+    # Keys pressed at a screen that seems frozen, then nothing.
+    r.run("masir connect --confirm-within 6", code, r.snap("question"), ("key", "Enter"), ("type", "y"), ("key", "Enter"),
+          ("wait", "press Esc"), r.snap("after y"), exit=31, want=["remote session", "within 6 seconds", "so is masir"], timeout=30)
+    r.run("masir status --no-check", want="masir is off")
+    r.run("masir connect", code, ("key", "Escape"), exit=130, want="The tunnel is off")
+    r.run("masir connect", code, lambda t: r.check(not saved(), "a tunnel nobody confirmed is saved as on"), type_code,
+          want=["Connected in TUN mode", "Confirmed", "Online"], timeout=60)
+    r.check(saved(), "a confirmed tunnel isn't saved")
+    r.run("masir connect", want="Connected in TUN mode", never="to keep the tunnel", timeout=60)  # it is on already
+    r.run("masir disconnect", want="Disconnected")
+    # The terminal closes, which is what a dead SSH session comes to in the end.
+    t = r.term(env=REMOTE)
+    t.start("masir connect --confirm-within 60")
+    t.wait(*code[1:])
+    t.close()
+    time.sleep(4)
+    r.term(env=REMOTE)
+    r.run("masir status --no-check", want="masir is off")
+    out = r.quiet(f"SSH_CONNECTION='{REMOTE['SSH_CONNECTION']}' masir connect")
+    r.check(out.returncode == 31 and "cut this session off" in out.stderr, f"without a terminal: exit {out.returncode}: {out.stderr}")
+    r.check(not saved(), "a tunnel that cut the session off is saved as on")
+    r.run("masir connect --yes", want="Connected in TUN mode", never="to keep the tunnel", timeout=60)
+    r.run("masir disconnect", want="Disconnected")
 
 
 @scenario("V06", "service", "Run with sudo by habit", needs="V02")
