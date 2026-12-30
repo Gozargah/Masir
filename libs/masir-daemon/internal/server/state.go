@@ -39,6 +39,7 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	saved := s.trial.saved(s.state)
 	if hooks.begin != nil {
 		hooks.begin()
 	}
@@ -67,7 +68,7 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 	if err := s.applyLocked(ctx, next, true); err != nil {
 		return err
 	}
-	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
+	if err := store.SaveDiff(s.dir, saved, s.trial.saved(next)); err != nil {
 		// Restore pre-transaction settings such as idle before rolling the runtime
 		// back. Otherwise rollback applies the old state with idle still cleared and
 		// can leave Xray running while the abort hook marks the daemon idle again.

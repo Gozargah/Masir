@@ -36,6 +36,8 @@ const (
 	DaemonService_SetPower_FullMethodName                  = "/masir.daemon.v1.DaemonService/SetPower"
 	DaemonService_SetFallback_FullMethodName               = "/masir.daemon.v1.DaemonService/SetFallback"
 	DaemonService_SetTunEnabled_FullMethodName             = "/masir.daemon.v1.DaemonService/SetTunEnabled"
+	DaemonService_StartTunTrial_FullMethodName             = "/masir.daemon.v1.DaemonService/StartTunTrial"
+	DaemonService_EndTunTrial_FullMethodName               = "/masir.daemon.v1.DaemonService/EndTunTrial"
 	DaemonService_ListRoutingRules_FullMethodName          = "/masir.daemon.v1.DaemonService/ListRoutingRules"
 	DaemonService_AddRouting_FullMethodName                = "/masir.daemon.v1.DaemonService/AddRouting"
 	DaemonService_RemoveRouting_FullMethodName             = "/masir.daemon.v1.DaemonService/RemoveRouting"
@@ -116,6 +118,11 @@ type DaemonServiceClient interface {
 	SetPower(ctx context.Context, in *SetPowerRequest, opts ...grpc.CallOption) (*SetPowerResponse, error)
 	SetFallback(ctx context.Context, in *SetFallbackRequest, opts ...grpc.CallOption) (*SetFallbackResponse, error)
 	SetTunEnabled(ctx context.Context, in *SetTunEnabledRequest, opts ...grpc.CallOption) (*SetTunEnabledResponse, error)
+	// StartTunTrial turns masir on in TUN mode without saving it, and turns it back to what
+	// it was unless EndTunTrial keeps it in time. It is for a person who may lose their way
+	// to this machine when the tunnel comes up, and so can't be relied on to undo it.
+	StartTunTrial(ctx context.Context, in *StartTunTrialRequest, opts ...grpc.CallOption) (*StartTunTrialResponse, error)
+	EndTunTrial(ctx context.Context, in *EndTunTrialRequest, opts ...grpc.CallOption) (*EndTunTrialResponse, error)
 	// routing
 	ListRoutingRules(ctx context.Context, in *ListRoutingRulesRequest, opts ...grpc.CallOption) (*ListRoutingRulesResponse, error)
 	AddRouting(ctx context.Context, in *AddRoutingRequest, opts ...grpc.CallOption) (*AddRoutingResponse, error)
@@ -384,6 +391,26 @@ func (c *daemonServiceClient) SetTunEnabled(ctx context.Context, in *SetTunEnabl
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SetTunEnabledResponse)
 	err := c.cc.Invoke(ctx, DaemonService_SetTunEnabled_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) StartTunTrial(ctx context.Context, in *StartTunTrialRequest, opts ...grpc.CallOption) (*StartTunTrialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartTunTrialResponse)
+	err := c.cc.Invoke(ctx, DaemonService_StartTunTrial_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) EndTunTrial(ctx context.Context, in *EndTunTrialRequest, opts ...grpc.CallOption) (*EndTunTrialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndTunTrialResponse)
+	err := c.cc.Invoke(ctx, DaemonService_EndTunTrial_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -858,6 +885,11 @@ type DaemonServiceServer interface {
 	SetPower(context.Context, *SetPowerRequest) (*SetPowerResponse, error)
 	SetFallback(context.Context, *SetFallbackRequest) (*SetFallbackResponse, error)
 	SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error)
+	// StartTunTrial turns masir on in TUN mode without saving it, and turns it back to what
+	// it was unless EndTunTrial keeps it in time. It is for a person who may lose their way
+	// to this machine when the tunnel comes up, and so can't be relied on to undo it.
+	StartTunTrial(context.Context, *StartTunTrialRequest) (*StartTunTrialResponse, error)
+	EndTunTrial(context.Context, *EndTunTrialRequest) (*EndTunTrialResponse, error)
 	// routing
 	ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error)
 	AddRouting(context.Context, *AddRoutingRequest) (*AddRoutingResponse, error)
@@ -985,6 +1017,12 @@ func (UnimplementedDaemonServiceServer) SetFallback(context.Context, *SetFallbac
 }
 func (UnimplementedDaemonServiceServer) SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetTunEnabled not implemented")
+}
+func (UnimplementedDaemonServiceServer) StartTunTrial(context.Context, *StartTunTrialRequest) (*StartTunTrialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartTunTrial not implemented")
+}
+func (UnimplementedDaemonServiceServer) EndTunTrial(context.Context, *EndTunTrialRequest) (*EndTunTrialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EndTunTrial not implemented")
 }
 func (UnimplementedDaemonServiceServer) ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRoutingRules not implemented")
@@ -1411,6 +1449,42 @@ func _DaemonService_SetTunEnabled_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).SetTunEnabled(ctx, req.(*SetTunEnabledRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_StartTunTrial_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartTunTrialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).StartTunTrial(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_StartTunTrial_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).StartTunTrial(ctx, req.(*StartTunTrialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_EndTunTrial_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndTunTrialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).EndTunTrial(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_EndTunTrial_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).EndTunTrial(ctx, req.(*EndTunTrialRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2190,6 +2264,14 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetTunEnabled",
 			Handler:    _DaemonService_SetTunEnabled_Handler,
+		},
+		{
+			MethodName: "StartTunTrial",
+			Handler:    _DaemonService_StartTunTrial_Handler,
+		},
+		{
+			MethodName: "EndTunTrial",
+			Handler:    _DaemonService_EndTunTrial_Handler,
 		},
 		{
 			MethodName: "ListRoutingRules",

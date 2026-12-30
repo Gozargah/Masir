@@ -87,6 +87,11 @@ type Server struct {
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
 
+	// trial is the tunnel nobody has confirmed yet; nil when what runs is what is saved.
+	// Guarded by mu. trialFromIdle says the daemon was idle before it, for Idle.
+	trial         *tunTrial
+	trialFromIdle atomic.Bool
+
 	// prepareTimer builds the next start's Xray a moment after masir turns off. It is nil
 	// until Boot. Guarded by mu.
 	prepareTimer *time.Timer
@@ -237,8 +242,9 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 // always-on proxy is switched on. Call it before Boot.
 func (s *Server) StartIdle() { s.idle.Store(true) }
 
-// Idle reports whether the daemon is still idle.
-func (s *Server) Idle() bool { return s.idle.Load() }
+// Idle reports whether the daemon is still idle. A tunnel on trial doesn't count: a restart
+// goes back to what was there before it.
+func (s *Server) Idle() bool { return s.idle.Load() || s.trialFromIdle.Load() }
 
 // Stopped is closed when a client asks the daemon to shut down.
 func (s *Server) Stopped() <-chan struct{} { return s.stopped }

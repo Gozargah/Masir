@@ -27,6 +27,13 @@ func Interactive() bool {
 	return term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd()))
 }
 
+// Unsized reports whether the terminal says it has no width. That is a program's (`ssh -tt`
+// run by a script): nobody looks at it, and Text and TextUntil can't draw in it.
+func Unsized() bool {
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	return err == nil && width == 0
+}
+
 type Option[T comparable] struct {
 	Label string
 	Hint  string
@@ -58,6 +65,14 @@ func Text(msg, def string, validate func(string) error) (string, error) {
 		return "", err
 	}
 	return answer(v), nil
+}
+
+// TextUntil asks for a string that validate accepts, until ctx is done.
+func TextUntil(ctx context.Context, msg string, validate func(string) error) (string, error) {
+	if !Interactive() {
+		return "", ErrNoTTY
+	}
+	return prompts.Text(prompts.TextParams{Context: ctx, Message: msg, Validate: validate})
 }
 
 func Confirm(msg string, def bool) (bool, error) {

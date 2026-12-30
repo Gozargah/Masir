@@ -860,7 +860,11 @@ const tunNeedsPrivilege = "TUN mode routes all system traffic, which needs " + p
 // one running isn't, it starts the daemon as root (Administrator on Windows) for this
 // session, which takes over from the background daemon. It installs nothing: `masir
 // daemon enable` is the user's choice, offered once it worked.
-func ensurePrivileged(why string) error {
+func ensurePrivileged(why string) error { return ensurePrivilegedFor(why, false) }
+
+// ensurePrivilegedFor is ensurePrivileged; with trial, the daemon it starts doesn't bring up
+// a tunnel that is saved as on, which would come before the trial of it.
+func ensurePrivilegedFor(why string, trial bool) error {
 	st, err := currentStatus()
 	if err != nil {
 		return err
@@ -884,7 +888,7 @@ func ensurePrivileged(why string) error {
 	// It goes on as the daemon it replaces: one that was started for this command, with
 	// masir off, mustn't come back with whatever was on when masir last ran. A daemon that is
 	// on and couldn't start Xray is not off.
-	off := !st.GetSettings().GetPower() && !st.XrayRunning
+	off := !st.GetSettings().GetPower() && !st.XrayRunning || trial && st.GetSettings().GetTun()
 	err = startElevatedDaemonFn(currentUser(), off, logf)
 	logf.Close()
 	if err != nil {
