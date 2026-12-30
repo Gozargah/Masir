@@ -32,6 +32,19 @@ var elevated = func() bool { return windows.GetCurrentProcessToken().IsElevated(
 // and SUDO_UID's has no equivalent here.
 func rootRefusal(string) error { return nil }
 
+// rootIsPerson and behindSudo tell Unix's two kinds of root apart; Windows has neither.
+func rootIsPerson() bool { return false }
+
+func behindSudo() bool { return false }
+
+func refuseClient(string) error { return nil }
+
+// otherUserRefusal and enableRefusal are Unix guards: every daemon here answers on one
+// pipe, which turns other accounts away itself.
+func otherUserRefusal(string) error { return nil }
+
+func enableRefusal(string) error { return nil }
+
 // rootRestartRefusal is the Unix guard; Windows has nothing to guard against.
 func rootRestartRefusal() error { return nil }
 
@@ -126,9 +139,9 @@ func currentUser() string {
 	return ""
 }
 
-// sudoUser has no equivalent on Windows: UAC elevation keeps the same account, so the
+// callingUser is currentUser on Windows: UAC elevation keeps the same account, so the
 // caller's own SID is already the served one (see identity.Resolve).
-func sudoUser() string { return currentUser() }
+func callingUser() string { return currentUser() }
 
 // asRootExe is unused on Windows: there is no service definition file to rewrite. It
 // exists so the shared update code compiles.
