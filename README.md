@@ -139,7 +139,7 @@ masir connect                                          # turn masir on (TUN mode
 masir status                                           # see what's running
 ```
 
-`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS and Linux (unless it remembers you), or `doas` where there is no sudo or it doesn't allow your account, Windows shows its permission prompt. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
+`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS and Linux (unless it remembers you), and Windows shows its permission prompt. Where sudo isn't installed or doesn't allow your account, Masir uses `doas`. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
 
 On macOS and Linux, run commands as the account that uses Masir, without `sudo` or `doas`;
 Masir asks for permission when needed. On a server where you log in as root, run the same
