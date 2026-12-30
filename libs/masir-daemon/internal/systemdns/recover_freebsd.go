@@ -18,8 +18,9 @@ import (
 
 // On FreeBSD, Xray's TUN points the system's resolver at itself through resolvconf(8) and
 // puts that back when it closes (autoSystemDnsToGateway in compose). What is left for the
-// daemon is what Xray can't do: clean up after a daemon that was killed, and make sure the
-// kernel has the second routing table that Xray's own connections leave through.
+// daemon is what Xray can't do: clean up after a daemon that was killed, keep the DNS where
+// it is while an update replaces the daemon (see Manager), and make sure the kernel has the
+// second routing table that Xray's own connections leave through.
 
 // EscapeFIB is the routing table Xray keeps the physical default route in.
 const EscapeFIB = 1
@@ -43,10 +44,11 @@ func EnsureEscapeFIB(ctx context.Context) error {
 
 var tunNameRe = regexp.MustCompile(`^masir\d+$`)
 
-// Recover removes what a daemon that was killed left behind: the TUN interface, its entry
-// in resolvconf(8), without which no name resolves, and the default route in the escape
-// table, which may name a router that isn't there any more.
-func Recover(ctx context.Context) error {
+// removeStale removes what a daemon that was killed left behind: the TUN interface, its
+// entry in resolvconf(8), without which no name resolves, and the default route in the
+// escape table, which may name a router that isn't there any more. What a running process
+// uses stays. With keepDNS so do all entries in resolvconf(8).
+func removeStale(ctx context.Context, keepDNS bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	ifs, err := net.Interfaces()
@@ -70,12 +72,13 @@ func Recover(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	out, err := command(ctx, "resolvconf", "-i")
-	if err != nil {
-		out = "" // it keeps no entries, or isn't there: nothing to take back
+	var entries string
+	if !keepDNS {
+		// It fails when it keeps no entries or isn't there: nothing to take back.
+		entries, _ = command(ctx, "resolvconf", "-i")
 	}
-	for _, name := range strings.Fields(out) {
-		if !tunNameRe.MatchString(name) || slices.Contains(live, name) {
+	for _, name := range strings.Fields(entries) {
+		if name != handoverEntry && (!tunNameRe.MatchString(name) || slices.Contains(live, name)) {
 			continue
 		}
 		if !slices.Contains(stale, name) {

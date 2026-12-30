@@ -177,8 +177,13 @@ func TestRCApply(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeRC{enabled: true, running: tc.running, failRestart: tc.failRestart}
 			path := rcPath(t, tc.old)
-			if err := f.service(path).apply(tc.text, tc.retry); (err != nil) != tc.wantErr {
+			err := f.service(path).apply(tc.text, tc.retry)
+			if (err != nil) != tc.wantErr {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
+			}
+			// Then an update keeps holding traffic: the old service's tunnel is on its way.
+			if err != nil && !errors.As(err, new(serviceBackError)) {
+				t.Errorf("%v doesn't say that the service runs again", err)
 			}
 			if got := fileText(t, path); got != tc.wantScript {
 				t.Errorf("script = %q, want %q", got, tc.wantScript)

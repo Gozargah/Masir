@@ -1,4 +1,4 @@
-//go:build darwin || linux || windows
+//go:build darwin || freebsd || linux || windows
 
 package hold
 
@@ -27,7 +27,7 @@ func block(keepDNS bool) (io.Closer, error) {
 		_ = t.Close()
 		return nil, err
 	}
-	if runtime.GOOS == "darwin" {
+	if runtime.GOOS == "darwin" || runtime.GOOS == "freebsd" {
 		return refuse(t), nil
 	}
 	return t, nil // Linux connections go on afterwards, and Windows ends them itself
@@ -62,7 +62,7 @@ func config(goos, name string, keepDNS bool) *tun.Config {
 // daemon's: the local network, Tailscale.
 func routes(goos string) []string {
 	whole := []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0"), netip.MustParsePrefix("::/0")}
-	if goos == "darwin" {
+	if goos == "darwin" || goos == "freebsd" {
 		// There Xray routes 1.0.0.0/8, 2.0.0.0/7, 4.0.0.0/6 and so on, up to 128.0.0.0/1,
 		// and the same for IPv6.
 		whole = nil

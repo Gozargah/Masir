@@ -222,6 +222,9 @@ func (s rcService) rolledBack(cause error, old []byte, forget, restart bool) err
 	if err := errors.Join(errs...); err != nil {
 		return fmt.Errorf("%w (restoring the previous service failed: %v)", cause, err)
 	}
+	if old != nil && restart {
+		return serviceBackError{cause}
+	}
 	return cause
 }
 

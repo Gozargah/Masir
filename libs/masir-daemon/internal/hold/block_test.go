@@ -1,4 +1,4 @@
-//go:build darwin || linux || windows
+//go:build darwin || freebsd || linux || windows
 
 package hold
 
@@ -15,6 +15,9 @@ func TestRoutesWinOverTheDaemons(t *testing.T) {
 		}
 	}
 	mac := routes("darwin")
+	if got := routes("freebsd"); !slices.Equal(got, mac) {
+		t.Errorf("freebsd: %v", got)
+	}
 	if len(mac) != 32 {
 		t.Fatalf("%d routes: %v", len(mac), mac)
 	}
@@ -26,7 +29,7 @@ func TestRoutesWinOverTheDaemons(t *testing.T) {
 }
 
 func TestOnlyWindowsBlocksDNSItself(t *testing.T) {
-	for goos, want := range map[string][]string{"darwin": nil, "linux": nil, "windows": {"misconfigtun"}} {
+	for goos, want := range map[string][]string{"darwin": nil, "freebsd": nil, "linux": nil, "windows": {"misconfigtun"}} {
 		if got := config(goos, "x", false).AutoSystemWfpBlockLeak; !slices.Equal(got, want) {
 			t.Errorf("%s without KeepDNS: %q", goos, got)
 		}

@@ -1,4 +1,4 @@
-//go:build darwin || linux || windows
+//go:build darwin || freebsd || linux || windows
 
 package hold
 
@@ -11,8 +11,8 @@ import (
 )
 
 // refusing is a block that answers the TCP connections programs tried to open meanwhile,
-// once it ends: refused. Their address goes away with it, so on macOS they would hang until
-// the program gives up, instead of trying again.
+// once it ends: refused. Their address goes away with it, so on macOS and FreeBSD they would
+// hang until the program gives up, instead of trying again.
 type refusing struct {
 	tun.Tun
 	mu      sync.Mutex
