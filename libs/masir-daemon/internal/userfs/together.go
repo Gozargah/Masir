@@ -1,6 +1,7 @@
 package userfs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +21,22 @@ type undo struct {
 	Files map[string][]byte `json:"files"`
 }
 
+// ErrNotUndone is a WriteTogether that failed and couldn't put everything back either. The
+// journal is still there for the next RecoverTogether.
+var ErrNotUndone = errors.New("the change is only partly undone")
+
+// rename is Rename, except in tests.
+var rename = Rename
+
 // WriteTogether saves files as one change: all of them, or none. journal is where it keeps
 // what they held until the last one is saved. A process that dies in between leaves it, and
 // RecoverTogether then puts everything back.
 func WriteTogether(journal string, files []File) error {
 	if len(files) == 0 {
 		return nil
+	}
+	if err := RecoverTogether(journal); err != nil { // one that couldn't be undone then
+		return err
 	}
 	dir := filepath.Dir(journal)
 	before := undo{Files: make(map[string][]byte, len(files))}
@@ -72,22 +83,30 @@ func WriteTogether(journal string, files []File) error {
 	}
 	for i, f := range files {
 		if f.Data != nil {
-			err = Rename(staged[i], f.Path)
+			err = rename(staged[i], f.Path)
 		} else if err = Remove(f.Path); errors.Is(err, fs.ErrNotExist) {
 			err = nil
 		}
 		if err != nil {
-			return errors.Join(err, RecoverTogether(journal))
+			return undone(err, journal)
 		}
 	}
 	if err := Remove(journal); err != nil {
-		return errors.Join(err, RecoverTogether(journal))
+		return undone(err, journal)
 	}
 	return nil
 }
 
+func undone(cause error, journal string) error {
+	if err := RecoverTogether(journal); err != nil {
+		return fmt.Errorf("%w; %w: %w", cause, ErrNotUndone, err)
+	}
+	return cause
+}
+
 // RecoverTogether undoes a WriteTogether that didn't finish. Without a journal there is
-// nothing to undo.
+// nothing to undo. A file that is as it was is left alone: it may be the one that can't be
+// written, which is why there is something to undo.
 func RecoverTogether(journal string) error {
 	raw, err := ReadFile(journal)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -100,20 +119,29 @@ func RecoverTogether(journal string) error {
 	if err := json.Unmarshal(raw, &before); err != nil {
 		return fmt.Errorf("%s: %w", filepath.Base(journal), err)
 	}
+	var failed []error
 	for rel, data := range before.Files {
 		rel = filepath.FromSlash(rel)
 		if !filepath.IsLocal(rel) {
 			return fmt.Errorf("%s names a file outside its folder", filepath.Base(journal))
 		}
 		path := filepath.Join(filepath.Dir(journal), rel)
-		if data != nil {
+		now, err := ReadFile(path)
+		gone := errors.Is(err, fs.ErrNotExist)
+		switch {
+		case data == nil && gone, data != nil && err == nil && bytes.Equal(now, data):
+			continue
+		case data == nil:
+			err = Remove(path)
+		default:
 			err = Write(path, data)
-		} else if err = Remove(path); errors.Is(err, fs.ErrNotExist) {
-			err = nil
 		}
 		if err != nil {
-			return fmt.Errorf("put back %s: %w", rel, err)
+			failed = append(failed, fmt.Errorf("put back %s: %w", rel, err))
 		}
+	}
+	if len(failed) > 0 {
+		return errors.Join(failed...)
 	}
 	return Remove(journal)
 }

@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -50,17 +51,25 @@ func TestWriteTogether(t *testing.T) {
 	}
 
 	old := map[string]string{"a": "old a", "sub/b": "old b", "empty": "", "new": "(none)"}
-	files := []File{{at("a"), []byte("new a")}, {at("sub/b"), nil}, {at("empty"), []byte("full")}, {at("new"), []byte("n")}}
+	files := []File{{at("a"), []byte("new a")}, {at("sub/b"), []byte("new b")}, {at("empty"), []byte("full")}, {at("new"), []byte("n")}}
 
-	// The last one can't be replaced: a folder with something in it is there.
-	if err := os.MkdirAll(at("stuck/x"), 0o700); err != nil {
-		t.Fatal(err)
+	// One can't be replaced, whichever that is, and still can't be when the rest is undone.
+	t.Cleanup(func() { rename = Rename })
+	for _, stuck := range files {
+		rename = func(from, to string) error {
+			if to == stuck.Path {
+				return errors.New("stuck")
+			}
+			return Rename(from, to)
+		}
+		if err := WriteTogether(journal, files); err == nil || errors.Is(err, ErrNotUndone) {
+			t.Fatalf("%s is stuck: %v", stuck.Path, err)
+		}
+		check(old)
 	}
-	if err := WriteTogether(journal, append(files, File{at("stuck"), nil})); err == nil {
-		t.Fatal("a folder was replaced")
-	}
-	check(old)
+	rename = Rename
 
+	files[1].Data = nil // removes it
 	if err := WriteTogether(journal, files); err != nil {
 		t.Fatal(err)
 	}
@@ -98,5 +107,37 @@ func TestRecoverTogether(t *testing.T) {
 	}
 	if err := RecoverTogether(at("undo.json")); err == nil {
 		t.Error("a journal wrote outside its folder")
+	}
+}
+
+func TestWhatCouldNotBeUndoneIsUndoneLater(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("a folder's mode doesn't stop a write")
+	}
+	dir := t.TempDir()
+	a, b, journal := filepath.Join(dir, "sub", "a"), filepath.Join(dir, "b"), filepath.Join(dir, "undo.json")
+	if err := os.Mkdir(filepath.Dir(a), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { rename = Rename; _ = os.Chmod(filepath.Dir(a), 0o700) })
+	rename = func(from, to string) error {
+		if to == b { // from here on, a can't be written either
+			return errors.Join(errors.New("stuck"), os.Chmod(filepath.Dir(a), 0o500))
+		}
+		return Rename(from, to)
+	}
+	files := []File{{a, []byte("new")}, {b, []byte("new")}}
+	if err := WriteTogether(journal, files); !errors.Is(err, ErrNotUndone) {
+		t.Fatalf("got %v", err)
+	}
+	if err := WriteTogether(journal, files); err == nil {
+		t.Error("it went on with the last one half undone")
+	}
+	_ = os.Chmod(filepath.Dir(a), 0o700)
+	if err := RecoverTogether(journal); err != nil || read(t, a) != "old" || read(t, journal) != "(none)" {
+		t.Errorf("a has %q, %v", read(t, a), err)
 	}
 }
