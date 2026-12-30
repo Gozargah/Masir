@@ -1427,8 +1427,22 @@ func (m *Manager) load(id string) (*Subscription, error) {
 
 // save expects m.mu to be held.
 func (m *Manager) save(s *Subscription) error {
+	persisted, raw, err := encode(s)
+	if err != nil {
+		return err
+	}
+	if err := userfs.Write(m.path(s.ID), raw); err != nil {
+		delete(m.subCache, s.ID)
+		return err
+	}
+	m.saved(s, persisted)
+	return nil
+}
+
+// encode is s as its file holds it.
+func encode(s *Subscription) (persisted Subscription, raw []byte, err error) {
 	// Project into references without mutating the caller or duplicating shared bytes.
-	persisted := *s
+	persisted = *s
 	persisted.Configs = slices.Clone(s.Configs)
 	persisted.Sources = make(map[string]json.RawMessage)
 	for i := range persisted.Configs {
@@ -1442,35 +1456,32 @@ func (m *Manager) save(s *Subscription) error {
 		persisted.Sources[c.SourceRef] = c.SourceJSON
 		c.SourceJSON = nil
 	}
-	raw, err := json.MarshalIndent(&persisted, "", "  ")
+	raw, err = json.MarshalIndent(&persisted, "", "  ")
+	return persisted, raw, err
+}
+
+// saved caches s, whose file was just written as persisted. Expects m.mu to be held.
+func (m *Manager) saved(s *Subscription, persisted Subscription) {
+	fi, err := os.Stat(m.path(s.ID))
 	if err != nil {
-		return err
-	}
-	p := m.path(s.ID)
-	if err := userfs.Write(p, raw); err != nil {
 		delete(m.subCache, s.ID)
-		return err
+		return
 	}
-	if fi, err := os.Stat(p); err == nil {
-		cached := *s
-		cached.Sources = persisted.Sources
-		cached.Configs = slices.Clone(s.Configs)
-		for i := range cached.Configs {
-			c := &cached.Configs[i]
-			if c.SourceRef == "" {
-				c.SourceRef = persisted.Configs[i].SourceRef
-			}
-			if c.SourceRef != "" {
-				if src, ok := cached.Sources[c.SourceRef]; ok {
-					c.SourceJSON = src
-				}
+	cached := *s
+	cached.Sources = persisted.Sources
+	cached.Configs = slices.Clone(s.Configs)
+	for i := range cached.Configs {
+		c := &cached.Configs[i]
+		if c.SourceRef == "" {
+			c.SourceRef = persisted.Configs[i].SourceRef
+		}
+		if c.SourceRef != "" {
+			if src, ok := cached.Sources[c.SourceRef]; ok {
+				c.SourceJSON = src
 			}
 		}
-		m.subCache[s.ID] = newCachedSub(fi, &cached)
-	} else {
-		delete(m.subCache, s.ID)
 	}
-	return nil
+	m.subCache[s.ID] = newCachedSub(fi, &cached)
 }
 
 func (m *Manager) readActive() (Active, error) {
