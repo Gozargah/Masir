@@ -169,7 +169,7 @@ func exitTransport(exit *pb.ExitHopStatus) string {
 	case pb.ExitTransport_EXIT_TRANSPORT_HTTP3:
 		return "over HTTP/3"
 	case pb.ExitTransport_EXIT_TRANSPORT_HTTP2:
-		return "over HTTP/2, which can be slower. This server doesn't carry the UDP that HTTP/3 needs"
+		return "over HTTP/2, which can be slower than HTTP/3"
 	}
 	return ""
 }

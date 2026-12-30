@@ -704,6 +704,9 @@ func TestExitHopChoosesItsTransport(t *testing.T) {
 		turnOn(t, e)
 		e.watchLeaks()
 		e.wantTransport(http2)
+		if !e.logged("HTTP/3 got no answer") || e.logged("doesn't carry") {
+			t.Error("the log doesn't say what was seen, or says more")
+		}
 		e.staysOn(http2, time.Second)
 
 		// The other server is a new question, and the answer about this one is kept.

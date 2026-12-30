@@ -42,13 +42,14 @@ HTTP/2 can be slower, mostly on a connection that loses packets: one lost packet
 everything behind it. `masir status` says which one is in use. The app says so only when it is
 the slower one.
 
-There is nothing to set. Whether a server carries UDP shows only in use, so Masir finds out:
+There is nothing to set. Whether a server carries UDP shows only in use, so Masir tries:
 
 1. It starts with HTTP/3. Without an answer after 4 seconds, it tries HTTP/2 at the same time,
    through a second connection to WARP that carries nothing but the test.
 2. It moves to HTTP/2 only if that test left through WARP and HTTP/3 still has no answer. If
    neither answers, nothing changes: the server is down, or WARP is.
-3. It remembers the result for that server until the daemon restarts.
+3. It remembers the choice for that server until the daemon restarts. That says which one answered
+   in time and not why: HTTP/3 may only have been slow, so it gets other chances.
 4. After 10 minutes on HTTP/2 it tests HTTP/3 again, next to the connection in use. If it works,
    Masir moves back. If not, it waits twice as long before the next test, up to 6 hours. The
    wait also grows when HTTP/3 works and soon stops again, so the hop doesn't go back and forth.

@@ -92,8 +92,8 @@ func (h *exitHop) reset(path string) {
 
 // exitRoute is how WARP is reached through one server. HTTP/3 is the better one, and whether
 // a server carries the UDP it needs shows only in use. So the hop starts with HTTP/3, and
-// moves to the other transport only when its own doesn't work and the other was just seen
-// to. What was found is remembered per server for as long as the daemon runs.
+// moves to the other transport only when its own got no answer in time and the other was just
+// seen to. That is all it proves: HTTP/3 may only have been slow, so it gets other chances. What was found is remembered per server for as long as the daemon runs.
 type exitRoute struct {
 	udp  bool // false for a server that never carries UDP, which has only HTTP/2
 	over warp.Transport
@@ -677,7 +677,7 @@ func (s *Server) moveExit(ctx context.Context, run exitRun) {
 	before := *route
 	route.move(run.route.over.Other(), time.Now(), s.exitService)
 	if route.over == warp.HTTP2 {
-		s.Log("info", "exit hop: this server doesn't carry the UDP that HTTP/3 needs. Going on over HTTP/2")
+		s.Log("info", "exit hop: HTTP/3 got no answer through this server and HTTP/2 did. Going on over HTTP/2")
 	} else {
 		s.Log("info", "exit hop: HTTP/3 works through this server. Going on over it")
 	}

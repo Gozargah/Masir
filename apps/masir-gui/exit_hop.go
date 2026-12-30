@@ -209,9 +209,9 @@ func (a *app) exitHopNote() exitHopNote {
 	return exitHopNote{}
 }
 
-// exitHopSlower says why WARP may be slow here. How the hop gets there is otherwise the
-// daemon's business.
-const exitHopSlower = "This server allows only the backup way to WARP, which can be slower."
+// exitHopSlower says that WARP may be slow here, and not why: the daemon only knows that the
+// better way got no answer when it was tried.
+const exitHopSlower = "WARP is reached the backup way, which can be slower."
 
 func otherExitRules(n uint32) string {
 	if n == 1 {

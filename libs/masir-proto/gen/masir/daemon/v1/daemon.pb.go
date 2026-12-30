@@ -27,7 +27,7 @@ type ExitTransport int32
 const (
 	ExitTransport_EXIT_TRANSPORT_UNSPECIFIED ExitTransport = 0
 	ExitTransport_EXIT_TRANSPORT_HTTP3       ExitTransport = 1 // over UDP
-	ExitTransport_EXIT_TRANSPORT_HTTP2       ExitTransport = 2 // over TCP, as the server doesn't carry UDP. It can be slower
+	ExitTransport_EXIT_TRANSPORT_HTTP2       ExitTransport = 2 // over TCP, where HTTP/3 got no answer or can't be used. It can be slower
 )
 
 // Enum value maps for ExitTransport.

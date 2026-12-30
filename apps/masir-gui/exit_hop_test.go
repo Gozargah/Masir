@@ -303,7 +303,8 @@ func TestSettingsSayWhenWARPIsSlower(t *testing.T) {
 	if !tt.HasText(exitHopSlower) {
 		t.Errorf("no word about it in %q", tt.Texts())
 	}
-	for _, jargon := range []string{"UDP", "HTTP/", "MASQUE"} {
+	// Nor does it blame the server: HTTP/3 may only have been slow when it was tried.
+	for _, jargon := range []string{"UDP", "HTTP/", "MASQUE", "server allows"} {
 		if hasTextLike(tt, jargon) {
 			t.Errorf("%s in %q", jargon, tt.Texts())
 		}

@@ -206,7 +206,7 @@ message ExitHopStatus {
 enum ExitTransport {
   EXIT_TRANSPORT_UNSPECIFIED = 0;
   EXIT_TRANSPORT_HTTP3 = 1; // over UDP
-  EXIT_TRANSPORT_HTTP2 = 2; // over TCP, as the server doesn't carry UDP. It can be slower
+  EXIT_TRANSPORT_HTTP2 = 2; // over TCP, where HTTP/3 got no answer or can't be used. It can be slower
 }
 
 enum ExitHopState {

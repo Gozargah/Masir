@@ -212,7 +212,10 @@ func TestStatusShowsThePathAndTheExit(t *testing.T) {
 
 	f.st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_HTTP2
 	out, _ = f.run(t, "status", "--check=false")
-	wantText(t, out, "over HTTP/2, which can be slower", "doesn't carry the UDP")
+	wantText(t, out, "over HTTP/2, which can be slower")
+	if strings.Contains(out, "UDP") {
+		t.Errorf("says more about the server than the daemon knows:\n%s", out)
+	}
 	f.st.ExitHop.Transport = pb.ExitTransport_EXIT_TRANSPORT_UNSPECIFIED
 	if out, _ = f.run(t, "status", "--check=false"); strings.Contains(out, "WARP Link") {
 		t.Errorf("a daemon that doesn't say how is spoken for:\n%s", out)
