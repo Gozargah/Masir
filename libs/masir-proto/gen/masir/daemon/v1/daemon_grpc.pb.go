@@ -98,7 +98,8 @@ type DaemonServiceClient interface {
 	Restart(ctx context.Context, in *RestartRequest, opts ...grpc.CallOption) (*RestartResponse, error)
 	StreamLogs(ctx context.Context, in *StreamLogsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[StreamLogsResponse], error)
 	// Sends the current traffic speed every interval while Xray runs, until the client
-	// goes away. Nothing is sent while Xray is stopped.
+	// goes away; the first one comes sooner. When Xray stops, one response with only zeros
+	// ends the last speed, and nothing more is sent until Xray runs again.
 	WatchTraffic(ctx context.Context, in *WatchTrafficRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[WatchTrafficResponse], error)
 	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server. Both count
 	// across Xray restarts and start over with the daemon. A server keeps its total until
@@ -865,7 +866,8 @@ type DaemonServiceServer interface {
 	Restart(context.Context, *RestartRequest) (*RestartResponse, error)
 	StreamLogs(*StreamLogsRequest, grpc.ServerStreamingServer[StreamLogsResponse]) error
 	// Sends the current traffic speed every interval while Xray runs, until the client
-	// goes away. Nothing is sent while Xray is stopped.
+	// goes away; the first one comes sooner. When Xray stops, one response with only zeros
+	// ends the last speed, and nothing more is sent until Xray runs again.
 	WatchTraffic(*WatchTrafficRequest, grpc.ServerStreamingServer[WatchTrafficResponse]) error
 	// GetOutboundTraffic reports cumulative traffic bytes per outbound and server. Both count
 	// across Xray restarts and start over with the daemon. A server keeps its total until

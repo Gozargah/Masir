@@ -81,6 +81,11 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()
 			tt.Advance(latencyPulsePeriod / 2)
 		}},
+		{"servers-latency-expired", true, func(a *app, tt *ui.Tester) {
+			a.open = sectionServers
+			a.expireLatency(time.Now())
+			a.refreshUI()
+		}},
 		{"connected-breathe", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Power, a.status.XrayRunning = true, true
 			a.refreshUI()
