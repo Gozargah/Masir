@@ -191,22 +191,28 @@ func applyPlan(want *setupWant, plan *setupPlan, prune bool, res *applyResult, q
 }
 
 func runSteps(steps, after []setupStep, res *applyResult, quiet bool) error {
+	sp := &ui.Spinner{}
+	defer func() { sp.Clear() }() // the lines around it say how it ended
 	for i, s := range steps {
-		sp := &ui.Spinner{}
 		if !quiet && s.source { // a provider can take a while to answer
-			sp = ui.Spin("Applying: " + ui.Visual(s.changes[0].text()))
+			doing := "Applying: " + ui.Visual(s.changes[0].text())
+			if i == 0 {
+				sp = ui.Spin(doing)
+			}
+			sp.Message(doing)
 		}
 		_, err := callOnce(func(ctx context.Context, c pb.DaemonServiceClient) (struct{}, error) {
 			return struct{}{}, s.run(ctx, c)
 		})
-		sp.Clear() // the lines below say how it ended
 		if err != nil {
 			return stopped(couldNot(s), err, append(slices.Clone(steps[i:]), after...), res)
 		}
-		for _, ch := range s.changes {
-			if !quiet {
+		if !quiet {
+			resume := ui.PauseSpinner()
+			for _, ch := range s.changes {
 				fmt.Println(changeLine(ch))
 			}
+			resume()
 		}
 		res.Changes = append(res.Changes, s.changes...)
 	}
@@ -248,6 +254,9 @@ func stopped(headline string, err error, left []setupStep, res *applyResult) err
 	reason, adv := describe(err)
 	if len(left) > 0 && left[0].changes[0].Kind == "subscription" {
 		reason = subscriptionFailure(err)
+		if !strings.Contains(err.Error(), "connection error") {
+			adv = advice{} // it is about refreshing one that is here
+		}
 	}
 	switch status.Code(err) {
 	case codes.InvalidArgument, codes.NotFound, codes.AlreadyExists, codes.FailedPrecondition, codes.Aborted:

@@ -488,7 +488,7 @@ func TestDryRunOnlyTells(t *testing.T) {
 		t.Errorf("exit %d", code)
 	}
 	contains(t, out, `+ subscription "One": one.example, refreshed every 6h`, `+ server "Home"`, "~ setting mixedPort: 7890 → 7891",
-		`+ rule "ads": goes to block`, `+ rule "second-berlin": goes to "Berlin" (number 2) of "One", looked up once its subscription is here; uses the active proxy if it disappears`,
+		`+ rule "ads": goes to block`, `+ rule "second-berlin": goes to "Berlin" (number 2) of "One", looked up once it is here; uses the active proxy if it disappears`,
 		`~ active server: "Rome" of "Two"`, "Nothing was changed.")
 	for _, secret := range []string{"token-1", "secret-home"} {
 		if strings.Contains(out, secret) {
@@ -763,6 +763,8 @@ func TestExportLeavesOutAnActiveServerThatIsGone(t *testing.T) {
 	if strings.Contains(doc, `"active"`) {
 		t.Errorf("it is in the file:\n%s", doc)
 	}
+	out, _, _ := runSetup(t, d, fullSetup, "--dry-run")
+	contains(t, out, `active server: "Rome", which is gone, → "Rome" of "Two"`)
 }
 
 func TestExportSettings(t *testing.T) {

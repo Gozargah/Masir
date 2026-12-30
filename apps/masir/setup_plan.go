@@ -677,7 +677,7 @@ func (p *planner) planRule(r *setupRule, have *pb.RoutingRule) bool {
 			return false
 		}
 		if state == foundLater {
-			goes += ", looked up once its subscription is here"
+			goes += ", looked up once it is here"
 		}
 	}
 	if r.Via != nil {
@@ -871,10 +871,14 @@ func (p *planner) planActive() {
 			return
 		}
 		have, _ := p.st.describe(cur.SubscriptionId, cur.ConfigId, p.st.activeName())
+		_, here := p.st.describe(cur.SubscriptionId, cur.ConfigId, "") // and not another one with its name
 		if state != foundNow && have == ref {
 			return // the server that is already active, and may be gone from its list
 		}
 		now = have.String() + " → "
+		if !here { // its subscription may be gone too, and then has only an id
+			now = quoted(have.Server) + ", which is gone, → "
+		}
 	}
 	switch state {
 	case noSource:
