@@ -87,18 +87,27 @@ removes it. It also checks both guards: a root shell is refused where the servic
 regular user, and the regular user where it serves root. It never uses the host, so
 `bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
 
-Last comes `scripts/lima/trial-test.sh`: root over a real SSH connection, from a network
-namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
-without a terminal, by itself. One that cuts the session off goes away, and so does one that
-nobody confirms; root can log in again after each. It covers `su -` and `sudo su -`, which clear sshd's variables, and
-an update's restart in the middle of a trial. The other scripts connect with `--yes`, because
-they run over SSH too.
-
 Alpine runs `scripts/lima/openrc-test.sh` instead, which checks the same promises under
 OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
 so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
 is then rebooted, where the service and the tunnel must come back, and the service removed.
 All of that runs twice: for the regular user, and for a root login that the service serves.
+
+Every guest then runs two scripts for both kinds of person, the regular user and a root login:
+
+- `scripts/lima/setup-test.sh`: `masir export` and `masir apply` against the service. A setup is
+  applied, and applying it or its export again changes nothing. A file that can't be right, a
+  subscription that can't be downloaded, a taken port and files that can't be saved each end
+  with their exit code and leave the files and the running proxy as they were. `sudo masir
+  apply` is refused for the regular user, with the whole command to run instead.
+- `scripts/lima/trial-test.sh`: the tunnel's trial over a real SSH connection, from a network
+  namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
+  without a terminal, by itself. One that cuts the session off goes away, and so does one that
+  nobody confirms; the account can log in again after each. It does this for `masir connect`,
+  also from `su -` and `sudo su -`, which clear sshd's variables, and for `masir daemon start`,
+  `restart` and `enable` with a saved tunnel. An update's restart in the middle of a trial has to
+  leave the tunnel off, and a setup isn't applied during one. It takes about a quarter of an
+  hour. The other scripts connect with `--yes`, because they run over SSH too.
 
 `--containers` installs Docker on Ubuntu and Alpine and runs `scripts/lima/container-test.sh`
 with the Dockerfile from [containers.md](containers.md): proxy mode without privileges, TUN

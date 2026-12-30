@@ -38,8 +38,10 @@ make lima-cli-test                                 # the CLI in a real terminal,
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
 - `make lima-test` also runs `scripts/lima/root-test.sh`: masir used by a server's root,
   without sudo. Run it when a change touches `rootRefusal`, `servedUser` or whom a daemon
-  serves. `scripts/lima/trial-test.sh` follows it: the tunnel's trial for root over a real SSH
-  connection, for changes to `masir connect`, `remote.go` or the trial.
+  serves. `scripts/lima/setup-test.sh` (`masir export` and `apply` against the service) and
+  `scripts/lima/trial-test.sh` (the tunnel's trial over a real SSH connection, for changes to
+  `masir connect`, `daemonStarter`, `remote.go` or the trial) follow in every guest, for the
+  regular user and for root.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
