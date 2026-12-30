@@ -111,6 +111,10 @@ func cmdUpdate(a args) error {
 	if a.boolean("check", false) {
 		return nil
 	}
+	if containedFn() {
+		return advised("This masir is part of a container image, which an update from inside doesn't change.",
+			"Build the image with the new release, or pull a newer one, then create the container again.")
+	}
 	if rel.Available && !a.boolean("yes", false) {
 		if !ui.Interactive() {
 			return fail("pass --yes to install %s without a terminal", rel.LatestVersion)
@@ -268,6 +272,9 @@ func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
 		return nil
 	}
 	why := fmt.Sprintf("masir is installed in %s, which belongs to %s.", dirs[i], privilegeOwner)
+	if containedFn() {
+		return advised(why, "In a container, update the image instead.")
+	}
 	if !interactiveFn() && !canElevateSilentlyFn() {
 		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
 	}

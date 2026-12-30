@@ -272,6 +272,9 @@ var lookPath = exec.LookPath
 func explain(msg string) advice {
 	lower := strings.ToLower(msg)
 	switch {
+	case containedFn() && strings.Contains(lower, "failed to start proxy") &&
+		(strings.Contains(lower, "operation not permitted") || strings.Contains(lower, "no such file or directory")):
+		return containerTunAdvice // the capability or the device is missing
 	case strings.Contains(lower, "failed to add system route") && strings.Contains(lower, "file exists"):
 		return advice{"Another VPN or TUN app already routes your traffic. Quit it, then run:", []string{"masir connect"}}
 	case strings.Contains(lower, "local dns") && (strings.Contains(lower, "address already in use") || strings.Contains(lower, "only one usage of each socket address")):

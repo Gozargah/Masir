@@ -49,6 +49,8 @@ func noService(user string) error {
 var (
 	serviceIsInstalled = service.Installed
 	serviceIsSupported = service.Supported
+	containedFn        = service.Contained
+	firstProcessFn     = service.FirstProcess
 
 	startElevatedDaemonFn = startElevatedDaemon
 	privilegedWait        = func(ok func() bool, timeout time.Duration, failure string) error {
@@ -276,6 +278,9 @@ func daemonRestart(args) error {
 	}
 	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
+		if firstProcessFn() {
+			return advised("The daemon is what this container runs, so stopping it ends the container.", "Restart the container instead:", "docker restart <container>")
+		}
 		done = "Daemon restarted."
 		ctx, cancel := rpc()
 		_, err := c.Shutdown(ctx, &pb.ShutdownRequest{})
@@ -861,6 +866,9 @@ func ensurePrivileged(why string) error {
 	if st.Privileged {
 		return nil
 	}
+	if firstProcessFn() { // a daemon that took over from it would end the container
+		return &userError{headline: why, advice: containerRootAdvice}
+	}
 	if !canElevateSilently() { // only warn when a prompt is actually coming
 		ui.Note(why+"\n"+elevationNote,
 			ui.Yellow("▲ Elevated Privileges Required"))
@@ -1131,6 +1139,9 @@ func sudoFailure(err error, argv ...string) error {
 	if errors.Is(err, exec.ErrNotFound) {
 		if cmd := asRootByHand(argv); cmd != "" {
 			return advised("This needs root, and sudo isn't installed.", "Install sudo, or run this as root:", cmd)
+		}
+		if containedFn() {
+			return &userError{headline: "This needs root, and sudo isn't installed.", advice: containerRootAdvice}
 		}
 		return advised("This needs root, and sudo isn't installed.", "Install sudo, or install the masir service once as root:",
 			"masir daemon enable --user "+currentUser())
