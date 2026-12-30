@@ -57,9 +57,9 @@ func (m *Manager) loadOrder() (o savedOrder, damaged bool, err error) {
 // keepOrder saves the place of every subscription that has none yet: after the others, by
 // age, which is where listing shows it anyway. A subscription's age is in its own file, so
 // one without a saved place whose file can't be read for a while came back last after the
-// next move. It runs when a subscription is new, and at the start for those from before
-// places were saved this early. A file that isn't an order is left for the next move to
-// replace, and a failure is only logged: the list is the same without the file. Expects
+// next move. It runs when a subscription is new, and at the start (KeepOrder) for those from
+// before places were saved this early. A file that isn't an order is left for the next move
+// to replace, and a failure is only logged: the list is the same without the file. Expects
 // m.mu held.
 func (m *Manager) keepOrder() {
 	saved, damaged, err := m.loadOrder()
@@ -72,6 +72,7 @@ func (m *Manager) keepOrder() {
 	}
 	subs, failed, err := m.listLocked(saved)
 	if err != nil {
+		m.log("warn", "save the subscriptions' order: "+err.Error())
 		return
 	}
 	next := movable(subs, saved.Subscriptions, failed)
@@ -82,6 +83,14 @@ func (m *Manager) keepOrder() {
 	if err := m.writeOrder(saved); err != nil {
 		m.log("warn", err.Error())
 	}
+}
+
+// KeepOrder is keepOrder for the start of the daemon, once Log is set: what goes wrong then
+// should be in the log.
+func (m *Manager) KeepOrder() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keepOrder()
 }
 
 // writeOrder expects m.mu held.

@@ -3,11 +3,18 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -176,5 +183,52 @@ func TestRefusedSubscriptionMove(t *testing.T) {
 	}
 	if s.changes.revision.Load() != revision {
 		t.Fatal("clients were told about moves that changed nothing")
+	}
+}
+
+// Subscriptions from before places were saved when one is added get theirs when the daemon
+// starts, so one whose file can't be read later keeps its place through a move.
+func TestBootSavesThePlacesOfSubscriptions(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("APPDATA", filepath.Join(home, "AppData"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	dir, err := paths.ConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.State{Settings: store.DefaultSettings()}
+	st.Settings.AlwaysOnProxy = false
+	st.Settings.ProxyPort = freePort(t)
+	if err := store.Save(dir, st); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(dir, "subscriptions")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const older, newer = "00000000000000aa", "00000000000000bb"
+	// Checked just now, so the start refreshes neither while the test ends.
+	checked := time.Now().UTC().Format(time.RFC3339)
+	for id, created := range map[string]string{newer: "2026-02-01T00:00:00Z", older: "2026-01-01T00:00:00Z"} {
+		raw := fmt.Sprintf(`{"id":%q,"name":%q,"url":"https://%s.example.com/sub","createdAt":%q,"checkedAt":%q}`, id, id, id, created, checked)
+		if err := os.WriteFile(filepath.Join(folder, id+".json"), []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	xc := xray.New("")
+	defer xc.Close()
+	s := New(xc, identity.Identity{UID: os.Getuid(), GID: os.Getgid(), Name: "tester"})
+	boot(ctx, t, s, dir)
+	raw, err := os.ReadFile(filepath.Join(folder, "order.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Subscriptions []string }
+	if err := json.Unmarshal(raw, &saved); err != nil || !slices.Equal(saved.Subscriptions, []string{older, newer}) {
+		t.Fatalf("saved order = %s, %v; want the older subscription first", raw, err)
 	}
 }

@@ -230,9 +230,6 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 		m.viaProxy = &http.Client{Timeout: fetchTimeout, Transport: &http.Transport{DialContext: proxyDial}}
 	}
 	m.removeLeftovers()
-	m.mu.Lock()
-	m.keepOrder()
-	m.mu.Unlock()
 	return m, nil
 }
 

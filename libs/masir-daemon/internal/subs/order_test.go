@@ -180,6 +180,10 @@ func TestSubscriptionsFromBeforeGetTheirPlacesAtTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	m = restarted(t, m)
+	if _, err := os.Stat(m.orderPath()); !os.IsNotExist(err) {
+		t.Fatalf("the order was saved before the daemon could log a failure: %v", err)
+	}
+	m.KeepOrder()
 	saved, err := m.readOrder()
 	if want := []string{ids["a"], ids["b"], ids["c"]}; err != nil || !slices.Equal(saved.Subscriptions, want) {
 		t.Fatalf("saved order = %v, %v; want %v", saved.Subscriptions, err, want)
@@ -203,6 +207,7 @@ func TestKeepingPlacesLeavesTheSavedOrderAlone(t *testing.T) {
 	}
 	ids["c"] = addNamed(t, m, p, "c")
 	m = restarted(t, m)
+	m.KeepOrder()
 	wantOrder(t, m, "b a c")
 	saved, err = m.readOrder()
 	if want := []string{ids["b"], ids["a"], ids["c"]}; err != nil || !slices.Equal(saved.Subscriptions, want) || !slices.Equal(saved.Servers[ids["a"]], []string{"x", "y"}) {
@@ -213,7 +218,7 @@ func TestKeepingPlacesLeavesTheSavedOrderAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	addNamed(t, m, p, "d")
-	restarted(t, m)
+	restarted(t, m).KeepOrder()
 	if raw, _ := os.ReadFile(m.orderPath()); string(raw) != "{not an order" {
 		t.Fatalf("a file that isn't an order was replaced without a move: %s", raw)
 	}
@@ -304,4 +309,22 @@ func TestBrokenOrderFileListsByAge(t *testing.T) {
 	if got := movable(all, saved.Subscriptions, nil); !slices.Equal(got, listed) {
 		t.Fatalf("a move would start from %v, but the list shows %v", got, listed)
 	}
+}
+
+// What goes wrong when places are saved at the start is in the daemon's log.
+func TestKeepOrderLogsWhatItCantDo(t *testing.T) {
+	m, _, _ := orderedManager(t, "a", "b")
+	if err := os.Remove(m.orderPath()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(m.orderPath(), 0o700); err != nil { // a folder where the file goes
+		t.Fatal(err)
+	}
+	var logged []string
+	m.Log = func(level, msg string) { logged = append(logged, level+": "+msg) }
+	m.KeepOrder()
+	if len(logged) != 1 || !strings.HasPrefix(logged[0], "warn: ") || !strings.Contains(logged[0], "subscriptions' order") {
+		t.Fatalf("logged %q, want one warning about the subscriptions' order", logged)
+	}
+	wantOrder(t, m, "a b")
 }

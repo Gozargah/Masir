@@ -184,6 +184,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		return out.Config, nil
 	}
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
+	m.KeepOrder() // after Log is set: a failure belongs in the log
 	s.subs = m
 	s.refreshSubscriptionCounts()
 
