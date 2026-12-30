@@ -35,7 +35,7 @@ type Core struct {
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
-	reconnected   time.Time          // when connections were last opened afresh
+	stalled       time.Time          // when connections were last opened afresh for DNS
 	stopWatch     context.CancelFunc // ends watchNetwork for inst
 
 	prepareMu sync.Mutex // taken before mu; one Prepare at a time
@@ -280,7 +280,7 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 		return err
 	}
 	watch, stop := context.WithCancel(context.Background())
-	c.reconnected, c.stopWatch = time.Time{}, stop
+	c.stalled, c.stopWatch = time.Time{}, stop
 	go c.watchNetwork(watch, inst)
 	return nil
 }

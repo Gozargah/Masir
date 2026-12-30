@@ -27,10 +27,9 @@ const (
 	networkCheck = 2 * time.Second
 	// A check this late means the machine slept, not that it was busy.
 	sleptAfter = 15 * time.Second
-	// Without a word from the DNS server since the last reconnect, there is probably no
-	// network at all, and reconnecting more often doesn't bring it back.
-	silentRetry = time.Minute
-	stallRetry  = 10 * time.Second
+	// When DNS stays silent, the line is overloaded or there is no network. Reconnecting
+	// more often helps neither.
+	stallRetry = time.Minute
 )
 
 // localAddrs is replaced in tests.
@@ -145,17 +144,12 @@ func (c *Core) reconnect(inst *instance, cause reconnectCause, why string) {
 	if c.inst != inst {
 		return
 	}
-	now := time.Now()
-	if cause == dnsStalled && !c.reconnected.IsZero() {
-		wait := stallRetry
-		if !inst.dns.heardSince(c.reconnected) {
-			wait = silentRetry
-		}
-		if now.Sub(c.reconnected) < wait {
+	if cause == dnsStalled {
+		if !c.stalled.IsZero() && time.Since(c.stalled) < stallRetry {
 			return
 		}
+		c.stalled = time.Now()
 	}
-	c.reconnected = now
 	log.Printf("xray: %s; opening new connections", why)
 	for _, o := range c.cur.outbounds {
 		if err := inst.renewOutbound(o, cause); err != nil {
@@ -169,7 +163,7 @@ func (c *Core) reconnect(inst *instance, cause reconnectCause, why string) {
 
 func (c *Core) renewDNS() (err error) {
 	defer recoverXray(&err)
-	if c.inst.dns == nil || len(c.liveDNSConfig) == 0 {
+	if c.inst.dns == nil || len(c.liveDNSConfig) == 0 || c.inst.dns.resetConnections() {
 		return nil
 	}
 	client, err := prepareDNS(c.inst, c.liveDNSConfig)
