@@ -45,6 +45,17 @@ func (r *routeHook) after(ctx context.Context, p *Profile) error {
 	return nil
 }
 
+// recover removes what a daemon that crashed left behind. The caller has made sure that no
+// other daemon's tunnel uses it.
+func (r *routeHook) recover() {
+	if r == nil || r.active != "" {
+		return
+	}
+	if err := r.manager.Recover(); err != nil {
+		log.Printf("tunnel routes: %v", err) // they lead nowhere without the tunnel
+	}
+}
+
 // stop doesn't fail: a rule that is left behind leads to an empty table once the TUN is
 // gone, and the next start removes it.
 func (r *routeHook) stop() {
@@ -54,7 +65,10 @@ func (r *routeHook) stop() {
 	r.active = ""
 }
 
-// routedDNS sets up the routes before the DNS and takes them away after it.
+// routedDNS sets up the routes before the DNS and takes them away after it. The DNS's
+// firewall table makes the kernel track connections. If it came first, the kernel would meet
+// a connection from before the tunnel in the middle, often by a reply, and take that for the
+// direction it was opened in; the rules that mark replies have to see that packet.
 type routedDNS struct {
 	routes *routeHook
 	dns    systemDNS
@@ -68,6 +82,16 @@ func (h *routedDNS) before(p *Profile) error {
 }
 
 func (h *routedDNS) after(ctx context.Context, p *Profile) error {
+	raw, _, _, _, err := tunDNS(p)
+	if err != nil {
+		return err
+	}
+	// Another daemon's tunnel may run, whose routes these would replace.
+	if d, ok := h.dns.(interface{ reserve() error }); ok && raw != "" {
+		if err := d.reserve(); err != nil {
+			return fmt.Errorf("configure system DNS: %w", err)
+		}
+	}
 	if err := h.routes.after(ctx, p); err != nil {
 		return err
 	}
@@ -78,6 +102,14 @@ func (h *routedDNS) close() error {
 	err := h.dns.close()
 	h.routes.stop()
 	return err
+}
+
+// leave leaves the DNS to the next daemon. The routes don't stay: they lead to this one's
+// TUN, and what holds traffic meanwhile has its own.
+func (h *routedDNS) leave() {
+	if d, ok := h.dns.(interface{ leave() }); ok {
+		d.leave()
+	}
 }
 
 func (h *routedDNS) settle() {

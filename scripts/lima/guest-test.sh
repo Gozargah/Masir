@@ -7,6 +7,7 @@
 #
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
+began=$(date '+%F %T') # the guest is reused, and so is its journal
 
 [ -x /tmp/masir ] || {
 	echo "FAIL: /tmp/masir is missing"
@@ -452,6 +453,109 @@ if [ -n "${SUB_URL:-}" ]; then
 			[ "$own" -gt 0 ] && ok "Xray gets out again after a reconnect in the same daemon" ||
 				bad "Xray's own connections did not get out after a reconnect"
 		fi
+		# A restart into a new version must not let traffic out around the tunnel. Count what
+		# leaves for an address that only the prober asks, past Xray's own packets, which carry
+		# its mark. A plain restart, which nothing holds traffic for, proves that the count works.
+		probe=1.0.0.1
+		service_socket=$(ss -Hlx | awk '/masir/ && /\.sock/ {for (i=1; i<=NF; i++) if ($i ~ /masir.*\.sock$/) {print $i; exit}}')
+		leaked() {
+			nft -f - <<-EOF
+				add table inet masir_test
+				delete table inet masir_test
+				table inet masir_test {
+				 chain out {
+				  type filter hook output priority 10;
+				  oifname "$dev" ip daddr $probe meta mark != 0x353 counter accept
+				 }
+				}
+			EOF
+			# Every few milliseconds: the gap of a plain restart can be a tenth of a second.
+			(while :; do
+				echo x >"/dev/udp/$probe/9"
+				sleep 0.005
+			done) 2>/dev/null &
+			local prober=$!
+			(while :; do timeout 0.1 bash -c "echo x >/dev/tcp/$probe/80"; done) 2>/dev/null &
+			local tcp_prober=$!
+			sleep 0.5
+			"$@" >/tmp/restart.log 2>&1
+			local status=$?
+			sleep "${settle:-5}"
+			kill "$prober" "$tcp_prober" 2>/dev/null
+			wait "$prober" "$tcp_prober" 2>/dev/null
+			leaks=$(nft list table inet masir_test | awk '/counter packets/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
+			nft delete table inet masir_test
+			return "$status"
+		}
+		# What the app and the CLI ask for once an update is in place: an empty gRPC message.
+		new_version() {
+			printf '\0\0\0\0\0' >/tmp/empty.grpc
+			su - "$u" -c "curl -sS -m 15 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart"
+		}
+		starts() { journalctl -u masird --since "$began" -o cat --no-pager | grep -c 'starting: user='; }
+		tunnel_up() { ip -br link | grep -qE '^(tun|utun)'; }
+		held() { pgrep -f 'daemon hold' >/dev/null; }
+		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
+			note "nft or curl with HTTP/2 is missing; restarts into a new version cannot be checked"
+		else
+			leaked systemctl restart masird || bad "a plain restart failed: $(tail -1 /tmp/restart.log)"
+			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
+				bad "no packet left during a plain restart, so the next checks prove nothing"
+			before=$(starts)
+			leaked new_version || bad "asking for the new version failed: $(tail -1 /tmp/restart.log)"
+			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while a new version starts" ||
+				bad "$leaks packets left while a new version started: $(tail -1 /tmp/restart.log)"
+			journalctl -u masird --since -15s -o cat | grep 'traffic was held for' || bad "nothing held traffic"
+			held && bad "the hold outlived the restart" || ok "the hold ends once the tunnel is back"
+			cp "$unit" /tmp/unit.before
+			echo '# older' >>"$unit"
+			systemctl daemon-reload
+			before=$(starts)
+			leaked /usr/local/bin/masir daemon sync-unit --user "$uid" || bad "sync-unit failed: $(tail -1 /tmp/restart.log)"
+			[ "$leaks" = 0 ] && tunnel_up && [ "$(starts)" -gt "$before" ] && ok "no traffic leaves while an update applies a new unit" ||
+				bad "$leaks packets left while a new unit was applied: $(tail -1 /tmp/restart.log)"
+
+			# New versions that don't work. The network has to come back without the tunnel.
+			service_bin=/usr/local/lib/masir/masir
+			broken() { # $1 is what `daemon run` does
+				cp -a "$service_bin" "$service_bin.works" # with its SELinux label
+				printf '#!/bin/sh\n[ "$2" = run ] && { %s; }\nexec %s.works "$@"\n' "$1" "$service_bin" >/tmp/broken
+				install -m 0755 /tmp/broken "$service_bin.new" && mv "$service_bin.new" "$service_bin"
+			}
+			repair() {
+				mv "$service_bin.works" "$service_bin"
+				systemctl reset-failed masird 2>/dev/null
+				systemctl restart masird
+				sleep 4
+				tunnel_up || bad "the tunnel is not back after the broken version"
+			}
+			direct() { # says in $why what is in the way
+				why=""
+				held && why="the hold still runs"
+				tunnel_up && why="$why; a TUN is there"
+				nft list table inet masir_dns >/dev/null 2>&1 && why="$why; the DNS rule is there"
+				[ -n "$why" ] && return 1
+				# Whether an answer comes is up to the host's internet connection.
+				settle=1 leaked true
+				[ "$leaks" -gt 0 ] && return 0
+				why="nothing leaves on $dev; $(ip route get "$probe" | head -1)"
+				return 1
+			}
+			broken 'exec sleep 300'
+			settle=20 leaked new_version || bad "asking for the version that hangs failed: $(tail -1 /tmp/restart.log)"
+			[ "$leaks" = 0 ] && held && ok "traffic waits for a new version that hangs" ||
+				bad "with a version that hangs, $leaks packets left before the limit"
+			sleep 14
+			direct && ok "the network works again when that version never starts" ||
+				bad "no network after a version that hangs: $why"
+			repair
+			broken 'exit 1'
+			new_version
+			sleep 8
+			direct && ok "the network works again after a version that crashes" ||
+				bad "no network after a version that crashes: $why"
+			repair
+		fi
 		# Many systems have no systemd-resolved. Then the firewall rule does its work, and
 		# without nft either the tunnel must not start. It must not start either while
 		# /etc/resolv.conf still names the stopped service.
@@ -503,7 +607,7 @@ if command -v getenforce >/dev/null 2>&1; then
 		*unconfined_service_t*) ok "the daemon runs in unconfined_service_t" ;;
 		*) bad "the daemon runs in ${domain:-an unknown domain}, want unconfined_service_t" ;;
 		esac
-		avc=$(journalctl _TRANSPORT=audit --no-pager 2>/dev/null | grep -c 'denied')
+		avc=$(journalctl _TRANSPORT=audit --since "$began" --no-pager 2>/dev/null | grep -c 'denied')
 		[ "$avc" = 0 ] && ok "SELinux logged no denial" || bad "SELinux logged $avc denials"
 		if command -v semanage >/dev/null 2>&1; then
 			semanage fcontext -l 2>/dev/null | grep -q "/usr/local/lib/masir" &&

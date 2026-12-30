@@ -5,6 +5,7 @@ package systemdns
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -488,4 +490,115 @@ func TestManagerWithoutSystemdResolvedRefusesWhatWouldNotWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLookupsStayBlockedForTheNextDaemon(t *testing.T) {
+	old := tailscaleInterface
+	tailscaleInterface = func() string { return "" }
+	defer func() { tailscaleInterface = old }()
+
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	m.Leave()
+	if err := m.Stop(); err != nil { // the daemon's own cleanup follows
+		t.Fatal(err)
+	}
+	if !f.table() {
+		t.Fatal("lookups can leave between the two daemons")
+	}
+	next := &Manager{run: f.run}
+	next.Adopt()
+	if !f.table() {
+		t.Fatal("adopting removed the rule")
+	}
+	if err := next.Recover(); err != nil || f.table() {
+		t.Fatal("without a tunnel the rule stays and names don't resolve", err)
+	}
+}
+
+func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
+	oldTailscale, oldWait := tailscaleInterface, lockWait
+	defer func() { tailscaleInterface, lockWait = oldTailscale, oldWait }()
+	tailscaleInterface = func() string { return "" }
+	lockWait = 50 * time.Millisecond
+
+	dir, f := t.TempDir(), &fakeResolvectl{}
+	if err := os.Chmod(dir, 0o755); err != nil { // the umask may leave it to the group
+		t.Fatal(err)
+	}
+	manager := func() *Manager {
+		return &Manager{run: f.run, lock: func() (func(), error) { return lockFile(dir, "dns.lock", os.Getuid(), 0o755) }}
+	}
+	daemon, hold := manager(), manager()
+	start := func() error { return daemon.Start(context.Background(), "masir-none", []string{"127.0.2.2"}) }
+
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	// It may not serve yet, so nobody can ask it whether its tunnel runs.
+	if err := hold.Recover(); !errors.Is(err, ErrInUse) || !f.table() {
+		t.Fatalf("Recover = %v, rule there: %v", err, f.table())
+	}
+	daemon.Leave() // for the next daemon, and for whoever restores if none comes
+	if err := hold.Recover(); err != nil || f.table() {
+		t.Fatalf("Recover = %v, rule there: %v", err, f.table())
+	}
+
+	// A daemon that starts meanwhile waits, and then sets everything up itself.
+	lockWait = 5 * time.Second
+	unlock, err := hold.lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(100*time.Millisecond, unlock)
+	if err := start(); err != nil || !f.table() {
+		t.Fatalf("Start = %v, rule there: %v", err, f.table())
+	}
+	if err := daemon.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Recover(); err != nil {
+		t.Fatal("Stop keeps the lock", err)
+	}
+
+	// The daemon reserves the DNS before it sets up routes, which can fail.
+	lockWait = 50 * time.Millisecond
+	if err := daemon.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Reserve(); !errors.Is(err, ErrInUse) {
+		t.Fatalf("reserved twice: %v", err)
+	}
+	if err := errors.Join(daemon.Stop(), hold.Recover()); err != nil {
+		t.Fatal("Stop keeps a reservation", err)
+	}
+}
+
+func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &Manager{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "nft" {
+				return nil, exec.ErrNotFound
+			}
+			if args[0] == "dns" {
+				var out strings.Builder
+				for i := range 20 {
+					fmt.Fprintf(&out, "Link %d (masir%d): 127.0.2.2\n", i, i)
+				}
+				return []byte(out.String()), nil
+			}
+			<-ctx.Done() // hangs
+			return nil, ctx.Err()
+		}}
+		began := time.Now()
+		if err := m.Recover(); err == nil {
+			t.Fatal("hid that the links weren't reverted")
+		}
+		if took := time.Since(began); took > 4*commandTimeout {
+			t.Fatalf("took %s", took)
+		}
+	})
 }

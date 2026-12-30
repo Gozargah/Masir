@@ -7,10 +7,17 @@ import (
 	"errors"
 	"log"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
+	mdns "github.com/miekg/dns"
 	appdns "github.com/xtls/xray-core/app/dns"
 	"github.com/xtls/xray-core/app/dns/types"
+	"github.com/xtls/xray-core/app/routing"
+	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/infra/conf"
 )
@@ -31,16 +38,96 @@ var (
 type liveDNS struct {
 	mu      sync.Mutex
 	current *dnsClient
+
+	heard   *atomic.Int64 // when the DNS servers last sent anything, in Unix nanoseconds
+	stalled func()        // set before use; called when lookups go unanswered
+	silent  silentLookup  // guarded by mu
 }
+
+// silentLookup is one that waited while the DNS servers sent nothing at all.
+type silentLookup struct {
+	name  string
+	began time.Time
+}
+
+// stallAfter leaves a lookup time to ask again over a second connection, and then to use
+// what a reconnect brings: patches/xray-dns-retry.patch asks at 1.5 and 5 seconds.
+const stallAfter = 4 * time.Second
 
 type dnsClient struct {
 	*appdns.DNS
 	holds int // lookups using it, plus one while it is current; guarded by liveDNS.mu
 }
 
-func newLiveDNS(client *appdns.DNS) *liveDNS {
-	return &liveDNS{current: &dnsClient{DNS: client, holds: 1}}
+func newLiveDNS(client *appdns.DNS, heard *atomic.Int64) *liveDNS {
+	return &liveDNS{current: &dnsClient{DNS: client, holds: 1}, heard: heard}
 }
+
+func (d *liveDNS) heardSince(t time.Time) bool {
+	return d != nil && d.heard != nil && d.heard.Load() > t.UnixNano()
+}
+
+// watch looks at a lookup that takes long, until stop is called.
+func (d *liveDNS) watch(name string) (stop func() bool) {
+	began := time.Now()
+	return time.AfterFunc(stallAfter, func() { d.checkStall(name, began) }).Stop
+}
+
+// checkStall notices a dead connection from what lookups run into. One name that gets no
+// answer may be that name's own trouble; two of them in one silence are not.
+func (d *liveDNS) checkStall(name string, began time.Time) {
+	if d.stalled == nil || d.heardSince(began) {
+		return
+	}
+	// An address lookup and a whole message may write the same name differently.
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if name == "" {
+		return
+	}
+	d.mu.Lock()
+	first := d.silent
+	if first.name == "" || d.heardSince(first.began) {
+		d.silent = silentLookup{name: name, began: began}
+		d.mu.Unlock()
+		return
+	}
+	if first.name == name {
+		d.mu.Unlock()
+		return
+	}
+	d.silent = silentLookup{}
+	d.mu.Unlock()
+	d.stalled()
+}
+
+// dnsDispatcher notes when a DNS server sends something, whatever connection it uses.
+type dnsDispatcher struct {
+	routing.Dispatcher
+	heard *atomic.Int64
+}
+
+func (d dnsDispatcher) Dispatch(ctx context.Context, dest xnet.Destination) (*buf.Link, error) {
+	link, err := d.Dispatcher.Dispatch(ctx, dest)
+	if err != nil || link == nil {
+		return link, err
+	}
+	return &buf.Link{Reader: &heardReader{Reader: link.Reader, heard: d.heard}, Writer: link.Writer}, nil
+}
+
+type heardReader struct {
+	buf.Reader
+	heard *atomic.Int64
+}
+
+func (r *heardReader) ReadMultiBuffer() (buf.MultiBuffer, error) {
+	mb, err := r.Reader.ReadMultiBuffer()
+	if !mb.IsEmpty() {
+		r.heard.Store(time.Now().UnixNano())
+	}
+	return mb, err
+}
+
+func (r *heardReader) Interrupt() { common.Interrupt(r.Reader) }
 
 // acquire returns the current client, or nil once closed. Release it after use.
 func (d *liveDNS) acquire() *dnsClient {
@@ -88,6 +175,21 @@ func (d *liveDNS) swap(next *appdns.DNS) {
 	}
 }
 
+// resetConnections makes lookups open new connections and keeps what they already found.
+// It reports false for stock Xray, which has no way to.
+func (d *liveDNS) resetConnections() bool {
+	client := d.acquire()
+	if client == nil {
+		return true
+	}
+	defer d.release(client)
+	c, ok := any(client.DNS).(interface{ ResetConnections() })
+	if ok {
+		c.ResetConnections()
+	}
+	return ok
+}
+
 func (d *liveDNS) Start() error {
 	client := d.acquire()
 	if client == nil {
@@ -119,6 +221,7 @@ func (d *liveDNS) LookupIP(ctx context.Context, host string, option dns.IPOption
 		return nil, 0, errLiveDNSClosed
 	}
 	defer d.release(client)
+	defer d.watch(host)()
 	return client.LookupIP(ctx, host, option)
 }
 
@@ -136,7 +239,17 @@ func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("this Xray build can't pass DNS messages on")
 	}
+	defer d.watch(questionName(query))()
 	return resolver.QueryRaw(ctx, query)
+}
+
+// questionName is the name a DNS message asks about, which follows its 12-byte header.
+func questionName(query []byte) string {
+	name, _, err := mdns.UnpackDomainName(query, 12)
+	if err != nil {
+		return ""
+	}
+	return name
 }
 
 func prepareDNS(inst *instance, raw json.RawMessage) (*appdns.DNS, error) {
