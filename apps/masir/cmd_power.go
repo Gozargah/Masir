@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -13,23 +14,28 @@ import (
 
 // cmdConnect turns masir on: TUN unless --proxy. It gets root first
 // (TUN needs it), then turns everything on behind one spinner and says exactly what
-// runs, so a TUN failure never hides behind an earlier "masir is on".
+// runs, so a TUN failure never hides behind an earlier "masir is on". In a remote session
+// the tunnel is on trial first (see connectTrial).
 func cmdConnect(a args) error {
 	tun := a.boolean("tun", true) && !a.boolean("proxy", false)
+	var trial *connectTrial
 	if tun {
-		if err := ensurePrivileged(tunNeedsPrivilege); err != nil {
+		var err error
+		if trial, err = newConnectTrial(a); err != nil {
 			return err
 		}
+		if err := ensurePrivilegedFor(tunNeedsPrivilege, trial != nil); err != nil {
+			return err
+		}
+	}
+	if trial != nil {
+		return connectOnTrial(a, trial)
 	}
 	sp := ui.Spin("Connecting")
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: true})
 	}); err != nil {
-		if cancelled(err) { // at the question about rules that can't run
-			return err
-		}
-		failWith(sp, "Couldn't turn masir on: ", err)
-		return errReported
+		return connectFailed(sp, err)
 	}
 	_, tunErr := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetTunEnabledResponse, error) {
 		return c.SetTunEnabled(ctx, &pb.SetTunEnabledRequest{Enabled: tun})
@@ -48,30 +54,122 @@ func cmdConnect(a args) error {
 		if st.ProxyRunning {
 			ui.Warn(fmt.Sprintf("masir is on in proxy mode only: apps set to use %s go through it.", st.ProxyAddress))
 		}
-	case st.TunRunning:
-		sp.Stop(fmt.Sprintf("Connected in TUN mode %s", ui.Dim("· proxy on "+st.ProxyAddress)))
 	default:
-		sp.Stop(fmt.Sprintf("Connected in proxy mode %s", ui.Dim("· proxy on "+st.ProxyAddress)))
+		sayConnected(sp, st)
 	}
+	sayRouting(st)
+	if tunErr != nil {
+		if a.boolean("check", true) {
+			connectionOf(st)
+		}
+		return errReported
+	}
+	return checkConnection(a, st)
+}
 
+// connectOnTrial connects from a remote session: the tunnel has to prove itself, and isn't
+// saved until it has.
+func connectOnTrial(a args, trial *connectTrial) error {
+	if st, err := currentStatus(); err != nil {
+		return err
+	} else if !st.TunRunning || st.TunTrialEndsAtMs != 0 {
+		trial.announce()
+	}
+	sp := ui.Spin("Connecting")
+	if err := trial.start(); err != nil {
+		return connectFailed(sp, err)
+	}
+	st, err := currentStatus()
+	if err != nil {
+		failWith(sp, "", err)
+		if trial.id == "" {
+			return errReported
+		}
+		return trial.back("masir couldn't tell what runs, so it turned the tunnel off again.", advice{})
+	}
+	sayConnected(sp, st)
+	if trial.id == "" { // the session came through this tunnel
+		sayRouting(st)
+		return checkConnection(a, st)
+	}
+	if trial.attended() { // the question first: its time is running
+		if err := trial.settle(nil); err != nil {
+			return err
+		}
+		sayRouting(st)
+		return checkConnection(a, st)
+	}
+	var check func() *connectivity
+	if a.boolean("check", true) {
+		check = func() *connectivity { return connectionOf(st) }
+	}
+	sayRouting(st)
+	return trial.settle(check)
+}
+
+// connectFailed reports that masir couldn't be turned on. A person who quit at the question
+// about rules that can't run gets no failure.
+func connectFailed(sp *ui.Spinner, err error) error {
+	if cancelled(err) {
+		return err
+	}
+	failWith(sp, "Couldn't turn masir on: ", err)
+	return errReported
+}
+
+func sayConnected(sp *ui.Spinner, st *pb.Status) {
+	mode := "proxy"
+	if st.TunRunning {
+		mode = "TUN"
+	}
+	sp.Stop(fmt.Sprintf("Connected in %s mode %s", mode, ui.Dim("· proxy on "+st.ProxyAddress)))
+}
+
+func sayRouting(st *pb.Status) {
 	switch {
 	case st.ActiveConfigId == "":
 		ui.Warn("No proxy selected yet, so everything goes direct. Pick one with `masir use`.")
 	case st.Settings.GetFallback() == pb.Fallback_FALLBACK_DIRECT:
 		ui.Info("Unmatched traffic goes direct. Send it through the proxy with `masir mode proxy`.")
 	}
-	var conn *connectivity
-	if c, err := daemon(); err == nil {
-		conn = showConnectivity(c, st)
-		fmt.Println()
+}
+
+// connectionOf tests the connection and shows the result; nil when the daemon is gone.
+func connectionOf(st *pb.Status) *connectivity {
+	c, err := daemon()
+	if err != nil {
+		return nil
 	}
-	if tunErr != nil {
-		return errReported
+	conn := showConnectivity(c, st)
+	fmt.Println()
+	return conn
+}
+
+// checkConnection tests the connection of a masir that is on, unless --no-check. One that
+// doesn't work is a failure with its own exit code, and masir stays on: connecting before
+// the network is up is fine, and so is changing the server next.
+func checkConnection(a args, st *pb.Status) error {
+	if !a.boolean("check", true) {
+		return appCtx.Err()
+	}
+	conn := connectionOf(st)
+	if err := appCtx.Err(); err != nil {
+		return err
+	}
+	if conn.failed() {
+		left := "masir stays on: the proxy on " + st.ProxyAddress + " is up."
+		if st.TunRunning {
+			left = "masir stays on: the tunnel is up, and this system's traffic goes into it."
+		}
+		adv := conn.advice()
+		adv.text = strings.TrimSuffix(adv.text, ":") + ", or turn masir off:"
+		adv.cmds = append(adv.cmds, "masir disconnect")
+		return coded(exitNoConnectivity, &userError{headline: "Connected, but the connection doesn't work.", details: left, advice: adv})
 	}
 	if verifiedForStar(st, conn) {
 		starWin(true)
 	}
-	return appCtx.Err()
+	return nil
 }
 
 func cmdDisconnect(args) error {

@@ -250,6 +250,10 @@ func codedReason(code int) string {
 		return "unit_pending"
 	case exitUnreachable:
 		return "release_unreachable"
+	case exitNoConnectivity:
+		return "no_connectivity"
+	case exitRolledBack:
+		return "rolled_back"
 	}
 	return "coded_failure"
 }
@@ -288,12 +292,18 @@ func rootCmd() *cobra.Command {
 
 	connect := leaf("connect", "Turn masir on: TUN mode unless --proxy", cmdConnect, cobra.NoArgs,
 		flagSpec{names: []string{"proxy", "p"}, bool: true, help: "proxy only, no TUN"},
-		flagSpec{names: []string{"tun", "t"}, bool: true, def: true, help: "system-wide TUN"})
+		flagSpec{names: []string{"tun", "t"}, bool: true, def: true, help: "system-wide TUN"},
+		flagSpec{names: []string{"check"}, bool: true, def: true, help: "test connectivity"},
+		flagSpec{names: []string{"no-check"}, bool: true, help: "skip the connectivity test"},
+		flagSpec{names: []string{"yes", "y"}, bool: true, help: "in a remote session: keep the tunnel without asking"},
+		flagSpec{names: []string{"confirm-within"}, help: "in a remote session: seconds to confirm the tunnel (default 20)"})
 	connect.Aliases = []string{"start"}
 	connect.Example = "# Route all system traffic through masir (TUN)\n" +
 		"masir connect\n" +
 		"# Only apps set to use the proxy port\n" +
-		"masir connect --proxy"
+		"masir connect --proxy\n" +
+		"# Over SSH, have a minute to confirm that you still get through\n" +
+		"masir connect --confirm-within 60"
 
 	disconnect := leaf("disconnect", "Turn masir off; the daemon keeps running", cmdDisconnect, cobra.NoArgs)
 	disconnect.Aliases = []string{"stop"}
