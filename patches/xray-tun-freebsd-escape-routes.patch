@@ -1,0 +1,94 @@
+diff --git a/proxy/tun/tun_freebsd.go b/proxy/tun/tun_freebsd.go
+index 4194abc..5e7e51e 100644
+--- a/proxy/tun/tun_freebsd.go
++++ b/proxy/tun/tun_freebsd.go
+@@ -56,6 +56,7 @@ type FreeBSDTun struct {
+ 	systemRoutes     []netip.Prefix
+ 	escapeMu         sync.Mutex
+ 	escapeRoutes     []escapeRoute
++	escapeClosed     bool
+ 	routeMonitor     *os.File
+ 	routeMonitorOnce sync.Once
+ }
+@@ -216,7 +217,7 @@ func (t *FreeBSDTun) Close() error {
+ 		}
+ 	})
+ 	t.unsetSystemDNS()
+-	t.unsetEscapeFib()
++	t.closeEscapeFib()
+ 	routeErr := t.unsetSystemRoutes()
+ 	name, nameErr := t.Name()
+ 	closeErr := t.device.Close()
+@@ -967,6 +968,13 @@ func (t *FreeBSDTun) syncEscapeFib() error {
+ 	t.escapeMu.Lock()
+ 	defer t.escapeMu.Unlock()
+ 
++	// Close may have removed the mirror while this call, for a change the route
++	// monitor heard before, was reading the routing table. Writing it again
++	// would leave routes behind that name a gateway the next network may not have.
++	if t.escapeClosed {
++		return nil
++	}
++
+ 	// The route monitor hears our own escape FIB writes too; rewriting an
+ 	// unchanged mirror on every wake-up would ping-pong forever.
+ 	if slices.Equal(t.escapeRoutes, desired) {
+@@ -990,6 +998,14 @@ func (t *FreeBSDTun) unsetEscapeFib() {
+ 	t.unsetEscapeFibLocked()
+ }
+ 
++// closeEscapeFib removes the mirror for good.
++func (t *FreeBSDTun) closeEscapeFib() {
++	t.escapeMu.Lock()
++	defer t.escapeMu.Unlock()
++	t.escapeClosed = true
++	t.unsetEscapeFibLocked()
++}
++
+ func (t *FreeBSDTun) unsetEscapeFibLocked() {
+ 	for i := len(t.escapeRoutes) - 1; i >= 0; i-- {
+ 		entry := t.escapeRoutes[i]
+diff --git a/proxy/tun/tun_freebsd_test.go b/proxy/tun/tun_freebsd_test.go
+index 4532ddc..80b946e 100644
+--- a/proxy/tun/tun_freebsd_test.go
++++ b/proxy/tun/tun_freebsd_test.go
+@@ -7,6 +7,7 @@ import (
+ 	"errors"
+ 	"io/fs"
+ 	"net/netip"
++	"os"
+ 	"strings"
+ 	"testing"
+ 
+@@ -530,3 +531,31 @@ func TestResolvconfAppliedReportsUnreadableResolvConf(t *testing.T) {
+ 		t.Error("a missing resolv.conf is an error, not a verdict")
+ 	}
+ }
++
++// A route change heard just before Close must not write the escape routes again after it.
++func TestEscapeFibStaysEmptyAfterClose(t *testing.T) {
++	if os.Geteuid() != 0 {
++		t.Skip("writing routes needs root")
++	}
++	if err := checkEscapeFib(); err != nil {
++		t.Skip(err)
++	}
++	if _, err := physicalDefaultRoutes(-1, 0); err != nil {
++		t.Skip(err)
++	}
++	tunDev := &FreeBSDTun{options: &Config{}, tunIndex: -1}
++	if err := tunDev.syncEscapeFib(); err != nil {
++		t.Fatal(err)
++	}
++	if len(tunDev.escapeRoutes) == 0 {
++		t.Fatal("no escape routes to test with")
++	}
++	tunDev.closeEscapeFib()
++	if err := tunDev.syncEscapeFib(); err != nil {
++		t.Fatal(err)
++	}
++	if len(tunDev.escapeRoutes) != 0 {
++		tunDev.unsetEscapeFib()
++		t.Fatal("the escape routes came back after Close")
++	}
++}
