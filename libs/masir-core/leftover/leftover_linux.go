@@ -19,11 +19,12 @@ import (
 
 // These are replaced in tests.
 var (
-	runDir       = paths.PrivilegedRunDir
-	proc         = "/proc"
-	serviceEnded = service.Ended
-	redirected   = lookupsRedirected
-	ipRules      = func(ctx context.Context, family string) string {
+	runDir = paths.PrivilegedRunDir
+	proc   = "/proc"
+	// serviceRuns also says yes for a service that systemd is about to start again.
+	serviceRuns = func(ctx context.Context) bool { return service.Installed() && !service.Ended(ctx) }
+	redirected  = lookupsRedirected
+	ipRules     = func(ctx context.Context, family string) string {
 		out, _ := exec.CommandContext(ctx, "ip", family, "rule", "show").Output()
 		return string(out)
 	}
@@ -77,7 +78,7 @@ func InUseBesidesLock(ctx context.Context) error {
 	if resolverListens() {
 		return errors.New("masir's resolver is running") // a daemon from before that lock
 	}
-	if service.Installed() && !serviceEnded(ctx) {
+	if serviceRuns(ctx) {
 		return errors.New("the masir service is running or about to start again")
 	}
 	return nil
@@ -108,30 +109,38 @@ func lockHeld(name string) (bool, error) {
 }
 
 // resolverListens reports whether something has Masir's own address for its resolver. One
-// that listens on every address doesn't count: it isn't Masir's.
+// that listens on every address doesn't count: it isn't Masir's. Neither does a program that
+// still waits for an answer from there, as systemd-resolved does after a kill.
 func resolverListens() bool {
 	sockets, _ := os.ReadFile(filepath.Join(proc, "net", "udp"))
-	return strings.Contains(string(sockets), " 0202007F:0035 ") // 127.0.2.2:53
+	for line := range strings.Lines(string(sockets)) {
+		// sl local_address rem_address st …
+		if f := strings.Fields(line); len(f) > 2 && f[1] == "0202007F:0035" { // 127.0.2.2:53
+			return true
+		}
+	}
+	return false
 }
 
 // lookupsRedirected asks an address that nobody has (RFC 5737). Masir's table sends that to
-// its resolver, where the system refuses it at once; without the table nothing comes back.
+// its resolver, and the system refuses it because nothing listens there. Without the table
+// nothing comes back, or an answer: some routers and providers answer every DNS packet. The
+// packet may not pass a router, so that none can refuse it.
 func lookupsRedirected(ctx context.Context) bool {
-	conn, err := (&net.Dialer{}).DialContext(ctx, "udp4", "192.0.2.53:53")
+	dialer := net.Dialer{Control: func(_, _ string, c syscall.RawConn) (err error) {
+		cerr := c.Control(func(fd uintptr) { err = syscall.SetsockoptInt(int(fd), syscall.IPPROTO_IP, syscall.IP_TTL, 1) })
+		return errors.Join(cerr, err)
+	}}
+	conn, err := dialer.DialContext(ctx, "udp4", "192.0.2.53:53")
 	if err != nil {
 		return true // there is no network to ask in, so go by the note
 	}
 	defer conn.Close()
 	// The name servers of the root.
 	query := []byte{0x4d, 0x53, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 1}
-	for range 2 {
-		_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
-		if _, err = conn.Write(query); err == nil {
-			_, err = conn.Read(make([]byte, 512))
-		}
-		if err == nil || errors.Is(err, syscall.ECONNREFUSED) {
-			return true
-		}
+	_ = conn.SetDeadline(time.Now().Add(300 * time.Millisecond))
+	if _, err = conn.Write(query); err == nil {
+		_, err = conn.Read(make([]byte, 512))
 	}
-	return false
+	return errors.Is(err, syscall.ECONNREFUSED)
 }

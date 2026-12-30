@@ -66,10 +66,10 @@ up a name that doesn't exist.
 
 `status`, `doctor` and `disconnect` run without root, which alone can list the firewall's
 tables. So the daemon keeps a note, `/run/masir/dns-rule`, for as long as its table may be
-there. With the note, masir asks an address that nobody has (192.0.2.53) for a name: the
-table sends that to Masir's resolver, where the system refuses it at once. Without the table
-nothing comes back, for example after a reload of the firewall. The routing rules can be
-listed by anybody.
+there. With the note, masir asks an address that nobody has (192.0.2.53) for the root's name
+servers: the table sends that to Masir's resolver, where the system refuses it at once. After
+a reload of the firewall the table is gone, and nothing comes back, or an answer from a router
+that answers every DNS packet. The routing rules can be listed by anybody.
 
 Nothing counts as left over, and `masir daemon cleanup` refuses to remove anything, while
 
@@ -82,3 +82,5 @@ Nothing counts as left over, and `masir daemon cleanup` refuses to remove anythi
 
 Who has a lock is in `/proc/locks`, which needs no rights. The cleanup takes `dns.lock` itself,
 so no daemon can set up a tunnel meanwhile, and looks at the rest again after it has it.
+
+`scripts/lima/leftover-test.sh` kills daemons in a guest and checks all of this.

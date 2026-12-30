@@ -165,6 +165,13 @@ run_guest() {
 		<"$guest_script"
 }
 
+# run_leftover kills daemons in the guest that run_guest has set up.
+run_leftover() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/leftover-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/leftover-test.sh"
+}
+
 # run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and
 # back again, because the next run uses the same guest.
 run_guest_without_ipv6() {
@@ -216,6 +223,11 @@ while IFS=$'\t' read -r distro template vmtype flags <&3; do
 	say "   log: $log (tail -f it to watch this guest)"
 	run_guest "masir-test-$distro" 2>&1 | tee "$log"
 	status=${PIPESTATUS[0]}
+	if [ -n "$sub_url" ]; then
+		say "   what a killed daemon leaves"
+		run_leftover "masir-test-$distro" 2>&1 | tee -a "$log"
+		[ "${PIPESTATUS[0]}" = 0 ] || status=1
+	fi
 	if [ "$reboot" = 1 ] && [ -n "$sub_url" ]; then
 		say "   again without IPv6 in the kernel"
 		run_guest_without_ipv6 "masir-test-$distro" 2>&1 | tee -a "$log"

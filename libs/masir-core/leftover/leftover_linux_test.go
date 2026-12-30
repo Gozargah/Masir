@@ -2,6 +2,7 @@ package leftover
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,15 +16,20 @@ const tunnelRules = "0:\tfrom all lookup local\n32765:\tnot from all fwmark 0x20
 // killed is a machine where a daemon was killed while its tunnel was up.
 func killed(t *testing.T) {
 	t.Helper()
-	oldRun, oldProc, oldRules, oldRedirected := runDir, proc, ipRules, redirected
-	t.Cleanup(func() { runDir, proc, ipRules, redirected = oldRun, oldProc, oldRules, oldRedirected })
+	oldRun, oldProc, oldRules, oldRedirected, oldRuns := runDir, proc, ipRules, redirected, serviceRuns
+	t.Cleanup(func() {
+		runDir, proc, ipRules, redirected, serviceRuns = oldRun, oldProc, oldRules, oldRedirected, oldRuns
+	})
+	serviceRuns = func(context.Context) bool { return false }
 	runDir, proc = t.TempDir(), t.TempDir()
 	ipRules = func(context.Context, string) string { return tunnelRules }
 	redirected = func(context.Context) bool { return true }
 	write(t, filepath.Join(runDir, DNSNote), "")
 	write(t, filepath.Join(runDir, "dns.lock"), "")
 	write(t, filepath.Join(proc, "locks"), "1: POSIX  ADVISORY  WRITE 1 00:19:1 0 EOF\n")
-	write(t, filepath.Join(proc, "net/udp"), "  sl  local_address rem_address\n   1: 3500007F:0035 00000000:0000 07\n")
+	write(t, filepath.Join(proc, "net/udp"), "  sl  local_address rem_address\n   1: 3500007F:0035 00000000:0000 07\n"+
+		// systemd-resolved, still waiting for the daemon that was killed
+		"   2: 0100007F:B0C4 0202007F:0035 01\n")
 }
 
 func write(t *testing.T, file, text string) {
@@ -71,7 +77,10 @@ func TestWhatADaemonOrAnUpdateUsesIsNotLeft(t *testing.T) {
 	for _, name := range []string{"dns.lock", "hold.lock"} {
 		t.Run(name, func(t *testing.T) {
 			killed(t)
-			proc = "/proc"
+			locks := filepath.Join(proc, "locks")
+			if err := errors.Join(os.Remove(locks), os.Symlink("/proc/locks", locks)); err != nil {
+				t.Fatal(err)
+			}
 			fd, err := unix.Open(filepath.Join(runDir, name), unix.O_CREAT|unix.O_RDWR|unix.O_CLOEXEC, 0o600)
 			if err != nil {
 				t.Fatal(err)
@@ -96,6 +105,13 @@ func TestWhatADaemonOrAnUpdateUsesIsNotLeft(t *testing.T) {
 		killed(t)
 		write(t, filepath.Join(proc, "net/udp"), "   1: 0202007F:0035 00000000:0000 07\n")
 		if got := look(); got.Any() {
+			t.Errorf("found %+v", got)
+		}
+	})
+	t.Run("a service between a crash and its restart", func(t *testing.T) {
+		killed(t)
+		serviceRuns = func(context.Context) bool { return true }
+		if got := look(); got.Any() || InUseBesidesLock(context.Background()) == nil {
 			t.Errorf("found %+v", got)
 		}
 	})

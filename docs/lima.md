@@ -77,6 +77,10 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   in the guest, and is a `SKIP` without them.
 - A latency measurement leaves by the network interface and not by the tunnel, also for a
   config that sets a socket mark of its own.
+- After a `kill -9`, `scripts/lima/leftover-test.sh` runs next: `status`, `doctor` and
+  `disconnect` name the DNS rule that is left, `disconnect` removes it with and without a
+  terminal, and nothing is removed while a daemon, a restarting service or an update's hold
+  uses it. The script gives the guest's user a password for that, and takes it back.
 - masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
   `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
   and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
