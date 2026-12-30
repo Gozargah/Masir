@@ -319,6 +319,8 @@ func explain(msg string) advice {
 		return advice{"Nothing accepted the connection. Check the address and port, or switch proxy:", []string{"masir use"}}
 	case strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out"):
 		return advice{"The request timed out. Check your connection, or try another proxy:", []string{"masir use --fastest"}}
+	case strings.Contains(lower, "which masir doesn't allow"): // it says what to change
+		return advice{}
 	case strings.Contains(lower, "certificate") || strings.Contains(lower, "tls handshake"):
 		return advice{text: "TLS failed. The network may be filtered, or the server's certificate is wrong."}
 	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "404") || strings.Contains(lower, "429"):

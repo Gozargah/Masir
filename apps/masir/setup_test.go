@@ -154,8 +154,8 @@ func setupErr(t *testing.T, code codes.Code, reason string, violations ...*errde
 	return st.Err()
 }
 
-// Each failure has an exit code that says what a script can do about it, and all but one of
-// them can promise that nothing changed.
+// Each failure has an exit code that says what a script can do about it, and only those that
+// know it say that nothing changed.
 func TestApplyFailures(t *testing.T) {
 	many := slices.Repeat([]*errdetails.BadRequest_FieldViolation{{Description: "One more."}}, 24)
 	for name, tc := range map[string]struct {
@@ -170,6 +170,12 @@ func TestApplyFailures(t *testing.T) {
 			exitSetupFetch, "SETUP_FETCH_FAILED", []string{`"Work": `, "Nothing was changed.", "Apply the file again"}},
 		"a port that is taken": {status.Error(codes.FailedPrecondition, "proxy: listen tcp 127.0.0.1:7891: bind: address already in use"),
 			1, "", []string{"Couldn't apply the setup.", "7891", "Nothing was changed."}},
+		"a certificate on this machine": {status.Error(codes.FailedPrecondition, "/outbounds/6 reads a certificate from a file, which masir doesn't allow while it runs with root rights"),
+			1, "", []string{"reads a certificate from a file", "Nothing was changed."}},
+		"files that can't be saved": {status.Error(codes.Internal, "save state: rename routing.json: operation not permitted"),
+			1, "", []string{"routing.json: operation not permitted", "Nothing was changed."}},
+		"files that can't be put back": {setupErr(t, codes.Internal, "SETUP_NOT_UNDONE"),
+			1, "SETUP_NOT_UNDONE", []string{"couldn't put every file back", "masir daemon restart"}},
 		"an older daemon": {status.Error(codes.Unimplemented, "unknown method ApplySetup"),
 			1, "", []string{"older than this masir", "masir daemon ", "Nothing was changed."}},
 		"no answer": {status.Error(codes.DeadlineExceeded, "context deadline exceeded"),
@@ -185,7 +191,10 @@ func TestApplyFailures(t *testing.T) {
 			if strings.Contains(diagnostic, "secret-token") {
 				t.Errorf("it shows an address:\n%s", diagnostic)
 			}
-			if name == "no answer" && strings.Contains(diagnostic, "Nothing was changed") {
+			if strings.Contains(diagnostic, "TLS failed") {
+				t.Errorf("advice about something else:\n%s", diagnostic)
+			}
+			if !slices.Contains(tc.want, "Nothing was changed.") && strings.Contains(diagnostic, "Nothing was changed") {
 				t.Errorf("nobody knows that:\n%s", diagnostic)
 			}
 			out, diagnostic, code = runSetup(t, d, "--json")

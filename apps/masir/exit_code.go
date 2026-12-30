@@ -13,7 +13,7 @@ const (
 )
 
 // Exit codes of `masir apply`, for scripts. 0 is a setup that is in place, whether or not it
-// needed changes. All of the others but exitSetupChanged mean that nothing was changed.
+// needed changes. These, but for exitSetupChanged, mean that nothing was changed.
 const (
 	exitInvalidSetup = 40 // the file can't be applied here
 	exitSetupChanged = 42 // with --exit-code: something changed, or would with --dry-run

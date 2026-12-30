@@ -16,6 +16,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/setup"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/ports"
 	"github.com/Gozargah/Masir/libs/masir-daemon/setupfile"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -90,6 +91,7 @@ func (s *Server) changeToSetup(ctx context.Context, want *setup.Want, req *pb.Ap
 		draft     *subs.Draft
 		planned   bool // and nothing more to do
 		conflict  error
+		halfSaved bool
 		wasIdle   bool
 		problems  []rulecheck.Problem
 		suspended map[string]bool
@@ -140,6 +142,7 @@ func (s *Server) changeToSetup(ctx context.Context, want *setup.Want, req *pb.Ap
 			if errors.Is(err, subs.ErrChanged) {
 				conflict = err
 			}
+			halfSaved = errors.Is(err, userfs.ErrNotUndone)
 			return err
 		},
 		commit: func(st store.State) {
@@ -155,6 +158,8 @@ func (s *Server) changeToSetup(ctx context.Context, want *setup.Want, req *pb.Ap
 		return plan, unreadable, nil
 	case conflict != nil:
 		return nil, 0, conflict
+	case halfSaved: // what runs is as before, and so is what a restart loads
+		return nil, 0, setupError(codes.Internal, "SETUP_NOT_UNDONE", status.Convert(err).Message(), nil)
 	}
 	return plan, unreadable, err
 }

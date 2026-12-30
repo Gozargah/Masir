@@ -195,6 +195,8 @@ type DaemonServiceClient interface {
 	//	  violation for each problem, whose description is for the person who wrote it.
 	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
 	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
 	ApplySetup(ctx context.Context, in *ApplySetupRequest, opts ...grpc.CallOption) (*ApplySetupResponse, error)
 }
 
@@ -959,6 +961,8 @@ type DaemonServiceServer interface {
 	//	  violation for each problem, whose description is for the person who wrote it.
 	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
 	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
 	ApplySetup(context.Context, *ApplySetupRequest) (*ApplySetupResponse, error)
 	mustEmbedUnimplementedDaemonServiceServer()
 }

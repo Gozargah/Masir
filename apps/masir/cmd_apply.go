@@ -168,6 +168,10 @@ func applyFailure(err error, dry bool) error {
 				return fmt.Sprintf("%q: %s", p.Field, failure.RefreshHint(errors.New(p.Description), false))
 			}),
 			note: unchanged + " Apply the file again once they can be reached."})
+	case "SETUP_NOT_UNDONE":
+		return &userError{headline: "Couldn't save the setup, and couldn't put every file back.", cause: err,
+			details: hideAddresses(sentence(status.Convert(err).Message())),
+			advice:  advice{"What runs is as before. A daemon that starts puts the files back first:", []string{"masir daemon restart"}}}
 	}
 
 	code := status.Code(err)
@@ -178,11 +182,9 @@ func applyFailure(err error, dry bool) error {
 			advice: advice{"Apply the file again. What is in place already is skipped.", nil}}
 	}
 	reason, adv := describe(err)
-	switch code {
-	case codes.InvalidArgument, codes.FailedPrecondition, codes.Aborted:
-		if errorReason(err) == "" { // the daemon's own words say what to correct
-			reason = sentence(status.Convert(err).Message())
-		}
+	refused := code == codes.InvalidArgument || code == codes.FailedPrecondition || code == codes.Aborted
+	if own := errorReason(err) != ""; !own && (refused || (code == codes.Internal && failure.Hint(err, "") == "")) {
+		reason = sentence(status.Convert(err).Message()) // the daemon's own words say what to correct
 	}
 	if code == codes.Unimplemented {
 		return &userError{headline: "The masir daemon that is running is older than this masir, and can't apply a setup.", advice: adv, note: unchanged, cause: err}
