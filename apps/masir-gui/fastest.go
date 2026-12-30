@@ -266,7 +266,7 @@ func (a *app) noteFastest(n fastestNote) {
 const (
 	fastestAreaKey = "fastest-server" // server and group keys start with "s:", "f:" or "g:"
 
-	fastestSlotHeight float32 = 36 // the button's, which the progress takes over
+	fastestSlotHeight float32 = 26 // a thin button's, which the progress takes over
 	fastestLineHeight float32 = 15
 	// fastestAreaHeight is the area while idle or running: the divider, the button, the
 	// line under it and the padding around them.
@@ -306,7 +306,7 @@ func (a *app) fastestArea(p palette) {
 				if running {
 					control = a.fastestProgress(p)
 				} else {
-					control = button("fastest-start", "Use the Fastest Server", false, false, false, p).Style(style.Width(style.Fill)).OnClick(a.useFastest)
+					control = thinIconButton("fastest-start", iconZap, "Use the Fastest Server", p).Style(style.Width(style.Fill)).OnClick(a.useFastest)
 				}
 				// The keyboard stays in the area when one control replaces the other.
 				if byKeyboard {
@@ -332,15 +332,16 @@ func (a *app) fastestArea(p palette) {
 
 // fastestProgress counts the servers heard about, and returns the button that stops.
 func (a *app) fastestProgress(p palette) (stop ui.Element) {
-	ui.Row().Key("fastest-progress").Style(style.Height(fastestSlotHeight), style.Padding(0, tw(1.5), 0, tw(3)), style.Gap(tw(2)), style.Radius(tw(2)), style.Background(p.cardHover), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-		ui.Spinner().Style(style.Width(14), style.Height(14), style.NoShrink(true))
+	// No box of its own: the count is a line of the area, and Stop its one button.
+	ui.Row().Key("fastest-progress").Style(style.Height(fastestSlotHeight), style.Padding(0, 0, 0, tw(1)), style.Gap(tw(2)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+		ui.Spinner().Style(style.Width(12), style.Height(12), style.NoShrink(true))
 		ui.Text(func() string {
 			a.uiLatency.Get()
 			if a.fastest == nil {
 				return ""
 			}
 			return a.fastest.progress()
-		}).Style(style.FontSize(sizeBody), style.FixedLineHeight(18), style.FontWeight(500), style.TextColor(p.text), style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
+		}).Style(style.FontSize(sizeCaption), style.FixedLineHeight(18), style.FontWeight(500), style.TextColor(p.text), style.FontFeatures("tnum"), style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
 		stop = thinButton("fastest-stop", "Stop", false, false, false, p).Label("Stop testing").OnClick(a.stopFastest)
 	})
 	return stop
