@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -409,9 +410,9 @@ func toStatus(err error) error {
 		return err // already a gRPC status
 	}
 	switch {
-	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, xray.ErrInvalid):
+	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, order.ErrInvalid), errors.Is(err, xray.ErrInvalid):
 		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound), errors.Is(err, order.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, store.ErrExists), errors.Is(err, subs.ErrExists):
 		return status.Error(codes.AlreadyExists, err.Error())

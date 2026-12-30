@@ -69,6 +69,7 @@ type Server struct {
 	draft   *subs.Draft   // what subs will hold, while a setup is applied. Guarded by mu.
 
 	upd          *updates    // set by Boot
+	updProxyRest update.Rest // a proxy that just failed an update's request
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
 	stopTracked  sync.Once   // daemon_stopped is recorded once
 	subCount     atomic.Int64

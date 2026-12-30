@@ -412,7 +412,13 @@ func rootCmd() *cobra.Command {
 		"masir sub edit\n" +
 		"# Rename it, and refresh it every 6 hours\n" +
 		"masir sub edit Work --rename Office --interval 360"
-	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subUpdate, subRemove, subUse, subTest)
+	subMove := leaf("move <name> <where> [other]", "Move a subscription: first, last, up, down, or before another one", cmdSubMove, cobra.RangeArgs(2, 3))
+	subMove.ValidArgsFunction = completeSubMove
+	subMove.Example = "# List this subscription above every other one\n" +
+		"masir sub move Work first\n" +
+		"# Put it right above another one\n" +
+		"masir sub move Work before Sweden"
+	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subMove, subResetOrderCommand(), subUpdate, subRemove, subUse, subTest)
 	listByDefault(sub, cmdSubList,
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
@@ -461,15 +467,18 @@ func rootCmd() *cobra.Command {
 	rulesRemove := leaf("remove [names...]", "Remove rules", cmdRulesRemove, cobra.ArbitraryArgs)
 	rulesRemove.Aliases = []string{"rm"}
 	rulesRemove.ValidArgsFunction = completeRules
-	rulesMove := leaf("move <name> <position>", "Move a rule: a number, first, or last; the first match wins", cmdRulesMove, cobra.ExactArgs(2))
+	rulesMove := leaf("move <name> <where> [other]", "Move a rule: first, last, up, down, a number, or before another one", cmdRulesMove, cobra.RangeArgs(2, 3))
 	rulesMove.ValidArgsFunction = completeRuleMove
 	rulesMove.Example = "# Check this rule before every other one\n" +
 		"masir rules move netflix first\n" +
+		"# Check it right before another one, as the first match wins\n" +
+		"masir rules move netflix before streaming\n" +
 		"# Make it the third rule\n" +
 		"masir rules move netflix 3"
-	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
+	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes, and which rule decides", cmdRulesTest, cobra.ExactArgs(1),
 		flagSpec{names: []string{"port"}, help: "Destination port (default 443)"},
-		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"})
+		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"},
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"})
 	rulesTest.Example = "# Where does Netflix go?\n" +
 		"masir rules test netflix.com\n" +
 		"# Check a UDP destination\n" +

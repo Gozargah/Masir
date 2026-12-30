@@ -21,13 +21,16 @@ type serverPickerKey struct {
 	folds     uint64
 	active    serverKey
 	hasActive bool
+	movable   bool
 	unknown   bool
+	fastest   bool // the list ends with the fastest-server area
 }
 
 func (a *app) serverPickerKey() serverPickerKey {
 	a.uiRevision.Get()
 	a.uiSubs.Get()
 	a.uiStatus.Get()
+	a.uiLatency.Get() // a search for the fastest server starts and ends with it
 	query := strings.ToLower(strings.TrimSpace(a.query))
 	a.mainServerFolds.update(query)
 	foldRev := a.serverFoldRev
@@ -35,7 +38,7 @@ func (a *app) serverPickerKey() serverPickerKey {
 		foldRev = a.mainServerFolds.rev
 	}
 	active, ok := a.activeKey()
-	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, unknown: a.serversUnknown()}
+	return serverPickerKey{query: a.query, rows: a.serverRowsRev, folds: foldRev, active: active, hasActive: ok, movable: a.movableServers, unknown: a.serversUnknown(), fastest: a.showsFastest()}
 }
 
 func (a *app) serverPicker(p palette) {
@@ -72,19 +75,28 @@ func (a *app) serverPickerRows(p palette) {
 	active, _ := a.activeKey()
 	items, _, hasServers := a.mainServerModel.update(a, query, active, true, folds)
 	a.serverItems = items
+	rows := len(items)
+	if a.showsFastest() {
+		rows++
+	}
 
 	height := a.serverListH
 	if height <= 0 {
 		height = maxMainListHeight
 	}
 	if !hasServers {
-		ui.Column().Key("server-empty").Style(style.Height(height), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
-			if a.serversUnknown() {
-				label(serversAwaited, sizeSubhead, 18, 500, p.muted)
-				return
+		ui.Column().Key("server-empty").Style(style.Height(height)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Align(style.Center), style.Justify(style.Center), style.Gap(tw(1))).Children(func() {
+				if a.serversUnknown() {
+					label(serversAwaited, sizeSubhead, 18, 500, p.muted)
+					return
+				}
+				label("No matching servers", sizeSubhead, 18, 500, p.muted)
+				label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
+			})
+			if a.showsFastest() { // a search under way, which can still be stopped
+				ui.Column().Style(style.Padding(0, tw(1.5), 0, tw(1)), style.NoShrink(true)).Children(func() { a.fastestArea(p) })
 			}
-			label("No matching servers", sizeSubhead, 18, 500, p.muted)
-			label("Try a different search term", sizeMicro, 14, 400, p.tertiary)
 		})
 		return
 	}
@@ -114,12 +126,18 @@ func (a *app) serverPickerRows(p palette) {
 		a.serverScrollRestored = true
 		a.lastServerTop = target
 	}
-	list := containListScroll(indexedList(&a.serversList, len(items), func(i int) {
+	a.reorderServers(p, items)
+	a.serversList.Menu = a.serverRowMenu(serverItemMenu(items))
+	list := containListScroll(indexedList(&a.serversList, rows, func(i int) {
+		if a.isFastestArea(i) {
+			a.fastestArea(p)
+			return
+		}
 		it := a.serverItems[i]
 		if it.group != nil {
 			g := it.group
 			var openDetails func()
-			if g.id != "custom" && g.id != favouritesGroupID && !a.isLocal(g.id) {
+			if g.id != customGroupID && g.id != favouritesGroupID && !a.isLocal(g.id) {
 				openDetails = func() { a.openSubscription(g.id) }
 			}
 			ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
@@ -236,11 +254,16 @@ func (m *serverListModel) update(a *app, query string, active serverKey, keepAct
 		items = append(items, serverListItem{group: g})
 		height += 30
 		collapsed := folds.collapsed(a, g.id)
-		for _, s := range g.servers {
-			if !collapsed || (keepActive && s.key == active) {
+		for place, s := range g.servers {
+			switch {
+			case !collapsed && g.id != customGroupID:
+				items = append(items, serverListItem{srv: s, in: g, place: place})
+			case !collapsed || (keepActive && s.key == active):
 				items = append(items, serverListItem{srv: s})
-				height += 38
+			default:
+				continue
 			}
+			height += 38
 		}
 	}
 	height += float32(max(0, len(items)-1)) * 3
@@ -306,6 +329,10 @@ type serverListItem struct {
 	group        *serverGroup
 	srv          server
 	inFavourites bool
+	// in is the subscription's group when all of it is listed, and place where the server
+	// is in it: what dragging a row needs.
+	in    *serverGroup
+	place int
 }
 
 // orderedGroups gathers servers by subscription, in the order the subscriptions come.
@@ -319,7 +346,7 @@ func orderedGroups(servers []server) []serverGroup {
 		}
 		subID := s.key.sub
 		if subID == "" {
-			subID = "custom"
+			subID = customGroupID
 		}
 		i, ok := idx[subID]
 		if !ok {
@@ -418,7 +445,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					targets = a.favouriteServers()
 				} else {
 					for _, s := range a.subscriptions.servers {
-						if s.key.sub == id || (id == "custom" && s.key.sub == "") {
+						if s.key.sub == id || (id == customGroupID && s.key.sub == "") {
 							targets = append(targets, s)
 						}
 					}
@@ -468,6 +495,8 @@ func (a *app) serverItemAt(p palette, s server, inFavourites bool) {
 	})
 }
 
+// serverListRow is a server in a list, whose Menu opens the row's: with an OnPointer of its
+// own, the row couldn't be dragged.
 func (a *app) serverListRow(p palette, s server, action string, selected, pinned, disabled, inFavourites bool) ui.Element {
 	rowID := "server:" + s.key.sub + "/" + s.key.cfg
 	if inFavourites {
@@ -494,12 +523,6 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 			a.favouriteStar(p, s, rowID)
 			a.serverLatency("lat", s, p)
 		})
-	})
-	row.OnPointer(func(ev ui.PointerEvent) {
-		if ev.Kind == ui.PointerPress && ev.Button == 1 {
-			b := row.Bounds()
-			a.showMenu(ruleMenu{configKey: s.key, config: s.cfg, x: b.X + ev.X, y: b.Y + ev.Y})
-		}
 	})
 	return row
 }

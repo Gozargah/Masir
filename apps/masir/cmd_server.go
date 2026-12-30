@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc/codes"
@@ -25,28 +27,41 @@ import (
 // copied; only these can be changed.
 
 func serverCommands() *cobra.Command {
-	add := leaf("add <link...>", "Add your own server from a share link, or from Xray JSON on stdin with -", cmdServerAdd, cobra.ArbitraryArgs,
-		flagSpec{names: []string{"name"}, help: "a name, when adding one server"})
+	jsonFlag := flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the confirmation line"}
+	add := leaf("add <link...>", "Add your own servers from share links or Xray JSON, as arguments, in a file or on stdin with -", cmdServerAdd, cobra.ArbitraryArgs,
+		flagSpec{names: []string{"file"}, help: "read share links or Xray JSON from this file"},
+		flagSpec{names: []string{"name"}, help: "a name, when adding one server"},
+		jsonFlag)
 	add.Example = "# Add a server from its share link\n" +
 		"masir server add 'vless://…#Home'\n" +
-		"# Add servers from an Xray config\n" +
-		"masir server add - < config.json"
+		"# Add servers from a file of share links or an Xray config\n" +
+		"masir server add --file config.json\n" +
+		"# The same from standard input, printing the new ids for a script\n" +
+		"masir server add - --json < config.json"
 	list := leaf("list", "List every server with its id", func(a args) error {
 		a.flags["nodes"] = []string{"true"}
 		return cmdSubList(a)
 	}, cobra.NoArgs, flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
 	list.Aliases = []string{"ls"}
-	share := leaf("share [id|name]", "Print a server's share link", cmdServerShare, cobra.MaximumNArgs(1))
+	share := leaf("share [id|name]", "Print a server's share link", cmdServerShare, cobra.MaximumNArgs(1),
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object with the link in it"})
 	duplicate := leaf("copy [id|name]", "Copy a server into your own, where you can change it", cmdServerCopy, cobra.MaximumNArgs(1),
-		flagSpec{names: []string{"name"}, help: "the copy's name"})
+		flagSpec{names: []string{"name"}, help: "the copy's name"}, jsonFlag)
 	rename := leaf("rename <id|name> <new-name>", "Rename one of your own servers", cmdServerRename, cobra.ExactArgs(2))
-	edit := leaf("edit [id|name]", "Change one of your own servers as Xray JSON, in $EDITOR", cmdServerEdit, cobra.MaximumNArgs(1))
+	edit := leaf("edit [id|name] [-]", "Change one of your own servers as Xray JSON, in $EDITOR, from a file or from stdin with -", cmdServerEdit, cobra.MaximumNArgs(2),
+		flagSpec{names: []string{"file"}, help: "replace the server with the Xray JSON in this file"})
+	edit.Example = "# Open the server in $EDITOR\n" +
+		"masir server edit Home\n" +
+		"# Replace it with the one server in a file, without a terminal\n" +
+		"masir server edit Home --file server.json\n" +
+		"# The same from standard input\n" +
+		"masir server edit Home - < server.json"
 	remove := leaf("remove [id|name...]", "Remove your own servers", cmdServerRemove, cobra.ArbitraryArgs)
 	remove.Aliases = []string{"rm"}
 	share.ValidArgsFunction, duplicate.ValidArgsFunction = completeNodes, completeNodes
 	rename.ValidArgsFunction, edit.ValidArgsFunction = completeOwnNode, completeOwnNode
 	remove.ValidArgsFunction = completeOwnNodes
-	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, remove)
+	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, serverMoveCommand(), remove)
 	server.Aliases = []string{"servers"}
 	return server
 }
@@ -58,17 +73,79 @@ func isServerLink(s string) bool {
 	return ok && scheme != "" && !strings.EqualFold(scheme, "http") && !strings.EqualFold(scheme, "https")
 }
 
-func cmdServerAdd(a args) error {
-	text := strings.Join(a.pos, "\n")
+// maxServerInput is how much a file or standard input may hold, as in the desktop app.
+const maxServerInput = 10 << 20
+
+// readServerInput reads share links or Xray JSON from a file, or from standard input when
+// path is "-", so that credentials stay out of the shell's history and the process list.
+func readServerInput(path string) (string, error) {
+	f, from := os.Stdin, "standard input"
+	if path != "-" {
+		var err error
+		if f, err = os.Open(path); err != nil {
+			return "", fail("can't read the file: %v", err)
+		}
+		defer f.Close()
+		from = "the file"
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxServerInput+1))
 	switch {
-	case text == "-":
-		b, err := io.ReadAll(io.LimitReader(os.Stdin, 10<<20))
-		if err != nil {
+	case err != nil:
+		return "", fail("can't read %s: %v", from, err)
+	case len(b) > maxServerInput:
+		return "", fail("%s is larger than 10 MB", from)
+	case !utf8.Valid(b):
+		return "", fail("%s isn't UTF-8 text", from)
+	case strings.TrimSpace(string(b)) == "":
+		return "", fail("%s is empty", from)
+	}
+	return string(b), nil
+}
+
+// serverJSON is a server in the JSON output of the commands that add or share one. It
+// lists its fields one by one so that a server's settings can't slip in.
+type serverJSON struct {
+	ID             string `json:"id"`
+	SubscriptionID string `json:"subscriptionId"`
+	Name           string `json:"name"`
+	Protocol       string `json:"protocol"`
+	Warning        string `json:"warning,omitempty"`
+}
+
+func toServerJSON(subID string, c *pb.SubscriptionConfig) serverJSON {
+	return serverJSON{ID: c.GetId(), SubscriptionID: subID, Name: c.GetName(), Protocol: c.GetProtocol(), Warning: c.GetWarning()}
+}
+
+func printServerJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetEscapeHTML(false) // keeps a link's & as it is
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// mustNameServer refuses --json without a server: the picker draws on stdout.
+func mustNameServer(a args) error {
+	if !a.boolean("json", false) || a.arg(0) != "" {
+		return nil
+	}
+	return advised("With --json, pass a server's id or name.", "They are listed by:", "masir server list")
+}
+
+func cmdServerAdd(a args) error {
+	text, asJSON := strings.Join(a.pos, "\n"), a.boolean("json", false)
+	var err error
+	switch {
+	case a.has("file") && text != "":
+		return fail("pass --file, or servers as arguments, not both")
+	case a.has("file"):
+		if text, err = readServerInput(a.str("file")); err != nil {
 			return err
 		}
-		text = string(b)
-	case text == "" && ui.Interactive():
-		var err error
+	case text == "-":
+		if text, err = readServerInput(text); err != nil {
+			return err
+		}
+	case text == "" && ui.Interactive() && !asJSON:
 		if text, err = ui.Text("Server link", "", func(v string) error {
 			if !isServerLink(v) {
 				return fail("enter a server's share link, like vless://…")
@@ -78,21 +155,44 @@ func cmdServerAdd(a args) error {
 			return err
 		}
 	case text == "":
-		return advised("Pass a server's share link.", "See the usage:", "masir server add --help")
+		return advised("Pass a server's share link, or a file with --file.", "See the usage:", "masir server add --help")
 	}
-	return addServers(text, a.str("name"))
+	if !asJSON {
+		return addServers(text, a.str("name"))
+	}
+	res, err := importServers(text, a.str("name"), true)
+	if err != nil {
+		return err
+	}
+	added := make([]serverJSON, len(res.Configs))
+	for i, c := range res.Configs {
+		added[i] = toServerJSON(res.SubscriptionId, c)
+	}
+	return printServerJSON(struct {
+		Servers []serverJSON `json:"servers"`
+		Skipped uint32       `json:"skipped"`
+	}{added, res.Skipped})
 }
 
-// addServers saves the servers in text, and offers to use a single one.
-func addServers(text, name string) error {
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.ImportLocalConfigsResponse, error) {
+func importServers(text, name string, asJSON bool) (*pb.ImportLocalConfigsResponse, error) {
+	rpcCall := call[*pb.ImportLocalConfigsResponse]
+	if asJSON {
+		rpcCall = callOnce[*pb.ImportLocalConfigsResponse]
+	}
+	res, err := rpcCall(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.ImportLocalConfigsResponse, error) {
 		return c.ImportLocalConfigs(ctx, &pb.ImportLocalConfigsRequest{Text: text, Name: name})
 	})
 	if status.Code(err) == codes.InvalidArgument {
 		cliDiagnostic("Add a server", err)
-		return &userError{headline: "masir can't use this server.",
-			details: "Links that work start with vless://, vmess://, trojan://, ss://, socks:// or hysteria2://.\nXray JSON works too: masir server add - < config.json"}
+		return nil, &userError{headline: "masir can't use this server.",
+			details: "Links that work start with vless://, vmess://, trojan://, ss://, socks:// or hysteria2://.\nXray JSON works too: masir server add --file config.json"}
 	}
+	return res, err
+}
+
+// addServers saves the servers in text, and offers to use a single one.
+func addServers(text, name string) error {
+	res, err := importServers(text, name, false)
 	if err != nil {
 		return err
 	}
@@ -117,15 +217,29 @@ func addServers(text, name string) error {
 }
 
 func cmdServerShare(a args) error {
+	if err := mustNameServer(a); err != nil {
+		return err
+	}
+	asJSON := a.boolean("json", false)
 	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to share?", false)
 	if err != nil {
 		return err
 	}
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetConfigShareLinkResponse, error) {
+	rpcCall := call[*pb.GetConfigShareLinkResponse]
+	if asJSON {
+		rpcCall = callOnce[*pb.GetConfigShareLinkResponse]
+	}
+	res, err := rpcCall(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetConfigShareLinkResponse, error) {
 		return c.GetConfigShareLink(ctx, &pb.GetConfigShareLinkRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id})
 	})
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return printServerJSON(struct {
+			serverJSON
+			Link string `json:"link"`
+		}{toServerJSON(s.sub.Id, cfg), res.Link})
 	}
 	if ui.Styled() {
 		ui.Info(fmt.Sprintf("Anyone with this link can use %q:", ui.Visual(cfg.Name)))
@@ -135,15 +249,26 @@ func cmdServerShare(a args) error {
 }
 
 func cmdServerCopy(a args) error {
+	if err := mustNameServer(a); err != nil {
+		return err
+	}
+	asJSON := a.boolean("json", false)
 	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to copy?", false)
 	if err != nil {
 		return err
 	}
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.DuplicateConfigResponse, error) {
+	rpcCall := call[*pb.DuplicateConfigResponse]
+	if asJSON {
+		rpcCall = callOnce[*pb.DuplicateConfigResponse]
+	}
+	res, err := rpcCall(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.DuplicateConfigResponse, error) {
 		return c.DuplicateConfig(ctx, &pb.DuplicateConfigRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id, Name: a.str("name")})
 	})
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		return printServerJSON(toServerJSON(res.SubscriptionId, res.Config))
 	}
 	ui.Success(fmt.Sprintf("Added %q [%s] to your servers.", ui.Visual(res.Config.Name), res.Config.Id))
 	return nil
@@ -165,12 +290,43 @@ func cmdServerRename(a args) error {
 }
 
 func cmdServerEdit(a args) error {
-	if !interactiveFn() {
-		return fail("masir server edit needs a terminal for the editor")
+	file, hasInput := a.str("file"), a.has("file")
+	pos := a.pos
+	if n := len(pos); n > 0 && pos[n-1] == "-" {
+		if hasInput {
+			return fail("pass --file or -, not both")
+		}
+		file, hasInput, pos = "-", true, pos[:n-1]
 	}
-	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to change?", true)
+	if len(pos) > 1 { // what follows the name may be a server: don't repeat it
+		return advised("Too many arguments: the new JSON comes from a file, or from standard input with -.", "See the usage:", "masir server edit --help")
+	}
+	if !hasInput && !interactiveFn() {
+		return advised("Without a terminal for the editor, pass the server's new JSON.", "From a file, or from standard input with -:",
+			"masir server edit <id|name> --file server.json", "masir server edit <id|name> -")
+	}
+	// The server is looked up before its new JSON is read, so a change made meanwhile is
+	// noticed.
+	s, cfg, err := chooseServer(args{pos: pos}.arg(0), "Which server do you want to change?", true)
 	if err != nil {
 		return err
+	}
+	save := func(changed string, typed bool) error {
+		res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterLocalConfigResponse, error) {
+			return c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
+		})
+		if err != nil {
+			return editFailure(cfg, err, typed)
+		}
+		ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(res.GetConfig().GetName()))) // the JSON may rename it
+		return nil
+	}
+	if hasInput {
+		changed, err := readServerInput(file)
+		if err != nil {
+			return err
+		}
+		return save(changed, false)
 	}
 	cur, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.GetSubscriptionConfigJSONResponse, error) {
 		return c.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id})
@@ -178,24 +334,39 @@ func cmdServerEdit(a args) error {
 	if err != nil {
 		return err
 	}
+	// The editor opens again on a refusal, so the person can correct what they typed.
 	return editText("masir-server-*.json", cur.Json, func(changed string) error {
 		if strings.TrimSpace(changed) == strings.TrimSpace(cur.Json) {
 			ui.Info("Unchanged.")
 			return nil
 		}
-		_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterLocalConfigResponse, error) {
-			return c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
-		})
-		if status.Code(err) == codes.InvalidArgument {
+		return save(changed, true)
+	})
+}
+
+// editFailure says why the daemon refused a server's new JSON. typed means the person wrote
+// it in the editor just now, which opens again for them to correct it.
+func editFailure(cfg *pb.SubscriptionConfig, err error, typed bool) error {
+	const kept = "The server is as it was."
+	switch status.Code(err) {
+	case codes.Aborted:
+		return &userError{headline: fmt.Sprintf("%q was changed somewhere else in the meantime.", ui.Visual(cfg.Name)),
+			advice: advice{"Start again from the current version:", []string{"masir server edit " + cfg.Id}}, note: kept, cause: err}
+	case codes.InvalidArgument:
+		if typed {
 			// Only the daemon's own words say what to correct in the text.
 			return &userError{headline: "masir can't use this server.", details: hideAddresses(sentence(status.Convert(err).Message())), cause: err}
 		}
-		if err != nil {
-			return err
+		cliDiagnostic("Edit a server", err)
+		// Only the daemon's own words about the document's form are repeated. Other
+		// reasons come from Xray, and may quote the server's settings.
+		reason := strings.TrimSuffix(status.Convert(err).Message(), ": invalid argument")
+		if !strings.HasPrefix(reason, "the JSON ") {
+			reason = actionMessage(err, "")
 		}
-		ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(cfg.Name)))
-		return nil
-	})
+		return &userError{headline: "masir can't use this JSON.", details: sentence(reason), note: kept, cause: err}
+	}
+	return err
 }
 
 func cmdServerRemove(a args) error {

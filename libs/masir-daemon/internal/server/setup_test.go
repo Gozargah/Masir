@@ -54,7 +54,11 @@ func newProvider(t *testing.T) *provider {
 		}
 		var outs []string
 		for _, n := range names {
-			outs = append(outs, named(n, strings.ToLower(n)+".example.com"))
+			name, host, ok := strings.Cut(n, "@") // two of one name need hosts of their own
+			if !ok {
+				host = strings.ToLower(n)
+			}
+			outs = append(outs, named(name, host+".example.com"))
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(outs, ",") + "]"))
 	}))
@@ -215,14 +219,6 @@ func subscriptions(t *testing.T, s *Server) []*subs.Subscription {
 	return d.Subscriptions()
 }
 
-func ruleOrder(s *Server) string {
-	var names []string
-	for _, r := range s.state.Rules {
-		names = append(names, r.Tag)
-	}
-	return strings.Join(names, " ")
-}
-
 func TestASetupSurvivesTheTripToAnotherMachine(t *testing.T) {
 	p := newProvider(t)
 	doc := setupDoc(t, p)
@@ -236,7 +232,7 @@ func TestASetupSurvivesTheTripToAnotherMachine(t *testing.T) {
 	if again, _ := export(t, second); again != exported {
 		t.Fatalf("the second machine exports something else:\n%s\nwant:\n%s", again, exported)
 	}
-	if got := ruleOrder(second); got != "ads berlin home off custom" {
+	if got := ruleOrder(t, second); got != "ads berlin home off custom" {
 		t.Errorf("rules in order: %s", got)
 	}
 	if off := second.state.Rules[3]; !off.Disabled || off.DisabledReason != "testing" {
@@ -371,7 +367,7 @@ func TestWhatTheFileDoesntHave(t *testing.T) {
 	s := newTestServer(t)
 	apply(t, s, doc)
 	res := apply(t, s, small)
-	if got := ruleOrder(s); got != "custom ads berlin home off" {
+	if got := ruleOrder(t, s); got != "custom ads berlin home off" {
 		t.Errorf("rules in order: %s", got)
 	}
 	contains(t, lines(res.Changes), "change rule custom: goes to direct", "change rule custom: moved to position 1")
@@ -396,7 +392,7 @@ func TestWhatTheFileDoesntHave(t *testing.T) {
 	contains(t, lines(res.Changes), "remove rule ads", "remove subscription One", "remove server Lab", "remove outbound exit", "remove inbound extra", "→ 7890")
 	contains(t, lines(res.NotInSetup), "setting analytics: off")
 	all := subscriptions(t, s)
-	if len(all) != 1 || len(s.state.Outbounds)+len(s.state.Inbounds) != 0 || ruleOrder(s) != "custom" || s.state.Settings.Analytics {
+	if len(all) != 1 || len(s.state.Outbounds)+len(s.state.Inbounds) != 0 || ruleOrder(t, s) != "custom" || s.state.Settings.Analytics {
 		t.Errorf("left: %+v, %d subscriptions", s.state, len(all))
 	}
 	if res := apply(t, s, small, prune); len(res.Changes) > 0 {
@@ -750,6 +746,78 @@ func TestServersWithOneName(t *testing.T) {
 	contains(t, exported, `"number": 2`)
 	if res := apply(t, s, exported); len(res.Changes) > 0 {
 		t.Errorf("again:\n%s", lines(res.Changes))
+	}
+}
+
+// The order a person gives a provider's servers is of this machine. Counting servers of one
+// name in it would mean another server wherever the file is applied, and saving it as the
+// provider's would lose the provider's.
+func TestReorderedServersInASetup(t *testing.T) {
+	p := newProvider(t)
+	p.set("/one-token", "Same@a", "Berlin", "Same@b")
+	doc := func(name string) string {
+		return fmt.Sprintf(`{"version":1,"subscriptions":[{"name":"Two","url":"%[1]s/two-token"},{"name":%[2]q,"url":"%[1]s/one-token"}],
+			"active":{"subscription":%[2]q,"server":"Same","number":2}}`, p.URL, name)
+	}
+	selected := func(s *Server) string {
+		a, _ := s.subs.Active()
+		return string(a.Outbound)
+	}
+	ctx := context.Background()
+	s := newTestServer(t)
+	apply(t, s, doc("One"))
+	one := subscriptions(t, s)[1]
+	if _, err := s.MoveConfigs(ctx, &pb.MoveConfigsRequest{SubscriptionId: one.ID, ConfigIds: []string{one.Configs[2].ID}, BeforeConfigId: one.Configs[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MoveSubscriptions(ctx, &pb.MoveSubscriptionsRequest{Ids: []string{one.ID}, BeforeId: subscriptions(t, s)[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	exported, _ := export(t, s)
+	contains(t, exported, `"number": 2`)
+	if strings.Index(exported, `"One"`) > strings.Index(exported, `"Two"`) {
+		t.Errorf("the subscriptions aren't in the person's order:\n%s", exported)
+	}
+	if res := apply(t, s, exported); len(res.Changes) > 0 {
+		t.Errorf("again:\n%s", lines(res.Changes))
+	}
+	other := newTestServer(t)
+	apply(t, other, exported)
+	if got := selected(other); !strings.Contains(got, `"b.example.com"`) || got != selected(s) {
+		t.Errorf("another machine selected %s, here it is %s", got, selected(s))
+	}
+	if got := subscriptions(t, other); got[0].Name != "One" || got[1].Name != "Two" {
+		t.Errorf("another machine lists %s before %s", got[0].Name, got[1].Name)
+	}
+
+	// Renaming it saves the subscription, whose servers stay as the provider has them.
+	apply(t, s, doc("Uno"))
+	order, custom := configOrder(t, s, one.ID)
+	if order != "Same Same Berlin" || !custom {
+		t.Errorf("after a rename: %s, custom %v", order, custom)
+	}
+	if _, err := s.ResetConfigOrder(ctx, &pb.ResetConfigOrderRequest{SubscriptionId: one.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if order, _ := configOrder(t, s, one.ID); order != "Same Berlin Same" || !strings.Contains(selected(s), `"b.example.com"`) {
+		t.Errorf("the provider's order became %s, with %s", order, selected(s))
+	}
+}
+
+// What a setup removes leaves no order behind for whatever comes in its place.
+func TestARemovedSubscriptionLeavesNoOrder(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	apply(t, s, setupDoc(t, p))
+	one := subscriptions(t, s)[0]
+	if _, err := s.MoveConfigs(context.Background(), &pb.MoveConfigsRequest{SubscriptionId: one.ID, ConfigIds: []string{one.Configs[0].ID}}); err != nil {
+		t.Fatal(err)
+	}
+	apply(t, s, `{"version":1,"subscriptions":[],"servers":[],"rules":[]}`, prune)
+	raw, err := os.ReadFile(filepath.Join(s.dir, "subscriptions", "order.json"))
+	if err != nil || strings.Contains(string(raw), one.ID) {
+		t.Errorf("the order still has it: %s %v", raw, err)
 	}
 }
 

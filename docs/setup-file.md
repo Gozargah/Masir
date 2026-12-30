@@ -65,7 +65,8 @@ A rule needs one of these:
 
 `via` and `active` name a server by its `subscription` and `server` names, because ids differ
 between machines. Without a `subscription` it is one of your own `servers`. When several
-servers there have the same name, `number` picks one: `1` is the first.
+servers there have the same name, `number` picks one: `1` is the first in
+the provider's own order.
 
 A field masir doesn't know is an error, so a typing mistake can't leave something out.
 
@@ -75,6 +76,9 @@ A field masir doesn't know is an error, so a typing mistake can't leave somethin
   its setup, and TUN needs the system service. `masir connect` turns masir on, after a file is
   applied.
 - What masir fetches or measures: the servers of a subscription, latencies, traffic.
+- The order you gave the servers of a subscription. Your subscriptions and your own servers are
+  in the file in your order, and a new machine lists them so. Applying a file never reorders
+  those that are there already.
 - An active server that its subscription no longer has. Export says so.
 
 ## Applying it

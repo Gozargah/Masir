@@ -58,7 +58,7 @@ func Export(ctx context.Context, c pb.DaemonServiceClient, allSettings bool) (f 
 	if err != nil {
 		return nil, nil, err
 	}
-	all, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
+	all, err := c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true, ProviderOrder: true})
 	if err != nil {
 		return nil, nil, err
 	}

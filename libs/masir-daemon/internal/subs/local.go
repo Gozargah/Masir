@@ -437,6 +437,7 @@ func (m *Manager) saveLocal(s *Subscription) error {
 		if err := userfs.Remove(m.path(LocalID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		m.forgetOrder(LocalID)
 		return nil
 	}
 	s.UpdatedAt, s.LastError = m.now(), ""

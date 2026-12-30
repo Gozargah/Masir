@@ -165,6 +165,8 @@ func (s *Server) clients() (update.Clients, func()) {
 	if !s.xray.Running() {
 		return c, func() {}
 	}
+	// The proxy goes first while it runs, as in the app's updater; see update.Clients.
+	c.Rest = &s.updProxyRest
 	proxyTr := &http.Transport{
 		DialContext:           s.xray.Dial,
 		TLSHandshakeTimeout:   15 * time.Second,

@@ -82,8 +82,8 @@ Some things are checked after **every** command, whatever the scenario is about:
 | | S05–S06 | Names in Persian, emoji and CJK, with escape codes or line breaks; 300 servers, search, resize |
 | | S07–S10 | Switch, find the fastest, test, refresh; expired and used-up plans |
 | | S11–S13 | Connect in proxy mode, remove subscriptions, the proxy port is taken |
-| | S14–S15 | Servers of your own, edit a subscription, live traffic |
-| | S16 | Connect with a server that doesn't respond |
+| | S14–S17 | Servers of your own, edit a subscription, live traffic, reorder subscriptions and servers |
+| | S18 | Connect with a server that doesn't respond |
 | rules | R01–R05 | Rules by flags, the wizard, the editor, reorder, turn off and on, test, remove |
 | service | V01 | TUN without the service: sudo, a wrong password, giving up |
 | | V02–V04 | Install, restart and start the service; follow the advice when it is stopped |
