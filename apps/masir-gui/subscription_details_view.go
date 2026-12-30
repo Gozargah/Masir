@@ -17,9 +17,11 @@ type subscriptionDetailsKey struct {
 	active    serverKey
 	hasActive bool
 	err       string
+	movable   bool
 }
 
 func (a *app) subscriptionDetailsKey() subscriptionDetailsKey {
+	a.uiSubs.Get() // a move of a server shows before the daemon has answered
 	active, hasActive := a.activeKey()
 	return subscriptionDetailsKey{
 		session:   a.subscriptionPage.session,
@@ -27,6 +29,7 @@ func (a *app) subscriptionDetailsKey() subscriptionDetailsKey {
 		active:    active,
 		hasActive: hasActive,
 		err:       a.subscriptionPage.err,
+		movable:   a.movableServers,
 	}
 }
 
@@ -64,7 +67,17 @@ func (a *app) subscriptionDetailsBody(p palette) {
 				configs, notes := s.GetConfigs(), importNotes(s)
 				servers := max(1, len(configs))
 				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
+				if s.CustomConfigOrder {
+					a.resetServerOrder(p)
+				}
 				cardDivider(p)
+				a.reorderSubscriptionServers(p, s)
+				a.subscriptionNodes.Menu = a.serverRowMenu(func(i int) (serverKey, *pb.SubscriptionConfig) {
+					if i >= len(configs) {
+						return serverKey{}, nil
+					}
+					return serverKey{s.Id, configs[i].Id}, configs[i]
+				})
 				a.subscriptionNodes.Key = func(i int) any {
 					if len(configs) == 0 {
 						return "empty-" + s.Id
@@ -98,6 +111,17 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			})
 		})
 		a.subscriptionDetailsFooter(p, s)
+	})
+}
+
+// resetServerOrder undoes the order the person gave the servers. It is there only while
+// there is one.
+func (a *app) resetServerOrder(p palette) {
+	ui.Row().Style(style.Padding(0, tw(2), tw(1), tw(3)), style.NoShrink(true)).Children(func() {
+		textAction(p, "reset-server-order", "Reset to the provider's order", false).OnClick(func() {
+			defer a.refreshUI()
+			a.subscriptionAction("reset-order", nil)
+		})
 	})
 }
 

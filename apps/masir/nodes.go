@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -28,12 +27,12 @@ func splitKey(k string) (subID, cfgID string) {
 	return
 }
 
-// loadNodes returns every subscription with its configs, sorted by name.
+// loadNodes returns every subscription with its configs, in the order the daemon keeps.
 func loadNodes() ([]subNodes, error) {
 	return fetchSubNodes(true)
 }
 
-// loadSubs returns subscription metadata without config payloads, sorted by name.
+// loadSubs returns subscription metadata without config payloads, in the same order.
 func loadSubs() ([]subNodes, error) {
 	return fetchSubNodes(false)
 }
@@ -53,27 +52,7 @@ func fetchSubNodes(includeConfigs bool) ([]subNodes, error) {
 	for i, s := range list.Subscriptions {
 		out[i] = subNodes{sub: s, configs: s.Configs}
 	}
-	slices.SortStableFunc(out, func(a, b subNodes) int {
-		return compareFold(a.sub.Name, b.sub.Name)
-	})
 	return out, nil
-}
-
-func compareFold(a, b string) int {
-	n := min(len(a), len(b))
-	for i := range n {
-		ca, cb := a[i], b[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
-			return cmp.Compare(ca, cb)
-		}
-	}
-	return cmp.Compare(len(a), len(b))
 }
 
 // findNode looks a config up by id across subscriptions, or by "<sub>/<cfg>".

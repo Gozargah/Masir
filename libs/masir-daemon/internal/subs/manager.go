@@ -68,6 +68,10 @@ type Subscription struct {
 	Skipped      []Skipped `json:"skipped,omitempty"`
 	SkippedCount int       `json:"skippedCount,omitempty"`
 
+	// Reordered says Configs is in the order the user gave them, not the provider's
+	// (order.go). It is set on what the manager returns; what it saves has the provider's.
+	Reordered bool `json:"-"`
+
 	// revision advances in this process whenever a fetch replaces the configs or the URL
 	// changes, so an out-of-lock fetch cannot overwrite a newer one. A failed refresh or a
 	// new name leaves it alone: neither makes a fetch that is still running out of date.
@@ -265,14 +269,19 @@ func (m *Manager) List() ([]Subscription, error) {
 // ListWithErrors returns the loadable subscriptions and the IDs of subscription
 // files that could not be loaded. A failed file is omitted from the list but
 // named in failedIDs, so callers do not mistake a load error for a removal.
+// They come in the order the user gave them, new ones last, and so do their servers.
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listLocked()
+	saved, err := m.readOrder()
+	if err != nil {
+		m.log("warn", err.Error()) // the order is not worth losing the list for
+	}
+	return m.listLocked(saved)
 }
 
-// listLocked is ListWithErrors with m.mu held.
-func (m *Manager) listLocked() ([]Subscription, []string, error) {
+// listLocked is ListWithErrors with m.mu held, in the order saved.
+func (m *Manager) listLocked(saved savedOrder) ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -292,14 +301,16 @@ func (m *Manager) listLocked() ([]Subscription, []string, error) {
 			failed = append(failed, id)
 			continue
 		}
-		out = append(out, *cloneSub(cs.sub))
+		s := cloneSub(cs.sub)
+		saved.arrange(s)
+		out = append(out, *s)
 	}
 	for id := range m.subCache {
 		if _, ok := seen[id]; !ok {
 			delete(m.subCache, id)
 		}
 	}
-	slices.SortFunc(out, func(a, b Subscription) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	sortSaved(out, saved.Subscriptions)
 	slices.Sort(failed)
 	return out, failed, nil
 }
@@ -309,7 +320,9 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 		return nil, fmt.Errorf("subscription %q: %w", id, ErrNotFound)
 	}
 	if cs, ok := m.getCachedRead(id); ok {
-		return cloneSub(cs.sub), nil
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return m.arranged(cs.sub), nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -317,7 +330,7 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cloneSub(cs.sub), nil
+	return m.arranged(cs.sub), nil
 }
 
 func (m *Manager) Config(subID, configID string) (Config, error) {
@@ -438,6 +451,10 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		delete(m.failures, id)
 	}
 	err = m.save(s)
+	if err == nil && newURL != "" {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -445,7 +462,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 	if newURL != "" {
 		m.configsChanged(context.WithoutCancel(ctx), s, true)
 	}
-	return s, nil
+	return view, nil
 }
 
 // Remove deletes the subscription. A selected config from it keeps running from its copy.
@@ -457,6 +474,9 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	err := userfs.Remove(m.path(id))
 	delete(m.subCache, id)
 	delete(m.failures, id)
+	if err == nil {
+		m.forgetOrder(id)
+	}
 	m.mu.Unlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("subscription %q: %w", id, ErrNotFound)
@@ -534,6 +554,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	if s.URL != cur.URL || s.revision != cur.revision {
 		// A concurrent Alter/Update replaced the subscription while this fetch
 		// ran. Never commit stale provider data over the newer definition.
+		s = m.arranged(s)
 		m.mu.Unlock()
 		return s, false, nil
 	}
@@ -549,6 +570,10 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 		changed = !sameServers(had, s.Configs)
 	}
 	err = m.save(s)
+	if err == nil && ferr == nil {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if ferr != nil {
 		if err != nil && m.Diagnostic != nil {
@@ -561,7 +586,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	}
 	// The new servers are saved, so what runs must follow even if the caller has just left.
 	m.configsChanged(context.WithoutCancel(ctx), s, notify)
-	return s, changed, nil
+	return view, changed, nil
 }
 
 // sameServers reports whether a and b hold the same servers, as far as what runs can depend
@@ -1363,7 +1388,7 @@ func (m *Manager) checkUniqueURL(u, exceptID string) error {
 }
 
 func (m *Manager) checkUniqueURLLocked(u, exceptID string) error {
-	all, _, err := m.listLocked()
+	all, _, err := m.listLocked(savedOrder{}) // the order makes no difference
 	if err != nil {
 		return err
 	}

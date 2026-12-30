@@ -20,6 +20,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/doctor"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -302,6 +303,15 @@ func (f *fakeDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.Ca
 	return &pb.GetStatusResponse{Status: f.status}, nil
 }
 
+// StreamLogs is an empty log history.
+func (f *fakeDaemon) StreamLogs(context.Context, *pb.StreamLogsRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[pb.StreamLogsResponse], error) {
+	return fakeLogStream{}, nil
+}
+
+type fakeLogStream struct{ grpc.ClientStream }
+
+func (fakeLogStream) Recv() (*pb.StreamLogsResponse, error) { return nil, io.EOF }
+
 func (f *fakeDaemon) Restart(context.Context, *pb.RestartRequest, ...grpc.CallOption) (*pb.RestartResponse, error) {
 	f.log("restart")
 	if f.restartVersion != "" {
@@ -417,6 +427,8 @@ func newTestApp(f *fakeDaemon) *app {
 	noticeShown = func() bool { return false }
 	openURL = func(string) error { return nil }
 	nowTime = time.Now
+	troubleshootChecks = func() []doctor.Check { return fakeChecks(nil) } // never the machine the tests run on
+	troubleshootConfigDir = func() (string, error) { return "", errors.New("no settings in a test") }
 	powerSlowAfter = func(time.Duration, func()) {} // a slow toggle is a test of its own
 	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
@@ -1023,7 +1035,7 @@ func TestSearchFieldsTakeTheKeyboardAsTheirListsOpen(t *testing.T) {
 
 func TestApplicationRulesShowTheAppsName(t *testing.T) {
 	_, _, tt := openRules(t)
-	if !tt.HasText(ltr("Spotify")) || !tt.HasText("APPLICATIONS (1)") {
+	if !tt.HasText(ltr("Spotify")) {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
 }

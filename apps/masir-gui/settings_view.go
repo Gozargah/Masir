@@ -23,6 +23,7 @@ func (a *app) settingsView(p palette) {
 				a.exitHopSection(p)
 				a.dnsSection(p)
 				a.loggingSection(p)
+				a.troubleshootingSection(p)
 				a.privacySection(p)
 				a.systemSection(p)
 				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
@@ -471,18 +472,14 @@ func (a *app) loggingSection(p palette) {
 					}
 					label(hint, sizeCaption, 14.85, 400, p.muted)
 				})
-				ui.Row().Style(style.Margin(4, 0, 0)).Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-					ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Padding(tw(1.5), tw(2)), style.Radius(tw(1.5)), style.Background(p.subdued), style.BorderWidth(1), style.BorderColor(p.borderDefault)).Children(func() {
-						mono(logFollowCommand, sizeCaption, 16, 400, p.text).Style(style.SingleLine(true)).Selectable()
-					})
-					copyButton("Copy the log command", logFollowCommand, func(icon *ui.SVG, title string) ui.Element {
-						return iconButton("log-copy", icon, title, p, iconSM, variantSubtle, 13)
-					})
-					iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
-						defer a.refreshUI()
-						if err := openTerminalIn(logFollowCommand); err != nil {
-							a.fail("Couldn't open a terminal: ", err)
-						}
+				ui.Column().Style(style.Margin(4, 0, 0)).Children(func() {
+					commandRow(p, "log", logFollowCommand, "Copy the log command", func() {
+						iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
+							defer a.refreshUI()
+							if err := openTerminalIn(logFollowCommand); err != nil {
+								a.fail("Couldn't open a terminal: ", err)
+							}
+						})
 					})
 				})
 				ui.Dynamic(func() {

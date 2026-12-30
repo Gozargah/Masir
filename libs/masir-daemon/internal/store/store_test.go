@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -255,6 +257,33 @@ func TestRenameAndMoveRules(t *testing.T) {
 	}
 	if err := st.MoveRule("zz", 0); !errors.Is(err, ErrNotFound) {
 		t.Errorf("move missing: %v", err)
+	}
+}
+
+func TestMoveRules(t *testing.T) {
+	st := State{Rules: []Rule{{Tag: "a"}, {Tag: "b", Disabled: true}, {Tag: "c"}, {Tag: "b"}}}
+	was := slices.Clone(st.Rules)
+	// A file edited by hand can name two rules the same; a move must not lose one.
+	if moved, err := st.MoveRules([]string{"c"}, "a"); moved || !errors.Is(err, ErrInvalid) || !reflect.DeepEqual(st.Rules, was) {
+		t.Fatalf("two rules with one name: %v %v %+v", moved, err, st.Rules)
+	}
+	st.Rules = st.Rules[:3]
+	if moved, err := st.MoveRules([]string{"b"}, ""); !moved || err != nil || !reflect.DeepEqual(st.Rules, []Rule{{Tag: "a"}, {Tag: "c"}, {Tag: "b", Disabled: true}}) {
+		t.Fatalf("move last: %v %v %+v", moved, err, st.Rules)
+	}
+	if moved, err := st.MoveRules([]string{"a"}, "c"); moved || err != nil {
+		t.Fatalf("move in place: %v %v", moved, err)
+	}
+	// Such a file can also have a rule with no name: to go before it reads as to go last.
+	st.Rules = []Rule{{Tag: "a"}, {Tag: ""}, {Tag: "b"}}
+	was = slices.Clone(st.Rules)
+	for _, tag := range []string{"a", "b"} {
+		if moved, err := st.MoveRules([]string{tag}, ""); moved || !errors.Is(err, ErrInvalid) || !reflect.DeepEqual(st.Rules, was) {
+			t.Fatalf("%s before a rule with no name: %v %v %+v", tag, moved, err, st.Rules)
+		}
+	}
+	if moved, err := st.MoveRules([]string{"b"}, "a"); !moved || err != nil || !reflect.DeepEqual(st.Rules, []Rule{{Tag: "b"}, {Tag: "a"}, {Tag: ""}}) {
+		t.Fatalf("move beside a rule with no name: %v %v %+v", moved, err, st.Rules)
 	}
 }
 
