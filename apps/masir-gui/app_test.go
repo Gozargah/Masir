@@ -839,7 +839,7 @@ func TestAddSubscriptionReturnsToMain(t *testing.T) {
 }
 
 func TestSpeedAndDurationFormats(t *testing.T) {
-	for in, want := range map[uint64]string{0: "0KB/s", 2048: "2KB/s", 3 << 20: "3.0MB/s", 50 << 20: "50MB/s"} {
+	for in, want := range map[uint64]string{0: "0KB/s", 1: "0.1KB/s", 300: "0.3KB/s", 1024: "1KB/s", 2048: "2KB/s", 3 << 20: "3.0MB/s", 50 << 20: "50MB/s"} {
 		if got := speed(in); got != want {
 			t.Errorf("speed(%d) = %q, want %q", in, got, want)
 		}

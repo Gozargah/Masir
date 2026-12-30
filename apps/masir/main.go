@@ -91,7 +91,7 @@ func internalRun() bool {
 		return false
 	}
 	switch os.Args[2] {
-	case "run", "sync-service", "sync-self", "check", "import-desktop", "label":
+	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label":
 		return true
 	}
 	return false
@@ -104,6 +104,7 @@ func internalRun() bool {
 func mayRunAsRoot(path string) bool {
 	switch path {
 	case "masir daemon run",
+		"masir daemon hold",
 		"masir daemon sync-service",
 		"masir daemon import-desktop",
 		"masir daemon sync-self",
@@ -465,6 +466,9 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default SUDO_UID"},
 		flagSpec{names: []string{"idle"}, bool: true, help: "Start with masir off and Xray down until it's turned on"})
 	runDaemon.Hidden = true // the background daemon and the service run this
+	holdCmd := leaf("hold", "Keep traffic from leaving around the tunnel while the daemon restarts", daemonHold, cobra.NoArgs,
+		flagSpec{names: []string{"user"}, help: "The uid the daemon serves"})
+	holdCmd.Hidden = true // an update runs it, for as long as the restart takes
 	syncSvc := leaf("sync-service", "Copy a new masir binary into the system service's location", daemonSyncService, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The new masir binary"},
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"})
@@ -493,7 +497,7 @@ func rootCmd() *cobra.Command {
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
 		leaf("label", "Relabel the service binary for SELinux and restart; asks for sudo", daemonLabel, cobra.NoArgs),
-		enable, disable, runDaemon, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
+		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
 	targets := []string{"masir\tthe app itself", "geo\tgeosite.dat and geoip.dat"}

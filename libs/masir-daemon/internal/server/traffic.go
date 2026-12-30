@@ -24,31 +24,42 @@ func (s *Server) WatchTraffic(req *pb.WatchTrafficRequest, stream pb.DaemonServi
 	}
 	every = max(every, minTrafficInterval)
 
-	tick := time.NewTicker(every)
+	// A rate needs two readings. Take the first at once and the second soon after, so that
+	// whoever starts to watch isn't left without a speed for the interval.
+	tick := time.NewTicker(minTrafficInterval)
 	defer tick.Stop()
 	var (
 		prev     TrafficReading
 		prevTime time.Time
+		told     bool // the watcher has a speed since Xray came up
 	)
-	for {
+	for n := 0; ; n++ {
+		cur, ok := s.collectTrafficWithInbound(stream.Context())
+		now := time.Now() // the tick can be older than the reading, which waits for locks
+		var res *pb.WatchTrafficResponse
+		if ok {
+			res = rate(prev, prevTime, cur, now)
+		} else if told { // or that speed would stand for as long as Xray is down
+			res = &pb.WatchTrafficResponse{}
+		}
+		if res != nil && stream.Context().Err() == nil {
+			if err := stream.Send(res); err != nil {
+				return err
+			}
+		}
+		// While Xray is down cur isn't valid, so counting starts again once it is back.
+		prev, prevTime = cur, now
+		told = ok && (told || res != nil)
+
+		if n == 1 {
+			tick.Reset(every)
+		}
 		select {
 		case <-stream.Context().Done():
 			return nil
 		case <-s.stopped:
 			return nil
-		case now := <-tick.C:
-			cur, ok := s.collectTrafficWithInbound(stream.Context())
-			if !ok { // Xray is down or restarting: start counting again once it is back
-				prev, prevTime = TrafficReading{}, time.Time{}
-				continue
-			}
-			r := TrafficReading{Up: cur.Up, Down: cur.Down, Valid: true}
-			if res := rate(prev, prevTime, r, now); res != nil {
-				if err := stream.Send(res); err != nil {
-					return err
-				}
-			}
-			prev, prevTime = r, now
+		case <-tick.C:
 		}
 	}
 }

@@ -83,6 +83,7 @@ func (a *app) resetForOpen() {
 // start resets the panel to the main page, returns the height that page opens at, and
 // follows the daemon's traffic while it shows.
 func (s *shell) start() float32 {
+	s.a.returnLatency()
 	s.a.resetForOpen()
 	s.a.frameSize = s.frameSize
 	s.a.sizeEveryFrame = s.frameSize && runtime.GOOS == "windows"
@@ -96,6 +97,7 @@ func (s *shell) start() float32 {
 // back at the main page with no history: closing the popover or the window is
 // not a page to come back to, so the next open starts at "/".
 func (s *shell) stop() {
+	s.a.leaveLatency()
 	s.a.stopTraffic()
 	s.a.closeMenu()
 	s.a.clearHover()
@@ -407,6 +409,10 @@ func main() {
 			removeOldConfigCopies()
 		}()
 		a.siteIcons.dir = siteIconDir()
+		// Results saved before this launch follow the same rule, and until the panel opens
+		// nobody is looking.
+		a.expireLatency(time.Now().Add(-latencyKeep))
+		a.leaveLatency()
 		go a.watch(ctx)
 		go a.watchActiveLatency(ctx)
 		// The panel is the app's greeting, unless the session started it: a login item
