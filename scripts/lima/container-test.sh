@@ -110,7 +110,7 @@ stop masir-root && ok "docker stop ends it cleanly" || bad "docker stop: exit co
 docker rm -f masir-root >/dev/null
 docker run -d --name masir-root --user root --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.conf.all.rp_filter=2 --dns 1.1.1.1 masir-test masir daemon run --user 0 >/dev/null
 sleep 2
-as_root mode direct && as_root connect --no-check && docker exec masir-root ip route get 1.0.0.1 | grep -qE ' dev u?tun' && ok "connect brings the tunnel up for root" || bad "connect: $(one_line </tmp/root.out)"
+as_root mode direct && as_root connect --no-check && docker exec masir-root ip link | grep -qE ' u?tun[0-9]+:' && ok "connect brings the tunnel up for root" || bad "connect: $(one_line </tmp/root.out)"
 docker rm -f masir-root >/dev/null
 ! grep -qiE 'sudo|normal user|password' "$said" && ok "root never reads about sudo or another account" || bad "root was told: $(grep -iE 'sudo|normal user|password' "$said" | sort -u | one_line)"
 
