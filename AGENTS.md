@@ -209,16 +209,20 @@ subscriptions while smoke-testing unless that is the change under test.
   router and `router_transition_stock.go`. Edit the transition in `app.pageTransition`.
 - **Rows are reordered by dragging, up and down alone.** Give `listState` a `Reorder` and a
   `Lifted` look (`reorder.go`, `list_state.go`); no menu or button moves a row, the command
-  line has those. `patches/mygo-list-reorder-vertical.patch` keeps the row dragged in its
-  column and inside its list. It changes nothing in MyGo's API, so there is no
-  `mygo_patched` code for it, and the stock MyGo of the headless tests lets the row follow
-  the pointer sideways: its own test is in the patch (`ui/masir_reorder_lock_test.go`), and
-  by hand a drag in a `make gui-dev` window shows it. A row's child must not take
+  line has those. `patches/mygo-list-reorder-room.patch` keeps the row dragged in its
+  column and inside its list, and has the other rows slide out of its way, so the gap is
+  where a drop puts it. The slide only paints: a row keeps its place in the layout and shows
+  beside it, as a `Draggable` does. The patch changes nothing in MyGo's API, so there is no
+  `mygo_patched` code for it, and the stock MyGo of the headless tests draws a line and lets
+  the row follow the pointer sideways: its own tests are in the patch
+  (`ui/masir_reorder_lock_test.go`, run with `GOWORK=off go test ./ui` in a patched copy of
+  MyGo), and by hand a drag in a `make gui-dev` window shows it. A row's child must not take
   `OnPointer`, which stops a drag that starts there; its context menu goes in
   `listState.Menu`. A list under a search offers no drag: what is between two rows isn't shown.
-  A list with headers in it sets `listState.Group`, so a row is dropped only in its own
-  group; `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
-  `list_group_patched.go`) also keeps the drop line there, which stock MyGo doesn't.
+  A list with other rows in it, as headers or the hint under the rules, sets
+  `listState.Group`, so a row is dropped only in its own group;
+  `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
+  `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
 - **A provider's list keeps the provider's order.** The order a person gives the servers of
   a subscription is saved beside it (`order.json`) and laid over what the daemon lists
   (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go

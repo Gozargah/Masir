@@ -91,8 +91,10 @@ The GUI uses MyGo 0.8.3.
 
 The build applies the patches in `patches/` to MyGo for its duration.
 `mygo-router-page-transition.patch` lets the panel place its own page transition;
-`mygo-list-reorder-vertical.patch` keeps a row dragged to another place in its list to its
-column, moving up and down alone; `mygo-darwin-popover-resize.patch` keeps the macOS window
+`mygo-list-reorder-room.patch` keeps a row dragged to another place in its list to its
+column, moving up and down alone, while the other rows make room where it would land;
+`mygo-list-reorder-within.patch` keeps it among the rows of its group;
+`mygo-darwin-popover-resize.patch` keeps the macOS window
 height in sync with the transition. The macOS popover animated a content size change on AppKit's own schedule, so the panel's
 height ran ahead of the lists it holds; the patch turns that animation off so the shell can
 follow the springs every frame, as the other platforms do. MyGo 0.8.3 also defers a resize
