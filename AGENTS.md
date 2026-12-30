@@ -209,11 +209,13 @@ subscriptions while smoke-testing unless that is the change under test.
   otherwise (`elevator`; a `sudo` that is a script loses to doas). `DOAS_USER` is a name, may
   name nobody here, and an old doas may not set it: `elevatedFrom` then asks the process above,
   and what stays unknown is refused, never taken for root's own session. doas has no `-b`, `-S`
-  or `-v`, so the session daemon detaches itself (`daemon run --detach`), nothing is asked ahead
-  of time, and without a terminal it gets `-n`. `persist` belongs to the process that ran doas,
-  so each masir command can ask: keep an operation to one elevated call (`daemon sync-self
-  --service-user`). It clears the environment and keeps the person's `PATH`: pass everything as
-  arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr are the only
+  or `-v`, so the session daemon detaches itself, nothing is asked ahead of time, and without
+  a terminal it gets `-n`. Where it asks through PAM, as on FreeBSD, the command's stdout is
+  its stderr: never count on stdout reaching what masir gave doas (`daemon run --detach LOG`).
+  `persist` belongs to the process that ran doas, so each masir command can ask: keep an
+  operation to one elevated call (`daemon sync-self --service-user`). It clears the environment
+  and keeps the person's `PATH`: pass everything as arguments, and leave `keepTrustedPath`
+  first in `main`. Its own words on stderr, after its prompt if that is there too, are the only
   way to tell its refusal from the command's failure (`doasWords`).
 - **One list of exit codes.** `exit_code.go` has them all and README's table says what they
   mean: a number means the same whichever command returns it. Add new ones to both.

@@ -1,0 +1,178 @@
+#!/bin/sh
+# Runs inside a FreeBSD guest as root (docs/freebsd.md says how): masir for an account that has
+# doas and can't run sudo, with the rc.d service and the tunnel.
+#
+#   sh freebsd-doas-test.sh
+#
+# Lima needs sudo for its own account, so sudo stays and only that account's group may run it
+# while this runs. It needs /tmp/masir and the two geo files, and the internet for doas.
+set -u
+
+# Never on somebody's own machine.
+[ "$(uname -s)" = FreeBSD ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
+
+pass=0
+fail=0
+ok() {
+	printf '   PASS  %s\n' "$*"
+	pass=$((pass + 1))
+}
+bad() {
+	printf '   FAIL  %s\n' "$*"
+	fail=$((fail + 1))
+}
+command -v doas >/dev/null || env ASSUME_ALWAYS_YES=yes pkg install -y doas >/tmp/doas-install.log 2>&1
+command -v doas >/dev/null || {
+	echo "   SKIP  doas can't be installed: $(tail -1 /tmp/doas-install.log)"
+	exit 0
+}
+[ ! -f /usr/local/etc/rc.d/masird ] || { echo "FAIL: a masir service is installed already" && exit 2; }
+
+u=masirdoas
+password=doas-pass
+conf=/usr/local/etc/doas.conf
+m=/usr/local/bin/masir
+work=$(mktemp -d /tmp/masir-doas.XXXXXX)
+chmod 755 "$work"
+out=$work/out
+sudo_bin=$(readlink -f "$(command -v sudo)")
+sudo_was=$(stat -f '%u:%g %Mp%Lp' "$sudo_bin")
+doas_bin=$(command -v doas)
+[ ! -f $conf ] || cp -p $conf "$work/doas.conf"
+pw useradd -n $u -m -s /bin/sh
+echo $password | pw usermod -n $u -h 0
+uid=$(id -u $u)
+home=$(awk -F: -v u=$u '$1 == u {print $6}' /etc/passwd)
+cleanup() {
+	"$m" daemon disable --user "$uid" >/dev/null 2>&1
+	pkill -U 0 -f 'masir daemon run --user'
+	chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
+	chmod 4755 "$doas_bin"
+	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" $conf; else rm -f $conf; fi
+	rm -f "$m" /usr/local/bin/geoip.dat /usr/local/bin/geosite.dat
+	pw userdel -n $u -r
+	rm -rf "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+install -m 0755 /tmp/masir "$m"
+install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
+lima=$(awk -F: -v u=$u '$3>=500 && $3<65534 && $6 ~ /^(\/usr)?\/home\// && $1 != u {print $4; exit}' /etc/passwd)
+chgrp "$lima" "$sudo_bin" && chmod 4750 "$sudo_bin"
+su -l $u -c 'sudo -n true' >/dev/null 2>&1 && bad "$u can still run sudo" || ok "the account has no sudo that it can run"
+echo "   host: $(freebsd-version) · user: $u (uid $uid)"
+
+# typed runs a command as the account on a terminal and types $typing at each password prompt;
+# quiet runs it without one. Both leave what was said in $out and the exit status in $code.
+typing=$password
+typed() {
+	: >"$out"
+	rm -f "$work/done"
+	(
+		n=0 i=0
+		while [ ! -e "$work/done" ] && [ $i -lt 400 ]; do
+			i=$((i + 1))
+			[ "$(prompts)" -le "$n" ] || { n=$((n + 1)); sleep 0.3; echo "$typing"; }
+			sleep 0.2
+		done
+	) | {
+		script -q -t 0 "$out" su -l $u -c "stty rows 40 columns 160; $1; echo exit=\$?" >/dev/null 2>&1
+		touch "$work/done"
+	}
+	code=$(grep -oE 'exit=[0-9]+' "$out" | tail -1 | cut -d= -f2)
+}
+prompts() { grep -ciE '^[^a-z]*(doas \([^)]*\) )?password:' "$out"; }
+quiet() {
+	began=$(date +%s)
+	daemon -f sh -c "su -l $u -c '$1' >$out 2>&1 </dev/null; echo \$? >$work/code"
+	rm -f "$work/code.seen"
+	i=0
+	while [ ! -s "$work/code" ] && [ $i -lt 300 ]; do i=$((i + 1)); sleep 0.2; done
+	code=$(cat "$work/code")
+	rm -f "$work/code"
+	took=$(($(date +%s) - began))
+}
+flat() { sed -E 's/.\[[0-9;?]*[A-Za-z]//g; s/│/ /g' "$out" | tr -s '\r\n ' ' '; }
+said() { flat | tail -c 350; }
+says() { flat | grep -qE -- "$1"; }
+want() { # what exit prompts words
+	if [ "$code" = "$2" ] && [ "$(prompts)" = "$3" ] && says "$4"; then ok "$rule: $1"; else
+		bad "$rule: $1: exit $code (want $2), $(prompts) prompts (want $3): $(said)"
+	fi
+}
+within() {
+	end=$(($(date +%s) + $1))
+	shift
+	until "$@"; do
+		[ "$(date +%s)" -lt "$end" ] || return 1
+		sleep 0.2
+	done
+}
+answers() { su -l $u -c 'masir status --no-check' 2>/dev/null </dev/null | grep -q 'privileged, service'; }
+tun_up() { ifconfig masir0 >/dev/null 2>&1; }
+tun_gone() { ! tun_up; }
+none_left() { ! pgrep -f 'masir daemon run --user' >/dev/null; }
+
+for rule in nopass password; do
+	asks=1
+	permit="permit $u"
+	[ $rule = password ] || asks=0 permit="permit nopass $u"
+	echo "$permit" >$conf
+	chmod 600 $conf
+	typed 'masir daemon enable --help'
+	want "the help names doas" 0 0 'asks for doas'
+	if [ $asks = 1 ]; then
+		typing=wrong
+		typed 'masir daemon enable'
+		typing=$password
+		want "a wrong password" 1 1 "doas didn't accept the password"
+		quiet 'masir daemon enable'
+		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'only in a terminal' && says "masir daemon enable --user $uid" && [ ! -e /usr/local/etc/rc.d/masird ] &&
+			ok "$rule: without a terminal it says what to do, at once" || bad "$rule: no terminal: exit $code after ${took}s: $(said)"
+	else
+		quiet 'masir daemon enable'
+		[ "$code" = 0 ] && within 10 answers && ok "$rule: masir daemon enable without a terminal" || bad "$rule: enable without a terminal: exit $code: $(said)"
+		typed 'masir daemon disable'
+		want "and disable" 0 0 'service is removed'
+	fi
+	typed 'masir daemon enable'
+	want "masir daemon enable" 0 $asks 'installed as a system service'
+	within 10 answers && grep -q -- "--user $uid" /usr/local/etc/rc.d/masird && ok "$rule: status: the service serves uid $uid" || bad "$rule: no answer from the service"
+	typed 'masir connect --no-check --yes'
+	[ "$code" = 0 ] && [ "$(prompts)" = 0 ] && within 5 tun_up && ok "$rule: masir connect brings the tunnel up and asks nothing" || bad "$rule: connect: exit $code: $(said)"
+	typed 'masir daemon restart'
+	want "masir daemon restart" 0 $asks 'Service restarted'
+	within 15 tun_up && answers && ok "$rule: and the tunnel is back" || bad "$rule: no tunnel after a restart"
+	quiet 'masir daemon restart'
+	if [ $asks = 0 ]; then
+		[ "$code" = 0 ] && within 15 answers && ok "$rule: a restart without a terminal" || bad "$rule: restart without a terminal: exit $code: $(said)"
+	else
+		[ "$code" = 1 ] && says 'only in a terminal' && answers && ok "$rule: a restart without a terminal is refused, and the service runs on" || bad "$rule: restart without a terminal: exit $code: $(said)"
+	fi
+	typed 'masir disconnect'
+	[ "$code" = 0 ] && within 10 tun_gone && ok "$rule: masir disconnect" || bad "$rule: disconnect: $(said)"
+	typed 'doas masir status'
+	want "doas masir status is refused" 1 $asks 'without doas: masir status'
+	typed 'masir daemon stop'
+	typed 'masir daemon start --yes'
+	want "masir daemon start" 0 $asks 'service is running'
+	typed 'masir daemon disable'
+	want "masir daemon disable" 0 $asks 'service is removed'
+	[ ! -e /usr/local/etc/rc.d/masird ] && [ ! -e /usr/local/lib/masir ] && within 5 none_left && ok "$rule: and nothing is left" || bad "$rule: left behind: $(pgrep -fl 'masir daemon')"
+	# Without the service, a root daemon for the session.
+	typed 'masir connect --no-check --yes'
+	[ "$code" = 0 ] && [ "$(prompts)" = $asks ] && within 5 tun_up && ok "$rule: connect without a service starts a root daemon" || bad "$rule: session: exit $code, $(prompts) prompts: $(said) $(grep -v deprecated "$home/.config/masir/masird.log" | tail -5)"
+	typed 'masir daemon stop'
+	within 10 none_left && within 5 tun_gone && ok "$rule: and masir daemon stop ends it" || bad "$rule: the session's daemon stays: $(said)"
+	rm -rf "$home/.config/masir"
+done
+
+rule=none
+echo "permit nopass root" >$conf
+typed 'masir daemon enable'
+want "an account without a rule" 1 0 "doas doesn't allow this account.*masir daemon enable --user $uid"
+printf '   %d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

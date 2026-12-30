@@ -8,7 +8,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -137,7 +139,7 @@ func TestDoasRefusalsAreExplained(t *testing.T) {
 		{"no terminal, -n", "Authentication required", enable, "only in a terminal", "ssh -t", "masir daemon enable --user 1000"},
 		{"OpenBSD's words", "Authorization required", []string{"systemctl", "restart", "masird"}, "only in a terminal", "nopass", "masir daemon restart"},
 		{"no rule", "Operation not permitted", enable, "doesn't allow this account", "doas.conf", "masir daemon enable --user 1000"},
-		{"no rule for a session", "Operation not permitted", []string{"/x/masir", "daemon", "run", "--user", "1000", "--detach"},
+		{"no rule for a session", "Operation not permitted", []string{"/x/masir", "daemon", "run", "--user", "1000", "--detach", "/x/masird.log"},
 			"doesn't allow this account", "install the masir service once as root:", "masir daemon enable --user " + currentUser()},
 		{"a wrong password", "Authentication failed", enable, "didn't accept the password", "", ""},
 		{"no configuration", "doas is not enabled, /etc/doas.conf: No such file or directory", enable, "isn't set up", "doas.conf", "masir daemon enable --user 1000"},
@@ -161,7 +163,8 @@ func TestDoasRefusalsAreExplained(t *testing.T) {
 
 // doas can't put the daemon in the background as `sudo -b` does.
 func TestDoasStartsTheSessionDaemonDetached(t *testing.T) {
-	fakeDoas(t, true, `echo "$@"`)
+	asked := filepath.Join(t.TempDir(), "asked")
+	fakeDoas(t, true, `echo "$@" >`+asked)
 	log, err := os.Create(filepath.Join(t.TempDir(), "log"))
 	if err != nil {
 		t.Fatal(err)
@@ -170,8 +173,8 @@ func TestDoasStartsTheSessionDaemonDetached(t *testing.T) {
 	if err := startElevatedDaemon("1000", true, log); err != nil {
 		t.Fatal(err)
 	}
-	out, _ := os.ReadFile(log.Name())
-	if !strings.HasSuffix(string(out), " daemon run --user 1000 --idle --detach\n") || !strings.HasPrefix(string(out), "-- /") {
+	out, _ := os.ReadFile(asked)
+	if !strings.HasSuffix(string(out), " daemon run --user 1000 --idle --detach "+log.Name()+"\n") || !strings.HasPrefix(string(out), "-- /") {
 		t.Errorf("doas ran %q", out)
 	}
 	if canElevateSilently() != true { // this doas never refuses
@@ -306,5 +309,63 @@ func TestAnUpdateAsksForRootOnce(t *testing.T) {
 	}
 	if got := updateSelfArgs(job, "/new", "/old"); slices.Contains(got, "--service-user") {
 		t.Errorf("a service that is up to date: %q", got)
+	}
+}
+
+// Through PAM doas asks on stderr, before it says anything about the answer there.
+func TestDoasWordsAfterAPrompt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pieces []string
+		own    bool
+		shown  string
+	}{
+		"refused":                    {[]string{"Password:", "\n", "doas: authentication failed\n"}, true, "Password:\n"},
+		"refused, in pieces":         {[]string{"Pass", "word:", "\n", "do", "as: Authentication failed\n"}, true, "Password:\n"},
+		"with a name":                {[]string{"doas (a@b) password: ", "doas: Authentication failed\n"}, true, "doas (a@b) password: "},
+		"the command failed":         {[]string{"Password:", "\n", "it broke\n", "doas: not me\n"}, false, "Password:\nit broke\ndoas: not me\n"},
+		"the command says one word":  {[]string{"Pass"}, false, "Pass"},
+		"nobody was asked, and fine": {nil, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var shown strings.Builder
+			w := &doasWords{command: &shown}
+			for _, p := range tc.pieces {
+				if n, err := w.Write([]byte(p)); n != len(p) || err != nil {
+					t.Fatal(n, err)
+				}
+			}
+			w.flush()
+			if w.own() != tc.own || shown.String() != tc.shown {
+				t.Errorf("own %v, shown %q; want %v, %q", w.own(), shown.String(), tc.own, tc.shown)
+			}
+		})
+	}
+}
+
+// The log's path comes from the account, and root opens it.
+func TestTheDetachedDaemonsLogBelongsToItsAccount(t *testing.T) {
+	me := strconv.Itoa(os.Getuid())
+	dir := t.TempDir()
+	own, link, pipe := filepath.Join(dir, "own"), filepath.Join(dir, "link"), filepath.Join(dir, "pipe")
+	if err := errors.Join(os.WriteFile(own, []byte("before\n"), 0o600), os.Symlink(own, link), syscall.Mkfifo(pipe, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLogOf(me, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("after\n")
+	f.Close()
+	if raw, _ := os.ReadFile(own); string(raw) != "before\nafter\n" {
+		t.Errorf("the log holds %q", raw)
+	}
+	for name, c := range map[string][2]string{
+		"another account's": {me + "1", own}, "a link": {me, link}, "a pipe": {me, pipe},
+		"a directory": {me, dir}, "none": {me, own + "x"}, "a device": {me, "/dev/null"},
+	} {
+		if f, err := openLogOf(c[0], c[1]); err == nil {
+			f.Close()
+			t.Errorf("%s was opened", name)
+		}
 	}
 }

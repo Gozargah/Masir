@@ -171,4 +171,13 @@ sh scripts/with-xray.sh sh -c 'cd apps/masir &&
 limactl copy /tmp/masir build/geo/geoip.dat build/geo/geosite.dat \
   scripts/freebsd-guest-test.sh fbsd-test:/tmp/
 limactl shell fbsd-test sudo sh /tmp/freebsd-guest-test.sh
+limactl shell fbsd-test sudo env AS=root sh /tmp/freebsd-guest-test.sh
 ```
+
+The second run is for a machine whose person is root. Both also put the tunnel on trial over SSH
+from the client: `masir connect` and the daemon's `start`, `restart` and `enable`, confirmed,
+not confirmed, without a terminal, and with pf rules that make the tunnel cut the session off.
+
+`scripts/freebsd-doas-test.sh`, copied and run the same way, is masir for an account that has
+`doas` and can't run `sudo`: with `nopass`, with a password typed in a terminal, and without a
+terminal. It installs the `doas` package.

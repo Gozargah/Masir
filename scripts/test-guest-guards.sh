@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")"
 status=0
-for script in lima/*.sh lima/cli/setup.sh freebsd-guest-test.sh; do
+for script in lima/*.sh lima/cli/setup.sh freebsd-*.sh; do
 	[ -e "$script" ] || continue
 	first=$(sed -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e '/^set -/d' "$script" | head -1)
 	case "$first" in

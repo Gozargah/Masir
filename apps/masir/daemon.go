@@ -681,14 +681,21 @@ func daemonCheck(args) error {
 // daemonRun runs the daemon in this process, in the foreground: it's how the background
 // daemon and the root service run (both start this same executable).
 //
-// --detach starts it in the background instead, with this process's output as its log: doas
-// can't do that for the masir that runs it, as sudo can.
+// --detach starts it in the background instead, which doas can't do for the masir that runs it,
+// as sudo can. It names the log, because this process's own output may not be what that masir
+// gave doas: where doas asks for a password through PAM, as on FreeBSD, the command's stdout
+// is its stderr.
 func daemonRun(a args) error {
-	if a.boolean("detach", false) {
+	if path := a.str("detach"); path != "" {
 		exe, err := self()
 		if err != nil {
 			return err
 		}
+		log, err := openLogOf(a.str("user"), path)
+		if err != nil {
+			return err
+		}
+		defer log.Close()
 		argv := []string{exe, "daemon", "run"}
 		if user := a.str("user"); user != "" {
 			argv = append(argv, "--user", user)
@@ -696,7 +703,7 @@ func daemonRun(a args) error {
 		if a.boolean("idle", false) {
 			argv = append(argv, "--idle")
 		}
-		return startDetached(argv, os.Stdout)
+		return startDetached(argv, log)
 	}
 	return runDaemon(masird.Options{User: a.str("user"), Idle: a.boolean("idle", false), Version: version})
 }

@@ -101,6 +101,10 @@ type doasWords struct {
 
 const doasPrefix = "doas: "
 
+// doasPrompt is the question for the password and the end of its line. Where doas asks through
+// PAM, as on FreeBSD, both go to stderr, ahead of what it says about the answer.
+var doasPrompt = regexp.MustCompile(`(?i)^(\s*|[^\n]*password[^\n]*:\s*)$`)
+
 func (w *doasWords) own() bool { return !w.passing && strings.HasPrefix(w.held.String(), doasPrefix) }
 
 func (w *doasWords) Write(p []byte) (int, error) {
@@ -108,8 +112,13 @@ func (w *doasWords) Write(p []byte) (int, error) {
 		return w.command.Write(p)
 	}
 	w.held.Write(p)
-	// It can arrive in pieces, so a beginning of the prefix waits for the rest.
-	if have := w.held.String(); !strings.HasPrefix(have, doasPrefix) && !strings.HasPrefix(doasPrefix, have) {
+	if doasPrompt.MatchString(w.held.String()) {
+		_, err := w.held.WriteTo(w.command)
+		return len(p), err
+	}
+	// It can arrive in pieces, so a beginning of the prefix or the prompt waits for the rest.
+	have := w.held.String()
+	if !strings.HasPrefix(have, doasPrefix) && !strings.HasPrefix(doasPrefix, have) && !strings.HasPrefix("password:", strings.ToLower(have)) {
 		w.passing = true
 		if _, err := w.held.WriteTo(w.command); err != nil {
 			return 0, err

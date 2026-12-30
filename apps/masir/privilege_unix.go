@@ -207,7 +207,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 		return startDetached(argv, log)
 	}
 	if elevator() == "doas" {
-		return runDoas(append(argv, "--detach"), log)
+		return runDoas(append(argv, "--detach", log.Name()), os.Stdout)
 	}
 	cmd := exec.Command("sudo", append([]string{"-b", "--"}, argv...)...)
 	cmd.Stdin = os.Stdin // the password prompt itself goes to the terminal

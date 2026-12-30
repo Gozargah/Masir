@@ -536,7 +536,7 @@ func rootCmd() *cobra.Command {
 	runDaemon := leaf("run", "Run the daemon in the foreground", daemonRun, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default: the account behind sudo or doas"},
 		flagSpec{names: []string{"idle"}, bool: true, help: "Start with masir off and Xray down until it's turned on"},
-		flagSpec{names: []string{"detach"}, bool: true, help: "Run in the background and return at once"})
+		flagSpec{names: []string{"detach"}, help: "Run in the background with this log file, and return at once"})
 	runDaemon.Hidden = true // the background daemon and the service run this
 	holdCmd := leaf("hold", "Keep traffic from leaving around the tunnel while the daemon restarts", daemonHold, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid the daemon serves"})
