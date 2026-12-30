@@ -94,40 +94,25 @@ login() {
 }
 # typed answer from command: the same with a terminal of its own; answer is "code" or "nothing".
 typed() {
-	cat >"$work/typed.py" <<-'PY'
-		import fcntl, os, pty, re, select, struct, sys, termios, time
-		answer, argv = sys.argv[1], sys.argv[2:]
-		pid, fd = pty.fork()
-		if pid == 0:
-		    os.execvp(argv[0], argv)
-		fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 120, 0, 0))
-		seen, typed, end = "", False, time.time() + 45
-		while time.time() < end:
-		    if select.select([fd], [], [], 0.5)[0]:
-		        try:
-		            data = os.read(fd, 65536)
-		        except OSError:
-		            break
-		        if not data:
-		            break
-		        seen += data.decode(errors="replace")
-		    m = re.search(r"Type (\d{3}) to keep", re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen))
-		    if m and not typed and answer == "code":
-		        typed = True
-		        time.sleep(0.5)
-		        os.write(fd, m.group(1).encode())
-		        time.sleep(0.3)
-		        os.write(fd, b"\r")
-		print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen))
-		os.close(fd) # a client that is still there hangs up
-		_, status = os.waitpid(pid, 0)
-		sys.exit(os.waitstatus_to_exitcode(status) & 255)
-	PY
-	local answer=$1
+	local answer=no ended
+	[ "$1" = nothing ] || answer=yes
 	shift
 	export -f login
 	export work
-	python3 "$work/typed.py" "$answer" bash -c 'login "$@"' _ "$@"
+	LIMIT=45 python3 /tmp/typed.py "" "$answer" "" bash -c 'login "$@"' _ "$@"
+	ended=$?
+	[ "$ended" != 124 ] || echo "$*" >>"$work/timeouts"
+	return "$ended"
+}
+# A command that hangs is a finding, and the second one ends this: the rest would only wait too.
+no_timeouts() {
+	[ -s "$work/timeouts" ] || return 0
+	local now
+	now=$(wc -l <"$work/timeouts")
+	[ "$now" != "${told:-0}" ] || return 0
+	told=$now
+	bad "timed out: $(tail -1 "$work/timeouts"): $(said)"
+	[ "$now" -lt 2 ] || { echo "   stopped after the second timeout" && exit 1; }
 }
 
 m=/usr/local/bin/masir
@@ -167,6 +152,7 @@ off() { # within $1 seconds the tunnel is off, and nothing saved says otherwise
 }
 said() { tr -s '\r\n ' ' ' <"$work/out" | tail -c 300; }
 reset() {
+	no_timeouts
 	from_near
 	p disconnect >/dev/null 2>&1
 	p settings set tun false >/dev/null 2>&1
@@ -176,6 +162,7 @@ reset() {
 
 # masir is off, with a tunnel saved as on and no daemon.
 reset_stopped() {
+	no_timeouts
 	from_near
 	p connect --yes --no-check >/dev/null 2>&1
 	p daemon stop >/dev/null 2>&1

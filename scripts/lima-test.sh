@@ -78,17 +78,49 @@ esac
 sub_dir=$(mktemp -d "${TMPDIR:-/tmp}/masir-lima.XXXXXX") || die "mktemp failed"
 sub_url=""
 server_pid=""
+watchdog=""
 cleanup() {
-	[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null
+	[ -z "$server_pid$watchdog" ] || kill $server_pid $watchdog 2>/dev/null
 	rm -rf "$sub_dir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# Nothing here may wait without end. Each script in a guest has a limit (see guest), and so has
+# all of it, which stops what runs then, with everything it started.
+stop_tree() {
+	for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+	kill "$1" 2>/dev/null
+}
+main=$$
+(
+	end=$(($(date +%s) + ${MASIR_LIMA_LIMIT:-7200}))
+	self=$(exec sh -c 'echo $PPID') # $BASHPID isn't in the bash of macOS
+	while kill -0 "$main" 2>/dev/null; do
+		if [ "$(date +%s)" -ge "$end" ]; then
+			echo "lima-test: stopped, it took longer than ${MASIR_LIMA_LIMIT:-7200} seconds" >&2
+			for child in $(pgrep -P "$main"); do [ "$child" = "$self" ] || stop_tree "$child"; done
+			kill "$main"
+			exit
+		fi
+		sleep 2
+	done
+) &
+watchdog=$!
 
 if command -v python3 >/dev/null 2>&1; then
 	cat >"$sub_dir/sub" <<'EOF'
 vless://b831381d-6324-4d53-ad4f-8cda48b30811@www.example.com:443?encryption=none&security=tls&sni=www.example.com&type=tcp#lima-test
 EOF
-	(cd "$sub_dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
+	# It ends with this script, however that ends: it is open to the network.
+	(cd "$sub_dir" && exec python3 -c '
+import http.server, os, sys, threading, time
+def follow(parent):
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
+http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+' "$port" >/dev/null 2>&1) &
 	server_pid=$!
 	sleep 1
 	kill -0 "$server_pid" 2>/dev/null || die "port $port is taken; MASIR_LIMA_PORT picks another"
@@ -166,7 +198,16 @@ guest() {
 	scp -q -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "$root/scripts/lima/$script" "lima-$vm:/tmp/$script" </dev/null || return 1
 	vars=""
 	[ $# = 0 ] || vars=$(printf '%q ' "$@")
-	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "lima-$vm" "sudo env $vars$shell /tmp/$script" </dev/null
+	# Two to four times what each takes.
+	case $script in
+	guest-test.sh | trial-test.sh | doas-test.sh) limit=1200 ;;
+	*) limit=600 ;;
+	esac
+	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes -o ServerAliveInterval=15 "lima-$vm" \
+		"sudo env $vars timeout -k 30 $limit $shell /tmp/$script" </dev/null
+	ended=$?
+	case $ended in 124 | 137 | 143) say "   FAIL  $script was stopped after $limit seconds" ;; esac
+	return "$ended"
 }
 
 # reboot waits for another boot id: SSH still answers for a moment after the command.
@@ -186,6 +227,12 @@ reboot_guest() {
 	return 1
 }
 
+# put_masir copies what every script starts from; a reboot can empty /tmp. scp, not limactl
+# copy: the latter drives the guest's rsync, which some older images ship broken.
+put_masir() {
+	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "$root/scripts/lima/typed.py" "lima-$1:/tmp/" </dev/null
+}
+
 run_guest() {
 	vm=$1
 	flags=$2
@@ -194,9 +241,7 @@ run_guest() {
 		say "   no ssh config at $cfg"
 		return 1
 	}
-	# scp, not limactl copy: the latter drives the guest's rsync, which some older
-	# images ship broken.
-	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$vm:/tmp/" </dev/null || return 1
+	put_masir "$vm" || return 1
 	bad=0
 	if [ "$flags" = openrc ]; then
 		for as in user root; do
@@ -248,7 +293,7 @@ run_guest_without_ipv6() {
 		say "   SKIP  this guest can't be booted with ipv6.disable=1"
 		return 0
 	fi
-	guest "$vm" guest-test.sh "SUB_URL=$sub_url" ONLY=no-ipv6 "MASIR_LIMA_DISTRO=$vm"
+	put_masir "$vm" && guest "$vm" guest-test.sh "SUB_URL=$sub_url" ONLY=no-ipv6 "MASIR_LIMA_DISTRO=$vm"
 	result=$?
 	ipv6_boot on || say "   note: $vm still boots without IPv6; --recreate replaces it"
 	return "$result"

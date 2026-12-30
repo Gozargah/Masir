@@ -79,7 +79,7 @@ typed() {
 			sleep 0.2
 		done
 	) | {
-		script -q -t 0 "$out" su -l $u -c "stty rows 40 columns 160; $1; echo exit=\$?" >/dev/null 2>&1
+		timeout --foreground -k 5 90 script -q -t 0 "$out" su -l $u -c "stty rows 40 columns 160; $1; echo exit=\$?" >/dev/null 2>&1
 		touch "$work/done"
 	}
 	code=$(grep -oE 'exit=[0-9]+' "$out" | tail -1 | cut -d= -f2)

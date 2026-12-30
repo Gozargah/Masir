@@ -90,68 +90,29 @@ sysctl -qw net.ipv4.ip_unprivileged_port_start=1024 # as on real machines; Lima 
 install -m 0755 /tmp/masir "$m"
 install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 
-cat >"$work/typed.py" <<'PY'
-"""typed.py PASSWORD CODE ACCOUNT command...: runs it on a terminal of its own, as ACCOUNT if
-that isn't empty, types PASSWORD at every password prompt and, with CODE yes, the code that
-keeps a tunnel on trial. Prints what was on the screen, then how many prompts there were."""
-import fcntl, os, pty, pwd, re, select, struct, sys, termios, time
-password, code, account, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:]
-pid, fd = pty.fork()
-if pid == 0:
-    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 160, 0, 0))
-    if account:  # not with su, whose -c takes the terminal away on some systems
-        who = pwd.getpwnam(account)
-        os.fchown(0, who.pw_uid, -1)
-        os.initgroups(account, who.pw_gid)
-        os.setgid(who.pw_gid)
-        os.setuid(who.pw_uid)
-        os.chdir(who.pw_dir)
-        path = "/usr/local/bin:/usr/bin:/bin"
-        os.environ.clear()
-        os.environ.update(HOME=who.pw_dir, USER=account, LOGNAME=account, SHELL="/bin/sh", PATH=path, TERM="xterm")
-    os.execvp(argv[0], argv)
-seen, prompts, typed, end = "", 0, False, time.time() + 60
-while time.time() < end:
-    if select.select([fd], [], [], 0.3)[0]:
-        try:
-            data = os.read(fd, 65536)
-        except OSError:
-            break
-        if not data:
-            break
-        seen += data.decode(errors="replace")
-    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen)
-    asked = len(re.findall(r"(?i)(?:doas \(|\[sudo)[^\n]*(?:password|authenticate)[^\n]*:", text))
-    if asked > prompts:
-        prompts = asked
-        time.sleep(0.2)
-        os.write(fd, password.encode() + b"\n")
-    m = re.search(r"Type (\d{3}) to keep", text)
-    if m and not typed and code == "yes":
-        typed = True
-        time.sleep(0.5)
-        os.write(fd, m.group(1).encode())
-        time.sleep(0.3)
-        os.write(fd, b"\r")
-print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen).replace("\r", "\n"))
-print(f"PROMPTS={prompts}")
-os.close(fd)
-_, status = os.waitpid(pid, 0)
-sys.exit(os.waitstatus_to_exitcode(status) & 255)
-PY
-
 # typed runs a command as the account on a terminal, and quiet without one. Both leave what
 # was said in $out and the exit status in $code.
 typing=$password
 typed() {
-	python3 "$work/typed.py" "$typing" no "$u" sh -c "$1; exit \$?" >"$out" 2>&1
+	python3 /tmp/typed.py "$typing" no "$u" sh -c "$1; exit \$?" >"$out" 2>&1
 	code=$?
+	in_time "$1"
+}
+# in_time what: a command that hangs is a finding, and the second one ends this: the rest would
+# only wait too.
+timeouts=0
+in_time() {
+	[ "$code" = 124 ] || return 0
+	bad "$rule: timed out: $1: $(said)"
+	timeouts=$((timeouts + 1))
+	[ "$timeouts" -lt 2 ] || { echo "   stopped after the second timeout" && exit 1; }
 }
 quiet() {
 	began=$(date +%s)
 	setsid timeout 40 su - "$u" -c "$1" >"$out" 2>&1 </dev/null
 	code=$?
 	took=$(($(date +%s) - began))
+	in_time "$1"
 }
 prompts() { sed -n 's/^PROMPTS=//p' "$out"; }
 flat() { grep -v '^PROMPTS=' "$out" | sed 's/│/ /g' | tr -s '\r\n ' ' '; } # lines wrap on a terminal
@@ -341,9 +302,10 @@ if chosen ssh; then # a real SSH session
 	ip -n far addr add 10.213.0.2/24 dev eth0
 	ip -n far link set eth0 up
 	near() { # code command: over SSH, on a terminal
-		python3 "$work/typed.py" "$password" "$1" "" ip netns exec far ssh -tt -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
+		python3 /tmp/typed.py "$password" "$1" "" ip netns exec far ssh -tt -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@10.213.0.1" "$2" >"$out" 2>&1
 		code=$?
+		in_time "$2"
 	}
 	near no true
 	[ "$code" = 0 ] && ok "$rule: the account logs in" || bad "$rule: no login: $(said)"

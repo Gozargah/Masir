@@ -14,6 +14,8 @@ elif command -v apt-get >/dev/null; then
 else
 	exit 3
 fi >/tmp/docker-install.log 2>&1 || { tail -3 /tmp/docker-install.log; exit 1; }
+# In a guest that had it already, the test of a firewall reload took Docker's own rules away.
+if command -v rc-service >/dev/null; then rc-service -q docker restart; else systemctl restart docker; fi >/dev/null 2>&1
 i=0
 until docker info >/dev/null 2>&1; do
 	i=$((i + 1))

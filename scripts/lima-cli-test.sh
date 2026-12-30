@@ -78,7 +78,7 @@ COPYFILE_DISABLE=1 tar --exclude __pycache__ -cf - -C "$work" bin releases -C "$
 
 step "running the scenarios"
 status=0
-guest "cd /tmp && sudo python3 /opt/e2e/cli/run.py --out /tmp/e2e-out --only '$only'" || status=$?
+guest "cd /tmp && sudo timeout -k 30 1800 python3 /opt/e2e/cli/run.py --out /tmp/e2e-out --only '$only'" || status=$?
 rm -rf "$out" && mkdir -p "$out"
 guest 'sudo tar -C /tmp/e2e-out -cf - .' | tar -C "$out" -xf -
 printf '\nTranscripts of every screen: %s\n' "$out"

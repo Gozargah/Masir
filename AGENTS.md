@@ -50,7 +50,9 @@ make lima-cli-test                                 # the CLI in a real terminal,
 - **A script for a guest refuses any other machine first**, before it changes anything, and the
   host copies the file there and runs that: guest code passed through a shell on the host runs
   on the host after one wrong quote. `scripts/test-guest-guards.sh`, part of `make test`,
-  checks the first line of each.
+  checks the first line of each. Nothing in it waits without a limit: `typed.py` is the one
+  helper that types in a terminal, and a command that outlives its limit is a failure with its
+  last screen, never a retry.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.

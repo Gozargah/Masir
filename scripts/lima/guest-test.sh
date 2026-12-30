@@ -187,7 +187,7 @@ leftovers() {
 check_without_ipv6() {
 	local since report said
 	since=$(date '+%F %T')
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' && ok "$1: the tunnel comes up" || {
 		bad "$1: no tunnel: $(tail -4 /tmp/connect.log | tr '\n' ' ')"
 		return
@@ -252,7 +252,7 @@ check_inbound() {
 	hold 10.200.0.1 held4
 	[ "$v6" = 1 ] && hold 2001:db8:1::1 held6
 	sleep 2
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' || bad "no tunnel for the inbound checks: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 	nft delete table inet masir_tun 2>/dev/null && bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)" ||
 		ok "nobody but the daemon can remove the marks"
@@ -303,7 +303,7 @@ check_inbound() {
 	command -v python3 >/dev/null 2>&1 &&
 		(cd /run/masir-inbound && exec ip netns exec masir-box python3 -m http.server 80 >/dev/null 2>&1) &
 	sleep 1
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	[ "$(bypass)" = 0 ] && ok "the tunnel has the traffic beside a default route without a metric" ||
 		bad "a default route without a metric takes the traffic past the tunnel"
 	alive held4 && ok "the SSH session survives another connect" || bad "the SSH session died on another connect"
@@ -333,7 +333,7 @@ check_inbound() {
 	as_user disconnect >/dev/null 2>&1
 	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo "$f $(cat "$f")"; done >/run/masir-inbound/rp_filter
 	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 1 >"$f"; done
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	case "$(banner 10.200.0.1 22)" in SSH-*) ok "connections get in with the strict reverse path filter" ;; *) bad "the strict reverse path filter drops connections" ;; esac
 	while read -r f value; do echo "$value" >"$f"; done </run/masir-inbound/rp_filter
 
@@ -350,7 +350,7 @@ check_inbound() {
 	nft_path=$(readlink -f "$(command -v nft)")
 	: >/run/masir-inbound/none
 	mount --bind /run/masir-inbound/none "$nft_path"
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	if ip -br link | grep -qE '^utun'; then
 		case "$(banner 10.200.0.1 22)" in SSH-*) ok "without nft a service still answers" ;; *) bad "without nft a service does not answer" ;; esac
 		alive held4 && ok "without nft the SSH session survives" || bad "without nft the SSH session died"
@@ -369,7 +369,7 @@ check_inbound() {
 		# Off for new interfaces, while another one has it: that traffic belongs in the tunnel.
 		sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=1
 		ip addr add 2001:db8:1::1/64 dev pub0 nodad 2>/dev/null
-		as_user connect >/tmp/connect.log 2>&1
+		as_user connect --yes >/tmp/connect.log 2>&1
 		case "$(ip -6 route get 2001:db8:ffff::1 2>&1)" in
 		*"dev utun"*) ok "IPv6 that only new interfaces lack goes into the tunnel" ;;
 		*) bad "IPv6 that only new interfaces lack passes by the tunnel: $(tail -2 /tmp/connect.log | tr '\n' ' ')" ;;
@@ -379,7 +379,7 @@ check_inbound() {
 	fi
 
 	# Stopping the daemon has to clean up as well.
-	as_user connect >/dev/null 2>&1
+	as_user connect --yes >/dev/null 2>&1
 	systemctl stop masird
 	[ "$(leftovers)" = "$clean" ] && ok "stopping the service removes the routes, rules and marks" ||
 		bad "stopping the service leaves something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"

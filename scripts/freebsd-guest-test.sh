@@ -233,7 +233,7 @@ typed() {
 		done
 		while [ ! -e "$work/typed" ] && [ $i -lt 600 ]; do i=$((i + 1)); sleep 0.2; done
 	) | {
-		script -q -t 0 "$work/screen" jexec masir_client ssh -tt -p 2222 -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
+		timeout --foreground -k 5 90 script -q -t 0 "$work/screen" jexec masir_client ssh -tt -p 2222 -i "$work/key" -o BatchMode=yes -o StrictHostKeyChecking=no \
 			-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@$here" "stty rows 40 columns 160; $2; echo exit=\$?" >/dev/null 2>&1
 		touch "$work/typed"
 	}
