@@ -387,14 +387,12 @@ func TestTunNameIsKeptWhileTheTunRuns(t *testing.T) {
 
 	s.running = running{}
 	got := s.tunName()
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
-		if got != "" {
-			t.Errorf("tunName = %q, want an interface picked by Xray", got)
-		}
-		return
+	want := map[string]string{"darwin": `^utun\d+$`, "linux": `^utun\d+$`, "freebsd": `^masir\d+$`}[runtime.GOOS]
+	if want == "" {
+		want = `^$` // Xray picks
 	}
-	if !regexp.MustCompile(`^utun\d+$`).MatchString(got) {
-		t.Errorf("tunName = %q, want a free utunN", got)
+	if !regexp.MustCompile(want).MatchString(got) {
+		t.Errorf("tunName = %q, want a free name like %s", got, want)
 	}
 }
 

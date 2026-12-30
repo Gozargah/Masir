@@ -367,7 +367,7 @@ func checkLocalDNS(ctx context.Context, env Env) Result {
 	if !statusKnown(env) {
 		return Result{State: Skip, Detail: "masir's own state is unknown, so the local resolver cannot be judged."}
 	}
-	addr := localdns.ListenAddress()
+	addr, _ := localdns.Endpoint(env.TunGateway)
 	if err := queryDNS(ctx, addr, dnsProbeHost); err != nil {
 		return Result{
 			State:  Fail,

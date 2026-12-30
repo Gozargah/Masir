@@ -256,9 +256,10 @@ func Build(in Input) (Output, error) {
 			settings["autoSystemWfpBlockLeak"] = []string{"dns", "misconfigtun"}
 			settings["desc"] = "Masir"
 		case "freebsd":
-			// Points resolvconf to the TUN gateway, preventing system DNS
-			// queries from leaking outside the TUN interface. Linux is owned by
-			// the daemon's systemdns manager so it can coordinate with Tailscale.
+			// Points resolvconf(8) to the TUN gateway, preventing system DNS
+			// queries from leaking outside the TUN interface. Linux and macOS are
+			// owned by the daemon's systemdns manager, which coordinates with
+			// Tailscale; on FreeBSD it only cleans up after a crash.
 			settings["autoSystemDnsToGateway"] = true
 		}
 		inbounds = append(inbounds, obj{"tag": TunInboundTag, "protocol": "tun", "settings": settings, "sniffing": sniffing(true)})
@@ -401,9 +402,16 @@ func Build(in Input) (Output, error) {
 var goos = runtime.GOOS
 
 // TunName returns a free utunN on macOS and Linux, where the daemon needs the
-// actual interface name for route checks and system DNS. Elsewhere Xray picks.
+// actual interface name for route checks and system DNS. On FreeBSD it is a free masirN:
+// the daemon has to know its own interfaces again after a crash, and Xray by itself also
+// uses utunN. Elsewhere Xray picks.
 func TunName() string {
-	if goos != "darwin" && goos != "linux" {
+	prefix, first := "utun", 10 // macOS itself takes the low numbers
+	switch goos {
+	case "darwin", "linux":
+	case "freebsd":
+		prefix, first = "masir", 0
+	default:
 		return ""
 	}
 	used := map[string]bool{}
@@ -412,8 +420,8 @@ func TunName() string {
 			used[i.Name] = true
 		}
 	}
-	for n := 10; ; n++ { // macOS itself takes the low numbers
-		if name := "utun" + strconv.Itoa(n); !used[name] {
+	for n := first; ; n++ {
+		if name := prefix + strconv.Itoa(n); !used[name] {
 			return name
 		}
 	}
