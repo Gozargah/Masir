@@ -65,8 +65,11 @@ The guests with systemd run `scripts/lima/guest-test.sh` as root:
   guest does `sub add` → `use` → `connect`; a `tun` device must appear and status must say
   TUN. The local DNS resolver must listen on `127.0.2.2:53`: the script first sets
   `net.ipv4.ip_unprivileged_port_start` back to 1024, because Lima's 0 lets any process
-  bind port 53 and hides a missing capability. An app rule must match a program the user
-  runs. With systemd-resolved masked, the tunnel must still answer lookups through the
+  bind port 53 and hides a missing capability. An app rule must match a program's first
+  request after `masir rules add`, ten times in a row, and at once after the tunnel's
+  address changed while a container keeps connecting, five times. The host answers those requests, because a reply lost on the internet
+  looks like a rule that didn't match; this is a `SKIP` without `curl` and `nft` in the
+  guest. With systemd-resolved masked, the tunnel must still answer lookups through the
   nftables rule, or, without `nft`, refuse to start and name it. Without `python3` these
   steps are a `SKIP`, not a failure.
 - No packet to a probed address leaves past the tunnel while the service restarts into a

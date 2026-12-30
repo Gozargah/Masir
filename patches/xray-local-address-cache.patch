@@ -1,0 +1,234 @@
+diff --git a/common/net/net.go b/common/net/net.go
+index 9a21313..e5ea69c 100644
+--- a/common/net/net.go
++++ b/common/net/net.go
+@@ -3,6 +3,7 @@ package net // import "github.com/xtls/xray-core/common/net"
+ 
+ import (
+ 	"net"
++	"sync"
+ 	"sync/atomic"
+ 	"time"
+ 
+@@ -26,29 +27,64 @@ type localIPCacheEntry struct {
+ 	lastUpdate time.Time
+ }
+ 
+-var localIPCache = atomic.Pointer[localIPCacheEntry]{}
++// How long a list of this machine's addresses is believed. An address that is on it is rarely gone.
++// One that is not may be new, so a no counts for much shorter: just long enough that many connections
++// from other machines, as on a router or a host of containers, do not read the addresses each time.
++const (
++	localIPTime    = time.Minute
++	notLocalIPTime = time.Second
++)
+ 
+-func IsLocal(ip net.IP) (bool, error) {
+-	var addrs []net.Addr
+-	if entry := localIPCache.Load(); entry == nil || time.Since(entry.lastUpdate) > time.Minute {
+-		var err error
+-		addrs, err = net.InterfaceAddrs()
+-		if err != nil {
+-			return false, err
+-		}
+-		localIPCache.Store(&localIPCacheEntry{
+-			addrs:      addrs,
+-			lastUpdate: time.Now(),
+-		})
+-	} else {
+-		addrs = entry.addrs
++var (
++	localIPCache = atomic.Pointer[localIPCacheEntry]{}
++	// localIPMutex is held while the addresses are read, so that one lookup reads them for all that wait,
++	// and ForgetLocalIPs is not followed by a list from before it
++	localIPMutex sync.Mutex
++	// interfaceAddrs is replaced by tests
++	interfaceAddrs = net.InterfaceAddrs
++)
++
++// lookup reports whether ip is local, and whether the list is new enough to tell.
++func (e *localIPCacheEntry) lookup(ip net.IP) (local, known bool) {
++	if e == nil {
++		return false, false
++	}
++	age := time.Since(e.lastUpdate)
++	if age > localIPTime {
++		return false, false
+ 	}
+-	for _, addr := range addrs {
+-		if ipnet, ok := addr.(*net.IPNet); ok {
+-			if ipnet.IP.Equal(ip) {
+-				return true, nil
+-			}
++	for _, addr := range e.addrs {
++		if ipnet, ok := addr.(*net.IPNet); ok && ipnet.IP.Equal(ip) {
++			return true, true
+ 		}
+ 	}
+-	return false, nil
++	return false, age <= notLocalIPTime
++}
++
++// IsLocal reports whether ip is an address of this machine.
++func IsLocal(ip net.IP) (bool, error) {
++	if local, known := localIPCache.Load().lookup(ip); known {
++		return local, nil
++	}
++	localIPMutex.Lock()
++	defer localIPMutex.Unlock()
++	if local, known := localIPCache.Load().lookup(ip); known {
++		return local, nil
++	}
++	entry := &localIPCacheEntry{lastUpdate: time.Now()}
++	var err error
++	if entry.addrs, err = interfaceAddrs(); err != nil {
++		return false, err
++	}
++	localIPCache.Store(entry)
++	local, _ := entry.lookup(ip)
++	return local, nil
++}
++
++// ForgetLocalIPs makes the next IsLocal read the addresses again. Whoever gives this machine
++// an address, like a TUN that starts, calls it after that.
++func ForgetLocalIPs() {
++	localIPMutex.Lock()
++	defer localIPMutex.Unlock()
++	localIPCache.Store(nil)
+ }
+diff --git a/common/net/net_test.go b/common/net/net_test.go
+new file mode 100644
+index 0000000..b67a43b
+--- /dev/null
++++ b/common/net/net_test.go
+@@ -0,0 +1,116 @@
++package net
++
++import (
++	"net"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++// fakeLocalIPs replaces this machine's addresses, and counts how often they are read.
++func fakeLocalIPs(t *testing.T, read func() []net.Addr) *atomic.Int32 {
++	reads := new(atomic.Int32)
++	interfaceAddrs = func() ([]net.Addr, error) {
++		reads.Add(1)
++		return read(), nil
++	}
++	ForgetLocalIPs()
++	t.Cleanup(func() {
++		interfaceAddrs = net.InterfaceAddrs
++		ForgetLocalIPs()
++	})
++	return reads
++}
++
++func localNet(ip string) net.Addr {
++	return &net.IPNet{IP: net.ParseIP(ip), Mask: net.CIDRMask(24, 32)}
++}
++
++func checkLocal(t *testing.T, ip string, want bool) {
++	t.Helper()
++	if local, err := IsLocal(net.ParseIP(ip)); err != nil || local != want {
++		t.Fatalf("IsLocal(%s) = %v, %v; want %v", ip, local, err, want)
++	}
++}
++
++// ageLocalIPs makes the list that is kept older.
++func ageLocalIPs(by time.Duration) {
++	old := localIPCache.Load()
++	localIPCache.Store(&localIPCacheEntry{addrs: old.addrs, lastUpdate: old.lastUpdate.Add(-by)})
++}
++
++func TestIsLocalOfThisMachine(t *testing.T) {
++	ForgetLocalIPs()
++	checkLocal(t, "127.0.0.1", true)
++	checkLocal(t, "203.0.113.2", false)
++}
++
++// Every connection of a container or of a client in the LAN asks for an address that is not local.
++func TestIsLocalReadsOnceForManyConnections(t *testing.T) {
++	reads := fakeLocalIPs(t, func() []net.Addr {
++		time.Sleep(10 * time.Millisecond) // long enough for all of them to wait for the first
++		return []net.Addr{localNet("192.0.2.1")}
++	})
++	var wg sync.WaitGroup
++	for range 100 {
++		wg.Go(func() {
++			if local, err := IsLocal(net.ParseIP("203.0.113.2")); err != nil || local {
++				t.Errorf("IsLocal = %v, %v; want false", local, err)
++			}
++		})
++	}
++	wg.Wait()
++	checkLocal(t, "192.0.2.1", true)
++	if n := reads.Load(); n != 1 {
++		t.Fatalf("101 lookups read the addresses %d times, want 1", n)
++	}
++}
++
++// An address that something else gives this machine is found once the list is a second old.
++func TestIsLocalFindsNewAddress(t *testing.T) {
++	addrs := []net.Addr{localNet("192.0.2.1")}
++	reads := fakeLocalIPs(t, func() []net.Addr { return addrs })
++	checkLocal(t, "192.0.2.2", false)
++	addrs = append(addrs, localNet("192.0.2.2"))
++	ageLocalIPs(notLocalIPTime)
++	checkLocal(t, "192.0.2.1", true)
++	if n := reads.Load(); n != 1 {
++		t.Fatalf("an address on the list made it read %d times, want 1", n)
++	}
++	checkLocal(t, "192.0.2.2", true)
++}
++
++// The address of a TUN that starts is found at once, however new the list is.
++func TestForgetLocalIPs(t *testing.T) {
++	addrs := []net.Addr{localNet("192.0.2.1")}
++	fakeLocalIPs(t, func() []net.Addr { return addrs })
++	checkLocal(t, "192.0.2.2", false)
++	addrs = append(addrs, localNet("192.0.2.2"))
++	ForgetLocalIPs()
++	checkLocal(t, "192.0.2.2", true)
++}
++
++// A lookup that read the addresses before the TUN had its own must not leave them as the list.
++func TestForgetLocalIPsDuringRead(t *testing.T) {
++	started, address := make(chan struct{}), make(chan struct{})
++	var once sync.Once
++	fakeLocalIPs(t, func() []net.Addr {
++		first := false
++		once.Do(func() { first = true })
++		if !first {
++			return []net.Addr{localNet("192.0.2.2")}
++		}
++		close(started)
++		<-address
++		return nil
++	})
++	var wg sync.WaitGroup
++	wg.Go(func() { _, _ = IsLocal(net.ParseIP("192.0.2.2")) })
++	<-started
++	wg.Go(ForgetLocalIPs)
++	time.Sleep(20 * time.Millisecond)
++	close(address)
++	wg.Wait()
++	checkLocal(t, "192.0.2.2", true)
++}
+diff --git a/proxy/tun/handler.go b/proxy/tun/handler.go
+index f724be2..87b1349 100644
+--- a/proxy/tun/handler.go
++++ b/proxy/tun/handler.go
+@@ -157,6 +157,9 @@ func (t *Handler) Start() (err error) {
+ 		return err
+ 	}
+ 
++	// a lookup of the program behind a connection must not take the new address for another machine's
++	net.ForgetLocalIPs()
++
+ 	// Platform-specific system DNS takeover, where the platform implements it.
+ 	// Rather no TUN than one that the system DNS bypasses.
+ 	if c, ok := tunInterface.(interface {
