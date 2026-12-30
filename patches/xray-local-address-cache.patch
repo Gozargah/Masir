@@ -1,0 +1,82 @@
+diff --git a/common/net/net.go b/common/net/net.go
+index 9a21313..6301b3a 100644
+--- a/common/net/net.go
++++ b/common/net/net.go
+@@ -28,27 +28,29 @@ type localIPCacheEntry struct {
+ 
+ var localIPCache = atomic.Pointer[localIPCacheEntry]{}
+ 
++// IsLocal reports whether ip is an address of this machine. The addresses are kept for a
++// minute, but only to answer yes: an address that is not among them may be new, like the one
++// of a TUN that just started, so they are read again before the answer is no.
+ func IsLocal(ip net.IP) (bool, error) {
+-	var addrs []net.Addr
+-	if entry := localIPCache.Load(); entry == nil || time.Since(entry.lastUpdate) > time.Minute {
+-		var err error
+-		addrs, err = net.InterfaceAddrs()
+-		if err != nil {
+-			return false, err
+-		}
+-		localIPCache.Store(&localIPCacheEntry{
+-			addrs:      addrs,
+-			lastUpdate: time.Now(),
+-		})
+-	} else {
+-		addrs = entry.addrs
++	if entry := localIPCache.Load(); entry != nil && time.Since(entry.lastUpdate) <= time.Minute && containsIP(entry.addrs, ip) {
++		return true, nil
++	}
++	addrs, err := net.InterfaceAddrs()
++	if err != nil {
++		return false, err
+ 	}
++	localIPCache.Store(&localIPCacheEntry{
++		addrs:      addrs,
++		lastUpdate: time.Now(),
++	})
++	return containsIP(addrs, ip), nil
++}
++
++func containsIP(addrs []net.Addr, ip net.IP) bool {
+ 	for _, addr := range addrs {
+-		if ipnet, ok := addr.(*net.IPNet); ok {
+-			if ipnet.IP.Equal(ip) {
+-				return true, nil
+-			}
++		if ipnet, ok := addr.(*net.IPNet); ok && ipnet.IP.Equal(ip) {
++			return true
+ 		}
+ 	}
+-	return false, nil
++	return false
+ }
+diff --git a/common/net/net_test.go b/common/net/net_test.go
+new file mode 100644
+index 0000000..28ba268
+--- /dev/null
++++ b/common/net/net_test.go
+@@ -0,0 +1,24 @@
++package net
++
++import (
++	"net"
++	"testing"
++	"time"
++)
++
++// The addresses that are kept can be older than an interface, like a TUN that just started.
++func TestIsLocalFindsNewAddress(t *testing.T) {
++	old := localIPCache.Load()
++	t.Cleanup(func() { localIPCache.Store(old) })
++	localIPCache.Store(&localIPCacheEntry{
++		addrs:      []net.Addr{&net.IPNet{IP: net.IPv4(203, 0, 113, 1), Mask: net.CIDRMask(24, 32)}},
++		lastUpdate: time.Now(),
++	})
++
++	if local, err := IsLocal(net.IPv4(127, 0, 0, 1)); err != nil || !local {
++		t.Fatalf("IsLocal of an address newer than the cache = %v, %v; want true", local, err)
++	}
++	if local, err := IsLocal(net.IPv4(203, 0, 113, 2)); err != nil || local {
++		t.Fatalf("IsLocal of another machine's address = %v, %v; want false", local, err)
++	}
++}
