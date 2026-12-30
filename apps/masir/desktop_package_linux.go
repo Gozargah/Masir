@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -433,11 +434,10 @@ func packageManagerBusy(format, output string) bool {
 	return strings.Contains(strings.ToLower(output), "lock")
 }
 
-// installedServiceVersion asks the service's binary, which prints "masir version <v>".
-// liveServiceVersion asks the running service that serves user for its version, over
-// that user's privileged socket.
+// liveServiceVersion asks the running service for its version, over the privileged socket
+// of whom it serves. That is user, who runs the app, unless the definition says otherwise.
 func liveServiceVersion(user string) (string, error) {
-	uid, err := strconv.Atoi(user)
+	uid, err := strconv.Atoi(cmp.Or(definedUser(serviceDefinitionPathFn()), user))
 	if err != nil {
 		return "", err
 	}

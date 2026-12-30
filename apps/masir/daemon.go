@@ -1301,14 +1301,18 @@ func daemonHold(a args) error {
 	return masird.RunHold(appCtx, serviceSocket(a.str("user")), os.Stdout)
 }
 
+var startHold = masird.HoldTraffic // replaceable in tests
+
 // holdTraffic starts that in the background, for work with root rights that is about to
 // restart the service for an update. Call the result if the service didn't start again.
+// The tunnel is the installed service's, so its definition says whom to ask about it, before
+// whoever runs the update: root can serve itself on a machine that a user's app updates.
 func holdTraffic(user string) (release func()) {
 	exe, err := self()
 	if err != nil {
 		return func() {}
 	}
-	return masird.HoldTraffic(exe, user)
+	return startHold(exe, cmp.Or(definedUser(serviceDefinitionPathFn()), user))
 }
 
 func syncServiceUnitWith(user string, apply func(string, string) error) error {
