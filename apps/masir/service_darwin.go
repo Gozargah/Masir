@@ -243,5 +243,5 @@ func restartService() error {
 	if elevated() {
 		return run("launchctl", "kickstart", "-k", "system/"+service.Label)
 	}
-	return sudo("launchctl", "kickstart", "-k", "system/"+service.Label)
+	return asRootDo("launchctl", "kickstart", "-k", "system/"+service.Label)
 }

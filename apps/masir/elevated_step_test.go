@@ -49,7 +49,7 @@ func TestAPasswordPromptIsAnnouncedBeforeTheWork(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	said, prompt, done := strings.Index(out, elevationAsk), strings.Index(out, "PROMPT"), strings.Index(out, "Service restarted.")
+	said, prompt, done := strings.Index(out, elevationAsk()), strings.Index(out, "PROMPT"), strings.Index(out, "Service restarted.")
 	if said < 0 || said > prompt || prompt > done {
 		t.Errorf("want the announcement, the prompt, then the result:\n%s", out)
 	}
