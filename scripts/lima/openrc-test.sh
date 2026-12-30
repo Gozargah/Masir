@@ -254,6 +254,18 @@ as_user "masir doctor" >/tmp/doctor.log 2>&1
 ! grep -qiE 'systemd|journalctl|blackhole' /tmp/doctor.log && ok "masir doctor names nothing this system lacks" ||
 	bad "masir doctor: $(grep -iE 'systemd|journalctl|blackhole' /tmp/doctor.log | head -2 | tr '\n' ' ')"
 
+# What the CLI asks for once an update is in place: an empty gRPC message.
+if curl -V 2>/dev/null | grep -q HTTP2; then
+	printf '\0\0\0\0\0' >/tmp/empty.grpc
+	before=$(daemon_pid)
+	curl -sS -m 15 --http2-prior-knowledge --unix-socket "/var/run/masir/$uid.sock" -H 'content-type: application/grpc' -H 'te: trailers' \
+		--data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart
+	held() { tail -30 /var/log/masird.log | grep -q 'traffic was held for .*the tunnel is back'; }
+	within 15 held && within 10 healthy && [ "$(daemon_pid)" = "$before" ] && tun_up &&
+		ok "traffic is held while a new version starts, under the same supervisor" || bad "a new version: $(tail -3 /var/log/masird.log | tr '\n' ' ')"
+else
+	note "no curl with HTTP/2: a restart into a new version isn't checked"
+fi
 masir daemon restart >/dev/null 2>&1
 within 10 healthy && within 15 tun_up && ok "the tunnel comes back with the service" || bad "no tunnel after a restart: $(tail -2 /var/log/masird.log | tr '\n' ' ')"
 rc-service --quiet masird stop

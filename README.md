@@ -177,7 +177,8 @@ that the connection works, and turns it off again otherwise. On Linux it checks 
 received what the command printed; if its output goes somewhere else, and on macOS and Windows,
 that the way back to the client hasn't moved into the tunnel. Where it can't tell at all, it
 refuses before changing anything; use `--yes` or `--proxy` there. In tmux or screen, what
-counts is where the session was started.
+counts is where the session was started. Becoming root or another user with `su` or
+`sudo su -` doesn't make a session local.
 
 `masir connect` also tests the connection, and its exit status says how it went:
 

@@ -148,6 +148,22 @@ if [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 	*) bad "the daemon serving root runs in ${domain:-an unknown domain}" ;;
 	esac
 fi
+# What the CLI asks for once an update is in place: an empty gRPC message.
+if curl -V 2>/dev/null | grep -q HTTP2 && tun_up; then
+	printf '\0\0\0\0\0' >/tmp/empty.grpc
+	asked=$(date '+%Y-%m-%d %H:%M:%S')
+	curl -sS -m 15 --http2-prior-knowledge --unix-socket "$sock" -H 'content-type: application/grpc' -H 'te: trailers' \
+		--data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart >"$out" 2>&1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		journalctl -u masird --since "$asked" -o cat --no-pager >"$out"
+		has 'the tunnel is back' && break
+		sleep 1
+	done
+	check "traffic is held while root's daemon starts a new version" has 'traffic was held for'
+	check "until its tunnel is back" has 'the tunnel is back'
+else
+	note "no curl with HTTP/2, or no tunnel: a restart into a new version isn't checked"
+fi
 sed -i '/^CapabilityBoundingSet=/d' "$unit" && systemctl daemon-reload
 check "sync-unit without --user" r daemon sync-unit
 grep -q '^CapabilityBoundingSet=' "$unit" && grep -q -- '--user 0$' "$unit" && active &&

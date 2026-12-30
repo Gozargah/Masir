@@ -87,14 +87,23 @@ removes it. It also checks both guards: a root shell is refused where the servic
 regular user, and the regular user where it serves root. It never uses the host, so
 `bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
 
+Last comes `scripts/lima/trial-test.sh`: root over a real SSH connection, from a network
+namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
+without a terminal, by itself. One that cuts the session off goes away, and so does one that
+nobody confirms; root can log in again after each. It covers `su -` and `sudo su -`, which clear sshd's variables, and
+an update's restart in the middle of a trial. The other scripts connect with `--yes`, because
+they run over SSH too.
+
 Alpine runs `scripts/lima/openrc-test.sh` instead, which checks the same promises under
 OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
 so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
 is then rebooted, where the service and the tunnel must come back, and the service removed.
+All of that runs twice: for the regular user, and for a root login that the service serves.
 
 `--containers` installs Docker on Ubuntu and Alpine and runs `scripts/lima/container-test.sh`
 with the Dockerfile from [containers.md](containers.md): proxy mode without privileges, TUN
-mode with the documented options, DNS leaks, app rules, and a clean `docker stop`. Alpine's
+mode with the documented options, DNS leaks, app rules, a clean `docker stop`, and the same for
+an image whose user is root. Alpine's
 strict `rp_filter` makes it the harder host.
 
 ## Adding a distro
