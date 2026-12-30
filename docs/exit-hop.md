@@ -97,6 +97,10 @@ fallback, in any state: if WARP doesn't answer, or the device is missing or dama
 traffic is blocked until WARP works or you turn the exit hop off. Changing servers, or how WARP is
 reached, refuses connections for a moment and never sends them out from the server.
 
+That also holds when a change goes wrong: if turning the exit hop off can't be saved, and Masir can't
+bring WARP back either, proxied traffic is blocked and `masir status` says so. The tunnel stays up,
+and what goes out directly goes on.
+
 Turning the exit hop on ends connections that already leave from the server. Changing server or
 device, or moving between HTTP/3 and HTTP/2, ends those that go through WARP.
 

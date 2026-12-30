@@ -190,6 +190,53 @@ func (c *Core) TryExit(ctx context.Context, hop json.RawMessage, use func(dial f
 	})
 }
 
+// HasExit reports whether proxied traffic leaves through an exit hop, or not at all.
+func (c *Core) HasExit() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cur != nil && c.cur.hasOutbound(ExitTag)
+}
+
+// CutSelected takes the selected server away from what runs, and the other outbounds that
+// also names. What the rules send there is refused then, and everything else goes on, the
+// tunnel included. It builds nothing, so it works when no other config does. The next Apply
+// brings the server back.
+func (c *Core) CutSelected(ctx context.Context, also func(tag string) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inst == nil {
+		return
+	}
+	next := *c.cur
+	next.outbounds = slices.DeleteFunc(slices.Clone(c.cur.outbounds), func(o item) bool {
+		return selectedOutbound(o.Tag) || also(o.Tag)
+	})
+	c.cutServers(ctx, func(tag string) bool { return !next.hasOutbound(tag) })
+	// A provider's health checks may go out directly, and there is no hop to say otherwise.
+	next.observers = nil
+	c.inst.observers.retain(&next)
+	c.cur = &next
+}
+
+// cutServers ends the connections of the outbounds that gone names, and of all that were
+// removed before and are finishing.
+func (c *Core) cutServers(ctx context.Context, gone func(tag string) bool) {
+	for _, o := range c.cur.outbounds {
+		if gone(o.Tag) {
+			c.inst.cutOutbound(ctx, o.Tag)
+			if isProfileOutbound(o.Tag) {
+				c.markSpent(o.Tag) // until it is added again
+			}
+		}
+	}
+	for tag := range c.retired {
+		c.inst.cutOutbound(ctx, tag)
+		c.markSpent(tag)
+	}
+	c.retired = nil
+	c.inst.cutDrained()
+}
+
 // HasSelection reports whether Xray runs with a selected server.
 func (c *Core) HasSelection() bool { return Selected{Core: c}.Running() }
 

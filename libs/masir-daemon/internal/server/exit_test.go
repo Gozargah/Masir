@@ -1199,3 +1199,80 @@ func TestLatencyTestEndsWhenTheExitHopComesBackOn(t *testing.T) {
 		t.Fatalf("%d health checks left directly with the hop on", n-before)
 	}
 }
+
+// Turning the hop off can fail to be saved, and then the config with the hop may not come back:
+// the selected entry can have stopped being a server meanwhile. The setting still says WARP,
+// so nothing proxied may leave, and direct traffic goes on.
+func TestExitHopThatCannotComeBackBlocksTraffic(t *testing.T) {
+	e := newExitTest(t, savedDevice)
+	direct := e.ownAddress()
+	site := strings.TrimSuffix(e.exitService.api, "/api") + "/seen"
+	e.selectServer(e.server.Outbound)
+	on(t, e.Server)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
+	e.mu.Lock()
+	if err := e.subs.SetActive(subs.Active{SubscriptionID: "sub", ConfigID: "one", Name: "One", Outbound: json.RawMessage(noServer)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.reconcileLocked(context.Background()); err == nil {
+		t.Fatal("setup: a config without a server runs with the hop on")
+	}
+	e.mu.Unlock()
+
+	settings := filepath.Join(e.dir, "settings.json")
+	saved, err := os.ReadFile(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(settings, "x"), 0o755); err != nil { // can't be written
+		t.Fatal(err)
+	}
+	wantRefusal(t, e.setHop(pb.ExitHop_EXIT_HOP_NONE), codes.Internal, "save state")
+
+	get := func(dial func(ctx context.Context, network, addr string) (net.Conn, error)) error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, site, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := throughDialer(dial).Do(r)
+		if err == nil {
+			_ = res.Body.Close()
+		}
+		return err
+	}
+	if err := get(xray.Selected{Core: e.xray}.Dial); err == nil || len(direct()) != 0 {
+		t.Fatalf("proxied traffic got out: %v, %v left directly", err, direct())
+	}
+	if !e.xray.Running() {
+		t.Fatal("Xray stopped, and with it the tunnel that holds the traffic")
+	}
+	st := e.status()
+	if st.Settings.ExitHop != pb.ExitHop_EXIT_HOP_WARP || st.LastError == "" ||
+		st.ExitHop.State != pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN || !strings.Contains(st.ExitHop.Error, "couldn't bring") {
+		t.Fatalf("status: %v, last error %q", st.ExitHop, st.LastError)
+	}
+	// A retry that fails too changes nothing.
+	e.mu.Lock()
+	_ = e.reconcileLocked(context.Background())
+	e.mu.Unlock()
+	if err := get(xray.Selected{Core: e.xray}.Dial); err == nil || len(direct()) != 0 {
+		t.Fatalf("after a retry proxied traffic got out: %v, %v left directly", err, direct())
+	}
+
+	if err := os.RemoveAll(settings); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.selectServer(e.server.Outbound)
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
+}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -353,21 +354,12 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 		c.inst.cutOutbound(ctx, ExitTag)
 	}
 	if exit.starting {
-		for _, o := range old.outbounds {
-			if _, keep := nextOut[o.Tag]; selectedOutbound(o.Tag) || !keep && isProfileOutbound(o.Tag) {
-				c.inst.cutOutbound(ctx, o.Tag)
-				delete(oldOut, o.Tag)
-				if isProfileOutbound(o.Tag) {
-					c.markSpent(o.Tag) // until it is added again
-				}
-			}
+		gone := func(tag string) bool {
+			_, keep := nextOut[tag]
+			return selectedOutbound(tag) || !keep && isProfileOutbound(tag)
 		}
-		for tag := range c.retired {
-			c.inst.cutOutbound(ctx, tag)
-			c.markSpent(tag)
-		}
-		c.retired = nil
-		c.inst.cutDrained()
+		c.cutServers(ctx, gone)
+		maps.DeleteFunc(oldOut, func(tag string, _ item) bool { return gone(tag) })
 		// The old health checks may go out directly. Balancers do without results until the
 		// new ones have some.
 		c.inst.observers.retain(next)

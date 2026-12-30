@@ -172,3 +172,36 @@ func TestResetExitIsNeverHalfDone(t *testing.T) {
 		}
 	}
 }
+
+// Cutting the selected server off takes nothing else away, and the next apply undoes it.
+func TestCutSelected(t *testing.T) {
+	free := func(tag string) string { return fmt.Sprintf(`,{"tag":%q,"protocol":"freedom"}`, tag) }
+	kept := []string{"direct", "sub-s-other", "masir-profile/s/other/pinned-1/node"}
+	cut := []string{ProxyTag, "masir-profile/s/one/active-1/node", "masir-profile/s/one/pinned-1/node", "sub-s-one"}
+	outbounds := baseOutbounds
+	for _, tag := range append(cut, kept[1:]...) {
+		outbounds += free(tag)
+	}
+	p := profile(t, "", outbounds, `{"ruleTag":"all","network":"tcp","outboundTag":"proxy"}`)
+	c := startCore(t, p)
+	want := func(when string, there bool) {
+		t.Helper()
+		for _, tag := range kept {
+			if c.inst.Outbound.GetHandler(tag) == nil {
+				t.Errorf("%s: %s is gone", when, tag)
+			}
+		}
+		for _, tag := range cut {
+			if got := c.inst.Outbound.GetHandler(tag) != nil; got != there {
+				t.Errorf("%s: %s is there: %v, want %v", when, tag, got, there)
+			}
+		}
+	}
+	want("at first", true)
+	c.CutSelected(context.Background(), func(tag string) bool {
+		return tag == "sub-s-one" || strings.HasPrefix(tag, "masir-profile/s/one/")
+	})
+	want("cut", false)
+	apply(t, c, p)
+	want("applied again", true)
+}

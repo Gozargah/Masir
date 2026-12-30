@@ -23,6 +23,7 @@ var exitHints = []struct{ daemon, hint string }{
 	{"register with warp", "Masir couldn't read Cloudflare's answer. Try again later, or update Masir"},
 	{"the selected server doesn't answer", "your server doesn't answer. Try another one"},
 	{"but warp behind it doesn't", "your server works, but WARP doesn't answer behind it. Try another server, or get a new WARP device"},
+	{"couldn't bring the exit hop back", "WARP didn't come back after a change that failed. Select another server, or turn the exit hop off"},
 	{"but not as warp", "Cloudflare answers, but not as WARP. Get a new WARP device"},
 	{"no warp device is registered", "the WARP device is missing. Get a new one"},
 	{"saved warp device can't be read", "the saved WARP device is damaged. Get a new one"},

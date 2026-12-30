@@ -100,6 +100,7 @@ func (s *Server) recordApplyFailureLocked(ctx context.Context, action string, er
 	}
 	s.lastErr = status.Convert(err).Message()
 	s.resetRetryLocked()
+	s.keepExitLocked(ctx)
 	s.diagnostic(ctx, "error", action, err)
 	s.changes.notify()
 }

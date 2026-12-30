@@ -57,6 +57,7 @@ var cloudflareExit = exitService{
 type exitHop struct {
 	device      *warp.Device // nil when none can be used; deviceErr says why
 	deviceErr   error
+	blocked     bool // see keepExitLocked
 	registering bool
 	registerErr string                // why the last registration failed, until the setting changes
 	routes      map[string]*exitRoute // by server; see exitRouteLocked
@@ -378,6 +379,7 @@ func (s *Server) hideExitKey(config []byte) []byte {
 // exitAppliedLocked notes the hop in what runs after an apply, and has it checked. p is nil
 // when nothing runs. Expects s.mu held.
 func (s *Server) exitAppliedLocked(p *xray.Profile, active subs.Active) {
+	s.exit.blocked = false
 	path := ""
 	if p != nil {
 		path = p.ExitPath()
@@ -394,6 +396,28 @@ func (s *Server) exitAppliedLocked(p *xray.Profile, active subs.Active) {
 	}
 }
 
+// keepExitLocked blocks proxied traffic when the saved setting asks for the hop and what runs
+// has none. That is left when turning the hop off couldn't be saved and the config with it
+// doesn't come back. Direct traffic and the tunnel go on, and so do the retries. Expects s.mu
+// held.
+func (s *Server) keepExitLocked(ctx context.Context) {
+	if s.state.Settings.ExitHop != store.ExitHopWARP || !s.xray.Running() || s.xray.HasExit() {
+		return
+	}
+	// A rule that names the selected server went through the hop too.
+	server := func(string) bool { return false }
+	if a, err := s.subs.Active(); err == nil && a.ConfigID != "" {
+		server = func(tag string) bool {
+			return tag == "sub-"+a.SubscriptionID+"-"+a.ConfigID || strings.HasPrefix(tag, "masir-profile/"+a.SubscriptionID+"/"+a.ConfigID+"/")
+		}
+	}
+	s.xray.CutSelected(context.WithoutCancel(ctx), server)
+	s.exit.blocked = true
+	s.Log("warn", "exit hop: "+exitBlocked+". Proxied traffic is blocked")
+}
+
+const exitBlocked = "Masir couldn't bring the exit hop back"
+
 func (s *Server) exitStatusLocked() *pb.ExitHopStatus {
 	h := &s.exit
 	st := &pb.ExitHopStatus{State: pb.ExitHopState_EXIT_HOP_STATE_OFF, HasDevice: h.device != nil, Error: h.registerErr}
@@ -402,6 +426,8 @@ func (s *Server) exitStatusLocked() *pb.ExitHopStatus {
 	case h.registering:
 		st.State, st.Error = pb.ExitHopState_EXIT_HOP_STATE_REGISTERING, ""
 	case !on:
+	case h.blocked && s.xray.Running():
+		st.State, st.Error = pb.ExitHopState_EXIT_HOP_STATE_EXIT_DOWN, exitBlocked
 	case h.device == nil:
 		st.State = pb.ExitHopState_EXIT_HOP_STATE_NO_DEVICE
 		if st.Error == "" && h.deviceErr != nil {

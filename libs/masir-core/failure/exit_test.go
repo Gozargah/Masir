@@ -13,6 +13,7 @@ func TestExitHopHints(t *testing.T) {
 		"turn masir on first: a WARP device is registered through your server, never directly": "Connect first.",
 		"the exit hop doesn't work with this server: its config has no proxy server in it":     "This config has no server",
 		"the exit hop was turned off while the WARP device was being registered":               "The exit hop was turned off while",
+		"Masir couldn't bring the exit hop back":                                               "WARP didn't come back after",
 		"the exit hop was turned on during the latency test":                                   "WARP was turned on during the test. Test again",
 		"the server answers, but WARP behind it doesn't":                                       "Your server works, but WARP doesn't answer",
 		"the saved WARP device can't be read: it is a WireGuard device":                        "The saved WARP device is damaged. Get a new one",
