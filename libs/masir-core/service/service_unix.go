@@ -12,13 +12,15 @@ import (
 	"time"
 )
 
-// DefinitionPath is the launchd plist or systemd unit; empty where there's no service yet.
+// DefinitionPath is the launchd plist, systemd unit or rc.d script; empty where there's no service yet.
 func DefinitionPath() string {
 	switch runtime.GOOS {
 	case "darwin":
 		return "/Library/LaunchDaemons/" + Label + ".plist"
 	case "linux":
 		return "/etc/systemd/system/masird.service"
+	case "freebsd":
+		return "/usr/local/etc/rc.d/" + RCName
 	default:
 		return ""
 	}
@@ -64,6 +66,8 @@ func queryStatus() Info {
 		return darwinStatus()
 	case "linux":
 		return linuxStatus()
+	case "freebsd":
+		return rcStatus()
 	}
 	return Info{}
 }

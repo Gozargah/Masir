@@ -21,7 +21,7 @@ import (
 func daemonLogPath() string {
 	if service.Installed() {
 		switch runtime.GOOS {
-		case "darwin":
+		case "darwin", "freebsd":
 			return "/var/log/masird.log"
 		case "linux":
 			return "the system journal (`journalctl -u masird.service`)"

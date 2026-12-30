@@ -13,8 +13,8 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 )
 
-// serviceLog is where launchd, and the app's root daemon on macOS, send the daemon's
-// output. The other systems have no such file: their service output goes to the journal.
+// serviceLog is where launchd, the app's root daemon on macOS and the FreeBSD service send
+// the daemon's output. Linux has no such file: its service output goes to the journal.
 const serviceLog = "/var/log/masird.log"
 
 // maxOutputLog is how much of the daemon's output is kept from one start to the next.
