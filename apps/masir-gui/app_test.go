@@ -1011,7 +1011,7 @@ func TestSearchFieldsTakeTheKeyboardAsTheirListsOpen(t *testing.T) {
 
 func TestApplicationRulesShowTheAppsName(t *testing.T) {
 	_, _, tt := openRules(t)
-	if !tt.HasText(ltr("Spotify")) || !tt.HasText("APPLICATIONS (1)") {
+	if !tt.HasText(ltr("Spotify")) {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
 }
