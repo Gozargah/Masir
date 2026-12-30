@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -218,7 +219,11 @@ func definedUser(path string) string {
 // elevatedStep runs work that may ask for a password on this terminal. A spinner would
 // paint over that prompt and over what sudo or doas says about a wrong password, so there is one
 // only when nothing will be asked.
+//
+// The work is restarting the service: which tool that takes is said before a spinner runs.
 func elevatedStep(doing, failed, done string, work func() error) error {
+	restart := restartCommand()
+	chooseElevator(restart...)
 	if canElevateSilentlyFn() {
 		s := ui.Spin(doing)
 		if err := work(); err != nil {
@@ -231,7 +236,7 @@ func elevatedStep(doing, failed, done string, work func() error) error {
 		s.Stop(done)
 		return nil
 	}
-	ui.Info(doing + "; " + elevationAsk() + ".")
+	ui.Info(doing + "; " + elevationAsk(restart...) + ".")
 	if err := work(); err != nil {
 		switch {
 		case cancelled(err):
@@ -918,10 +923,6 @@ func ensurePrivilegedFor(why string, trial bool) error {
 	if firstProcessFn() { // a daemon that took over from it would end the container
 		return &userError{headline: why, advice: containerRootAdvice}
 	}
-	if !canElevateSilently() { // only warn when a prompt is actually coming
-		ui.Note(why+"\n"+elevationNote(),
-			ui.Yellow("▲ Elevated Privileges Required"))
-	}
 	dir, err := paths.ConfigDir()
 	if err != nil {
 		return err
@@ -935,6 +936,10 @@ func ensurePrivilegedFor(why string, trial bool) error {
 	// masir off, mustn't come back with whatever was on when masir last ran. A daemon that is
 	// on and couldn't start Xray is not off.
 	off := !st.GetSettings().GetPower() && !st.XrayRunning || trial && st.GetSettings().GetTun()
+	note := elevationNote(currentUser(), off) // first, as it finds out which tool allows this
+	if !canElevateSilently() {                // only warn when a prompt is actually coming
+		ui.Note(why+"\n"+note, ui.Yellow("▲ Elevated Privileges Required"))
+	}
 	err = startElevatedDaemonFn(currentUser(), off, logf)
 	logf.Close()
 	if err != nil {
@@ -1177,11 +1182,16 @@ func copyFileSum(from, to string, mode os.FileMode, digest bool) ([32]byte, erro
 // asRoot re-runs this binary as root with args (see asRootDo), attached to the terminal for
 // the prompt.
 func asRoot(args ...string) error {
-	exe, err := os.Executable()
-	if err != nil {
+	if _, err := os.Executable(); err != nil {
 		return err
 	}
-	return asRootDo(append([]string{exe}, args...)...)
+	return asRootDo(thisMasir(args)...)
+}
+
+// thisMasir is the command that runs this binary with args.
+func thisMasir(args []string) []string {
+	exe, _ := os.Executable()
+	return append([]string{exe}, args...)
 }
 
 // sudoFailure is why sudo itself didn't start to run argv.
@@ -1228,16 +1238,29 @@ func asRootCommand(cmd string) string {
 // asRootDo runs argv as root through sudo or doas, attached to the terminal for the password
 // prompt. A process that is root already runs argv itself: a server whose only account is root
 // often has neither. When the command fails, it has already said why (as have sudo and
-// launchctl), so the error reports nothing more.
+// launchctl), so the error reports nothing more. When sudo refuses the account or argv, doas
+// runs it instead if it is installed.
 func asRootDo(argv ...string) error {
-	cmd := exec.Command("sudo", append([]string{"--"}, argv...)...)
-	if elevated() {
+	var cmd *exec.Cmd
+	var said bytes.Buffer
+	switch {
+	case elevated():
 		cmd = exec.Command(argv[0], argv[1:]...)
-	} else if elevator() == "doas" {
+	case chooseElevator(argv...) == "doas":
 		return runDoas(argv, os.Stdout)
+	default:
+		cmd = sudoCommand(argv)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if _, doas := rootTools(); doas && !elevated() {
+		cmd.Stderr = io.MultiWriter(os.Stderr, &said)
+		cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
+	}
+	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		if !elevated() && sudoRefused(err, said.String()) {
+			chooseElevator()
+			return runDoas(argv, os.Stdout)
+		}
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
 			return errReported
@@ -1385,11 +1408,12 @@ func reconcileServiceUnit() error {
 		return nil
 	}
 	if !elevated() {
-		ui.Note("The new masir carries a different service definition; applying it so the sandbox and capabilities take effect ("+elevationAsk()+").",
-			ui.Yellow("▲ Updating the service definition"))
 		// The service's own binary, not this one: after an update the CLI in hand may be
 		// the copy that couldn't replace itself.
-		return asRootExe(service.BinaryPath(), "daemon", "sync-unit", "--user", user)
+		exe, args := service.BinaryPath(), []string{"daemon", "sync-unit", "--user", user}
+		ui.Note("The new masir carries a different service definition; applying it so the sandbox and capabilities take effect ("+
+			elevationAsk(append([]string{exe}, args...)...)+").", ui.Yellow("▲ Updating the service definition"))
+		return asRootExe(exe, args...)
 	}
 	return syncServiceUnit(user)
 }

@@ -316,6 +316,15 @@ func (s linuxService) quietly(argv []string) error {
 	return nil
 }
 
+// restartCommand is what restartService runs as root.
+func restartCommand() []string {
+	s, err := currentLinuxService()
+	if err != nil {
+		return nil
+	}
+	return s.Restart()
+}
+
 func restartService() error {
 	s, err := currentLinuxService()
 	if err != nil {

@@ -14,13 +14,13 @@ import (
 
 const privilegeName = "Administrator rights"
 
-func elevationNote() string {
+func elevationNote(string, bool) string {
 	return "masir starts its daemon as Administrator for this session; Windows asks for permission."
 }
 
 const privilegeOwner = "Administrators"
 
-func elevationAsk() string { return "Windows asks for permission" }
+func elevationAsk(...string) string { return "Windows asks for permission" }
 
 // elevationHelp ends a command's help with how it gets the rights.
 func elevationHelp() string {

@@ -57,6 +57,9 @@ func TestWhichToolMasirAsks(t *testing.T) {
 				t.Errorf("said %q", got)
 			}
 			help := map[string]string{"sudo": "; asks for sudo", "doas": "; asks for doas", "": "; needs root"}[tc.want]
+			if tc.name == "both" {
+				help = "; asks for sudo or doas"
+			}
 			if got := elevationHelp(); got != help {
 				t.Errorf("help ends in %q, want %q", got, help)
 			}
