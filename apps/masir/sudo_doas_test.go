@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -156,10 +157,7 @@ func TestNeitherToolAsksWithoutATerminal(t *testing.T) {
 	}
 }
 
-// Where there is no doas, sudo is run as it always was.
-func TestSudoAloneIsLeftAlone(t *testing.T) {
-	calls := bothTools(t, false, fakeSudo{run: `echo "$LC_MESSAGES"; echo 'u is not in the sudoers file.' >&2; exit 1`}, "")
-	t.Setenv("LC_MESSAGES", "xx")
+func withoutDoas(t *testing.T) {
 	look := lookPath
 	t.Cleanup(func() { lookPath = look })
 	lookPath = func(name string) (string, error) {
@@ -168,6 +166,74 @@ func TestSudoAloneIsLeftAlone(t *testing.T) {
 		}
 		return look(name)
 	}
+}
+
+// Without a terminal, masir says what to do when sudo needs the password.
+func TestSudoWithoutATerminalIsExplained(t *testing.T) {
+	const wants = "This needs root, and sudo can ask for your password only in a terminal."
+	enable := []string{"/usr/local/bin/masir", "daemon", "enable", "--user", "1000", "--confirmed"}
+	for name, tc := range map[string]struct{ says, headline, printed string }{
+		"classic":       {"sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", wants, ""},
+		"classic, -n":   {"sudo: a password is required", wants, ""},
+		"sudo 1.8.21":   {"sudo: no tty present and no askpass program specified", wants, ""},
+		"sudo-rs":       {"sudo: A terminal is required to authenticate", wants, ""},
+		"sudo-rs, -n":   {"sudo: interactive authentication is required", wants, ""},
+		"with DNS down": {"sudo: unable to resolve host h: Name or service not known\nsudo: a password is required", wants, ""},
+		// Anything else is shown as it is.
+		"other words":         {"sudo: account validation failure", "", "sudo: account validation failure\n"},
+		"the command's own":   {"masir: it failed\nsudo: a password is required", "", "masir: it failed\nsudo: a password is required\n"},
+		"after a warning":     {"sudo: unable to resolve host h\nit failed", "", "sudo: unable to resolve host h\nit failed\n"},
+		"in another language": {"sudo: ein Passwort ist notwendig", "", "sudo: ein Passwort ist notwendig\n"},
+	} {
+		for _, doas := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, doas %v", name, doas), func(t *testing.T) {
+				calls := bothTools(t, false, fakeSudo{needsPassword, needsPassword, "echo '" + tc.says + "' >&2; exit 1"}, becomeCommand)
+				flags := "-n -- "
+				if !doas {
+					withoutDoas(t)
+					flags = "-- "
+				}
+				var err error
+				out := printed(t, func() { err = asRootDo(enable...) })
+				if out != tc.printed || !slices.Equal(ran(calls()), []string{"sudo " + flags + strings.Join(enable, " ")}) {
+					t.Errorf("printed %q, ran %q", out, ran(calls()))
+				}
+				if tc.headline == "" {
+					if !errors.Is(err, errReported) {
+						t.Errorf("%v", err)
+					}
+					return
+				}
+				headline, adv := describe(err)
+				if headline != tc.headline || !strings.Contains(adv.text, "`ssh -t`") || !strings.Contains(adv.text, "`NOPASSWD`") ||
+					!slices.Equal(adv.cmds, []string{"masir daemon enable --user 1000"}) {
+					t.Errorf("%s\n%+v", headline, adv)
+				}
+
+				path := filepath.Join(t.TempDir(), "log")
+				log, _ := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+				err = startElevatedDaemon("1000", false, log)
+				log.Close()
+				if headline, adv := describe(err); headline != wants || !slices.Equal(adv.cmds, []string{"masir daemon enable --user " + currentUser()}) {
+					t.Errorf("the session's daemon: %s\n%+v", headline, adv)
+				}
+			})
+		}
+	}
+	// A warning of sudo's that doesn't stop it is still shown.
+	bothTools(t, false, fakeSudo{run: `echo 'sudo: unable to resolve host h' >&2; ` + becomeCommand}, "")
+	withoutDoas(t)
+	var err error
+	if out := printed(t, func() { err = asRootDo("true") }); err != nil || out != "sudo: unable to resolve host h\n" {
+		t.Errorf("a warning: %v, printed %q", err, out)
+	}
+}
+
+// Where there is no doas, sudo on a terminal is run as it always was.
+func TestSudoAloneIsLeftAlone(t *testing.T) {
+	calls := bothTools(t, true, fakeSudo{run: `echo "$LC_MESSAGES"; echo 'u is not in the sudoers file.' >&2; exit 1`}, "")
+	t.Setenv("LC_MESSAGES", "xx")
+	withoutDoas(t)
 	var err error
 	out := printed(t, func() { err = asRootDo("true") })
 	if !errors.Is(err, errReported) || out != "xx\nu is not in the sudoers file.\n" || !slices.Equal(calls(), []string{"sudo -- true"}) {

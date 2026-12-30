@@ -1241,36 +1241,53 @@ func asRootCommand(cmd string) string {
 // launchctl), so the error reports nothing more. When sudo refuses the account or argv, doas
 // runs it instead if it is installed.
 func asRootDo(argv ...string) error {
-	var cmd *exec.Cmd
-	var said bytes.Buffer
-	switch {
-	case elevated():
-		cmd = exec.Command(argv[0], argv[1:]...)
-	case chooseElevator(argv...) == "doas":
-		return runDoas(argv, os.Stdout)
-	default:
-		cmd = sudoCommand(argv)
-	}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if _, doas := rootTools(); doas && !elevated() {
-		cmd.Stderr = io.MultiWriter(os.Stderr, &said)
-		cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
-	}
-	if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		if !elevated() && sudoRefused(err, said.String()) {
-			chooseElevator()
-			return runDoas(argv, os.Stdout)
-		}
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return errReported
-		}
-		if elevated() {
+	if elevated() {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				return errReported
+			}
 			return fmt.Errorf("run %s: %w", argv[0], err)
 		}
-		return sudoFailure(err, argv...)
+		return nil
 	}
-	return nil
+	if chooseElevator(argv...) == "doas" {
+		return runDoas(argv, os.Stdout)
+	}
+	return runSudo(argv)
+}
+
+// runSudo runs argv as root through sudo, or doas when sudo refuses. On a terminal sudo's words
+// go straight there.
+func runSudo(argv []string) error {
+	var said bytes.Buffer
+	words := &toolWords{prefix: "sudo: ", command: os.Stderr, passing: canAskPassword()}
+	cmd := sudoCommand(argv)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if _, doas := rootTools(); doas || !words.passing {
+		cmd.Stderr = io.MultiWriter(words, &said)
+		cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
+	}
+	err := cmd.Run()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && words.own() {
+		if failure := sudoAsksInVain(words.held.String(), argv); failure != nil {
+			return failure
+		}
+	}
+	_ = words.release()
+	switch {
+	case err == nil || errors.Is(err, exec.ErrWaitDelay):
+		return nil
+	case sudoRefused(err, said.String()):
+		chooseElevator()
+		return runDoas(argv, os.Stdout)
+	case exit != nil:
+		return errReported
+	}
+	return sudoFailure(err, argv...)
 }
 
 // daemonUnit prints the service definition this binary would install for the uid, so an

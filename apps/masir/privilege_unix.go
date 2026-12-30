@@ -240,9 +240,13 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	before, _ := log.Seek(0, io.SeekEnd)
 	if err := cmd.Run(); err != nil {
 		// Read from the log: the daemon keeps what it was given as stderr, so that can't be a pipe.
-		if sudoRefused(err, writtenSince(log.Name(), before)) {
+		said := writtenSince(log.Name(), before)
+		if sudoRefused(err, said) {
 			chooseElevator()
 			return runDoas(append(argv, "--detach"), log)
+		}
+		if failure := sudoAsksInVain(said, argv); failure != nil {
+			return failure
 		}
 		// sudo running and exiting non-zero means the prompt was cancelled or the
 		// password was wrong; sudo missing or unable to start is a broken setup.

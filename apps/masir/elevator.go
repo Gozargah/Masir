@@ -129,15 +129,30 @@ func askSudo(args ...string) (string, error) {
 var sudoRefusal = regexp.MustCompile(`(?m)^(sudo: )?(Sorry, user .+ (may not run sudo on|is not allowed to execute) |` +
 	`.+ is not (in the sudoers file|allowed to run sudo on )|I.m sorry .+ I.m afraid I can.t do that)`)
 
-// sudoCommand is `sudo flags -- argv`. Where doas can follow a refusal, sudo's words must be
-// readable, and without a terminal it mustn't try to ask.
+// sudoNoTerminal is what sudo and sudo-rs say when they have to ask for the password and there
+// is no terminal; the last one is sudo's before 1.8.29.
+var sudoNoTerminal = regexp.MustCompile(`(?im)^sudo: (a terminal is required|a password is required|` +
+	`interactive authentication is required|no tty present and no askpass program specified)`)
+
+// sudoAsksInVain is the failure when sudo, which said said, couldn't ask for the password to run
+// argv, and nil when something else went wrong.
+func sudoAsksInVain(said string, argv []string) error {
+	if canAskPassword() || !sudoNoTerminal.MatchString(said) {
+		return nil
+	}
+	return needsTerminal("sudo", "let sudoers allow it with `NOPASSWD`", argv)
+}
+
+// sudoCommand is `sudo flags -- argv`. masir reads what sudo says where doas can follow a refusal
+// and where there is no terminal. With doas it also mustn't try to ask without one; sudo alone
+// may, as Touch ID and a graphical askpass need no terminal.
 func sudoCommand(argv []string, flags ...string) *exec.Cmd {
 	_, doas := rootTools()
 	if doas && !canAskPassword() {
 		flags = append(flags, "-n")
 	}
 	cmd := exec.Command("sudo", slices.Concat(flags, []string{"--"}, argv)...)
-	if doas {
+	if doas || !canAskPassword() {
 		cmd.Env = englishMessages(os.Environ())
 	}
 	return cmd
@@ -210,11 +225,13 @@ func runDoas(argv []string, stdout *os.File) error {
 		flags = []string{"-n", "--"}
 	}
 	cmd := exec.Command("doas", append(flags, argv...)...)
-	said := &doasWords{command: os.Stderr}
+	said := &toolWords{prefix: "doas: ", command: os.Stderr}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, stdout, said
 	cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
 	err := cmd.Run()
-	said.flush()
+	if !said.own() {
+		_ = said.release()
+	}
 	var exit *exec.ExitError
 	switch {
 	case err == nil || errors.Is(err, exec.ErrWaitDelay):
@@ -236,39 +253,40 @@ func interrupted(exit *exec.ExitError) bool {
 	return ok && status.Signaled() && status.Signal() == syscall.SIGINT
 }
 
-// doasWords passes on what the command run by doas writes to stderr, and keeps what doas
-// itself says: "doas: " and the reason. Both exit with 1, and only these words tell a refusal
-// from a command that failed.
-type doasWords struct {
+// toolWords passes on what the command run by sudo or doas writes to stderr, and keeps what the
+// tool itself says: lines that start with its name. Both exit with 1, and only these words
+// tell a refusal from a command that failed.
+type toolWords struct {
+	prefix  string // "doas: "
 	command io.Writer
 	held    bytes.Buffer
 	passing bool
 }
 
-const doasPrefix = "doas: "
+func (w *toolWords) own() bool { return !w.passing && strings.HasPrefix(w.held.String(), w.prefix) }
 
-func (w *doasWords) own() bool { return !w.passing && strings.HasPrefix(w.held.String(), doasPrefix) }
-
-func (w *doasWords) Write(p []byte) (int, error) {
+func (w *toolWords) Write(p []byte) (int, error) {
 	if w.passing {
 		return w.command.Write(p)
 	}
 	w.held.Write(p)
-	// It can arrive in pieces, so a beginning of the prefix waits for the rest.
-	if have := w.held.String(); !strings.HasPrefix(have, doasPrefix) && !strings.HasPrefix(doasPrefix, have) {
-		w.passing = true
-		if _, err := w.held.WriteTo(w.command); err != nil {
-			return 0, err
+	for line := range strings.Lines(w.held.String()) {
+		// It can arrive in pieces, so a beginning of the prefix waits for the rest.
+		if !strings.HasPrefix(line, w.prefix) && !strings.HasPrefix(w.prefix, line) {
+			w.passing = true
+			if err := w.release(); err != nil {
+				return 0, err
+			}
+			break
 		}
 	}
 	return len(p), nil
 }
 
-// flush lets go of a beginning that turned out not to be doas's.
-func (w *doasWords) flush() {
-	if !w.own() {
-		_, _ = w.held.WriteTo(w.command)
-	}
+// release passes on what is held.
+func (w *toolWords) release() error {
+	_, err := w.held.WriteTo(w.command)
+	return err
 }
 
 var (
@@ -280,11 +298,10 @@ var (
 
 // doasFailure is why doas, which said said, didn't run argv.
 func doasFailure(said string, argv []string) error {
-	said = strings.TrimSpace(strings.ReplaceAll(said, doasPrefix, ""))
+	said = strings.TrimSpace(strings.ReplaceAll(said, "doas: ", ""))
 	switch {
 	case doasNeedsTerminal.MatchString(said):
-		return byHand("This needs root, and doas can ask for your password only in a terminal.",
-			"Run it in a terminal (over SSH, with `ssh -t`), let doas.conf allow it with `nopass`, or", argv)
+		return needsTerminal("doas", "let doas.conf allow it with `nopass`", argv)
 	case doasWrongPassword.MatchString(said):
 		return fail("doas didn't accept the password")
 	case doasForbids.MatchString(said):
@@ -306,6 +323,13 @@ func doasFailure(said string, argv []string) error {
 		return err
 	}
 	return fail("doas failed: %s", said)
+}
+
+// needsTerminal is the failure when tool has to ask for the password and can't. rule is how its
+// configuration makes that unnecessary.
+func needsTerminal(tool, rule string, argv []string) error {
+	return byHand("This needs root, and "+tool+" can ask for your password only in a terminal.",
+		"Run it in a terminal (over SSH, with `ssh -t`), "+rule+", or", argv)
 }
 
 // noElevator is the failure when nothing here can make masir root to run argv.

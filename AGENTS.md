@@ -198,7 +198,9 @@ subscriptions while smoke-testing unless that is the change under test.
   so each masir command can ask: keep an operation to one elevated call (`daemon sync-self
   --service-user`). It clears the environment and keeps the person's `PATH`: pass everything as
   arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr are the only
-  way to tell its refusal from the command's failure (`doasWords`).
+  way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
+  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
+  only for wordings it knows, and it is no reason to use doas.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
