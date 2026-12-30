@@ -97,7 +97,7 @@ removes it. It also checks both guards: a root shell is refused where the servic
 regular user, and the regular user where it serves root. It never uses the host, so
 `bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
 
-Alpine runs `scripts/lima/openrc-test.sh` instead, which checks the same promises under
+Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
 OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
 so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
 is then rebooted, where the service and the tunnel must come back, and the service removed.
@@ -119,6 +119,15 @@ Every guest then runs two scripts for both kinds of person, the regular user and
   `restart` and `enable` with a saved tunnel. An update's restart in the middle of a trial has to
   leave the tunnel off, and a setup isn't applied during one. It takes about a quarter of an
   hour. The other scripts connect with `--yes`, because they run over SSH too.
+
+Ubuntu and Alpine then run `scripts/lima/doas-test.sh`: masir for an account that has `doas`
+and can't run `sudo`. Lima needs `sudo`, so it stays, and only the group of Lima's account may
+run it meanwhile. With `nopass`, with `persist` and with a password every time, the service is
+installed, stopped, started, restarted and removed, and the tunnel's daemon started without a
+service; without a terminal masir has to say what to do at once. Then a rule for masir alone, no
+rule, no `doas.conf`, a script that calls itself `sudo`, neither tool, and the tunnel's trial
+over SSH, also from a `doas su -` shell. `ONLY=persist` picks one part. Where `doas` isn't
+packaged for `apk` or `apt` it is a `SKIP`.
 
 `--containers` installs Docker on Ubuntu and Alpine and runs `scripts/lima/container-test.sh`
 with the Dockerfile from [containers.md](containers.md): proxy mode without privileges, TUN

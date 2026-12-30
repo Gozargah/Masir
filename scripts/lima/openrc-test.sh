@@ -43,8 +43,8 @@ person=$u
 as_user() { su "$u" -s /bin/sh -c "cd; $1"; }
 said=/tmp/root-said.log
 if [ "${AS:-}" = root ]; then
-	# A root login: no trace of sudo. What it reads is kept, to look for advice about sudo.
-	unset SUDO_UID SUDO_GID SUDO_USER SUDO_COMMAND
+	# A root login: no trace of sudo or doas. What it reads is kept, to look for advice about them.
+	unset SUDO_UID SUDO_GID SUDO_USER SUDO_COMMAND DOAS_USER
 	person=root uid=0 HOME=/root
 	export HOME
 	as_user() {
@@ -58,8 +58,8 @@ if [ "${AS:-}" = root ]; then
 fi
 no_sudo() {
 	[ "$person" = root ] || return 0
-	! grep -qiE 'sudo|password|normal user' "$said" && ok "root never reads about sudo or another account" ||
-		bad "root was told: $(grep -iE 'sudo|password|normal user' "$said" | sort -u | head -3 | tr '\n' ' ')"
+	! grep -qiE 'sudo|doas|password|normal user' "$said" && ok "root never reads about sudo, doas or another account" ||
+		bad "root was told: $(grep -iE 'sudo|doas|password|normal user' "$said" | sort -u | head -3 | tr '\n' ' ')"
 }
 proxy_up() { netstat -ltn | grep -q ':7890 '; }
 

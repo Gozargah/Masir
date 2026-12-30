@@ -843,12 +843,35 @@ def v09(r):
                 t.key("Enter")
 
         r.run("masir daemon enable", ("sleep", 1.5), answer, ("sleep", 1), exit=1, timeout=20, want="masir|administrator")
-        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="sudo isn't installed")
+        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="neither sudo nor doas is installed")
         r.fresh()
         add(r, "good", use=True)
-        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="sudo isn't installed")
+        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="neither sudo nor doas is installed")
     finally:
         machine.allow_sudo("e2e-service", True)
+
+
+@scenario("V11", "service", "Linux: a system with doas instead of sudo")
+def v11(r):
+    if MAC:
+        return  # it has no doas
+    machine.doas_only("e2e-service", True)
+    try:
+        r.fresh()
+        add(r, "good", use=True)
+        r.run("masir connect", ("wait", ASKS), prompt_visible(r, "connect"), ("type", "wrong"), ("key", "Enter"), exit=1,
+              want="doas didn't accept the password", timeout=20)
+        r.run("masir connect", ("wait", ASKS), *password(), want=["doas asks for your password", "Connected in TUN mode"], timeout=60)
+        r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", ASKS), prompt_visible(r, "daemon enable"),
+              *password(), want="installed as a system service", timeout=60)
+        r.run("masir daemon restart", ("wait", ASKS), prompt_visible(r, "daemon restart"), *password(), want="(?i)service restarted", timeout=40)
+        r.run("masir daemon restart", ("wait", ASKS), ("key", "C-c"), exit=130, timeout=20, want="Cancelled")
+        r.run("masir status --no-check", want="service")
+        r.run("doas masir status", ("wait", ASKS), *password(), exit=1, want="without doas")
+        r.run("doas masir connect", exit=1, want="without doas")  # `persist`: the same shell isn't asked twice
+        r.run("masir daemon disable", ("wait", ASKS), *password(), want="removed", timeout=60)
+    finally:
+        machine.doas_only("e2e-service", False)
 
 
 # --- updates -----------------------------------------------------------------------------
@@ -924,3 +947,21 @@ def u05(r):
     r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
     r.run("masir status --no-check", want="masir is off")  # an update doesn't turn it on
     sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")
+
+
+@scenario("U06", "updates", "Linux: update masir and the service with doas, asked once")
+def u06(r):
+    if MAC:
+        return
+    r.fresh()
+    machine.doas_only("e2e-updates", True, "permit")  # a second question would show
+    try:
+        r.run("masir daemon enable", ("wait", ASKS), *password(), want="installed", timeout=60)
+        r.run("masir update", ("wait", "Install masir"), ("key", "Enter"), ("wait", ASKS, 30), prompt_visible(r, "update"),
+              ("type", PASSWORD), ("key", "Enter"), want="0.99.1", timeout=30)
+        r.show_frames("the steps", "Downloading|Starting|doas")
+        r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
+        r.run("masir daemon rollback", ("wait", ASKS), *password(), want="previous masir version", timeout=60)
+    finally:
+        machine.doas_only("e2e-updates", False)
+        sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")

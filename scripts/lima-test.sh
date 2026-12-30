@@ -212,6 +212,8 @@ run_guest() {
 		guest "$vm" setup-test.sh "AS=$as" || bad=1
 	done
 	guest "$vm" trial-test.sh || bad=1
+	say "   -- doas instead of sudo"
+	guest "$vm" doas-test.sh || bad=1
 	[ "$containers" = 0 ] || run_containers "$vm" || bad=1
 	return "$bad"
 }

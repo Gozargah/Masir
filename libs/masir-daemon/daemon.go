@@ -40,7 +40,7 @@ import (
 
 // Options configure a daemon run.
 type Options struct {
-	// User is who a root daemon serves (name or uid); empty means SUDO_UID.
+	// User is who a root daemon serves (name or uid); empty means the account behind sudo or doas.
 	User string
 	// Idle starts with masir off and Xray down until a client turns it on, as the CLI
 	// starts the daemon for other work (subscriptions, rules, updates).

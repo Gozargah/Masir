@@ -14,8 +14,14 @@ masir daemon enable       # as the account that uses masir
 ```
 
 On a server where you log in as root, that is root, and the service then serves root. A
-regular account needs `sudo` for it; without `sudo`, run `masir daemon enable --user <uid>`
-as root, with that account's uid.
+regular account needs `sudo` or `doas` for it; without either, run
+`masir daemon enable --user <uid>` as root, with that account's uid.
+
+Masir uses `sudo` when it is installed and `doas` otherwise. A rule such as `permit persist :wheel`
+in `/etc/doas.conf` is enough. `doas` asks once per masir command, as `persist` belongs to the
+shell that ran it. Without a terminal it can't ask at all, so scripts need a `nopass` rule. A
+rule for `cmd masir` alone covers installing and removing the service, but not starting it:
+that runs `rc-service` or `systemctl`.
 
 The service is `/etc/init.d/masird`, in the default runlevel, and runs under OpenRC's
 `supervise-daemon`: a crash brings it back, a stop is bounded, and `masir daemon stop` leaves

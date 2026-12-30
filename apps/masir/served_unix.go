@@ -4,7 +4,6 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -66,9 +65,9 @@ func refuseOtherUser(owner, me, path string) error {
 	headline := servesInstead(owner, me)
 	switch {
 	case owner == "0":
-		return advised(headline, "Run it from a root shell:", rootShell(), withoutSudo(path))
+		return advised(headline, "Run it from a root shell:", rootShell(), asPerson(path))
 	case me == "0" && accountName(owner) != "":
-		return advised(headline, "Run it as that account:", asAccount(owner, withoutSudo(path)))
+		return advised(headline, "Run it as that account:", asAccount(owner, asPerson(path)))
 	}
 	return advised(headline, "Only that account can use it.")
 }
@@ -121,11 +120,14 @@ func asAccount(uid, cmd string) string {
 	return fmt.Sprintf("su - %s -c %s", accountName(uid), quoteArg(cmd))
 }
 
-// rootShell opens a shell that is root's own. `sudo -i` isn't one: it leaves SUDO_UID
-// behind, and masir takes its commands for the regular account's.
+// rootShell opens a shell that is root's own. `sudo -i` and `doas -s` don't: they leave the
+// account behind, and masir takes its commands for that one's.
 func rootShell() string {
-	if _, err := exec.LookPath("sudo"); err != nil {
-		return "su -"
+	if elevated() && elevatedFrom().Tool == "doas" {
+		return "doas su -" // what this account may use, even beside a sudo
 	}
-	return "sudo su -"
+	if tool := elevator(); tool != "" {
+		return tool + " su -"
+	}
+	return "su -"
 }

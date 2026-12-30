@@ -51,6 +51,16 @@ gain root, and that nobody can make it run code you didn't choose.
   the `masir` you invoked, wherever it is. If that file is in a folder other software
   running as you can write to, run `masir daemon enable` once instead: the service runs
   its own root-owned copy.
+  The same goes for `doas masir ...`.
+- **Whom a root command serves is a hint, not a login.** Under `sudo` and `doas`, masir reads
+  `SUDO_UID` or `DOAS_USER` to learn whose daemon and settings are meant, and without either
+  whose process started it. Only a process that is already root can act on them, and root can
+  name any account with `--user` anyway, so a false value gives nobody more rights. It exists
+  to prevent mistakes. Two that name different accounts name nobody, and a name that masir
+  can't resolve is refused rather than taken for root.
+- **`doas` passes your `PATH` on.** When masir runs as root through it, it keeps only the
+  directories that root alone can change, plus the system's own. Its own steps get everything
+  they need as arguments, not from the environment.
 - **Geo data** comes from a third party (see the README). Xray loads it, and the old
   files are put back if Xray rejects the new ones, but it isn't signed.
 - **Windows** doesn't pin your folder yet, because a profile folder is often a junction

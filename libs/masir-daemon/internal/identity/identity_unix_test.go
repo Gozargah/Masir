@@ -7,9 +7,15 @@ import (
 	"os/user"
 	"strconv"
 	"testing"
+
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
-// A root daemon serves SUDO_UID, not root. That fallback is what a root CLI's daemon
+func behind(tool, uid string) func() paths.Elevation {
+	return func() paths.Elevation { return paths.Elevation{Tool: tool, UID: uid} }
+}
+
+// A root daemon serves the account behind sudo, not root. That fallback is what a root CLI's daemon
 // used, while the CLI itself looked for root's socket: the mismatch this test pins.
 func TestResolveAsRootServesTheSudoUser(t *testing.T) {
 	if os.Geteuid() == 0 {
@@ -19,11 +25,11 @@ func TestResolveAsRootServesTheSudoUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldEUID, oldSudo := geteuid, sudoUID
-	t.Cleanup(func() { geteuid, sudoUID = oldEUID, oldSudo }) // variables in tests are not parallel
+	oldEUID, oldFrom := geteuid, elevatedFrom
+	t.Cleanup(func() { geteuid, elevatedFrom = oldEUID, oldFrom }) // variables in tests are not parallel
 
 	geteuid = func() int { return 0 }
-	sudoUID = func() string { return me.Uid }
+	elevatedFrom = behind("sudo", me.Uid)
 
 	id, err := Resolve("")
 	if err != nil {
@@ -44,22 +50,31 @@ func TestResolveAsRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldEUID, oldSudo := geteuid, sudoUID
-	t.Cleanup(func() { geteuid, sudoUID = oldEUID, oldSudo })
+	oldEUID, oldFrom := geteuid, elevatedFrom
+	t.Cleanup(func() { geteuid, elevatedFrom = oldEUID, oldFrom })
 	geteuid = func() int { return 0 }
 
-	for _, tc := range []struct{ name, flag, sudo, want string }{
+	for _, tc := range []struct {
+		name, flag string
+		from       func() paths.Elevation
+		want       string
+	}{
 		{name: "a user's uid", flag: me.Uid, want: me.Uid},
 		{name: "a user's name", flag: me.Username, want: me.Uid},
-		{name: "the flag before sudo", flag: "0", sudo: me.Uid, want: "0"},
-		{name: "the account behind sudo", sudo: me.Uid, want: me.Uid},
+		{name: "the flag before sudo", flag: "0", from: behind("sudo", me.Uid), want: "0"},
+		{name: "the account behind sudo", from: behind("sudo", me.Uid), want: me.Uid},
+		{name: "the account behind doas", from: behind("doas", me.Uid), want: me.Uid},
+		{name: "an account behind doas that isn't here", from: behind("doas", "")},
 		{name: "root's uid", flag: "0", want: "0"},
 		{name: "root's name", flag: "root", want: "0"},
-		{name: "root's own sudo", sudo: "0", want: "0"},
+		{name: "root's own sudo", from: behind("sudo", "0"), want: "0"},
 		{name: "nobody named"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			sudoUID = func() string { return tc.sudo }
+			elevatedFrom = behind("", "")
+			if tc.from != nil {
+				elevatedFrom = tc.from
+			}
 			id, err := Resolve(tc.flag)
 			if tc.want == "" {
 				if err == nil {

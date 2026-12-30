@@ -324,5 +324,5 @@ func restartService() error {
 	if elevated() {
 		return s.do(s.Restart())
 	}
-	return sudo(s.Restart()...)
+	return asRootDo(s.Restart()...)
 }

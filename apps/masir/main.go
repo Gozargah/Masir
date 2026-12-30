@@ -63,6 +63,7 @@ func main() {
 			panic(r)
 		}
 	}()
+	keepTrustedPath()
 	ui.SetupBidi()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	appCtx = ctx
@@ -146,9 +147,9 @@ func clientRefusal(path string) error {
 // typedArgs is what the person typed after masir.
 var typedArgs []string
 
-// withoutSudo is the command to run as the person instead: the whole of what they typed, or
+// asPerson is the command to run as the person instead: the whole of what they typed, or
 // just its path when that isn't known.
-func withoutSudo(path string) string {
+func asPerson(path string) string {
 	if path == "masir" {
 		return "masir --help"
 	}
@@ -516,10 +517,7 @@ func rootCmd() *cobra.Command {
 		{names: []string{"confirm-within"}, help: "in a remote session: seconds to confirm a tunnel that comes up (default 20)"}}
 	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs, onTrial...)
 	restart.Aliases = []string{"reload"}
-	asks := "; asks for sudo"
-	if elevated() {
-		asks = ""
-	}
+	asks := elevationHelp()
 	enable := leaf("enable", "Install as a root service (needed for TUN)"+asks, daemonEnable, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid to serve (default: you)"},
 		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"},
@@ -536,8 +534,9 @@ func rootCmd() *cobra.Command {
 	_ = disable.Flags().MarkHidden("stopped")
 	disable.Aliases = []string{"uninstall"}
 	runDaemon := leaf("run", "Run the daemon in the foreground", daemonRun, cobra.NoArgs,
-		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default SUDO_UID"},
-		flagSpec{names: []string{"idle"}, bool: true, help: "Start with masir off and Xray down until it's turned on"})
+		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default: the account behind sudo or doas"},
+		flagSpec{names: []string{"idle"}, bool: true, help: "Start with masir off and Xray down until it's turned on"},
+		flagSpec{names: []string{"detach"}, bool: true, help: "Run in the background and return at once"})
 	runDaemon.Hidden = true // the background daemon and the service run this
 	holdCmd := leaf("hold", "Keep traffic from leaving around the tunnel while the daemon restarts", daemonHold, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid the daemon serves"})
@@ -549,7 +548,8 @@ func rootCmd() *cobra.Command {
 	syncSelf := leaf("sync-self", "Replace a masir binary with a staged one", daemonSyncSelf, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The new masir binary"},
 		flagSpec{names: []string{"to"}, help: "The binary to replace; default: this masir"},
-		flagSpec{names: []string{"cleanup-source"}, bool: true, help: "Remove a private CLI update snapshot after successful replacement"})
+		flagSpec{names: []string{"cleanup-source"}, bool: true, help: "Remove a private CLI update snapshot after successful replacement"},
+		flagSpec{names: []string{"service-user"}, help: "Update the system service with it, which serves this uid"})
 	syncSelf.Hidden = true // masir update runs it with root rights
 	unitCmd := leaf("unit", "Print the service definition this build installs", daemonUnit, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"})

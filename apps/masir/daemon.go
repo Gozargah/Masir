@@ -150,7 +150,7 @@ func waitServiceReady(user string) error {
 
 // serviceAnswersAt reports whether the service's daemon on sock is up. It answers calls only
 // from the user it serves and from root; served is whether this is one of them. For anybody
-// else, who may still restart it with sudo, being turned away is the answer.
+// else, who may still restart it as root, being turned away is the answer.
 func serviceAnswersAt(sock string, served bool) bool {
 	if served {
 		return answersAt(sock)
@@ -188,7 +188,7 @@ func answersAt(sock string) bool {
 }
 
 // servedUser is whom the service serves: named, which is what --user says, else the uid in
-// the installed definition, because the app's permission prompt records no SUDO_UID and
+// the installed definition, because the app's permission prompt records no account and
 // whoever handles the service may not be the one it serves. Without either it is the
 // account behind this command, which is root only when root is the person.
 func servedUser(named string) string {
@@ -220,7 +220,7 @@ func definedUser(path string) string {
 }
 
 // elevatedStep runs work that may ask for a password on this terminal. A spinner would
-// paint over that prompt and over what sudo says about a wrong password, so there is one
+// paint over that prompt and over what sudo or doas says about a wrong password, so there is one
 // only when nothing will be asked.
 func elevatedStep(doing, failed, done string, work func() error) error {
 	if canElevateSilentlyFn() {
@@ -235,12 +235,12 @@ func elevatedStep(doing, failed, done string, work func() error) error {
 		s.Stop(done)
 		return nil
 	}
-	ui.Info(doing + "; " + elevationAsk + ".")
+	ui.Info(doing + "; " + elevationAsk() + ".")
 	if err := work(); err != nil {
 		switch {
 		case cancelled(err):
 			return err
-		case errors.Is(err, errReported): // sudo, or what it ran, said why
+		case errors.Is(err, errReported): // sudo, or what was run, said why
 			ui.Error(failed + ".")
 		default:
 			failWith(plainFailer{}, failed, err)
@@ -311,7 +311,7 @@ func restartSessionDaemon() error {
 func daemonEnable(a args) error {
 	user := a.str("user")
 	if user == "" {
-		if behindSudo() { // the service would serve root, not the account behind sudo
+		if behindUser() { // the service would serve root, not the account behind sudo or doas
 			return refuseClient("masir daemon enable")
 		}
 		user = currentUser()
@@ -680,8 +680,36 @@ func daemonCheck(args) error {
 
 // daemonRun runs the daemon in this process, in the foreground: it's how the background
 // daemon and the root service run (both start this same executable).
+//
+// --detach starts it in the background instead, with this process's output as its log: doas
+// can't do that for the masir that runs it, as sudo can.
 func daemonRun(a args) error {
+	if a.boolean("detach", false) {
+		exe, err := self()
+		if err != nil {
+			return err
+		}
+		argv := []string{exe, "daemon", "run"}
+		if user := a.str("user"); user != "" {
+			argv = append(argv, "--user", user)
+		}
+		if a.boolean("idle", false) {
+			argv = append(argv, "--idle")
+		}
+		return startDetached(argv, os.Stdout)
+	}
 	return runDaemon(masird.Options{User: a.str("user"), Idle: a.boolean("idle", false), Version: version})
+}
+
+// startDetached starts argv in the background, in a session of its own, writing to log.
+func startDetached(argv []string, log *os.File) error {
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Stdout, cmd.Stderr = log, log
+	cmd.SysProcAttr = detached()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
 // ensureDaemon starts the daemon in the background, as this user, unless something
@@ -718,8 +746,8 @@ func cantEnable(user string) error {
 }
 
 // enableService installs the daemon as a privileged service serving user (a uid, or a
-// SID on Windows). Run as the user, it re-runs itself with privileges: sudo asks for
-// the password, or Windows for permission.
+// SID on Windows). Run as the user, it re-runs itself with privileges: sudo or doas asks
+// for the password, or Windows for permission.
 func enableService(user string, confirmed bool) error {
 	if user == "" {
 		user = installUser()
@@ -735,7 +763,7 @@ func enableService(user string, confirmed bool) error {
 		if err := preflightGeoForInstall(src); err != nil {
 			return err
 		}
-		// Ask and stop here, as the person: after sudo the daemon is found by the uid it
+		// Ask and stop here, as the person: as root the daemon is found by the uid it
 		// serves, not by this process's own sockets.
 		approved, err := stopBeforeInstall(user, confirmed)
 		if err != nil {
@@ -810,7 +838,7 @@ func preflightInstallGeo(src string) error {
 // There is a prompt only in a terminal: the app's Install Service is the person's answer
 // already, and its pkexec'd masir has no terminal to ask on. The elevated CLI
 // inherits the original confirmation only when consent was given, and still prompts or
-// stops a daemon that restarted while sudo was asking for permission.
+// stops a daemon that restarted while masir was asking for permission.
 func stopBeforeInstall(user string, confirmed bool) (bool, error) {
 	sock, ok := socketForInstall(user)
 	if !ok {
@@ -911,7 +939,7 @@ func ensurePrivilegedFor(why string, trial bool) error {
 		return &userError{headline: why, advice: containerRootAdvice}
 	}
 	if !canElevateSilently() { // only warn when a prompt is actually coming
-		ui.Note(why+"\n"+elevationNote,
+		ui.Note(why+"\n"+elevationNote(),
 			ui.Yellow("▲ Elevated Privileges Required"))
 	}
 	dir, err := paths.ConfigDir()
@@ -1166,32 +1194,25 @@ func copyFileSum(from, to string, mode os.FileMode, digest bool) ([32]byte, erro
 	return zero, nil
 }
 
-// asRoot re-runs this binary as root with args (see sudo), attached to the terminal for
+// asRoot re-runs this binary as root with args (see asRootDo), attached to the terminal for
 // the prompt.
 func asRoot(args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	return sudo(append([]string{exe}, args...)...)
+	return asRootDo(append([]string{exe}, args...)...)
 }
 
 // sudoFailure is why sudo itself didn't start to run argv.
 func sudoFailure(err error, argv ...string) error {
 	if errors.Is(err, exec.ErrNotFound) {
-		if cmd := asRootByHand(argv); cmd != "" {
-			return advised("This needs root, and sudo isn't installed.", "Install sudo, or run this as root:", cmd)
-		}
-		if containedFn() {
-			return &userError{headline: "This needs root, and sudo isn't installed.", advice: containerRootAdvice}
-		}
-		return advised("This needs root, and sudo isn't installed.", "Install sudo, or install the masir service once as root:",
-			"masir daemon enable --user "+currentUser())
+		return noElevator(argv)
 	}
 	return fmt.Errorf("run sudo: %w", err)
 }
 
-// asRootByHand is the masir command root can run in place of `sudo argv`, or "" when there
+// asRootByHand is the masir command root can run in place of argv, or "" when there
 // is none: the update helpers take files that are gone once masir has failed.
 func asRootByHand(argv []string) string {
 	if len(argv) == 0 {
@@ -1218,17 +1239,22 @@ func asRootCommand(cmd string) string {
 	if elevated() {
 		return cmd
 	}
-	return "sudo " + cmd
+	if tool := elevator(); tool != "" {
+		return tool + " " + cmd
+	}
+	return "su root -c " + quoteArg(cmd)
 }
 
-// sudo runs argv as root, attached to the terminal for the password prompt. A process that
-// is root already runs argv itself: a server whose only account is root often has no sudo.
-// When the command fails, it has already said why (as have sudo and launchctl), so the
-// error reports nothing more.
-func sudo(argv ...string) error {
+// asRootDo runs argv as root through sudo or doas, attached to the terminal for the password
+// prompt. A process that is root already runs argv itself: a server whose only account is root
+// often has neither. When the command fails, it has already said why (as have sudo and
+// launchctl), so the error reports nothing more.
+func asRootDo(argv ...string) error {
 	cmd := exec.Command("sudo", append([]string{"--"}, argv...)...)
 	if elevated() {
 		cmd = exec.Command(argv[0], argv[1:]...)
+	} else if elevator() == "doas" {
+		return runDoas(argv, os.Stdout)
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
@@ -1374,31 +1400,37 @@ func syncServiceUnitWith(user string, apply func(string, string) error) error {
 // write a different one, asking for root only when it has to. A release that changes the
 // unit (capabilities, sandbox) must apply it, not leave it for the next reinstall.
 func reconcileServiceUnit() error {
-	path := serviceDefinitionPath()
-	if path == "" || !serviceIsInstalled() {
-		return nil
-	}
-	bin := service.BinaryPath()
-	if _, err := os.Stat(bin); err != nil {
-		return nil // no service binary yet; `daemon enable` writes the definition
-	}
 	user := servedUser("")
-	out, err := exec.Command(bin, "daemon", "unit", "--user", user).Output()
-	if err != nil || len(out) == 0 {
-		return nil // an older service binary without `unit`; the next enable fixes it
-	}
-	cur, err := os.ReadFile(path)
-	if err == nil && string(cur) == string(out) {
+	if !serviceUnitIsStale(user) {
 		return nil
 	}
 	if !elevated() {
-		ui.Note("The new masir carries a different service definition; applying it so the sandbox and capabilities take effect ("+elevationAsk+").",
+		ui.Note("The new masir carries a different service definition; applying it so the sandbox and capabilities take effect ("+elevationAsk()+").",
 			ui.Yellow("▲ Updating the service definition"))
 		// The service's own binary, not this one: after an update the CLI in hand may be
 		// the copy that couldn't replace itself.
 		return asRootExe(service.BinaryPath(), "daemon", "sync-unit", "--user", user)
 	}
 	return syncServiceUnit(user)
+}
+
+// serviceUnitIsStale reports whether the service's binary would write another definition than
+// the installed one.
+func serviceUnitIsStale(user string) bool {
+	path := serviceDefinitionPath()
+	if path == "" || !serviceIsInstalled() {
+		return false
+	}
+	bin := service.BinaryPath()
+	if _, err := os.Stat(bin); err != nil {
+		return false // no service binary yet; `daemon enable` writes the definition
+	}
+	out, err := exec.Command(bin, "daemon", "unit", "--user", user).Output()
+	if err != nil || len(out) == 0 {
+		return false // an older service binary without `unit`; the next enable fixes it
+	}
+	cur, err := os.ReadFile(path)
+	return err != nil || string(cur) != string(out)
 }
 
 // self is this executable, resolved through symlinks: masir is also the daemon, so the
