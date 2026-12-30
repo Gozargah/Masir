@@ -4,7 +4,10 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
+
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // A regular account's command run through sudo is root, with root's sockets and settings,
@@ -81,5 +84,47 @@ func TestSudoCannotRestartASessionDaemon(t *testing.T) {
 		if err := rootRestartRefusal(); (err != nil) != tc.refused {
 			t.Errorf("root=%v SUDO_UID=%q: err = %v, want refused=%v", tc.root, tc.sudoUID, err, tc.refused)
 		}
+	}
+}
+
+// The advice can be run as it is: with the file, the flags, and quotes where a shell needs
+// them.
+func TestRootRefusalRepeatsTheWholeCommand(t *testing.T) {
+	stubMachine(t, "", "")
+	stubRoot(t, true, "501")
+
+	for _, command := range [][]string{{"apply", "setup.json"}, {"export"}} {
+		_, diagnostic, code := runJSONCommand(t, &setupDaemon{}, command...)
+		if code != 1 || !strings.Contains(diagnostic, "without sudo") {
+			t.Errorf("%s: exit %d: %s", command, code, diagnostic)
+		}
+	}
+	_, diagnostic, code := runJSONCommand(t, &setupDaemon{}, "apply", "my setup.json", "--dry-run", "--prune")
+	if code != 1 || !strings.Contains(diagnostic, "masir apply 'my setup.json' --dry-run --prune") {
+		t.Errorf("exit %d: %s", code, diagnostic)
+	}
+	_, diagnostic, _ = runJSONCommand(t, &setupDaemon{}, "sub", "add", "https://p.example/a?b=1&c=2")
+	if !strings.Contains(diagnostic, "masir sub add 'https://p.example/a?b=1&c=2'") {
+		t.Errorf("%s", diagnostic)
+	}
+
+	// To another account through su, the command is one argument, quotes and all.
+	stubMachine(t, "4242", "")
+	stubRoot(t, true, "")
+	_, diagnostic, code = runJSONCommand(t, &setupDaemon{}, "apply", "my setup.json")
+	if want := `su - user4242 -c 'masir apply '\''my setup.json'\'''`; code != 1 || !strings.Contains(diagnostic, want) {
+		t.Errorf("exit %d, want %s: %s", code, want, diagnostic)
+	}
+}
+
+// On a server whose only account is root, a setup is root's own.
+func TestRootThatIsThePersonHasASetup(t *testing.T) {
+	stubMachine(t, "0", "")
+	stubRoot(t, true, "")
+	if out, diagnostic, code := runSetup(t, &setupDaemon{res: someChanges()}); code != 0 || !strings.Contains(out, "The setup is in place") {
+		t.Errorf("apply: exit %d, %s%s", code, out, diagnostic)
+	}
+	if out := exported(t, &setupDaemon{settings: &pb.Settings{}}); !strings.Contains(out, `"version": 1`) {
+		t.Errorf("export: %s", out)
 	}
 }

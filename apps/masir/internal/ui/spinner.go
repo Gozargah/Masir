@@ -163,6 +163,14 @@ func (s *Spinner) Fail(msg string) {
 	}
 }
 
+// Clear ends the spinner and leaves no line, for work whose outcome is told another way.
+func (s *Spinner) Clear() {
+	if s.s != nil && !s.ended.Load() {
+		s.out.pause() // the last line goes nowhere
+		s.end("", 0)
+	}
+}
+
 func (s *Spinner) cancel() {
 	if s.end("Cancelled", 1) {
 		cancelShown.Store(true)

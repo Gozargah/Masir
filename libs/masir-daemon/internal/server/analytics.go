@@ -44,6 +44,7 @@ var measuredRPCs = map[string]bool{
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,
 	"UpdateSubscription": true, "AddSubscription": true, "RemoveSubscription": true, "AlterSubscription": true, "SelectConfig": true,
 	"StartUpdate": true, "PauseUpdate": true, "ResumeUpdate": true, "StopUpdate": true,
+	"ApplySetup": true,
 }
 
 // trackLocked records an event while s.mu is held. It only reads st and immutable

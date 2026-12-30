@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -142,13 +143,29 @@ func clientRefusal(path string) error {
 	return otherUserRefusal(path)
 }
 
-// withoutSudo is the command to run as the person instead.
+// typedArgs is what the person typed after masir.
+var typedArgs []string
+
+// withoutSudo is the command to run as the person instead: the whole of what they typed, or
+// just its path when that isn't known.
 func withoutSudo(path string) string {
 	if path == "masir" {
 		return "masir --help"
 	}
-	return path
+	if len(typedArgs) == 0 {
+		return path
+	}
+	words := []string{"masir"}
+	for _, arg := range typedArgs {
+		if !plainWord.MatchString(arg) {
+			arg = quoteArg(arg)
+		}
+		words = append(words, arg)
+	}
+	return strings.Join(words, " ")
 }
+
+var plainWord = regexp.MustCompile(`^[\w@%+=:,./-]+$`) // means the same to a shell without quotes
 
 // writeElevatedResult writes "ok" or the error, atomically so the waiting process
 // never reads half of it.
@@ -174,6 +191,8 @@ func jsonOutput(cmd *cobra.Command) bool {
 
 // executeCLI shares Fang's usage-error path with command-level regression tests.
 func executeCLI(ctx context.Context, argv []string) error {
+	typedArgs = argv
+	defer func() { typedArgs = nil }()
 	root := rootCmd()
 	root.SetArgs(argv)
 	return fang.Execute(ctx, root, fang.WithVersion(version), fang.WithErrorHandler(func(_ io.Writer, _ fang.Styles, err error) {
@@ -273,6 +292,12 @@ func codedReason(code int) string {
 		return "no_connectivity"
 	case exitRolledBack:
 		return "rolled_back"
+	case exitInvalidSetup:
+		return "invalid_setup"
+	case exitSetupFetch:
+		return "subscription_unreachable"
+	case 130:
+		return "cancelled"
 	}
 	return "coded_failure"
 }
@@ -602,8 +627,9 @@ func rootCmd() *cobra.Command {
 		leaf("traffic", "Show how much passes through masir, live", cmdTraffic, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object a second"}),
 		logs,
-		daemonGroup, updateCmd, getConfig,
-		leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
+		daemonGroup, updateCmd, getConfig)
+	root.AddCommand(setupCommands()...)
+	root.AddCommand(leaf("menu", "Pick a command from an interactive menu", func(args) error { return menu() }, cobra.NoArgs),
 		leaf("version", "Print the versions of masir, its daemon and Xray", cmdVersion, cobra.NoArgs,
 			flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"}),
 		leaf("licenses", "Show the licenses of the software and data masir contains", cmdLicenses, cobra.NoArgs))
@@ -639,7 +665,7 @@ func group(use, short string, subs ...*cobra.Command) *cobra.Command {
 // analytics notice, which records that it was shown, waits for a command that does more.
 func onlyLooks(path string) bool {
 	switch path {
-	case "masir version", "masir completion", "masir status", "masir logs", "masir doctor", "masir licenses", "masir daemon stop":
+	case "masir version", "masir completion", "masir status", "masir logs", "masir doctor", "masir licenses", "masir daemon stop", "masir export":
 		return true
 	}
 	return false

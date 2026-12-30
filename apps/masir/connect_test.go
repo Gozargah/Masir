@@ -67,7 +67,7 @@ func (f *connectDaemon) StartTunTrial(_ context.Context, r *pb.StartTunTrialRequ
 		return &pb.StartTunTrialResponse{}, nil
 	}
 	f.set(true, true)
-	f.st.TunTrialEndsAtMs = time.Now().Add(time.Minute).UnixMilli()
+	f.st.TunTrialEndsAtMs = time.Now().Add(time.Duration(r.Seconds) * time.Second).UnixMilli()
 	return &pb.StartTunTrialResponse{TrialId: "t1"}, nil
 }
 

@@ -79,6 +79,7 @@ const (
 	DaemonService_StopUpdate_FullMethodName                = "/masir.daemon.v1.DaemonService/StopUpdate"
 	DaemonService_WatchUpdate_FullMethodName               = "/masir.daemon.v1.DaemonService/WatchUpdate"
 	DaemonService_ListGeoCategories_FullMethodName         = "/masir.daemon.v1.DaemonService/ListGeoCategories"
+	DaemonService_ApplySetup_FullMethodName                = "/masir.daemon.v1.DaemonService/ApplySetup"
 )
 
 // DaemonServiceClient is the client API for DaemonService service.
@@ -190,6 +191,20 @@ type DaemonServiceClient interface {
 	// ListGeoCategories lists every category in the installed geosite.dat or geoip.dat,
 	// so a UI can offer them all (by search), not just the ones it knows by name.
 	ListGeoCategories(ctx context.Context, in *ListGeoCategoriesRequest, opts ...grpc.CallOption) (*ListGeoCategoriesResponse, error)
+	// ApplySetup makes everything a setup file describes so: subscriptions, servers, custom
+	// inbounds and outbounds, rules, settings and the active server. It is one change. All of
+	// it is checked first, Xray is changed once, and if anything fails what is saved and what
+	// runs stay as they were.
+	//
+	// Errors with an ErrorInfo of the domain "masir":
+	//
+	//	SETUP_INVALID (INVALID_ARGUMENT): the file can't be used here. A BadRequest has a
+	//	  violation for each problem, whose description is for the person who wrote it.
+	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
+	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
+	ApplySetup(ctx context.Context, in *ApplySetupRequest, opts ...grpc.CallOption) (*ApplySetupResponse, error)
 }
 
 type daemonServiceClient struct {
@@ -848,6 +863,16 @@ func (c *daemonServiceClient) ListGeoCategories(ctx context.Context, in *ListGeo
 	return out, nil
 }
 
+func (c *daemonServiceClient) ApplySetup(ctx context.Context, in *ApplySetupRequest, opts ...grpc.CallOption) (*ApplySetupResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplySetupResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ApplySetup_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DaemonServiceServer is the server API for DaemonService service.
 // All implementations must embed UnimplementedDaemonServiceServer
 // for forward compatibility.
@@ -957,6 +982,20 @@ type DaemonServiceServer interface {
 	// ListGeoCategories lists every category in the installed geosite.dat or geoip.dat,
 	// so a UI can offer them all (by search), not just the ones it knows by name.
 	ListGeoCategories(context.Context, *ListGeoCategoriesRequest) (*ListGeoCategoriesResponse, error)
+	// ApplySetup makes everything a setup file describes so: subscriptions, servers, custom
+	// inbounds and outbounds, rules, settings and the active server. It is one change. All of
+	// it is checked first, Xray is changed once, and if anything fails what is saved and what
+	// runs stay as they were.
+	//
+	// Errors with an ErrorInfo of the domain "masir":
+	//
+	//	SETUP_INVALID (INVALID_ARGUMENT): the file can't be used here. A BadRequest has a
+	//	  violation for each problem, whose description is for the person who wrote it.
+	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
+	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
+	ApplySetup(context.Context, *ApplySetupRequest) (*ApplySetupResponse, error)
 	mustEmbedUnimplementedDaemonServiceServer()
 }
 
@@ -1146,6 +1185,9 @@ func (UnimplementedDaemonServiceServer) WatchUpdate(*WatchUpdateRequest, grpc.Se
 }
 func (UnimplementedDaemonServiceServer) ListGeoCategories(context.Context, *ListGeoCategoriesRequest) (*ListGeoCategoriesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListGeoCategories not implemented")
+}
+func (UnimplementedDaemonServiceServer) ApplySetup(context.Context, *ApplySetupRequest) (*ApplySetupResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplySetup not implemented")
 }
 func (UnimplementedDaemonServiceServer) mustEmbedUnimplementedDaemonServiceServer() {}
 func (UnimplementedDaemonServiceServer) testEmbeddedByValue()                       {}
@@ -2202,6 +2244,24 @@ func _DaemonService_ListGeoCategories_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_ApplySetup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplySetupRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ApplySetup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ApplySetup_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ApplySetup(ctx, req.(*ApplySetupRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DaemonService_ServiceDesc is the grpc.ServiceDesc for DaemonService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2424,6 +2484,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListGeoCategories",
 			Handler:    _DaemonService_ListGeoCategories_Handler,
+		},
+		{
+			MethodName: "ApplySetup",
+			Handler:    _DaemonService_ApplySetup_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

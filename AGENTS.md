@@ -124,14 +124,18 @@ subscriptions while smoke-testing unless that is the change under test.
   whatever else fails, and saved as off (`goBackTo`): the next start has nobody to ask. The CLI
   asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
   a frozen terminal still arrive. Whether a session is remote can't be read from the
-  environment alone: `su -` clears it, so `sshAbove` asks the processes above. Keep both RPCs separate from `SetPower`: an older daemon
-  must refuse a trial, not ignore a field and keep the tunnel.
+  environment alone: sudo and `su -` clear it, so `sshAbove`, the one place that decides it, asks
+  the processes above. Keep both RPCs separate from `SetPower`: an older daemon must refuse a
+  trial, not ignore a field and keep the tunnel.
 - **A person's command is on trial, a boot is not.** `masir daemon start`, `restart` and
   `enable` go through `daemonStarter`, which keeps a start request
   (`libs/masir-core/startrequest`) locked while it runs; `Boot` begins the trial only while
   that lock is held. Never decide by the file, its age or an argument in a service
   definition: those outlive the command, and a boot would then lose its tunnel. It works the
-  same under every service manager, so keep it out of the systemd, launchd and Windows code.
+  same under every service manager, so keep it out of the systemd, OpenRC, launchd and Windows
+  code. The request goes to the directory of whom the daemon serves (`servedDir`), so
+  `definedUser` must be able to read the uid from every kind of service definition. What a
+  command refuses, it refuses before it announces a trial.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps
@@ -188,6 +192,8 @@ subscriptions while smoke-testing unless that is the change under test.
   A root daemon still needs to be told whom it serves: `daemon run` with neither `--user`
   nor `SUDO_UID` fails rather than serve root. Windows is exempt from all of it: UAC keeps
   the same account and there is one pipe.
+- **One list of exit codes.** `exit_code.go` has them all and README's table says what they
+  mean: a number means the same whichever command returns it. Add new ones to both.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
@@ -281,6 +287,18 @@ subscriptions while smoke-testing unless that is the change under test.
   moved Masir.app is repaired, and "Remove" records `cli-install=off` in app data so the
   next launch does not reinstall it. `MASIR_CLI_INSTALL=1` forces the install from a
   development build; `MASIR_NO_CLI_INSTALL=1` disables it.
+- **What a person sets up belongs in `masir export`.** A new setting needs a line in
+  `setupfile.SettingsOf` and in the `settings` table of `internal/setup`; anything else needs
+  a field in `setupfile.File`, a step in `internal/setup`, and a line in `docs/setup-file.md`.
+  A change that older files can't mean needs a new format version.
+- **A setup is applied whole or not at all.** `ApplySetup` plans on a `subs.Draft` and a copy
+  of the state, downloads before the change, applies Xray once through `changeWith`, and saves
+  every file with `userfs.WriteTogether`; `Boot` undoes one that was cut short. Don't apply a
+  part of a setup through another request, and don't let the CLI fall back to single requests
+  when the daemon is older. During a tunnel's trial it is refused (`setupMustWaitLocked`), before
+  a download and again under the lock. Every save of the state goes through `saveDiff` or a hook
+  that gets `trial.saved`; `saveDiff` finishes an undo first, or the next start would put older
+  files over what it saved, a tunnel among them.
 - **Geo files are verified, not just downloaded.** `scripts/fetch-geo.sh` checks an
   existing `build/geo` file against the source sum and downloads to a temporary file; a
   killed download must never leave a truncated `.dat` that later builds reuse. Use
