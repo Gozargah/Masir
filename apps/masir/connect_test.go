@@ -478,28 +478,32 @@ func TestParseSSHConnection(t *testing.T) {
 }
 
 func TestSSHReplies(t *testing.T) {
-	loop := netip.MustParseAddr("127.0.0.1")
-	other := netip.MustParseAddr("192.0.2.1")
+	session := sshSession{netip.MustParseAddrPort("127.0.0.1:9"), netip.MustParseAddrPort("127.0.0.1:22")}
+	now, ok := wayBack(session)
+	if !ok {
+		t.Fatal("no way to this system")
+	}
+	const other = "another way"
 	gone := tcpProgress{acked: ^uint64(0)}
 	for name, c := range map[string]struct {
-		at     []tcpProgress // one reading after another; the last stays
-		source netip.Addr
-		want   bool
+		at   []tcpProgress // one reading after another; the last stays
+		way  string
+		want bool
 	}{
 		"acknowledged":                      {[]tcpProgress{{acked: 100}, {100, 50}, {150, 0}}, other, true},
-		"never acknowledged":                {[]tcpProgress{{acked: 100}, {100, 50}}, loop, false},
-		"only what was sent before arrived": {[]tcpProgress{{100, 50}, {150, 0}, {150, 80}}, loop, false},
-		"nothing sent, the route is as was": {[]tcpProgress{{acked: 100}}, loop, true},
+		"never acknowledged":                {[]tcpProgress{{acked: 100}, {100, 50}}, now, false},
+		"only what was sent before arrived": {[]tcpProgress{{100, 50}, {150, 0}, {150, 80}}, now, false},
+		"nothing sent, the route is as was": {[]tcpProgress{{acked: 100}}, now, true},
 		"nothing sent, the route has moved": {[]tcpProgress{{acked: 100}}, other, false},
-		"unknown, the route is as it was":   {nil, loop, true},
+		"unknown, the route is as it was":   {nil, now, true},
 		"unknown, the route has moved":      {nil, other, false},
-		"the session is gone":               {[]tcpProgress{{acked: 100}, gone}, loop, false},
-		"the session is gone at once":       {[]tcpProgress{gone}, loop, false},
+		"the session is gone":               {[]tcpProgress{{acked: 100}, gone}, now, false},
+		"the session is gone at once":       {[]tcpProgress{gone}, now, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := 0
-			r := &sshReplies{ssh: sshSession{client: netip.AddrPortFrom(loop, 9)}, source: c.source, visible: c.at != nil, progress: func(sshSession) (tcpProgress, bool) {
+			r := &sshReplies{ssh: session, way: c.way, visible: c.at != nil, progress: func(sshSession) (tcpProgress, bool) {
 				if c.at == nil {
 					return tcpProgress{}, false
 				}

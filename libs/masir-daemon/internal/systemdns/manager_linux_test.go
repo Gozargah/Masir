@@ -452,6 +452,30 @@ func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
 	}
 }
 
+// With systemd-resolved too: it would ask the network's resolver about names under the
+// network's search domain.
+func TestARemovedFirewallRuleComesBackBesideSystemdResolved(t *testing.T) {
+	oldTailscale, oldInterval := tailscaleInterface, watchInterval
+	defer func() { tailscaleInterface, watchInterval = oldTailscale, oldInterval }()
+	tailscaleInterface = func() string { return "" }
+	watchInterval = 5 * time.Millisecond
+
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	f.table(false)
+	for deadline := time.Now().Add(2 * time.Second); !f.table(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed firewall rule did not come back")
+		}
+	}
+	if err := m.Stop(); err != nil || f.table() {
+		t.Fatalf("Stop = %v, rule still there = %v", err, f.table())
+	}
+}
+
 func TestOnlyResolvedStub(t *testing.T) {
 	withoutResolved(t, "127.0.0.53\nnameserver 192.168.1.1")
 	if onlyResolvedStub() {
@@ -562,6 +586,18 @@ func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
 	}
 	if err := hold.Recover(); err != nil {
 		t.Fatal("Stop keeps the lock", err)
+	}
+
+	// The daemon reserves the DNS before it sets up routes, which can fail.
+	lockWait = 50 * time.Millisecond
+	if err := daemon.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Reserve(); !errors.Is(err, ErrInUse) {
+		t.Fatalf("reserved twice: %v", err)
+	}
+	if err := errors.Join(daemon.Stop(), hold.Recover()); err != nil {
+		t.Fatal("Stop keeps a reservation", err)
 	}
 }
 

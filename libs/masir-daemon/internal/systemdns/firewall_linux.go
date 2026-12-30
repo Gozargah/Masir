@@ -10,10 +10,6 @@ import (
 	"strings"
 )
 
-// SocketMark is on every socket Xray dials with. Its bits stay clear of those that
-// Tailscale (0xff0000), WireGuard (0xca6c) and Kubernetes (0xc000) use.
-const SocketMark = 0x353
-
 const firewallTable = "inet masir_dns"
 
 // firewallRules keeps DNS inside the tunnel; other VPNs keep theirs. What a program asks
@@ -76,6 +72,7 @@ func (m *Manager) blockOutside(ctx context.Context, resolver string) error {
 	if out, err := m.run(ctx, "nft", firewallRules(resolver, strings.Join(skip, "\n\t\t"))); err != nil {
 		return fmt.Errorf("can't block lookups outside the tunnel: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	m.blocked = true
 	return nil
 }
 

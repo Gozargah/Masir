@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime"
 	"strings"
 	"time"
 
@@ -81,6 +82,38 @@ func sanitizeProbeConfig(raw []byte) ([]byte, error) {
 	return clean, nil
 }
 
+// withoutSocketMarks removes the marks that outbounds set on their sockets (sockopt.mark).
+// Xray sets them after Masir's (see mark_linux.go), and Masir's is what keeps a probe out of
+// the running tunnel on Linux. The daemon's own Xray doesn't need this: it is bound to the
+// network interface as well.
+func withoutSocketMarks(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var config any
+	if err := dec.Decode(&config); err != nil {
+		return nil, err
+	}
+	var walk func(node any, sockopt bool)
+	walk = func(node any, sockopt bool) {
+		switch node := node.(type) {
+		case []any:
+			for _, child := range node {
+				walk(child, false)
+			}
+		case map[string]any:
+			for key, child := range node {
+				if sockopt && strings.EqualFold(key, "mark") {
+					delete(node, key)
+					continue
+				}
+				walk(child, strings.EqualFold(key, "sockopt"))
+			}
+		}
+	}
+	walk(config, false)
+	return json.Marshal(config)
+}
+
 // measureDelayLocal starts a temporary Xray instance from cfgJSON, sends requests
 // through its first outbound, and returns the fastest round trip.
 // Cancelling ctx aborts the test; the instance is always closed.
@@ -89,6 +122,11 @@ func measureDelayLocal(ctx context.Context, cfgJSON []byte, opt LatencyOptions) 
 	cfgJSON, err := sanitizeProbeConfig(cfgJSON)
 	if err != nil {
 		return 0, err
+	}
+	if opt.TunName != "" && runtime.GOOS == "linux" {
+		if cfgJSON, err = withoutSocketMarks(cfgJSON); err != nil {
+			return 0, err
+		}
 	}
 
 	if opt.BalancedProfile {

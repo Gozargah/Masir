@@ -81,12 +81,12 @@ var watchReplies = func() (replies, bool) {
 	if !ok {
 		return nil, false
 	}
-	source, ok := sourceToward(ssh.client)
+	way, ok := wayBack(ssh)
 	if !ok {
 		return nil, false
 	}
 	_, visible := progressOf(ssh)
-	return &sshReplies{ssh: ssh, source: source, visible: visible, progress: progressOf}, true
+	return &sshReplies{ssh: ssh, way: way, visible: visible, progress: progressOf}, true
 }
 
 // sshSession is the TCP connection of an SSH session.
@@ -111,13 +111,13 @@ func parseSSHConnection(v string) (sshSession, bool) {
 
 // sourceToward is the address this system would send from to reach dst, which tells the
 // ways out apart. Connecting a UDP socket looks the route up and sends nothing.
-func sourceToward(dst netip.AddrPort) (netip.Addr, bool) {
+func sourceToward(dst netip.AddrPort) (string, bool) {
 	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(dst))
 	if err != nil {
-		return netip.Addr{}, false
+		return "", false
 	}
 	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap(), true
+	return c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap().String(), true
 }
 
 // How long sshReplies waits for the client to acknowledge what it was sent.
@@ -138,8 +138,8 @@ type tcpProgress struct{ acked, inFlight uint64 }
 // a reset, which ends the session on this side while the client still waits.
 type sshReplies struct {
 	ssh     sshSession
-	source  netip.Addr // where replies left from before the tunnel
-	visible bool       // the system showed the connection before the tunnel
+	way     string // wayBack before the tunnel
+	visible bool   // the system showed the connection before the tunnel
 	before  tcpProgress
 	// progress is progressOf; tests play a session.
 	progress func(sshSession) (tcpProgress, bool)
@@ -170,8 +170,8 @@ func (r *sshReplies) reach() bool {
 			return false // something was sent and not acknowledged
 		}
 	}
-	source, ok := sourceToward(r.ssh.client)
-	return ok && source == r.source
+	way, ok := wayBack(r.ssh)
+	return ok && way == r.way
 }
 
 // waitUntil asks done until it says yes, for at most d or until the user quits.

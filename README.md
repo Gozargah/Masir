@@ -158,7 +158,9 @@ Run `masir` with no arguments for the full command list, or `masir menu` for an 
 
 ### On a server
 
-A tunnel takes over the system's traffic, and over SSH that can include your own session. So
+A tunnel takes over the system's traffic, and over SSH that can include your own session. On
+Linux Masir keeps connections that others open to the machine
+[out of the tunnel](docs/linux-tun-routing.md), but another VPN's rules or a firewall can get in the way. So
 in a remote session (SSH, or Remote Desktop on Windows) `masir connect` only tries the tunnel
 at first. Once it is up, you type the short code on the screen to keep it. If you can't within
 20 seconds, the daemon turns the tunnel off again by itself. So if the session freezes, wait

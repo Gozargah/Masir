@@ -35,6 +35,7 @@ make lima-test                          # ubuntu, arch, fedora, alpine
 make lima-test LIMA_FLAGS="--only arch,fedora"
 bash scripts/lima-test.sh --geo         # also run `masir update geo` in each guest
 bash scripts/lima-test.sh --containers  # also masir in Docker, on ubuntu and alpine
+bash scripts/lima-test.sh --no-reboot   # skip the part that boots without IPv6
 bash scripts/lima-test.sh --recreate    # delete and boot the guests again
 bash scripts/lima-test.sh --keep        # leave them running (limactl shell masir-test-arch)
 bash scripts/lima-test.sh --clean       # delete them afterwards
@@ -78,6 +79,12 @@ The guests with systemd run `scripts/lima/guest-test.sh` as root:
   the script looks 14 seconds later. With one that crashes it does when the script looks
   after eight. This needs `nft` and a `curl` with HTTP/2
   in the guest, and is a `SKIP` without them.
+- A latency measurement leaves by the network interface and not by the tunnel, also for a
+  config that sets a socket mark of its own.
+- masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
+  `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
+  and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
+  the boot loader.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.
@@ -105,8 +112,9 @@ Every guest then runs two scripts for both kinds of person, the regular user and
   apply` is refused for the regular user, with the whole command to run instead.
 - `scripts/lima/trial-test.sh`: the tunnel's trial over a real SSH connection, from a network
   namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
-  without a terminal, by itself. One that cuts the session off goes away, and so does one that
-  nobody confirms; the account can log in again after each. It does this for `masir connect`,
+  without a terminal, by itself. A session from the internet stays outside the tunnel. A routing rule of the
+  test's own makes a tunnel that cuts the session off all the same: that one goes away, and so
+  does one that nobody confirms; the account can log in again after each. It does this for `masir connect`,
   also from `su -` and `sudo su -`, which clear sshd's variables, and for `masir daemon start`,
   `restart` and `enable` with a saved tunnel. An update's restart in the middle of a trial has to
   leave the tunnel off, and a setup isn't applied during one. It takes about a quarter of an

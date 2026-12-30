@@ -7,19 +7,23 @@
 #   bash trial-test.sh
 #
 # The SSH client is in a network namespace. From "near" its address is on a network that the
-# guest is attached to, so replies go around the tunnel. From "far" they take the default
-# route, which leads to the namespace for as long as this runs, and the tunnel takes them.
+# guest is attached to. From "far" it is on the internet, which leads to the namespace for as
+# long as from_outside says so. masir keeps the replies to both out of the tunnel
+# (docs/linux-tun-routing.md), so for a tunnel that cuts the session off, from_far has a
+# routing rule that sends them into it all the same, as another VPN's rule could.
 set -u
+
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
 
 # Alpine's bash is busybox's, whose timeout and ip don't do either, and the tunnel needs nft.
 if [ -z "${BASH_VERSION:-}" ] || { command -v apk && ! command -v nft; } >/dev/null; then
 	apk --wait 60 add -q bash python3 iproute2 coreutils openssh-client nftables || exit 2
 	exec /bin/bash "$0"
 fi
-[ -x /tmp/masir ] || {
-	echo "FAIL: /tmp/masir is missing"
-	exit 2
-}
 pass=0
 fail=0
 ok() {
@@ -40,12 +44,11 @@ home=$(getent passwd "$u" | cut -d: -f6)
 work=$(mktemp -d)
 mark=masir-trial-test
 monitor=""
-strict=$(cat /proc/sys/net/ipv4/conf/all/rp_filter)
 cleanup() {
-	sysctl -qw net.ipv4.conf.all.rp_filter="$strict"
 	[ -n "$monitor" ] && kill "$monitor" 2>/dev/null
 	ip netns pids far 2>/dev/null | xargs -r kill 2>/dev/null
 	ip netns del far 2>/dev/null
+	ip rule del pref 100 2>/dev/null
 	ip link del masir-near 2>/dev/null
 	for f in /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"; do [ -f "$f" ] && sed -i "/$mark/d" "$f"; done
 	rm -rf "$work"
@@ -68,15 +71,16 @@ ip -n far addr add 203.0.113.7/32 dev lo
 ip -n far link set eth0 up
 ip -n far route add default via 10.213.0.1
 sysctl -qw net.ipv4.conf.masir-near.rp_filter=2
-if [ "$strict" = 1 ]; then
-	# The kernel then drops the answers to what masir sends around the tunnel, so the tunnel
-	# has no internet, and masir is right to turn it off. This is about the session.
-	echo "   note: rp_filter is 1 here, which the tunnel doesn't get along with yet; 2 while this runs"
-	sysctl -qw net.ipv4.conf.all.rp_filter=2
-fi
-# Before DHCP's route, and after the tunnel's, which has metric 1.
-from_far() { ip route replace default via 10.213.0.2 dev masir-near metric 50; }
-from_near() { ip route del default via 10.213.0.2 dev masir-near metric 50 2>/dev/null; }
+# Before DHCP's route.
+from_outside() { ip route replace default via 10.213.0.2 dev masir-near metric 50; }
+from_far() {
+	from_outside
+	ip rule add pref 100 to 203.0.113.7 lookup 7353 # the tunnel's table, empty without it
+}
+from_near() {
+	ip route del default via 10.213.0.2 dev masir-near metric 50 2>/dev/null
+	ip rule del pref 100 2>/dev/null
+}
 
 # login account from [ssh options…] command: an SSH session from "near" or "far".
 login() {
@@ -215,6 +219,19 @@ connect_unasked() {
 	local what=$1 cmd=$2 code=$3 came client
 	[ "$code" = 0 ] && tun_up && saved_on && grep -q 'Confirmed' "$work/out" && ok "$what: without a terminal, a tunnel that leaves the session alone is kept" ||
 		bad "$what, near, no terminal: exit $code: $(said)"
+
+	reset
+	from_outside
+	login "$account" far "$cmd" >"$work/out" 2>&1
+	code=$?
+	[ "$code" = 0 ] && tun_up && saved_on && login "$account" far true && ok "$what: from the internet the session stays outside the tunnel, which is kept" ||
+		bad "$what, from the internet: exit $code: $(said)"
+
+	reset
+	from_outside
+	login "$account" far "$cmd >/dev/null 2>&1"
+	code=$?
+	[ "$code" = 0 ] && tun_up && saved_on && ok "$what: also when the session shows none of the output" || bad "$what, from the internet, no output: exit $code"
 
 	reset
 	from_far

@@ -243,6 +243,7 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 		Proxy:                runs,
 		Tun:                  tun,
 		TunName:              tunName,
+		NoIPv6:               compose.NoIPv6(),
 		LogDir:               logDir,
 		Active:               active.Outbound,
 		ActiveProfile:        active.Profile,

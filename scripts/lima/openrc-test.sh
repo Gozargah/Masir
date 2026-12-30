@@ -10,6 +10,12 @@
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
 
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
+
 pass=0
 fail=0
 ok() {
