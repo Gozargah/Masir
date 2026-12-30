@@ -41,8 +41,14 @@ type connectionIdentity struct {
 func (c connectionIdentity) samePath(next connectionIdentity) bool {
 	const registering = pb.ExitHopState_EXIT_HOP_STATE_REGISTERING
 	if c.exitState == registering || next.exitState == registering {
-		c.exitState, c.exitCountry = next.exitState, next.exitCountry
+		return c.sameServer(next)
 	}
+	return c == next
+}
+
+// sameServer is samePath whatever became of the hop's health.
+func (c connectionIdentity) sameServer(next connectionIdentity) bool {
+	c.exitState, c.exitCountry = next.exitState, next.exitCountry
 	return c == next
 }
 

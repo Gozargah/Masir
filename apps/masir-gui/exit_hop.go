@@ -138,14 +138,19 @@ func (a *app) renewExitDevice() {
 		return
 	}
 	a.exit.renewing, a.exit.err = true, ""
+	through := a.connectionIdentity()
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RenewExitDevice(ctx, &pb.RenewExitDeviceRequest{})
 		a.postUI(func() {
 			a.exit.renewing = false
-			if err != nil {
-				a.exit.err = reportError("Couldn't get a new WARP device", err, "try again in a moment")
+			if err == nil {
+				return
+			}
+			detail := reportError("Couldn't get a new WARP device", err, "try again in a moment")
+			if through.sameServer(a.connectionIdentity()) {
+				a.exit.err = detail // else it is about a server, or a connection, of before
 			}
 		})
 	})

@@ -289,6 +289,37 @@ func TestFailedRenewalIsStillToldWhenTheHopWorks(t *testing.T) {
 	}
 }
 
+// A renewal can take half a minute. What it says about the server it went through is no news
+// for the one the person has moved to, and would hide how that one does.
+func TestFailedRenewalOfAnotherServerIsNotTold(t *testing.T) {
+	const why = "Cloudflare isn't taking new devices"
+	for name, tc := range map[string]struct {
+		meanwhile func(*pb.Status)
+		told      bool
+	}{
+		"another server":          {func(st *pb.Status) { st.ActiveConfigId = "c2" }, false},
+		"disconnected":            {func(st *pb.Status) { st.Settings.Power = false }, false},
+		"the hop turned off":      {exitOff, false},
+		"the hop broke meanwhile": {exitWARPDown, true},
+		"nothing":                 {func(*pb.Status) {}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, a := newExitApp(exitUp)
+			f.failRenew = errors.New("Cloudflare is refusing new devices")
+			var finish []func()
+			a.async = func(fn func()) { finish = append(finish, fn) }
+			a.renewExitDevice()
+			tell(a, tc.meanwhile)
+			for _, fn := range finish {
+				fn()
+			}
+			if a.exit.renewing || strings.Contains(a.exit.err, why) != tc.told {
+				t.Errorf("renewing %v, says %q; told: want %v", a.exit.renewing, a.exit.err, tc.told)
+			}
+		})
+	}
+}
+
 func TestSettingsCountRulesThatLeaveElsewhere(t *testing.T) {
 	_, a := newExitApp(func(st *pb.Status) { exitUp(st); st.ExitHop.OtherExitRules = 2 })
 	if tt := openSettings(t, a); !tt.HasText(otherExitRules(2)) {
