@@ -151,6 +151,32 @@ func TestChecksForTitles(t *testing.T) {
 	}
 }
 
+// Tailscale's check is the one about another program: it is present where
+// Tailscale runs, and the rest always are.
+func TestPresentLeavesOutWhatDoesNotRunHere(t *testing.T) {
+	seams(t)
+	ids := func(checks []Check) (ids []string) {
+		for _, c := range checks {
+			ids = append(ids, c.ID)
+		}
+		return ids
+	}
+	all := ids(Checks())
+	tailscaleUp = func() bool { return true }
+	if got := ids(Present(Checks())); !slices.Equal(got, all) {
+		t.Errorf("with Tailscale running: %v, want %v", got, all)
+	}
+	tailscaleUp = func() bool { return false }
+	want := slices.DeleteFunc(slices.Clone(all), func(id string) bool { return id == "tailscale-dns" })
+	if got := ids(Present(Checks())); !slices.Equal(got, want) {
+		t.Errorf("without Tailscale: %v, want %v", got, want)
+	}
+	// The command line still says that it isn't running.
+	if !slices.Contains(ids(ChecksFor(CLI)), "tailscale-dns") {
+		t.Error("the command line lost the Tailscale DNS check")
+	}
+}
+
 func TestCommands(t *testing.T) {
 	for fix, want := range map[string][]string{
 		"":                             nil,

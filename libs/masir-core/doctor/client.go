@@ -55,6 +55,18 @@ func ChecksFor(client Client) []Check {
 	return checks
 }
 
+// Present returns the checks that have something to look at on this device: all
+// but those about a program that doesn't run here. It asks the system.
+func Present(checks []Check) []Check {
+	var present []Check
+	for _, c := range checks {
+		if c.Present == nil || c.Present() {
+			present = append(present, c)
+		}
+	}
+	return present
+}
+
 // OwnNames are the file and the hosts that the checks name in what they write. They say
 // nothing about the person, but redaction takes them for private domains.
 var OwnNames = []string{"routing.json", "www.gstatic.com", dnsProbeHost}

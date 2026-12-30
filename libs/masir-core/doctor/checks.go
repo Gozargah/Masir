@@ -78,7 +78,7 @@ func baseChecks() []Check {
 		{ID: "tunnel", Title: "Tunnel", Group: "Network", Run: checkTunnel},
 		{ID: "dns", Title: "DNS", Group: "Network", Run: checkDNS},
 		{ID: "local-dns", Title: "Local DNS", Group: "Network", Run: checkLocalDNS},
-		{ID: "tailscale-dns", Title: "Tailscale DNS", Group: "Network", Run: checkTailscaleDNS},
+		{ID: "tailscale-dns", Title: "Tailscale DNS", Group: "Network", Run: checkTailscaleDNS, Present: func() bool { return tailscaleUp() }},
 		{ID: "routing", Title: "Routing rules", Group: "System", Run: checkRouting},
 	}
 }

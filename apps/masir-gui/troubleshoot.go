@@ -78,7 +78,10 @@ func (a *app) runChecks() {
 	st := &a.checks
 	run := st.run
 	ctx, cancel := context.WithCancel(context.Background())
-	checks := troubleshootChecks()
+	// A check about another program is listed only where that program runs. Finding
+	// that out asks the system, so the rest show at once and it joins them from the run.
+	all := troubleshootChecks()
+	checks := slices.DeleteFunc(slices.Clone(all), func(c doctor.Check) bool { return c.Present != nil })
 	st.cancel, st.running, st.done = cancel, true, 0
 	st.checks, st.results = checks, make([]*doctor.Result, len(checks))
 	st.env, st.at = doctor.Env{}, time.Time{}
@@ -107,6 +110,10 @@ func (a *app) runChecks() {
 	}
 	a.async(func() {
 		defer cancel()
+		if present := doctor.Present(all); len(present) != len(checks) {
+			checks = present
+			current(func() { st.checks, st.results = present, make([]*doctor.Result, len(present)) })
+		}
 		env := doctor.Gather(ctx, src)
 		if ctx.Err() != nil {
 			return
