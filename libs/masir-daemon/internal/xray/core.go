@@ -204,6 +204,18 @@ func (c *Core) Close() error {
 	return c.stopLocked()
 }
 
+// CloseHeld is Close for a daemon whose successor is about to start, while something else
+// keeps traffic from leaving. It leaves the system's DNS to that successor.
+func (c *Core) CloseHeld() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d, ok := c.systemDNS.(interface{ leave() }); ok {
+		d.leave()
+	}
+	c.dropStandby()
+	return c.stopLocked()
+}
+
 // Settle waits for what Close leaves running after it returns. The process must not exit
 // before it.
 func (c *Core) Settle() {

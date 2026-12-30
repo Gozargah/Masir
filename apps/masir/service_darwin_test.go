@@ -138,8 +138,8 @@ func TestApplyServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testing.T)
 	}
 	darwinRestoreBootstrap = func() error { return darwinBootstrap() }
 
-	if err := applyServiceDefinition(path, "new plist", false); err == nil {
-		t.Fatal("applyServiceDefinition succeeded despite bootstrap failure")
+	if err := applyServiceDefinition(path, "new plist", false); !errors.As(err, new(serviceBackError)) {
+		t.Fatalf("applyServiceDefinition = %v, want a failure after which the service is back", err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != previous {
 		t.Fatalf("definition = %q, %v; want previous restored", got, err)
@@ -166,7 +166,7 @@ func TestApplyServiceDefinitionReportsRestoreFailure(t *testing.T) {
 	darwinRestoreBootstrap = func() error { return errors.New("old service refused to load") }
 
 	err := applyServiceDefinition(path, "new plist", false)
-	if err == nil || !strings.Contains(err.Error(), "restoring the previous service failed") || !strings.Contains(err.Error(), "old service refused to load") {
+	if err == nil || errors.As(err, new(serviceBackError)) || !strings.Contains(err.Error(), "restoring the previous service failed") || !strings.Contains(err.Error(), "old service refused to load") {
 		t.Fatalf("err = %v, want both the bootstrap and restore failures", err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "previous plist" {
