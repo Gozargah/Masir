@@ -19,6 +19,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -393,5 +394,24 @@ func TestStartCancellationStopsSpawnedChild(t *testing.T) {
 	pid := waitPidFile(t, pidFile)
 	if killErr := syscall.Kill(pid, 0); !errors.Is(killErr, syscall.ESRCH) {
 		t.Fatalf("spawned child %d is still alive after cancellation: %v", pid, killErr)
+	}
+}
+
+// A root daemon refuses to start without knowing whom it serves, and a root client waits
+// on root's socket: the two have to name the same uid.
+func TestRootStartsADaemonThatServesRoot(t *testing.T) {
+	old := rootIsPerson
+	t.Cleanup(func() { rootIsPerson = old })
+
+	rootIsPerson = func() bool { return true }
+	if got := strings.Join(daemonArgs(true), " "); got != "daemon run --user 0 --idle" {
+		t.Errorf("as root: %q", got)
+	}
+	if sock, err := startSocket(); err != nil || sock != paths.PrivilegedSocketPath(0) {
+		t.Errorf("as root it waits on %s, %v", sock, err)
+	}
+	rootIsPerson = func() bool { return false }
+	if got := strings.Join(daemonArgs(false), " "); got != "daemon run" {
+		t.Errorf("as a user: %q", got)
 	}
 }

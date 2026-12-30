@@ -149,6 +149,7 @@ ensure_vm() {
 
 run_guest() {
 	vm=$1
+	code=0
 	cfg="$HOME/.lima/$vm/ssh.config"
 	[ -f "$cfg" ] || {
 		say "   no ssh config at $cfg"
@@ -159,7 +160,12 @@ run_guest() {
 	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$vm:/tmp/" </dev/null || return 1
 	ssh -F "$cfg" -o BatchMode=yes "lima-$vm" \
 		"sudo env SUB_URL='$sub_url' GEO='$geo' MASIR_LIMA_DISTRO='$vm' bash -s" \
-		<"$guest_script"
+		<"$guest_script" || code=1
+	# From a file, not stdin: it starts itself again where sudo can't run.
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$vm:/tmp/" </dev/null &&
+		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" \
+			"sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh" </dev/null || code=1
+	return "$code"
 }
 
 summary() {

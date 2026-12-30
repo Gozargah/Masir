@@ -79,6 +79,13 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   installed — that an `fcontext` rule exists for the service binary.
 - `--geo` runs `masir update geo --force` and checks the service is still active.
 
+Then it runs `scripts/lima/root-test.sh`, the same machine with root as its operator: no
+`SUDO_UID`, and `sudo` hidden behind a private mount. Root connects without a service,
+installs a service that serves uid 0, adds a subscription, restarts, reconciles the unit and
+removes it. It also checks both guards: a root shell is refused where the service serves the
+regular user, and the regular user where it serves root. It never uses the host, so
+`bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
+
 ## Adding a distro
 
 Edit `scripts/lima/distros.conf`; one tab-separated line per guest:

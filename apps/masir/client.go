@@ -278,7 +278,7 @@ func explain(msg string) advice {
 	case strings.Contains(lower, "needs systemd-resolved or nftables"):
 		return advice{text: "Masir can't keep DNS inside the tunnel on this system. Install nftables or turn on systemd-resolved, then connect again."}
 	case strings.Contains(lower, "/etc/resolv.conf still points to it"):
-		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{"sudo systemctl start systemd-resolved"}}
+		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{asRootCommand("systemctl start systemd-resolved")}}
 	case strings.Contains(lower, "set up the dns firewall rule"):
 		return advice{"nftables refused the rule that keeps DNS inside the tunnel. The log says why:", []string{"masir logs"}}
 	case strings.Contains(lower, "address already in use"):

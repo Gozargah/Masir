@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
 // privilegeName is what TUN needs, in the words of this OS.
@@ -27,28 +29,39 @@ const enableTip = "Tip: `masir daemon enable` starts the daemon as root at boot,
 // elevated is a variable so tests can be root without being root.
 var elevated = func() bool { return os.Geteuid() == 0 }
 
-// rootRefusal explains why masir won't act as a root client. The daemon serves one
-// regular user (identity.Resolve refuses root), so a root client reads /root's config
-// directory and looks for root's socket while the daemon it starts serves SUDO_UID:
-// the two never meet, and the command waits out a timeout it can't win.
+// rootIsPerson reports whether root is the person using masir, as on a server whose only
+// account is root. Root through sudo isn't: sudo names the account behind it.
+func rootIsPerson() bool { return elevated() && paths.SudoUser() == "" }
+
+// behindSudo reports whether this is a regular account's command that sudo made root.
+func behindSudo() bool { return elevated() && paths.SudoUser() != "" }
+
+// rootRefusal explains why masir won't act as a client for `sudo masir ...`. Such a client
+// is root, with root's config directory and socket, while the person is the account behind
+// sudo, whose daemon answers somewhere else. Root that is the person (rootIsPerson) is an
+// ordinary client: the daemon it starts serves root, on the socket root looks at.
 func rootRefusal(path string) error {
-	if !elevated() || mayRunAsRoot(path) {
+	if !behindSudo() || mayRunAsRoot(path) {
 		return nil
 	}
 	return refuseClient(path)
 }
 
-// refuseClient is the failure for a root client, with the command to run instead.
+// refuseClient is the failure for a root client, with the command to run instead. Without
+// sudo it wouldn't work either where masir serves root, so there it says that.
 func refuseClient(path string) error {
+	if me := callingUser(); otherOwner(me) == "0" {
+		return refuseOtherUser("0", me, path)
+	}
 	return advised("This needs your normal user, not root: masir asks for permission itself.",
 		"Run it again without sudo:", withoutSudo(path))
 }
 
-// rootRestartRefusal refuses `masir daemon restart` as root when no service is installed:
+// rootRestartRefusal refuses `sudo masir daemon restart` when no service is installed:
 // with nothing supervising it, that command starts a session root daemon this client
 // can't reach. With a service, daemonRestart never asks.
 func rootRestartRefusal() error {
-	if !elevated() {
+	if !behindSudo() {
 		return nil
 	}
 	return refuseClient("masir daemon restart")
@@ -100,23 +113,33 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	return nil
 }
 
-// elevate re-runs masir with args as root, through sudo. It is a variable so a test can
-// see what the elevated copy is asked to do without becoming root.
+// elevate re-runs masir with args as root, through sudo when it isn't root already. It is a
+// variable so a test can see what the elevated copy is asked to do without becoming root.
 var elevate = func(args ...string) error { return asRoot(args...) }
 
 // currentUser is who the service should serve: this user's uid.
-func currentUser() string { return strconv.Itoa(os.Getuid()) }
+func currentUser() string {
+	if elevated() {
+		return "0"
+	}
+	return strconv.Itoa(os.Getuid())
+}
 
-// sudoUser is the account sudo recorded before it became root, which is the user a
-// service serves. A permission prompt that isn't sudo (the app's osascript, pkexec)
-// records nothing, so its caller names the uid with --user instead.
-func sudoUser() string { return os.Getenv("SUDO_UID") }
+// callingUser is the account the person uses: the one sudo recorded before it became
+// root, or this process's own. A permission prompt that isn't sudo (the app's osascript,
+// pkexec) records nothing, so its caller names the uid with --user instead.
+func callingUser() string {
+	if behindSudo() {
+		return paths.SudoUser()
+	}
+	return currentUser()
+}
 
 // stopServiceForInstall is a no-op: on Unix, a running binary can be renamed over.
 func stopServiceForInstall() (bool, error) { return false, nil }
 
-// asRootExe runs exe with args as root, attached to the terminal for the password prompt.
-// It is for a binary other than this one: after an update the CLI in hand may not be the
+// asRootExe runs exe with args as root (see sudo), attached to the terminal for the
+// password prompt. It is for a binary other than this one: after an update the CLI in hand may not be the
 // copy that should write the service definition.
 func asRootExe(exe string, args ...string) error {
 	return sudo(append([]string{exe}, args...)...)
