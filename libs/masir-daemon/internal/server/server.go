@@ -67,6 +67,7 @@ type Server struct {
 
 	upd          *updates    // set by Boot
 	updProxyRest update.Rest // a proxy that just failed an update's request
+	updProxy     string      // the selection it failed with; see updateProxyChangedLocked
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
 	stopTracked  sync.Once   // daemon_stopped is recorded once
 	subCount     atomic.Int64
