@@ -48,7 +48,7 @@ func TestARunningProxyCarriesTheRequest(t *testing.T) {
 	if proxy.n != 1 || direct.n != 0 {
 		t.Errorf("proxy %d, direct %d requests, want 1 and 0", proxy.n, direct.n)
 	}
-	if c.Rest.resting() {
+	if c.Rest.Resting() {
 		t.Error("a proxy that answered rests")
 	}
 }
@@ -96,7 +96,7 @@ func TestAProxyThatFailedRests(t *testing.T) {
 		t.Fatalf("proxy %d, direct %d requests, want 1 and 3", proxy.n, direct.n)
 	}
 
-	c.Rest.until.Store(time.Now().Add(-time.Second).UnixNano()) // the rest is over
+	c.Rest.until = time.Now().Add(-time.Second) // the rest is over
 	proxy.err = nil
 	if _, err := fetchSmall(context.Background(), c, url); err != nil {
 		t.Fatal(err)
@@ -112,14 +112,14 @@ func TestARestingProxyIsStillTheBackup(t *testing.T) {
 	var proxy counted
 	direct := counted{err: errors.New("filtered")}
 	c := Clients{Direct: direct.client(), Proxy: proxy.client(), Rest: &Rest{}}
-	c.Rest.start()
+	c.Rest.Start()
 	if _, err := fetchSmall(context.Background(), c, url); err != nil {
 		t.Fatal(err)
 	}
 	if direct.n != 1 || proxy.n != 1 {
 		t.Errorf("direct %d, proxy %d requests, want 1 and 1", direct.n, proxy.n)
 	}
-	if c.Rest.resting() {
+	if c.Rest.Resting() {
 		t.Error("the proxy still rests after it answered where the direct path didn't")
 	}
 }
@@ -150,7 +150,7 @@ func TestAFailureOnBothPathsNamesBoth(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "dead server") || !strings.Contains(err.Error(), "(directly: ") || !strings.Contains(err.Error(), "filtered") {
 		t.Fatalf("err = %v, want the proxy's failure and then the direct one", err)
 	}
-	if c.Rest.resting() {
+	if c.Rest.Resting() {
 		t.Error("the proxy rests though the direct path didn't answer either")
 	}
 }
@@ -167,7 +167,56 @@ func TestACancelledRequestIsNotTriedAgain(t *testing.T) {
 	if _, err := fetchSmall(ctx, c, "https://example.invalid/checksums.txt"); err == nil {
 		t.Fatal("no error")
 	}
-	if direct.n != 0 || c.Rest.resting() {
-		t.Errorf("direct %d requests, resting %v, want 0 and false", direct.n, c.Rest.resting())
+	if direct.n != 0 || c.Rest.Resting() {
+		t.Errorf("direct %d requests, resting %v, want 0 and false", direct.n, c.Rest.Resting())
+	}
+}
+
+// The person selects another server while a request that failed on the old one is still
+// getting its answer directly. That answer is about the old server: the new one goes first.
+func TestAFailureOfAReplacedProxyStartsNoRest(t *testing.T) {
+	url := fileServer(t)
+	rest := &Rest{}
+	proxy := counted{err: errors.New("dead server")}
+	direct := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rest.End() // another server is selected meanwhile
+		return http.DefaultTransport.RoundTrip(r)
+	})}
+	c := Clients{Direct: direct, Proxy: proxy.client(), Rest: rest}
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if rest.Resting() {
+		t.Fatal("the new proxy rests for what the one before it failed")
+	}
+
+	// The same proxy still rests when nothing replaced it.
+	c.Direct = http.DefaultClient
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if !rest.Resting() {
+		t.Fatal("a proxy that failed where the direct path answered doesn't rest")
+	}
+}
+
+// The other way round: a request that began while the old proxy rested gets its answer
+// through that old proxy after a new one has failed and rests. The new one keeps resting.
+func TestAnAnswerOfAReplacedProxyEndsNoRest(t *testing.T) {
+	url := fileServer(t)
+	rest := &Rest{}
+	rest.Start()
+	direct := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		rest.End()   // another server is selected meanwhile,
+		rest.Start() // and it fails where the direct path answers
+		return nil, errors.New("filtered")
+	})}
+	var proxy counted
+	c := Clients{Direct: direct, Proxy: proxy.client(), Rest: rest}
+	if _, err := fetchSmall(context.Background(), c, url); err != nil {
+		t.Fatal(err)
+	}
+	if !rest.Resting() {
+		t.Fatal("an answer through the proxy before ended the rest of the one that runs now")
 	}
 }

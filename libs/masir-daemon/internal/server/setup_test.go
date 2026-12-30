@@ -805,6 +805,21 @@ func TestReorderedServersInASetup(t *testing.T) {
 	}
 }
 
+// As with one that is added by hand: without a saved place it would come back last after its
+// file couldn't be read for a while.
+func TestASetupsSubscriptionsGetTheirPlace(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	apply(t, s, setupDoc(t, p))
+	raw, err := os.ReadFile(filepath.Join(s.dir, "subscriptions", "order.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range subscriptions(t, s) {
+		contains(t, string(raw), sub.ID)
+	}
+}
+
 // What a setup removes leaves no order behind for whatever comes in its place.
 func TestARemovedSubscriptionLeavesNoOrder(t *testing.T) {
 	p := newProvider(t)

@@ -198,6 +198,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	s.routingGeneration++
 	s.resolved = out.Rules
 	s.running = running{proxy: runs, tun: tun, tunName: tunName}
+	s.updateProxyChangedLocked(active, runs && !wasRunning)
 	if !wasRunning && runs {
 		mode := "proxy"
 		if tun {

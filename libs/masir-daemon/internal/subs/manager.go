@@ -1467,11 +1467,16 @@ func (m *Manager) save(s *Subscription) error {
 	if err != nil {
 		return err
 	}
-	if err := userfs.Write(m.path(s.ID), raw); err != nil {
+	p := m.path(s.ID)
+	_, statErr := os.Stat(p)
+	if err := userfs.Write(p, raw); err != nil {
 		delete(m.subCache, s.ID)
 		return err
 	}
 	m.saved(s, persisted)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		m.keepOrder() // a new one
+	}
 	return nil
 }
 

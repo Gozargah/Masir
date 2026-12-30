@@ -307,6 +307,7 @@ func (m *Manager) Commit(d *Draft, journal string, more []userfs.File) error {
 			m.keepServerOrder(s)
 		}
 	}
+	m.keepOrder() // a place for the new ones
 	return nil
 }
 

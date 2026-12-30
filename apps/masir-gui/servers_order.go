@@ -10,8 +10,9 @@ import (
 )
 
 // The order of the servers in a subscription is the daemon's. The server list and the page
-// of a subscription change it by dragging a row among its own subscription's; Favourites
-// and every other list of servers follow it.
+// of a subscription change it by dragging a row among its own subscription's, and every
+// other list of servers follows it. Favourites do until one is dragged among them, which
+// gives them an order of their own (moveFavourite).
 
 // serverOrder is the order of the servers of a subscription. It is kept only while a move, a
 // reset or a removal is on its way: without one, the order is what the daemon listed.
@@ -105,16 +106,17 @@ func configIDs(configs []*pb.SubscriptionConfig) []string {
 }
 
 // reorderServers lets the rows of the server list, which shows items, be dragged among
-// those of their group. Not in Favourites, which has no order of its own, nor in a folded
-// group or under a search, which don't show every server a drop could go between.
+// those of their group. Not in a folded group or under a search, which don't show every
+// server a drop could go between. Only Favourites need no daemon that moves servers.
 func (a *app) reorderServers(p palette, items []serverListItem) {
 	st := &a.serversList
 	st.Reorder, st.Group, st.Lifted = nil, nil, liftedRow(p, tw(2))
-	if !a.movableServers || a.query != "" {
+	if a.query != "" {
 		return
 	}
+	movable := a.movableServers
 	st.Group = func(i int) (int, int) {
-		if i < 0 || i >= len(items) || items[i].in == nil {
+		if i < 0 || i >= len(items) || items[i].in == nil || !movable && !items[i].inFavourites {
 			return 0, 0
 		}
 		first := i - items[i].place
@@ -122,6 +124,10 @@ func (a *app) reorderServers(p palette, items []serverListItem) {
 	}
 	st.Reorder = func(rows []int, to int) {
 		g, first := items[rows[0]].in, rows[0]-items[rows[0]].place
+		if items[rows[0]].inFavourites {
+			a.moveFavourite(g.servers, rows[0]-first, to-first)
+			return
+		}
 		ids := make([]string, len(g.servers))
 		for i, s := range g.servers {
 			ids[i] = s.key.cfg

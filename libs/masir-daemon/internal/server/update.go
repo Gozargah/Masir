@@ -28,6 +28,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/rulecheck"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -176,6 +177,19 @@ func (s *Server) clients() (update.Clients, func()) {
 	}
 	c.Proxy = update.SecureHTTPClient(&http.Client{Transport: proxyTr})
 	return c, proxyTr.CloseIdleConnections
+}
+
+// updateProxyChangedLocked puts the proxy first again for update requests when it is no
+// longer the one that failed them: another server is selected, its settings changed, or
+// Xray has just started. Without it a server picked a moment after a dead one would wait
+// out the direct path for the rest of the 30 seconds. Expects s.mu held.
+func (s *Server) updateProxyChangedLocked(active subs.Active, started bool) {
+	proxy := active.SubscriptionID + "/" + active.ConfigID + "/" +
+		subs.Config{Outbound: active.Outbound, Profile: active.Profile}.ContentID()
+	if started || proxy != s.updProxy {
+		s.updProxyRest.End()
+	}
+	s.updProxy = proxy
 }
 
 func (s *Server) runner(t pb.UpdateTarget) (*update.Runner, error) {

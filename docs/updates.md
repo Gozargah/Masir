@@ -70,7 +70,8 @@ order as the app:
   connects for an update.
 - **When the proxy fails and the direct path answers**, requests start directly for 30
   seconds, with the proxy as the backup, so the requests of one update don't each wait for
-  a dead server. The proxy's connection has 15 seconds for its handshake and 30 for a
+  a dead server. Selecting another server, a change of the selected one's settings, or Xray
+  starting again ends that at once: the proxy is another one then. The proxy's connection has 15 seconds for its handshake and 30 for a
   response's headers.
 - **A download that breaks** is continued on the other path with a `Range` request, from
   the bytes already on disk.

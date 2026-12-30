@@ -15,8 +15,9 @@ import (
 
 // The order the user gave the subscriptions, and the servers of each, is a file of its own,
 // so a move is one small write and a refresh, which rewrites a subscription, can't touch it.
-// It lies beside the subscriptions; validID keeps it out of their list. There is none until
-// the first move.
+// It lies beside the subscriptions; validID keeps it out of their list. Every subscription
+// gets its place there when it is added (keepOrder); the servers of one only when they are
+// moved.
 
 type savedOrder struct {
 	Subscriptions []string `json:"subscriptions"`
@@ -33,19 +34,63 @@ func (m *Manager) orderPath() string { return filepath.Join(m.dir, "order.json")
 // new ones. A file that isn't an order counts as none: the next move replaces it. Expects
 // m.mu held.
 func (m *Manager) readOrder() (savedOrder, error) {
+	o, _, err := m.loadOrder()
+	return o, err
+}
+
+// loadOrder is readOrder that also reports a file that is there and isn't an order.
+func (m *Manager) loadOrder() (o savedOrder, damaged bool, err error) {
 	raw, err := userfs.ReadFile(m.orderPath())
 	if errors.Is(err, fs.ErrNotExist) {
-		return savedOrder{}, nil
+		return savedOrder{}, false, nil
 	}
 	if err != nil {
-		return savedOrder{}, fmt.Errorf("read the subscriptions' order: %w", err)
+		return savedOrder{}, false, fmt.Errorf("read the subscriptions' order: %w", err)
 	}
-	var o savedOrder
 	if err := json.Unmarshal(raw, &o); err != nil {
 		m.log("warn", "the subscriptions' order is unreadable; listing them by age and their servers as the providers do: "+err.Error())
-		return savedOrder{}, nil
+		return savedOrder{}, true, nil
 	}
-	return o, nil
+	return o, false, nil
+}
+
+// keepOrder saves the place of every subscription that has none yet: after the others, by
+// age, which is where listing shows it anyway. A subscription's age is in its own file, so
+// one without a saved place whose file can't be read for a while came back last after the
+// next move. It runs when a subscription is new, and at the start (KeepOrder) for those from
+// before places were saved this early. A file that isn't an order is left for the next move
+// to replace, and a failure is only logged: the list is the same without the file. Expects
+// m.mu held.
+func (m *Manager) keepOrder() {
+	saved, damaged, err := m.loadOrder()
+	if err != nil {
+		m.log("warn", err.Error())
+		return
+	}
+	if damaged {
+		return
+	}
+	subs, failed, err := m.listLocked(saved)
+	if err != nil {
+		m.log("warn", "save the subscriptions' order: "+err.Error())
+		return
+	}
+	next := movable(subs, saved.Subscriptions, failed)
+	if slices.Equal(next, saved.Subscriptions) {
+		return
+	}
+	saved.Subscriptions = next
+	if err := m.writeOrder(saved); err != nil {
+		m.log("warn", err.Error())
+	}
+}
+
+// KeepOrder is keepOrder for the start of the daemon, once Log is set: what goes wrong then
+// should be in the log.
+func (m *Manager) KeepOrder() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.keepOrder()
 }
 
 // writeOrder expects m.mu held.
