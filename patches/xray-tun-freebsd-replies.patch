@@ -1,0 +1,1252 @@
+diff --git a/common/net/listeners_freebsd.go b/common/net/listeners_freebsd.go
+new file mode 100644
+index 0000000..e15f388
+--- /dev/null
++++ b/common/net/listeners_freebsd.go
+@@ -0,0 +1,53 @@
++//go:build freebsd && (amd64 || arm64)
++
++package net
++
++import (
++	"encoding/binary"
++	"net/netip"
++
++	"golang.org/x/sys/unix"
++)
++
++const (
++	xinpcbFport = 252 // inp_inc.inc_ie.ie_fport
++	inpIPv6     = 0x2 // INP_IPV6
++)
++
++// TCPListeners returns where programs wait for TCP connections. One that waits on every address
++// is there with the unspecified one, of each IP version that it takes.
++func TCPListeners() (map[netip.AddrPort]struct{}, error) {
++	list, err := unix.SysctlRaw("net.inet.tcp.pcblist")
++	if err != nil {
++		return nil, err
++	}
++	return findListeners(list, xtcpcbInp), nil
++}
++
++func findListeners(list []byte, inp int) map[netip.AddrPort]struct{} {
++	found := make(map[netip.AddrPort]struct{})
++	first := true
++	eachRecord(list, func(record []byte) bool {
++		if first { // struct xinpgen opens the list
++			first = false
++			return true
++		}
++		if len(record) < inp+xinpcbMinSize {
++			return true // the closing struct xinpgen
++		}
++		record = record[inp:]
++		port := binary.BigEndian.Uint16(record[xinpcbLport:])
++		if port == 0 || binary.BigEndian.Uint16(record[xinpcbFport:]) != 0 {
++			return true
++		}
++		raw := [16]byte(record[xinpcbLaddr:])
++		if record[xinpcbVflag]&inpIPv4 != 0 {
++			found[netip.AddrPortFrom(netip.AddrFrom4([4]byte(raw[12:])), port)] = struct{}{}
++		}
++		if record[xinpcbVflag]&inpIPv6 != 0 {
++			found[netip.AddrPortFrom(netip.AddrFrom16(raw), port)] = struct{}{}
++		}
++		return true
++	})
++	return found
++}
+diff --git a/proxy/tun/replies.go b/proxy/tun/replies.go
+new file mode 100644
+index 0000000..2babdf5
+--- /dev/null
++++ b/proxy/tun/replies.go
+@@ -0,0 +1,251 @@
++package tun
++
++import (
++	"encoding/binary"
++	"net/netip"
++	"sync"
++	"time"
++
++	"golang.org/x/net/bpf"
++)
++
++const (
++	// how long a connection is remembered at least without a packet, and how many are
++	repliesTCPIdle      = 2 * time.Hour
++	repliesUDPIdle      = 5 * time.Minute
++	repliesFragmentIdle = 30 * time.Second
++	repliesMost         = 1 << 16
++	repliesMostParts    = 1 << 10
++
++	// arrivalsCut is enough for the header of a link, and those of IP and UDP
++	arrivalsCut = 128
++)
++
++// connection is a TCP connection or an exchange of UDP packets, seen from this machine
++type connection struct {
++	local, remote netip.AddrPort
++}
++
++// recent is a map that forgets what has not been used for idle, or earlier when more than most keys are in use
++type recent[K comparable] struct {
++	idle        time.Duration
++	most        int
++	now, before map[K]bool
++	since       time.Time
++}
++
++func (r *recent[K]) turn() {
++	if t := time.Now(); r.now == nil || len(r.now) >= r.most || t.Sub(r.since) > r.idle {
++		r.before, r.now, r.since = r.now, make(map[K]bool), t
++	}
++}
++
++func (r *recent[K]) get(k K) (value, ok bool) {
++	r.turn()
++	if value, ok = r.now[k]; ok {
++		return value, ok
++	}
++	if value, ok = r.before[k]; ok {
++		r.now[k] = value
++	}
++	return value, ok
++}
++
++func (r *recent[K]) set(k K, value bool) {
++	r.turn()
++	r.now[k] = value
++}
++
++func (r *recent[K]) drop(k K) {
++	delete(r.now, k)
++	delete(r.before, k)
++}
++
++// replies tells the packets that answer somebody else from those of what this machine opened itself. The first
++// have to leave the way they would without the tun: Xray does not know the connection, and its other side waits
++// for this machine's own address.
++//
++// Nothing that has the tun's own address answers anybody: the system gives it to what is opened while the tun
++// has the routes
++type replies struct {
++	// tun is the network of the tun
++	tun netip.Prefix
++	// serves reports whether a program waits for TCP connections to local
++	serves func(local netip.AddrPort) bool
++	// arrived is called before a UDP packet is taken for the first one of an exchange. It calls received
++	// with the packets that have come from the network until now
++	arrived func()
++
++	mu sync.Mutex
++	// tcp and udp have the connections, and whether the other side opened them: sent the first packet
++	tcp, udp recent[connection]
++	// parts has what was decided for the first fragment of a packet, for the others
++	parts recent[fragments]
++}
++
++func newReplies(tun netip.Prefix, serves func(netip.AddrPort) bool, arrived func()) *replies {
++	return &replies{
++		tun: tun, serves: serves, arrived: arrived,
++		tcp:   recent[connection]{idle: repliesTCPIdle, most: repliesMost},
++		udp:   recent[connection]{idle: repliesUDPIdle, most: repliesMost},
++		parts: recent[fragments]{idle: repliesFragmentIdle, most: repliesMostParts},
++	}
++}
++
++// received takes note of a packet that came from the network. b may be cut after the UDP header
++func (r *replies) received(b []byte) {
++	p, ok := parsePacket(b, 1<<16)
++	if !ok || p.proto != protoUDP || p.fragment && p.offset != 0 || len(p.payload) < udpHeaderSize {
++		return
++	}
++	c := connection{
++		local:  netip.AddrPortFrom(p.dst, binary.BigEndian.Uint16(p.payload[2:])),
++		remote: netip.AddrPortFrom(p.src, binary.BigEndian.Uint16(p.payload)),
++	}
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if _, known := r.udp.get(c); !known {
++		r.udp.set(c, true)
++	}
++}
++
++// answers reports whether the packet that this machine sends into the tun answers somebody else
++func (r *replies) answers(p packet) bool {
++	if r.tun.Contains(p.src) || p.src.IsUnspecified() || p.src.Is6() && p.src.IsLinkLocalUnicast() {
++		return false
++	}
++	part := fragments{p.src, p.dst, p.proto, p.id}
++	if p.fragment && p.offset != 0 {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		direct, _ := r.parts.get(part)
++		return direct
++	}
++	direct := false
++	switch p.proto {
++	case protoTCP:
++		direct = r.answersTCP(p)
++	case protoUDP:
++		direct = r.answersUDP(p)
++	case protoICMPv4:
++		if len(p.payload) > 0 {
++			switch p.payload[0] {
++			case 8, 10, 13, 15, 17: // requests
++			default:
++				direct = true
++			}
++		}
++	case protoICMPv6:
++		if len(p.payload) > 0 {
++			t := p.payload[0]
++			direct = t < 128 || t == 129 // errors, and the answer to a ping
++		}
++	}
++	if p.fragment && direct {
++		r.mu.Lock()
++		r.parts.set(part, true)
++		r.mu.Unlock()
++	}
++	return direct
++}
++
++func (r *replies) answersTCP(p packet) bool {
++	if len(p.payload) < tcpHeaderSize {
++		return false
++	}
++	c := connection{
++		local:  netip.AddrPortFrom(p.src, binary.BigEndian.Uint16(p.payload)),
++		remote: netip.AddrPortFrom(p.dst, binary.BigEndian.Uint16(p.payload[2:])),
++	}
++	flags := p.payload[13]
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	switch {
++	case flags&tcpRst != 0:
++		// it opens nothing, and tells the other side what it would not learn otherwise
++		r.tcp.drop(c)
++		return true
++	case flags&(tcpSyn|tcpAck) == tcpSyn:
++		r.tcp.set(c, false)
++		return false
++	case flags&tcpSyn != 0:
++		r.tcp.set(c, true)
++		return true
++	}
++	theirs, known := r.tcp.get(c)
++	if !known {
++		// older than the tun, or not used for long
++		theirs = r.serves(c.local)
++		r.tcp.set(c, theirs)
++	}
++	return theirs
++}
++
++func (r *replies) answersUDP(p packet) bool {
++	if len(p.payload) < udpHeaderSize {
++		return false
++	}
++	c := connection{
++		local:  netip.AddrPortFrom(p.src, binary.BigEndian.Uint16(p.payload)),
++		remote: netip.AddrPortFrom(p.dst, binary.BigEndian.Uint16(p.payload[2:])),
++	}
++	r.mu.Lock()
++	theirs, known := r.udp.get(c)
++	r.mu.Unlock()
++	if known {
++		return theirs
++	}
++	r.arrived()
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	if theirs, known = r.udp.get(c); !known {
++		r.udp.set(c, false)
++	}
++	return theirs
++}
++
++// tooBig is the ICMP packet by which from tells the sender of the packet b that the next link takes no more than mtu
++func tooBig(b []byte, from netip.Addr, mtu int) []byte {
++	if b[0]>>4 == 4 {
++		quoted := b[:min(len(b), int(b[0]&0xf)*4+tcpHeaderSize)]
++		out := make([]byte, ipv4HeaderSize+8+len(quoted))
++		putIPHeader(out, protoICMPv4, from, netip.AddrFrom4([4]byte(b[12:16])))
++		setIPLength(out[:ipv4HeaderSize], len(out))
++		icmp := out[ipv4HeaderSize:]
++		icmp[0], icmp[1] = 3, 4
++		binary.BigEndian.PutUint16(icmp[6:], uint16(mtu))
++		copy(icmp[8:], quoted)
++		binary.BigEndian.PutUint16(icmp[2:], checksum(sum(icmp, 0)))
++		return out
++	}
++	quoted := b[:min(len(b), ipv6HeaderSize+tcpHeaderSize)]
++	out := make([]byte, ipv6HeaderSize+8+len(quoted))
++	putIPHeader(out, protoICMPv6, from, netip.AddrFrom16([16]byte(b[8:24])))
++	setIPLength(out[:ipv6HeaderSize], len(out))
++	icmp := out[ipv6HeaderSize:]
++	icmp[0] = 2
++	binary.BigEndian.PutUint32(icmp[4:], uint32(mtu))
++	copy(icmp[8:], quoted)
++	binary.BigEndian.PutUint16(icmp[2:], transportChecksum(out[:ipv6HeaderSize], protoICMPv6, icmp, nil))
++	return out
++}
++
++// arrivalsFilter lets the beginning of UDP packets through, where link bytes are in front of the IP header.
++// Of a packet in fragments only the first one has the ports
++func arrivalsFilter(link uint32) []bpf.Instruction {
++	return []bpf.Instruction{
++		bpf.LoadAbsolute{Off: link, Size: 1},
++		bpf.ALUOpConstant{Op: bpf.ALUOpAnd, Val: 0xf0},
++		bpf.JumpIf{Cond: bpf.JumpEqual, Val: 0x60, SkipTrue: 5},
++		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: 0x40, SkipTrue: 8},
++		bpf.LoadAbsolute{Off: link + 9, Size: 1},
++		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: protoUDP, SkipTrue: 6},
++		bpf.LoadAbsolute{Off: link + 6, Size: 2},
++		bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: 0x1fff, SkipTrue: 4, SkipFalse: 3},
++		bpf.LoadAbsolute{Off: link + 6, Size: 1},
++		bpf.JumpIf{Cond: bpf.JumpEqual, Val: protoUDP, SkipTrue: 1},
++		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: protoFragment, SkipTrue: 1},
++		bpf.RetConstant{Val: arrivalsCut},
++		bpf.RetConstant{Val: 0},
++	}
++}
+diff --git a/proxy/tun/replies_freebsd.go b/proxy/tun/replies_freebsd.go
+new file mode 100644
+index 0000000..2bbe767
+--- /dev/null
++++ b/proxy/tun/replies_freebsd.go
+@@ -0,0 +1,393 @@
++//go:build freebsd
++
++package tun
++
++import (
++	"context"
++	"encoding/binary"
++	"errors"
++	"net"
++	"net/netip"
++	"os"
++	"slices"
++	"sync"
++	"time"
++	"unsafe"
++
++	"golang.org/x/net/bpf"
++	"golang.org/x/sys/unix"
++
++	xerrors "github.com/xtls/xray-core/common/errors"
++	xnet "github.com/xtls/xray-core/common/net"
++)
++
++const (
++	// arrivalsBuffer is the largest that the system allows unless it is told otherwise (net.bpf.maxbufsize)
++	arrivalsBuffer = 512 << 10
++	// arrivalsEvery is how often what came from the network is read at least. In between the buffer has to
++	// hold it
++	arrivalsEvery = 100 * time.Millisecond
++)
++
++// answering sends the packets that answer somebody else past the tun: through the escape FIB, as they are.
++// The system routes by destination only, so they come out of the tun with everything else. A firewall could
++// send them elsewhere, but only by rules in the middle of somebody's own
++type answering struct {
++	*replies
++	gateway netip.Addr
++	// raw4 takes whole IPv4 packets. FreeBSD has no such thing for IPv6, so raw6 has a socket for each
++	// protocol, and the system writes the header
++	raw4 int
++	raw6 map[byte]int
++
++	// sending keeps the sockets open while a packet is on its way out
++	sending sync.RWMutex
++
++	mu       sync.Mutex
++	arrivals []*arrivals
++	closed   chan struct{}
++	mtu4     int
++	mtu6     int
++	logged   time.Time
++
++	listeners map[netip.AddrPort]struct{}
++	listed    time.Time
++	relist    time.Duration
++}
++
++func newAnswering(gateway netip.Prefix) (*answering, error) {
++	a := &answering{gateway: gateway.Addr(), raw4: -1, raw6: map[byte]int{}, closed: make(chan struct{})}
++	a.replies = newReplies(gateway.Masked(), a.serves, a.collect)
++	var err error
++	if a.raw4, err = rawSocket(unix.AF_INET, unix.IPPROTO_RAW); err == nil {
++		err = os.NewSyscallError("setsockopt", unix.SetsockoptInt(a.raw4, unix.IPPROTO_IP, unix.IP_HDRINCL, 1))
++	}
++	if err != nil {
++		a.close()
++		return nil, xerrors.New("cannot keep the connections that others open to this machine out of the tunnel").Base(err)
++	}
++	for _, proto := range []byte{protoTCP, protoUDP, protoICMPv6, protoFragment} {
++		fd, err := rawSocket(unix.AF_INET6, int(proto))
++		if err != nil {
++			if errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPROTONOSUPPORT) {
++				break // no IPv6 in this kernel
++			}
++			a.close()
++			return nil, xerrors.New("cannot keep the connections that others open to this machine out of the tunnel").Base(err)
++		}
++		a.raw6[proto] = fd
++		if proto == protoICMPv6 {
++			// let nothing in: this socket only sends
++			var none unix.ICMPv6Filter
++			_ = unix.SetsockoptICMPv6Filter(fd, unix.IPPROTO_ICMPV6, unix.ICMP6_FILTER, &none)
++		}
++	}
++	go func() {
++		t := time.NewTicker(arrivalsEvery)
++		defer t.Stop()
++		for {
++			select {
++			case <-a.closed:
++				return
++			case <-t.C:
++				a.collect()
++			}
++		}
++	}()
++	return a, nil
++}
++
++func rawSocket(family, proto int) (int, error) {
++	fd, err := unix.Socket(family, unix.SOCK_RAW|unix.SOCK_CLOEXEC, proto)
++	if err != nil {
++		return -1, os.NewSyscallError("socket", err)
++	}
++	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SETFIB, escapeFib); err != nil {
++		_ = unix.Close(fd)
++		return -1, os.NewSyscallError("setsockopt", err)
++	}
++	return fd, nil
++}
++
++func (a *answering) close() {
++	a.sending.Lock()
++	defer a.sending.Unlock()
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	select {
++	case <-a.closed:
++		return
++	default:
++		close(a.closed)
++	}
++	if a.raw4 >= 0 {
++		_ = unix.Close(a.raw4)
++	}
++	for _, fd := range a.raw6 {
++		_ = unix.Close(fd)
++	}
++	for _, l := range a.arrivals {
++		_ = unix.Close(l.fd)
++	}
++	a.raw4, a.raw6, a.arrivals = -1, nil, nil
++}
++
++// follow is told which routes lead to the network
++func (a *answering) follow(physical []physicalRoute) {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	select {
++	case <-a.closed:
++		return
++	default:
++	}
++	var kept []*arrivals
++	for _, route := range physical {
++		if route.family == unix.AF_INET {
++			a.mtu4 = route.iface.MTU
++		} else {
++			a.mtu6 = route.iface.MTU
++		}
++		same := func(l *arrivals) bool { return l.index == route.iface.Index }
++		if slices.ContainsFunc(kept, same) {
++			continue
++		}
++		if i := slices.IndexFunc(a.arrivals, same); i >= 0 {
++			kept = append(kept, a.arrivals[i])
++			a.arrivals = slices.Delete(a.arrivals, i, i+1)
++			continue
++		}
++		l, err := watchArrivals(route.iface)
++		if err != nil {
++			xerrors.LogWarningInner(context.Background(), err, "[tun] cannot see which UDP packets come in on ", route.iface.Name, ": services of this machine that use UDP answer into the tunnel, so clients on other networks get nothing")
++			continue
++		}
++		kept = append(kept, l)
++	}
++	for _, l := range a.arrivals {
++		_ = unix.Close(l.fd)
++	}
++	a.arrivals = kept
++}
++
++// collect notes the UDP packets that have come from the network until now. What is sent in answer to one
++// comes after it, as the system shows a packet to the watchers of an interface before anybody else
++func (a *answering) collect() {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	for _, l := range a.arrivals {
++		l.read(a.received)
++	}
++}
++
++// serves is replies.serves. The list of a busy machine is long, so it is not read for every question
++func (a *answering) serves(local netip.AddrPort) bool {
++	has := func() bool {
++		_, one := a.listeners[local]
++		_, any := a.listeners[netip.AddrPortFrom(unspecified(local.Addr()), local.Port())]
++		return one || any && isOwn(local.Addr())
++	}
++	if has() {
++		return true
++	}
++	if time.Since(a.listed) < a.relist {
++		return false
++	}
++	began := time.Now()
++	listeners, err := xnet.TCPListeners()
++	if err != nil {
++		xerrors.LogInfoInner(context.Background(), err, "[tun] failed to list who waits for connections")
++	}
++	a.listeners, a.listed = listeners, time.Now()
++	a.relist = max(50*time.Millisecond, 20*a.listed.Sub(began))
++	return has()
++}
++
++func unspecified(addr netip.Addr) netip.Addr {
++	if addr.Is4() {
++		return netip.IPv4Unspecified()
++	}
++	return netip.IPv6Unspecified()
++}
++
++func isOwn(addr netip.Addr) bool {
++	addrs, err := net.InterfaceAddrs()
++	if err != nil {
++		return false
++	}
++	return slices.ContainsFunc(addrs, func(a net.Addr) bool {
++		n, ok := a.(*net.IPNet)
++		return ok && n.IP.Equal(addr.AsSlice())
++	})
++}
++
++// take sends the packet b past the tun if it answers somebody else, and reports whether it did. A packet for
++// the system to read from tun may come of it
++func (a *answering) take(b []byte, tun Tun) bool {
++	p, ok := parsePacket(b, 0)
++	if !ok || !a.answers(p) {
++		return false
++	}
++	a.sending.RLock()
++	defer a.sending.RUnlock()
++	if a.raw4 < 0 {
++		return true // closed
++	}
++	a.mu.Lock()
++	mtu := a.mtu4
++	if p.src.Is6() {
++		mtu = a.mtu6
++	}
++	a.mu.Unlock()
++	var err error
++	if p.src.Is4() {
++		b = b[:binary.BigEndian.Uint16(b[2:])]
++		if mtu > 0 && len(b) > mtu && b[6]&0x40 != 0 {
++			// The connection learns of the smaller link from this, and the packet goes on in fragments
++			// once: nothing else would send it again before it is given up
++			_ = tun.WritePacket(tooBig(b, a.gateway, mtu), nil)
++			b[6] &^= 0x40
++		}
++		err = unix.Sendto(a.raw4, b, 0, &unix.SockaddrInet4{Addr: p.dst.As4()})
++	} else {
++		fd, known := a.raw6[b[6]]
++		if !known {
++			return false
++		}
++		b = b[:ipv6HeaderSize+int(binary.BigEndian.Uint16(b[4:]))]
++		err = sendIPv6(fd, b)
++	}
++	if err != nil {
++		a.failed(err, p)
++	}
++	return true
++}
++
++// sendIPv6 sends the packet b, whose header the system writes again from what it is told of it
++func sendIPv6(fd int, b []byte) error {
++	info := unix.Inet6Pktinfo{Addr: [16]byte(b[8:24])}
++	class := int32(b[0]&0xf)<<4 | int32(b[1]>>4)
++	hops := int32(b[7])
++	oob := slices.Concat(
++		control(unix.IPV6_PKTINFO, unsafe.Pointer(&info), unix.SizeofInet6Pktinfo),
++		control(unix.IPV6_HOPLIMIT, unsafe.Pointer(&hops), 4),
++		control(unix.IPV6_TCLASS, unsafe.Pointer(&class), 4),
++	)
++	return unix.Sendmsg(fd, b[ipv6HeaderSize:], oob, &unix.SockaddrInet6{Addr: [16]byte(b[24:40])}, 0)
++}
++
++func control(kind int32, data unsafe.Pointer, size int) []byte {
++	b := make([]byte, unix.CmsgSpace(size))
++	h := (*unix.Cmsghdr)(unsafe.Pointer(&b[0]))
++	h.Level, h.Type = unix.IPPROTO_IPV6, kind
++	h.SetLen(unix.CmsgLen(size))
++	copy(b[unix.CmsgLen(0):], unsafe.Slice((*byte)(data), size))
++	return b
++}
++
++// failed logs why answers do not leave, once a minute. Both sides of a connection repeat what is lost
++func (a *answering) failed(err error, p packet) {
++	a.mu.Lock()
++	quiet := time.Since(a.logged) < time.Minute || errors.Is(err, unix.ENOBUFS)
++	if !quiet {
++		a.logged = time.Now()
++	}
++	a.mu.Unlock()
++	if quiet {
++		return
++	}
++	reason := "[tun] failed to send the answer of " + p.src.String() + " to " + p.dst.String() + " outside the tunnel"
++	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EPERM) {
++		reason += "; a firewall rule of this machine refuses it"
++	}
++	xerrors.LogWarningInner(context.Background(), err, reason)
++}
++
++// arrivals shows the UDP packets that come in on an interface, before any firewall sees them
++type arrivals struct {
++	index, fd int
++	link      int
++	buffer    []byte
++}
++
++func watchArrivals(iface *net.Interface) (_ *arrivals, err error) {
++	fd, err := unix.Open("/dev/bpf", unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
++	if err != nil {
++		return nil, &os.PathError{Op: "open", Path: "/dev/bpf", Err: err}
++	}
++	defer func() {
++		if err != nil {
++			_ = unix.Close(fd)
++		}
++	}()
++	size := uint32(arrivalsBuffer)
++	if err := ioctlPtr(fd, unix.BIOCSBLEN, unsafe.Pointer(&size)); err != nil {
++		return nil, os.NewSyscallError("BIOCSBLEN", err)
++	}
++	var request struct {
++		name [unix.IFNAMSIZ]byte
++		_    [16]byte
++	}
++	copy(request.name[:], iface.Name)
++	if err := ioctlPtr(fd, unix.BIOCSETIF, unsafe.Pointer(&request)); err != nil {
++		return nil, os.NewSyscallError("BIOCSETIF", err)
++	}
++	var link uint32
++	if err := ioctlPtr(fd, unix.BIOCGDLT, unsafe.Pointer(&link)); err != nil {
++		return nil, os.NewSyscallError("BIOCGDLT", err)
++	}
++	l := &arrivals{index: iface.Index, fd: fd, buffer: make([]byte, size)}
++	switch link {
++	case unix.DLT_EN10MB:
++		l.link = 14
++	case unix.DLT_NULL:
++		l.link = 4
++	case unix.DLT_RAW:
++	default:
++		return nil, xerrors.New("unknown kind of link ", link)
++	}
++	in := uint32(0) // BPF_D_IN
++	if err := ioctlPtr(fd, unix.BIOCSDIRECTION, unsafe.Pointer(&in)); err != nil {
++		return nil, os.NewSyscallError("BIOCSDIRECTION", err)
++	}
++	filter, err := bpf.Assemble(arrivalsFilter(uint32(l.link)))
++	if err != nil {
++		return nil, err
++	}
++	program := unix.BpfProgram{Len: uint32(len(filter)), Insns: (*unix.BpfInsn)(unsafe.Pointer(&filter[0]))}
++	if err := ioctlPtr(fd, unix.BIOCSETF, unsafe.Pointer(&program)); err != nil {
++		return nil, os.NewSyscallError("BIOCSETF", err)
++	}
++	return l, nil
++}
++
++// read calls f with every IP packet that has come since the last time
++func (l *arrivals) read(f func([]byte)) {
++	// The system has two buffers. More than what is in them came later
++	for range 3 {
++		n, err := unix.Read(l.fd, l.buffer)
++		if errors.Is(err, unix.EINTR) {
++			continue
++		}
++		if err != nil || n <= 0 {
++			return // nothing new, or the interface is gone
++		}
++		eachArrival(l.buffer[:n], l.link, f)
++	}
++}
++
++func eachArrival(b []byte, link int, f func([]byte)) {
++	const header = int(unsafe.Offsetof(unix.BpfHdr{}.Hdrlen)) + 2
++	for len(b) >= header {
++		at := int(unsafe.Offsetof(unix.BpfHdr{}.Caplen))
++		caplen := int(binary.NativeEndian.Uint32(b[at:]))
++		hdrlen := int(binary.NativeEndian.Uint16(b[header-2:]))
++		if hdrlen < header || caplen < 0 || hdrlen+caplen > len(b) {
++			return
++		}
++		if caplen > link {
++			f(b[hdrlen+link : hdrlen+caplen])
++		}
++		b = b[min(len(b), (hdrlen+caplen+7)&^7):] // BPF_WORDALIGN
++	}
++}
+diff --git a/proxy/tun/replies_freebsd_test.go b/proxy/tun/replies_freebsd_test.go
+new file mode 100644
+index 0000000..89b0c7c
+--- /dev/null
++++ b/proxy/tun/replies_freebsd_test.go
+@@ -0,0 +1,132 @@
++//go:build freebsd
++
++package tun
++
++import (
++	"net"
++	"net/netip"
++	"os"
++	"slices"
++	"testing"
++	"time"
++)
++
++// What arrives has to be there as soon as the program that gets it, which can answer at once.
++func TestArrivalsAreSeenBeforeTheAnswer(t *testing.T) {
++	if os.Geteuid() != 0 {
++		t.Skip("reading what comes in needs root")
++	}
++	lo, err := net.InterfaceByName("lo0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	l, err := watchArrivals(lo)
++	if err != nil {
++		t.Fatal(err)
++	}
++	server, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer server.Close()
++	client, err := net.Dial("udp", server.LocalAddr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	for _, size := range []int{1, 1200} {
++		if _, err := client.Write(make([]byte, size)); err != nil {
++			t.Fatal(err)
++		}
++		if _, _, err := server.ReadFrom(make([]byte, 2000)); err != nil {
++			t.Fatal(err)
++		}
++		found := false
++		l.read(func(b []byte) {
++			p, ok := parsePacket(b, 1<<16)
++			found = found || ok && p.proto == protoUDP && netip.AddrPortFrom(p.src, uint16(p.payload[0])<<8|uint16(p.payload[1])).String() == client.LocalAddr().String()
++		})
++		if !found {
++			t.Errorf("a packet of %d bytes was answered before it was seen", size)
++		}
++	}
++}
++
++func TestAnsweringKnowsWhoListens(t *testing.T) {
++	a := &answering{}
++	any, err := net.Listen("tcp", ":0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer any.Close()
++	one, err := net.Listen("tcp4", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer one.Close()
++	client, err := net.Dial("tcp4", one.Addr().String())
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer client.Close()
++	at := func(addr string, l net.Addr) netip.AddrPort {
++		return netip.AddrPortFrom(netip.MustParseAddr(addr), l.(*net.TCPAddr).AddrPort().Port())
++	}
++	for _, tc := range []struct {
++		local netip.AddrPort
++		want  bool
++	}{
++		{at("127.0.0.1", one.Addr()), true},
++		{at("127.0.0.2", one.Addr()), false},
++		{at("::1", one.Addr()), false},
++		{at("127.0.0.1", any.Addr()), true},
++		{at("::1", any.Addr()), true},
++		{at("192.0.2.77", any.Addr()), false}, // another machine's, whose connection this one forwards
++		{at("127.0.0.1", client.LocalAddr()), false},
++	} {
++		a.listed = time.Time{}
++		if got := a.serves(tc.local); got != tc.want {
++			t.Errorf("%v: %v, want %v", tc.local, got, tc.want)
++		}
++	}
++}
++
++func TestAnsweringFollowsTheInterfaces(t *testing.T) {
++	if os.Geteuid() != 0 {
++		t.Skip("needs root")
++	}
++	if err := checkEscapeFib(); err != nil {
++		t.Skip(err)
++	}
++	a, err := newAnswering(netip.MustParsePrefix("10.10.20.1/24"))
++	if err != nil {
++		t.Fatal(err)
++	}
++	lo, err := net.InterfaceByName("lo0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	indexes := func() (out []int) {
++		for _, l := range a.arrivals {
++			out = append(out, l.index)
++		}
++		return out
++	}
++	for _, tc := range []struct {
++		physical []physicalRoute
++		want     []int
++	}{
++		{[]physicalRoute{{family: 2, iface: lo}, {family: 28, iface: lo}}, []int{lo.Index}},
++		{[]physicalRoute{{family: 2, iface: lo}, {family: 28, iface: &net.Interface{Index: 9999, Name: "gone9"}}}, []int{lo.Index}},
++		{nil, nil},
++	} {
++		if a.follow(tc.physical); !slices.Equal(indexes(), tc.want) {
++			t.Errorf("%v: watching %v", tc.physical, indexes())
++		}
++	}
++	a.close()
++	a.close()
++	if a.follow([]physicalRoute{{family: 2, iface: lo}}); len(a.arrivals) != 0 {
++		t.Error("it watches again after it was closed")
++	}
++}
+diff --git a/proxy/tun/replies_test.go b/proxy/tun/replies_test.go
+new file mode 100644
+index 0000000..8c5571d
+--- /dev/null
++++ b/proxy/tun/replies_test.go
+@@ -0,0 +1,219 @@
++package tun
++
++import (
++	"encoding/binary"
++	"net/netip"
++	"slices"
++	"testing"
++	"time"
++
++	"golang.org/x/net/bpf"
++)
++
++const (
++	here     = "192.0.2.10"
++	here6    = "2001:db8::10"
++	tunnel   = "10.10.20.2"
++	outside  = "198.51.100.7"
++	outside6 = "2001:db8:1::7"
++)
++
++// ipFrom is a packet from one address to another with that payload
++func ipFrom(proto byte, from, to string, payload []byte) []byte {
++	b := make([]byte, ipv6HeaderSize)
++	n := putIPHeader(b, proto, netip.MustParseAddr(from), netip.MustParseAddr(to))
++	b = append(b[:n:n], payload...)
++	setIPLength(b[:n], len(b))
++	return b
++}
++
++func ports(from, to uint16, size int) []byte {
++	b := make([]byte, size)
++	binary.BigEndian.PutUint16(b, from)
++	binary.BigEndian.PutUint16(b[2:], to)
++	return b
++}
++
++func tcpFrom(from string, fromPort uint16, to string, toPort uint16, flags byte) []byte {
++	t := ports(fromPort, toPort, tcpHeaderSize)
++	t[12], t[13] = 5<<4, flags
++	return ipFrom(protoTCP, from, to, t)
++}
++
++func udpFrom(from string, fromPort uint16, to string, toPort uint16) []byte {
++	u := ports(fromPort, toPort, udpHeaderSize+4)
++	binary.BigEndian.PutUint16(u[4:], uint16(len(u)))
++	return ipFrom(protoUDP, from, to, u)
++}
++
++func testReplies(listeners ...string) *replies {
++	return newReplies(netip.MustParsePrefix("10.10.20.0/24"), func(a netip.AddrPort) bool {
++		return slices.Contains(listeners, a.String())
++	}, func() {})
++}
++
++func expect(t *testing.T, r *replies, what string, b []byte, want bool) {
++	t.Helper()
++	p, ok := parsePacket(b, 0)
++	if !ok {
++		t.Fatalf("%s: not a packet", what)
++	}
++	if got := r.answers(p); got != want {
++		t.Errorf("%s: answers somebody else = %v, want %v", what, got, want)
++	}
++}
++
++func TestRepliesTCP(t *testing.T) {
++	for _, a := range [][2]string{{here, outside}, {here6, outside6}} {
++		me, them := a[0], a[1]
++		r := testReplies(netip.AddrPortFrom(netip.MustParseAddr(me), 22).String())
++
++		expect(t, r, "accepting a connection", tcpFrom(me, 8080, them, 5000, tcpSyn|tcpAck), true)
++		expect(t, r, "its data, though nobody listens any more", tcpFrom(me, 8080, them, 5000, tcpAck), true)
++		expect(t, r, "data of an older connection to a service", tcpFrom(me, 22, them, 5001, tcpAck), true)
++
++		expect(t, r, "opening a connection", tcpFrom(me, 40000, them, 443, tcpSyn), false)
++		expect(t, r, "its data", tcpFrom(me, 40000, them, 443, tcpAck), false)
++		expect(t, r, "data of an older connection that was opened here", tcpFrom(me, 40001, them, 443, tcpAck), false)
++		expect(t, r, "opening a connection from the port of a service", tcpFrom(me, 22, them, 443, tcpSyn), false)
++		expect(t, r, "its data", tcpFrom(me, 22, them, 443, tcpAck), false)
++
++		expect(t, r, "refusing a connection", tcpFrom(me, 81, them, 5002, tcpRst|tcpAck), true)
++		expect(t, r, "opening one with the ports of one that was accepted", tcpFrom(me, 8080, them, 5000, tcpSyn), false)
++		expect(t, r, "its data", tcpFrom(me, 8080, them, 5000, tcpAck), false)
++	}
++	r := testReplies(tunnel + ":22")
++	expect(t, r, "anything from the tunnel's address", tcpFrom(tunnel, 22, outside, 5000, tcpSyn|tcpAck), false)
++	expect(t, r, "a connection that ends", tcpFrom(tunnel, 22, outside, 5000, tcpRst), false)
++	short, _ := parsePacket(ipFrom(protoTCP, here, outside, ports(22, 5000, 8)), 0)
++	if r.answers(short) {
++		t.Error("a TCP header that isn't whole answers nobody")
++	}
++}
++
++func TestRepliesUDP(t *testing.T) {
++	var queued [][]byte
++	r := testReplies()
++	r.arrived = func() {
++		for _, b := range queued {
++			r.received(b)
++		}
++		queued = nil
++	}
++	// What came in is only looked at when it matters, as late as the answer.
++	queued = [][]byte{udpFrom(outside, 5000, here, 53)}
++	expect(t, r, "answering a client", udpFrom(here, 53, outside, 5000), true)
++	expect(t, r, "again", udpFrom(here, 53, outside, 5000), true)
++	expect(t, r, "asking somebody from the same port", udpFrom(here, 53, "203.0.113.1", 53), false)
++
++	// Their answer comes through the tunnel. Should one come from outside, the exchange is still ours.
++	queued = [][]byte{udpFrom("203.0.113.1", 53, here, 53)}
++	r.arrived()
++	expect(t, r, "asking again", udpFrom(here, 53, "203.0.113.1", 53), false)
++
++	expect(t, r, "answering from the tunnel's address", udpFrom(tunnel, 53, outside, 5000), false)
++	queued = [][]byte{udpFrom(outside6, 5000, here6, 53)}
++	expect(t, r, "answering an IPv6 client", udpFrom(here6, 53, outside6, 5000), true)
++
++	// A captured packet is cut.
++	b := udpFrom(outside, 5001, here, 53)
++	binary.BigEndian.PutUint16(b[2:], 1400)
++	r.received(b)
++	expect(t, r, "answering a large packet", udpFrom(here, 53, outside, 5001), true)
++}
++
++func TestRepliesICMP(t *testing.T) {
++	r := testReplies()
++	for kind, want := range map[byte]bool{0: true, 3: true, 11: true, 8: false, 13: false} {
++		expect(t, r, "ICMP", ipFrom(protoICMPv4, here, outside, []byte{kind, 0, 0, 0, 0, 0, 0, 0}), want)
++	}
++	for kind, want := range map[byte]bool{129: true, 1: true, 2: true, 128: false, 135: false} {
++		expect(t, r, "ICMPv6", ipFrom(protoICMPv6, here6, outside6, []byte{kind, 0, 0, 0, 0, 0, 0, 0}), want)
++	}
++	expect(t, r, "another protocol", ipFrom(47, here, outside, make([]byte, 8)), false)
++}
++
++func TestRepliesFragments(t *testing.T) {
++	r := testReplies()
++	r.received(udpFrom(outside, 5000, here, 53))
++	fragment := func(to string, id uint16, field uint16) []byte {
++		b := udpFrom(here, 53, to, 5000)
++		binary.BigEndian.PutUint16(b[4:], id)
++		binary.BigEndian.PutUint16(b[6:], field)
++		return b
++	}
++	expect(t, r, "the first fragment of an answer", fragment(outside, 7, 0x2000), true)
++	expect(t, r, "the last one", fragment(outside, 7, 2), true)
++	expect(t, r, "one of another packet", fragment(outside, 8, 2), false)
++	expect(t, r, "the first fragment of a question", fragment("203.0.113.1", 9, 0x2000), false)
++	expect(t, r, "the last one", fragment("203.0.113.1", 9, 2), false)
++}
++
++func TestRecentForgets(t *testing.T) {
++	r := recent[int]{idle: time.Hour, most: 10}
++	r.set(0, true)
++	for i := 1; i < 1000; i++ {
++		r.set(i, false)
++		if v, ok := r.get(0); !v || !ok {
++			t.Fatalf("what is in use was forgotten after %d others", i)
++		}
++	}
++	if n := len(r.now) + len(r.before); n > 20 {
++		t.Errorf("%d are remembered", n)
++	}
++	if _, ok := r.get(1); ok {
++		t.Error("an old one is remembered though there are too many")
++	}
++	r.since = time.Now().Add(-2 * time.Hour)
++	r.turn()
++	r.since = time.Now().Add(-2 * time.Hour)
++	if _, ok := r.get(0); ok {
++		t.Error("one that is not used is remembered")
++	}
++}
++
++func TestTooBig(t *testing.T) {
++	for _, a := range [][3]string{{here, outside, "10.10.20.1"}, {here6, outside6, "fd00::1"}} {
++		sent := tcpFrom(a[0], 22, a[1], 5000, tcpAck)
++		p, ok := parsePacket(tooBig(sent, netip.MustParseAddr(a[2]), 1400), 0)
++		if !ok || !p.verified() || p.src.String() != a[2] || p.dst.String() != a[0] {
++			t.Fatalf("%+v", p)
++		}
++		if !slices.Equal(p.payload[8:], sent) {
++			t.Errorf("it does not say which packet: %x", p.payload)
++		}
++		if mtu := binary.BigEndian.Uint16(p.payload[6:]); mtu != 1400 {
++			t.Errorf("MTU %d", mtu)
++		}
++	}
++}
++
++func TestArrivalsFilter(t *testing.T) {
++	first := udpFrom(outside, 5000, here, 53)
++	first[6] = 0x20
++	later := udpFrom(outside, 5000, here, 53)
++	later[7] = 1
++	for _, link := range []int{0, 4, 14} {
++		vm, err := bpf.NewVM(arrivalsFilter(uint32(link)))
++		if err != nil {
++			t.Fatal(err)
++		}
++		for name, tc := range map[string]struct {
++			b    []byte
++			want int
++		}{
++			"UDP":                {udpFrom(outside, 5000, here, 53), arrivalsCut},
++			"UDP over IPv6":      {udpFrom(outside6, 5000, here6, 53), arrivalsCut},
++			"IPv6 in fragments":  {ipFrom(protoFragment, outside6, here6, make([]byte, 16)), arrivalsCut},
++			"the first fragment": {first, arrivalsCut},
++			"a later one":        {later, 0},
++			"TCP":                {tcpFrom(outside, 5000, here, 22, tcpSyn), 0},
++			"TCP over IPv6":      {tcpFrom(outside6, 5000, here6, 22, tcpSyn), 0},
++			"ARP":                {make([]byte, 28), 0},
++		} {
++			if n, err := vm.Run(append(make([]byte, link), tc.b...)); err != nil || n != tc.want {
++				t.Errorf("%s with %d bytes in front: %d bytes, %v", name, link, n, err)
++			}
++		}
++	}
++}
+diff --git a/proxy/tun/tun_freebsd.go b/proxy/tun/tun_freebsd.go
+index 5e7e51e..4435548 100644
+--- a/proxy/tun/tun_freebsd.go
++++ b/proxy/tun/tun_freebsd.go
+@@ -33,6 +33,9 @@ const (
+ 	// (FreeBSD's substitute for the per-socket interface binding other
+ 	// platforms use). Requires the boot tunable net.fibs >= 2.
+ 	escapeFib = 1
++
++	// tunSetTransient is TUNSTRANSIENT, _IOW('t', 98, int), from net/if_tun.h
++	tunSetTransient = 0x80047462
+ )
+ 
+ //go:linkname procyield runtime.procyield
+@@ -59,6 +62,9 @@ type FreeBSDTun struct {
+ 	escapeClosed     bool
+ 	routeMonitor     *os.File
+ 	routeMonitorOnce sync.Once
++
++	// answering is nil without autoOutboundsInterface: nothing leaves past the tun then
++	answering *answering
+ }
+ 
+ // escapeRoute remembers one route written into the escape FIB, in the exact
+@@ -97,6 +103,17 @@ func NewTun(options *Config) (Tun, error) {
+ 		_ = tunDev.Close()
+ 		return nil, err
+ 	}
++	// The system then removes the interface with this process, however that ends.
++	// Without it, closing the device drops the IPv4 routes but keeps the IPv6
++	// ones, which lead nowhere until somebody destroys the interface. Older
++	// releases do not have it.
++	if conn, err := tunDev.File().SyscallConn(); err == nil { // Fd would make reading block Close
++		_ = conn.Control(func(fd uintptr) {
++			transient := int32(1)
++			_ = ioctlPtr(int(fd), tunSetTransient, unsafe.Pointer(&transient))
++		})
++	}
++
+ 	// From here the interface exists in the kernel; the wireguard library does
+ 	// not remove it on Close, so every failure path must destroy it too or the
+ 	// next start fails with "interface already exists".
+@@ -112,7 +129,17 @@ func NewTun(options *Config) (Tun, error) {
+ 		return nil, err
+ 	}
+ 
++	var past *answering
++	if options.AutoOutboundsInterface != "" {
++		if past, err = newAnswering(gateway); err != nil {
++			_ = tunDev.Close()
++			destroyInterface(name)
++			return nil, err
++		}
++	}
++
+ 	return &FreeBSDTun{
++		answering:     past,
+ 		device:        tunDev,
+ 		options:       options,
+ 		name:          name,
+@@ -166,18 +193,23 @@ func nextLocalIPv4(gateway netip.Prefix) (netip.Addr, bool) {
+ }
+ 
+ func (t *FreeBSDTun) Start() error {
+-	if err := t.setSystemRoutes(); err != nil {
+-		return err
+-	}
+-
+ 	// Gate on this instance's own option, not the package-global updater,
+ 	// which a previously-removed inbound may have left set. checkEscapeFib
+ 	// already ran in NewTun, before the dialer controller was registered.
++	//
++	// The way past the tun comes first: with the system routes, the answers to
++	// those who are connected to this machine arrive at once.
+ 	if t.autoInterface {
+ 		if err := t.syncEscapeFib(); err != nil {
+-			_ = t.unsetSystemRoutes()
+ 			return err
+ 		}
++	}
++	if err := t.setSystemRoutes(); err != nil {
++		t.unsetEscapeFib()
++		return err
++	}
++
++	if t.autoInterface {
+ 		fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
+ 		if err != nil {
+ 			t.unsetEscapeFib()
+@@ -217,10 +249,17 @@ func (t *FreeBSDTun) Close() error {
+ 		}
+ 	})
+ 	t.unsetSystemDNS()
+-	t.closeEscapeFib()
++	// The other way round, answers would have no way out in between.
+ 	routeErr := t.unsetSystemRoutes()
++	t.closeEscapeFib()
+ 	name, nameErr := t.Name()
+ 	closeErr := t.device.Close()
++	if errors.Is(closeErr, unix.ENXIO) {
++		closeErr = nil // a transient interface is gone already
++	}
++	if t.answering != nil {
++		t.answering.close()
++	}
+ 	// The wireguard tun device does not tear the interface down on FreeBSD,
+ 	// so an unclean shutdown would leave utun<n> behind and the next start
+ 	// would fail with "interface already exists"; destroy it explicitly.
+@@ -478,6 +517,9 @@ func (t *FreeBSDTun) ReadPacket(b []byte) ([]byte, error) {
+ 		if err != nil {
+ 			return nil, err
+ 		}
++		if t.answering != nil && t.answering.take(b[tunHeaderSize:n], t) {
++			continue
++		}
+ 		return b[tunHeaderSize:n], nil
+ 	}
+ }
+@@ -740,7 +782,7 @@ func execRoute(fib int, messageType int, interfaceIndex int, destination netip.P
+ 	case gateway.Is4():
+ 		gatewayAddr = &route.Inet4Addr{IP: gateway.As4()}
+ 	default:
+-		gatewayAddr = &route.Inet6Addr{IP: gateway.As16()}
++		gatewayAddr = scopedInet6(gateway, interfaceIndex)
+ 	}
+ 
+ 	if destination.Addr().Is4() {
+@@ -775,6 +817,18 @@ func execRoute(fib int, messageType int, interfaceIndex int, destination netip.P
+ 	return err
+ }
+ 
++// scopedInet6 adds the interface to a link-local gateway, which most IPv6 routers are. The
++// system takes a route to a gateway without it, and then finds nobody at that address. The
++// destination of the route to the gateway's network must not have it: the next route, through
++// that gateway, is refused then.
++func scopedInet6(addr netip.Addr, interfaceIndex int) *route.Inet6Addr {
++	scoped := &route.Inet6Addr{IP: addr.As16()}
++	if addr.IsLinkLocalUnicast() {
++		scoped.ZoneID = interfaceIndex
++	}
++	return scoped
++}
++
+ func findOutboundInterface(tunIndex int, fixedName string) (*net.Interface, error) {
+ 	if fixedName != "" {
+ 		iface, err := net.InterfaceByName(fixedName)
+@@ -957,6 +1011,10 @@ func (t *FreeBSDTun) syncEscapeFib() error {
+ 		return err
+ 	}
+ 
++	if t.answering != nil {
++		t.answering.follow(physical)
++	}
++
+ 	desired := make([]escapeRoute, 0, 2*len(physical))
+ 	for _, p := range physical {
+ 		desired = append(desired,
+diff --git a/proxy/tun/tun_freebsd_test.go b/proxy/tun/tun_freebsd_test.go
+index 80b946e..6cdb2a2 100644
+--- a/proxy/tun/tun_freebsd_test.go
++++ b/proxy/tun/tun_freebsd_test.go
+@@ -559,3 +559,12 @@ func TestEscapeFibStaysEmptyAfterClose(t *testing.T) {
+ 		t.Fatal("the escape routes came back after Close")
+ 	}
+ }
++
++func TestLinkLocalGatewayHasItsInterface(t *testing.T) {
++	if a := scopedInet6(netip.MustParseAddr("fe80::2"), 7); a.ZoneID != 7 {
++		t.Errorf("link-local: zone %d", a.ZoneID)
++	}
++	if a := scopedInet6(netip.MustParseAddr("2001:db8::2"), 7); a.ZoneID != 0 {
++		t.Errorf("global: zone %d", a.ZoneID)
++	}
++}

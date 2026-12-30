@@ -363,7 +363,7 @@ func configDir(id identity.Identity) (string, error) {
 // assetDir holds geoip.dat/geosite.dat next to the binary; a service's working
 // directory is "/", so "." would find nothing.
 func assetDir() string {
-	exe, err := os.Executable()
+	exe, err := paths.Executable()
 	if err != nil {
 		return "."
 	}

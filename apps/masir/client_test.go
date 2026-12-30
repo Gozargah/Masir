@@ -22,6 +22,9 @@ func TestExplainCommonFailures(t *testing.T) {
 		"configure system DNS: set up the DNS firewall rule: exit status 1: Error: syntax error":                     "masir logs",
 		"failed to start proxy > proxy/tun: failed to add interface address fd00::1/64 > permission denied":          "masir logs",
 		"configure tunnel routes: route traffic to the tunnel: permission denied":                                    "masir logs",
+		"start xray: resolvconf did not apply 10.10.20.1 to any resolver (resolvconf=NO?)":                           "/etc/resolvconf.conf",
+		"app/proxyman/inbound: failed to start proxy > default route not found":                                      "no default route",
+		"set up the tunnel: the tunnel needs a second routing table: add net.fibs=2 to /boot/loader.conf":            "net.fibs=2",
 		"failed to load code geosite:category-nope":                                                                  "geo data",
 	} {
 		if got := explain(msg); !strings.Contains(strings.ToLower(got.plain()), strings.ToLower(want)) {

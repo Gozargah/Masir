@@ -4,7 +4,6 @@ package xray
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -119,29 +118,6 @@ type macDNS struct {
 	server     localServer
 	active     string
 	pending    bool // a restore failed; DNS may need to be stopped or reapplied
-}
-
-func tunDNS(p *Profile) (raw string, name string, servers []string, gateway []string, err error) {
-	for _, in := range p.inbounds {
-		if in.Tag != "tun-in" {
-			continue
-		}
-		var config struct {
-			Protocol string `json:"protocol"`
-			Settings struct {
-				Name    string   `json:"name"`
-				DNS     []string `json:"dns"`
-				Gateway []string `json:"gateway"`
-			} `json:"settings"`
-		}
-		if err := json.Unmarshal(in.JSON, &config); err != nil {
-			return "", "", nil, nil, err
-		}
-		if config.Protocol == "tun" {
-			return string(in.JSON), config.Settings.Name, config.Settings.DNS, config.Settings.Gateway, nil
-		}
-	}
-	return "", "", nil, nil, nil
 }
 
 func (m *macDNS) before(p *Profile) error {

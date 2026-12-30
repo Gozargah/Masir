@@ -44,6 +44,9 @@ make lima-cli-test                                 # the CLI in a real terminal,
   `masir connect`, `daemonStarter`, `remote.go` or the trial), and on Ubuntu and Alpine
   `scripts/lima/doas-test.sh` (`doas` instead of sudo, for changes to `elevator.go`,
   `asRootDo`, `elevatedFrom` or what masir says about root).
+- FreeBSD (`apps/masir`, `libs/masir-core`, `libs/masir-daemon`; no desktop app) has no `make`
+  target: vet with `GOOS=freebsd go vet ./...` in those modules, and try service, tunnel and DNS
+  changes in a VM (`docs/freebsd.md`, `scripts/freebsd-guest-test.sh`).
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -247,6 +250,14 @@ subscriptions while smoke-testing unless that is the change under test.
   measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
   address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
   session across every change.
+- **FreeBSD's supervisor restarts every exit.** `daemon -r` can't tell a clean exit from a
+  crash, so an exit that was asked for goes through `service.EndSupervision`; a new way to stop
+  the daemon must too, or it comes back. The tunnel's own sockets use FIB 1 (`EscapeFIB`): a
+  socket the daemon opens outside Xray while the tunnel runs needs it as well, as the latency
+  probes do. Replies to connections from outside leave through it too, sent by the TUN's reader
+  (`patches/xray-tun-freebsd-replies.patch`); never with firewall rules, which belong to the
+  administrator. A process that outlives an update asks `paths.Executable`, not `os.Executable`:
+  FreeBSD can't answer that once the file was replaced.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

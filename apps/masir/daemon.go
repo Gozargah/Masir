@@ -1004,13 +1004,14 @@ func ensurePrivilegedFor(why string, trial bool) error {
 var ensureRootDir = paths.EnsureRootDir
 
 // ensureInstallRoots protects the install path components before installation: /Library
-// and its helper directory on macOS, /usr/local/lib on Linux, and the service directory.
+// and its helper directory on macOS, /usr/local/lib on Linux and FreeBSD, and the service
+// directory.
 func ensureInstallRoots(goos, dir string) error {
 	var roots []string
 	switch goos {
 	case "darwin":
 		roots = []string{"/Library", path.Dir(dir), dir}
-	case "linux":
+	case "linux", "freebsd":
 		roots = []string{path.Dir(dir), dir}
 	default:
 		return nil
@@ -1219,7 +1220,7 @@ func asRootByHand(argv []string) string {
 		return ""
 	}
 	switch filepath.Base(argv[0]) {
-	case "systemctl", "rc-service", "launchctl":
+	case "systemctl", "rc-service", "launchctl", "service":
 		return "masir daemon restart"
 	}
 	if len(argv) < 3 || argv[1] != "daemon" {

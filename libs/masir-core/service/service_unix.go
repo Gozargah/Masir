@@ -12,14 +12,17 @@ import (
 	"time"
 )
 
-// DefinitionPath is the file that defines the service: the launchd plist, or on Linux what
-// the init system that runs reads. Empty where there is no service manager to install into.
+// DefinitionPath is the file that defines the service: the launchd plist, the rc.d script on
+// FreeBSD, or on Linux what the init system that runs reads. Empty where there is no service
+// manager to install into.
 func DefinitionPath() string {
 	switch runtime.GOOS {
 	case "darwin":
 		return "/Library/LaunchDaemons/" + Label + ".plist"
 	case "linux":
 		return linuxDefinitionPath()
+	case "freebsd":
+		return "/usr/local/etc/rc.d/" + RCName
 	default:
 		return ""
 	}
@@ -65,6 +68,8 @@ func queryStatus() Info {
 		return darwinStatus()
 	case "linux":
 		return linuxStatus()
+	case "freebsd":
+		return rcStatus()
 	}
 	return Info{}
 }

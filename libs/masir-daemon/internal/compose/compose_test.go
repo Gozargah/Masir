@@ -314,19 +314,15 @@ func TestTunNamePlatforms(t *testing.T) {
 	old := goos
 	defer func() { goos = old }()
 	for _, tc := range []struct {
-		os    string
-		named bool
+		os   string
+		name string // empty: Xray picks
 	}{
-		{"darwin", true}, {"linux", true}, {"windows", false}, {"freebsd", false},
+		{"darwin", `^utun\d+$`}, {"linux", `^utun\d+$`}, {"windows", ""}, {"freebsd", `^masir\d+$`},
 	} {
 		goos = tc.os
 		got := TunName()
-		if tc.named {
-			if !regexp.MustCompile(`^utun\d+$`).MatchString(got) {
-				t.Errorf("%s: TunName = %q, want a free utunN", tc.os, got)
-			}
-		} else if got != "" {
-			t.Errorf("%s: TunName = %q, want empty (Xray picks)", tc.os, got)
+		if tc.name == "" && got != "" || !regexp.MustCompile(tc.name).MatchString(got) {
+			t.Errorf("%s: TunName = %q, want %q", tc.os, got, tc.name)
 		}
 	}
 }

@@ -102,7 +102,7 @@ func run(check bool) error {
 func shipped() ([]module, error) {
 	seen := map[string]module{}
 	for _, app := range []string{"apps/masir", "apps/masir-gui"} {
-		for _, goos := range []string{"darwin", "linux", "windows"} {
+		for _, goos := range []string{"darwin", "linux", "windows", "freebsd"} {
 			// -e: listing another system's packages needs its cgo files to be left out.
 			cmd := exec.Command("go", "list", "-e", "-deps", "-f", "{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Version}}\t{{.Dir}}{{end}}{{end}}", ".")
 			cmd.Dir = app

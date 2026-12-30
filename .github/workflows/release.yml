@@ -331,9 +331,9 @@ jobs:
             exit 1
           fi
           # Full CLI archives are also the compatibility fallback for already installed
-          # binary-only updaters. Require all six even if the notes table changes.
+          # binary-only updaters. Require all eight even if the notes table changes.
           version="${GITHUB_REF_NAME#v}"
-          for os in darwin linux windows; do
+          for os in darwin linux windows freebsd; do
             ext=tar.gz
             [ "$os" != windows ] || ext=zip
             for arch in amd64 arm64; do

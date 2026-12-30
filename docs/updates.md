@@ -221,9 +221,9 @@ a moment later. The daemon starts it when it restarts itself into a new version;
 elevated `import-desktop`, `sync-unit`, `install-package` or `rollback` starts it before it
 restarts the service.
 
-- A connection that a program opens meanwhile goes on afterwards on Linux. On Windows and
-  macOS its address goes away with the hold, so it fails at once and the program can try
-  again; on macOS the hold refuses it for that (the first 4,096).
+- A connection that a program opens meanwhile goes on afterwards on Linux. On Windows,
+  macOS and FreeBSD its address goes away with the hold, so it fails at once and the program
+  can try again; on macOS and FreeBSD the hold refuses it for that (the first 4,096).
 - It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
   off.
 - After 30 seconds (`hold.Limit`) it ends anyway. A machine on which the hold itself needs
@@ -231,7 +231,7 @@ restarts the service.
   because the new daemon is as slow there. **A failed update then has network, but
   without the tunnel**, and the system's DNS is restored. The same happens at once when
   the hold's process dies: the system removes its TUN and routes. If it is killed on
-  macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
+  macOS, Linux or FreeBSD and no new daemon starts either, the DNS stays with masir until one does,
   as after a crash (`masir daemon start`). On Linux systemd ends it
   when the new version crashes, so the network is back sooner there. OpenRC's supervisor
   starts the new version again instead, and the hold waits for that until its limit.
@@ -244,7 +244,8 @@ restarts the service.
   more specific route than the hold. The hold's lock, `/var/run/masir/hold.lock`, tells
   them. Whoever changes the system's DNS has a second lock, a daemon for as long as its
   tunnel runs, so the end of a hold can't undo what a daemon that is just starting has set
-  up. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
+  up. FreeBSD does the same with an entry of its own in `resolvconf`, since Xray removes the
+  tunnel's. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
   hold: during an offline desktop import or a rollback they can still reach the local
   resolver. Those run from a directory that the driver can't be loaded from, so a copy of
   `wintun.dll` stays in `%ProgramFiles%\masir-hold` until the service is removed.

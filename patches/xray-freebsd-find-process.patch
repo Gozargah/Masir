@@ -1,0 +1,274 @@
+diff --git a/common/net/find_process_freebsd.go b/common/net/find_process_freebsd.go
+new file mode 100644
+index 0000000..6b18ed9
+--- /dev/null
++++ b/common/net/find_process_freebsd.go
+@@ -0,0 +1,163 @@
++//go:build freebsd && (amd64 || arm64)
++
++package net
++
++import (
++	"encoding/binary"
++	"net"
++	"net/netip"
++	"path/filepath"
++	"strings"
++
++	"golang.org/x/sys/unix"
++
++	"github.com/xtls/xray-core/common/errors"
++)
++
++// Offsets of the fields read from the kernel's sysctl structures. They are the same in FreeBSD
++// 13.5, 14.3 and 15 on 64-bit platforms. Each record starts with its own length, and the
++// structures carry spare fields, so a later release that uses those still parses.
++const (
++	// struct xinpcb (netinet/in_pcb.h)
++	xinpcbSocket  = 16  // xi_socket.xso_so
++	xinpcbLport   = 254 // inp_inc.inc_ie.ie_lport
++	xinpcbLaddr   = 272 // inp_inc.inc_ie.ie_dependladdr
++	xinpcbVflag   = 392 // inp_vflag
++	xinpcbMinSize = 393
++
++	// struct xtcpcb (netinet/tcp_var.h) is a length followed by a struct xinpcb.
++	xtcpcbInp = 8
++
++	inpIPv4 = 0x1 // INP_IPV4
++
++	// struct xfile (sys/file.h)
++	xfilePid     = 8  // xf_pid
++	xfileData    = 56 // xf_data: the struct socket of a socket's descriptor
++	xfileMinSize = 64
++)
++
++// FindProcess implements the lookup as sockstat(1) does: the protocol's list of sockets
++// has the one bound to the source, and the system's list of open files has its owner.
++func FindProcess(network, srcIP string, srcPort uint16, destIP string, destPort uint16) (PID int, Name string, AbsolutePath string, err error) {
++	src, err := netip.ParseAddr(srcIP)
++	if err != nil {
++		return 0, "", "", errors.New("invalid source address ", srcIP).Base(err)
++	}
++	src = src.Unmap().WithZone("")
++	isLocal, err := isLocalNow(src)
++	if err != nil {
++		return 0, "", "", errors.New("failed to determine if address is local: ", err)
++	}
++	if !isLocal {
++		return 0, "", "", ErrNotLocal
++	}
++
++	inp := 0
++	switch network {
++	case "tcp":
++		inp = xtcpcbInp
++	case "udp":
++	default:
++		panic("Unsupported network type for process lookup.")
++	}
++	list, err := unix.SysctlRaw("net.inet." + network + ".pcblist")
++	if err != nil {
++		return 0, "", "", errors.New("could not list sockets").Base(err)
++	}
++	socket := findSocket(list, inp, src, srcPort)
++	if socket == 0 {
++		return 0, "", "", errors.New("connection for ", srcIP, ":", srcPort, " not found")
++	}
++	files, err := unix.SysctlRaw("kern.file")
++	if err != nil {
++		return 0, "", "", errors.New("could not list open files").Base(err)
++	}
++	pid := findSocketOwner(files, socket)
++	if pid == 0 {
++		return 0, "", "", errors.New("no process found for ", srcIP, ":", srcPort)
++	}
++	raw, err := unix.SysctlRaw("kern.proc.pathname", pid)
++	if err != nil {
++		return 0, "", "", errors.New("could not get process name for PID ", pid).Base(err)
++	}
++	path := strings.TrimRight(string(raw), "\x00")
++	return pid, filepath.Base(path), path, nil
++}
++
++// isLocalNow is IsLocal without its cache, which is up to a minute old: a tunnel that came
++// up since has the source address, and its first connections would pass for foreign ones.
++func isLocalNow(addr netip.Addr) (bool, error) {
++	addrs, err := net.InterfaceAddrs()
++	if err != nil {
++		return false, err
++	}
++	for _, a := range addrs {
++		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(addr.AsSlice()) {
++			return true, nil
++		}
++	}
++	return false, nil
++}
++
++// findSocket returns the kernel address of the socket bound to addr and port, or of one
++// bound to the port on every address. inp is where each record keeps its struct xinpcb.
++func findSocket(list []byte, inp int, addr netip.Addr, port uint16) uint64 {
++	var wildcard uint64
++	first := true
++	eachRecord(list, func(record []byte) bool {
++		if first { // struct xinpgen opens the list
++			first = false
++			return true
++		}
++		if len(record) < inp+xinpcbMinSize {
++			return true // the closing struct xinpgen
++		}
++		record = record[inp:]
++		if binary.BigEndian.Uint16(record[xinpcbLport:]) != port {
++			return true
++		}
++		// An IPv4 address fills the last four of the sixteen bytes. An IPv6 socket that
++		// talks IPv4 carries both flags or IPv4's.
++		var local netip.Addr
++		if raw := [16]byte(record[xinpcbLaddr:]); record[xinpcbVflag]&inpIPv4 != 0 {
++			local = netip.AddrFrom4([4]byte(raw[12:]))
++		} else {
++			local = netip.AddrFrom16(raw).Unmap()
++		}
++		socket := binary.NativeEndian.Uint64(record[xinpcbSocket:])
++		if local == addr {
++			wildcard = socket
++			return false
++		}
++		if wildcard == 0 && local.IsUnspecified() && (local.Is4() == addr.Is4() || local.Is6()) {
++			wildcard = socket
++		}
++		return true
++	})
++	return wildcard
++}
++
++// findSocketOwner returns the process that has the socket open, or 0.
++func findSocketOwner(files []byte, socket uint64) int {
++	pid := 0
++	eachRecord(files, func(record []byte) bool {
++		if len(record) < xfileMinSize || binary.NativeEndian.Uint64(record[xfileData:]) != socket {
++			return true
++		}
++		pid = int(int32(binary.NativeEndian.Uint32(record[xfilePid:])))
++		return false
++	})
++	return pid
++}
++
++// eachRecord calls f with every record of a list whose records start with their length,
++// until f returns false.
++func eachRecord(list []byte, f func(record []byte) bool) {
++	for len(list) >= 8 {
++		size := binary.NativeEndian.Uint64(list)
++		if size < 8 || size > uint64(len(list)) || !f(list[:size]) {
++			return
++		}
++		list = list[size:]
++	}
++}
+diff --git a/common/net/find_process_freebsd_test.go b/common/net/find_process_freebsd_test.go
+new file mode 100644
+index 0000000..c7b1976
+--- /dev/null
++++ b/common/net/find_process_freebsd_test.go
+@@ -0,0 +1,89 @@
++//go:build freebsd && (amd64 || arm64)
++
++package net
++
++import (
++	"net"
++	"os"
++	"testing"
++	"time"
++)
++
++func TestFindProcessFindsThisProcess(t *testing.T) {
++	want, err := os.Executable()
++	if err != nil {
++		t.Fatal(err)
++	}
++	check := func(t *testing.T, network string, addr net.Addr, port int, ip string) {
++		t.Helper()
++		pid, name, path, err := FindProcess(network, ip, uint16(port), "", 0)
++		if err != nil || pid != os.Getpid() || path != want || name == "" {
++			t.Fatalf("FindProcess(%s, %v) = %d %q %q, %v; want %d %q", network, addr, pid, name, path, err, os.Getpid(), want)
++		}
++	}
++	for _, tc := range []struct{ name, listen, dial, ip string }{
++		{"ipv4", "127.0.0.1:0", "127.0.0.1", "127.0.0.1"},
++		{"ipv6", "[::1]:0", "::1", "::1"},
++	} {
++		t.Run("tcp "+tc.name, func(t *testing.T) {
++			l, err := net.Listen("tcp", tc.listen)
++			if err != nil {
++				t.Skip(err)
++			}
++			defer l.Close()
++			c, err := net.Dial("tcp", l.Addr().String())
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer c.Close()
++			check(t, "tcp", c.LocalAddr(), c.LocalAddr().(*net.TCPAddr).Port, tc.ip)
++		})
++		t.Run("udp "+tc.name, func(t *testing.T) {
++			c, err := net.ListenPacket("udp", tc.listen)
++			if err != nil {
++				t.Skip(err)
++			}
++			defer c.Close()
++			check(t, "udp", c.LocalAddr(), c.LocalAddr().(*net.UDPAddr).Port, tc.ip)
++		})
++	}
++	t.Run("udp on every address", func(t *testing.T) {
++		c, err := net.ListenPacket("udp", ":0")
++		if err != nil {
++			t.Fatal(err)
++		}
++		defer c.Close()
++		check(t, "udp", c.LocalAddr(), c.LocalAddr().(*net.UDPAddr).Port, "127.0.0.1")
++	})
++}
++
++func TestFindProcessUnknownPort(t *testing.T) {
++	c, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	port := c.LocalAddr().(*net.UDPAddr).Port
++	c.Close()
++	if pid, _, _, err := FindProcess("udp", "127.0.0.1", uint16(port), "", 0); err == nil {
++		t.Fatalf("found process %d for a closed socket", pid)
++	}
++	if _, _, _, err := FindProcess("tcp", "192.0.2.1", 1, "", 0); err != ErrNotLocal {
++		t.Fatalf("a foreign address = %v, want ErrNotLocal", err)
++	}
++}
++
++// The tunnel's address appears after the first lookups; a cached list doesn't have it.
++func TestFindProcessKnowsANewAddress(t *testing.T) {
++	old := localIPCache.Load()
++	t.Cleanup(func() { localIPCache.Store(old) })
++	localIPCache.Store(&localIPCacheEntry{lastUpdate: time.Now()})
++	c, err := net.ListenPacket("udp", "127.0.0.1:0")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer c.Close()
++	port := c.LocalAddr().(*net.UDPAddr).Port
++	if pid, _, _, err := FindProcess("udp", "127.0.0.1", uint16(port), "", 0); err != nil || pid != os.Getpid() {
++		t.Fatalf("FindProcess = %d, %v; want %d", pid, err, os.Getpid())
++	}
++}
+diff --git a/common/net/find_process_others.go b/common/net/find_process_others.go
+index f4cdaf3..ce346dc 100644
+--- a/common/net/find_process_others.go
++++ b/common/net/find_process_others.go
+@@ -1,4 +1,4 @@
+-//go:build !windows && !linux && !android && !darwin
++//go:build !windows && !linux && !android && !darwin && (!freebsd || (!amd64 && !arm64))
+ 
+ package net
+ 

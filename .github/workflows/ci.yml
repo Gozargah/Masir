@@ -49,6 +49,13 @@ jobs:
           cache-dependency-path: "**/go.sum"
       - name: Third-party notices are current
         run: go run ./libs/masir-core/cmd/notices -check
+      # The snapshot below compiles the FreeBSD command line; this also type-checks its tests.
+      # No runner has FreeBSD: docs/freebsd.md says how to run them.
+      - name: Vet FreeBSD
+        run: |
+          for module in apps/masir libs/masir-core libs/masir-daemon; do
+            (cd "$module" && GOOS=freebsd go vet ./...)
+          done
       - name: Build every OS and architecture
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:

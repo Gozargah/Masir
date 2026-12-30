@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
 const (
@@ -26,7 +28,7 @@ const (
 const probeTunMissingExit = 3
 
 var errProbeTunMissing = errors.New("probe TUN interface disappeared")
-var executablePath = sync.OnceValues(os.Executable)
+var executablePath = paths.Executable
 
 type probeRequest struct {
 	Config  []byte
