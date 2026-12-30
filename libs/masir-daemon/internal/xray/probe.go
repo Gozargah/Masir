@@ -157,7 +157,12 @@ func runProbe(ctx context.Context, req probeRequest, count int, report func(prob
 		req.Options.TunName = currentTunName()
 	}
 	err := runProbeWorker(ctx, req, count, report)
-	if errors.Is(err, errProbeTunMissing) && currentTunName != nil {
+	if currentTunName == nil || ctx.Err() != nil {
+		return err
+	}
+	// A probe that began without a TUN may have ended inside one that started meanwhile.
+	started := probesAvoidTun && req.Options.TunName == "" && currentTunName() != ""
+	if errors.Is(err, errProbeTunMissing) || started {
 		// Retry even when the name is unchanged: an apply can recreate the TUN
 		// with the same preserved name, and the new interface needs a fresh lookup.
 		req.Options.TunName = currentTunName()
@@ -262,8 +267,15 @@ func serveProbe(input io.Reader, output io.Writer) error {
 	if err := json.NewDecoder(io.LimitReader(input, maxProbeInput)).Decode(&req); err != nil {
 		return err
 	}
-	if err := configureProbeInterface(req.Options.TunName); err != nil {
+	outside, err := configureProbeInterface(req.Options.TunName)
+	if err != nil {
 		return err
+	}
+	if outside {
+		req.Options.DNSServers = probeDNSServers(req.Options.DNSServers)
+		useProbeDNS(req.Options.DNSServers)
+	} else {
+		req.Options.DNSServers = nil // the system's resolver uses the physical network itself
 	}
 	encoder := json.NewEncoder(output)
 	d, err := measureDelayLocal(context.Background(), req.Config, req.Options)
