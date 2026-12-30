@@ -1,6 +1,6 @@
 # Latency probes and the tunnel
 
-A latency probe measures the real network. While Masir's TUN runs on macOS or Windows, a
+A latency probe measures the real network. While Masir's TUN runs on macOS, Windows or FreeBSD, a
 probe's connections and its name lookups leave by the physical network and don't go through
 Masir's own tunnel. `masir status` and the app's connection check use the same probes.
 
@@ -21,6 +21,9 @@ connection fails. It never falls back to the routes. Sockets to this computer it
   itself: the default route that isn't the TUN's, Wi-Fi first. Masir's WFP filter permits
   its own executable on every interface. The filter therefore doesn't block a probe, and it
   doesn't keep one out of the tunnel either; the binding does that.
+- **FreeBSD**: a socket can't be bound to an interface, so it gets the second routing table
+  (`SO_SETFIB`), as the daemon's own do. That table only has the machine's default route and
+  its gateway's network, never a way into the TUN ([FreeBSD](freebsd.md)).
 
 The TUN is looked up by name for every socket, because applying a change can recreate it
 with another index. If it is gone, the helper stops and the daemon measures once more with
@@ -29,8 +32,9 @@ again when one has started by its end. Its first connections may have entered th
 
 ## Name lookups
 
-The system's resolver leads into the tunnel: to Masir's listener on macOS, and through the
-DNS Client service, which the WFP filter keeps inside, on Windows. A probe asks the plain
+The system's resolver leads into the tunnel: to Masir's listener on macOS, through the
+DNS Client service, which the WFP filter keeps inside, on Windows, and to the TUN's own
+address on FreeBSD. A probe asks the plain
 servers in the `dnsServers` setting ("Bootstrap DNS") instead, over bound sockets, as the
 running Xray does for the names of proxy servers. If those servers can't be reached, the
 lookup fails and doesn't use the system's resolver. Without the TUN, probes use the system's
