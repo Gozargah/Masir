@@ -203,6 +203,7 @@ func (a *app) ruleDestinationRows(p palette) {
 		_, title, _ := serverDisplay(items[i].srv)
 		return title
 	}
+	a.rulePage.destinations.Menu = a.serverRowMenu(serverItemMenu(items))
 	containListScroll(indexedList(a.rulePage.destinations, len(items), func(i int) {
 		it := items[i]
 		if it.group != nil {

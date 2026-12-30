@@ -132,6 +132,20 @@ subscriptions while smoke-testing unless that is the change under test.
   removal must name the uid the service serves (`--user`, or sudo's `SUDO_UID` as the
   daemon's own fallback): sudo sets the real uid to 0, so `os.Getuid()` names root, which
   no daemon serves, and the port wait would refuse after the service was already gone.
+- **A network change makes shared connections untrustworthy.** After sleep or a move to
+  another network, the DoH connection and an outbound's shared ones die silently, and Xray
+  takes a minute to notice. `internal/xray/reconnect.go` renews them on a lost address,
+  after sleep, and when DNS goes silent. It must drain old outbounds, not close them, and
+  never answer a lookup outside the DoH path. See `docs/macos-tun-dns.md`.
+- **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
+  before the old daemon's goes away, so nothing leaves around the tunnel until the new one
+  runs. Work that restarts the service for an update goes through `holdTrafficFn`
+  (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
+  ends after `hold.Limit` whatever the new version does, a failed hold never stops an
+  update, and it is its own process with nothing left behind when it dies. Don't replace it
+  with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
+  system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
+  `docs/updates.md`.
 - **On Unix the CLI is a client, not a supervisor, and never runs as root.** A root
   `masir` reads root's config directory and looks for root's socket, while the daemon it
   starts serves `SUDO_UID`: they never meet, and the command waits out a timeout it
@@ -207,6 +221,27 @@ subscriptions while smoke-testing unless that is the change under test.
   `scripts/build-gui.sh` and `scripts/dev-gui.sh`) compile
   `apps/masir-gui/router_transition_patched.go`, so the normal test loop uses the stock
   router and `router_transition_stock.go`. Edit the transition in `app.pageTransition`.
+- **Rows are reordered by dragging, up and down alone.** Give `listState` a `Reorder` and a
+  `Lifted` look (`reorder.go`, `list_state.go`); no menu or button moves a row, the command
+  line has those. `patches/mygo-list-reorder-room.patch` keeps the row dragged in its
+  column and inside its list, and has the other rows slide out of its way, so the gap is
+  where a drop puts it. The slide only paints: a row keeps its place in the layout and shows
+  beside it, as a `Draggable` does. The patch changes nothing in MyGo's API, so there is no
+  `mygo_patched` code for it, and the stock MyGo of the headless tests draws a line and lets
+  the row follow the pointer sideways: its own tests are in the patch
+  (`ui/masir_reorder_lock_test.go`, run with `GOWORK=off go test ./ui` in a patched copy of
+  MyGo), and by hand a drag in a `make gui-dev` window shows it. A row's child must not take
+  `OnPointer`, which stops a drag that starts there; its context menu goes in
+  `listState.Menu`. A list under a search offers no drag: what is between two rows isn't shown.
+  A list with other rows in it, as headers or the hint under the rules, sets
+  `listState.Group`, so a row is dropped only in its own group;
+  `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
+  `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
+- **A provider's list keeps the provider's order.** The order a person gives the servers of
+  a subscription is saved beside it (`order.json`) and laid over what the daemon lists
+  (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go
+  by the provider's list, so a move of a row can't change what runs. Don't look servers up
+  in the arranged list. My Servers has no provider: its own list is reordered.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -133,6 +134,12 @@ type app struct {
 	// latencyGen advances when config content rotates, so delayed probe results
 	// from the previous content cannot be recorded under the same key.
 	latencyGen map[serverKey]uint64
+	// latencyFloor is the last expiry in Unix milliseconds; awaySince is when the panel
+	// closed or lost focus, zero while it has the person's attention.
+	latencyFloor int64
+	awaySince    time.Time
+	awayTimer    *time.Timer
+	latencyTests int // subscriptions still being measured because the person asked
 
 	// What the person is doing.
 	path                   pagePath
@@ -152,7 +159,6 @@ type app struct {
 	powerSlow              bool                          // the latest power choice is taking long enough to say so
 	query                  string                        // search in the server list
 	collapsedSubs          map[string]bool               // subscription group IDs collapsed in server lists
-	collapsedRules         map[string]bool               // rule section titles collapsed in rules panel
 	ruleQuery              string
 	notices                []string // toasts waiting for the next frame
 	noticeByID             map[string]*notice
@@ -298,11 +304,11 @@ type app struct {
 	rulesList       listState
 	ruleItems       []ruleListItem
 	rulesRev        uint64
-	ruleCollapseRev uint64
+	ruleOrder       orderedList // rules_order.go
+	movableRules    bool        // the daemon has MoveRules
 	rulePendingRev  uint64
 	cachedRuleRev   uint64
 	cachedRuleQuery string
-	cachedRuleCol   uint64
 	cachedRulePend  uint64
 	cachedRuleSrc   []*pb.RoutingRule
 	lastRuleTop     int
@@ -318,12 +324,16 @@ type app struct {
 	openRuleDialog  func(mygo.OpenDialogOptions) ([]string, error)
 
 	// My Servers (local_servers.go).
-	localServers     bool // the daemon can import, duplicate and edit servers
-	serverEdits      map[serverKey]*serverEdit
-	serverRename     serverRenameState
-	holdServerEdits  bool // tests drive saves themselves
-	panelHidden      func() bool
-	openServerDialog func(mygo.OpenDialogOptions) ([]string, error)
+	movableSubs       bool                    // the daemon keeps an order of subscriptions
+	subscriptionOrder orderedList             // subscriptions_order.go
+	movableServers    bool                    // the daemon keeps an order of the servers in a subscription
+	serverOrders      map[string]*orderedList // by subscription, those with a move or a removal on its way; servers_order.go
+	localServers      bool                    // the daemon can import, duplicate and edit servers
+	serverEdits       map[serverKey]*serverEdit
+	serverRename      serverRenameState
+	holdServerEdits   bool // tests drive saves themselves
+	panelHidden       func() bool
+	openServerDialog  func(mygo.OpenDialogOptions) ([]string, error)
 
 	onHeight func(float32) // tells the window how tall the content is at rest
 
@@ -365,7 +375,6 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		favourites:     map[string]bool{},
 		favouriteMeta:  map[string]favouriteMeta{},
 		collapsedSubs:  map[string]bool{},
-		collapsedRules: map[string]bool{},
 		rulesMetas:     map[string]ruleMeta{},
 		warmed:         map[pagePath]bool{},
 		lastRuleTop:    -1,
@@ -374,6 +383,8 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		version:        version,
 	}
 	a.installRouter()
+	a.initSubscriptionOrder()
+	a.initRuleOrder()
 	// rulesPanelRows binds the rules list's key and labels to the items of the
 	// list it is about to build.
 	a.serversList.Key = func(i int) any {
@@ -542,7 +553,11 @@ func (a *app) refreshLists() {
 			})
 			return
 		}
-		subs := localFirst(subsRes.GetSubscriptions())
+		movable := subsRes.GetSupportsMovingSubscriptions()
+		subs := subsRes.GetSubscriptions()
+		if !movable {
+			subs = localFirst(subs) // this daemon lists them by age, whatever the person wants
+		}
 		incompleteSubs := make(map[string]bool, len(subsRes.GetFailedSubscriptionIds()))
 		for _, id := range subsRes.GetFailedSubscriptionIds() {
 			incompleteSubs[id] = true
@@ -608,6 +623,21 @@ func (a *app) refreshLists() {
 				a.refreshRev = 0 // the rules are still to come: the next status retries
 			}
 			a.localServers = subsRes.GetSupportsLocalConfigs()
+			if a.movableSubs != movable {
+				a.movableSubs = movable
+				bump(a.uiSubs)
+			}
+			if listed := subscriptionIDs(subs); movable {
+				if order := a.subscriptionOrder.fetched(listed); !slices.Equal(order, listed) {
+					subs = arrange(subs, order, (*pb.Subscription).GetId)
+					servers = arrange(servers, order, serverSubscription)
+				}
+			}
+			if on := subsRes.GetSupportsMovingConfigs(); a.movableServers != on {
+				a.movableServers = on
+				bump(a.uiSubs)
+			}
+			subs, servers = a.fetchedServerOrders(subs, servers)
 			a.reconcileFavourites(subs, incompleteSubs, reportsFailedSubs)
 			// A status revision refetches the lists even when nothing in them
 			// changed. Only wake their views when the data actually differs.
@@ -649,7 +679,7 @@ func (a *app) refreshLists() {
 					a.serverRowsRev++
 				}
 				for _, s := range servers {
-					if r := s.cfg.GetLatency(); r.GetTestedAtMs() > a.latencyAt[s.key] && !a.testing[s.key] {
+					if r := s.cfg.GetLatency(); a.newerLatency(s.key, r.GetTestedAtMs()) && !a.testing[s.key] {
 						a.recordLatency(s.key, r)
 					}
 				}
@@ -663,6 +693,15 @@ func (a *app) refreshLists() {
 				}
 				a.trackStarConnection()
 				bump(a.uiSubs)
+			}
+			if rerr == nil {
+				if movable := rulesRes.GetSupportsMovingRules(); a.movableRules != movable {
+					a.movableRules = movable
+					bump(a.uiRules)
+				}
+				if listed := ruleTags(rules); !slices.Equal(a.ruleOrder.fetched(listed), listed) {
+					rules = arrange(rules, a.ruleOrder.order(), (*pb.RoutingRule).GetRuleTag)
+				}
 			}
 			if rerr == nil && !sameRules(a.rules.rules, rules) {
 				a.rules.rules = rules

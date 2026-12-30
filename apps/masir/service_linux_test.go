@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,6 +190,7 @@ func statefulSystemctl(t *testing.T) string {
 	t.Setenv("FAIL_RESTART_CALL", "")
 	t.Setenv("FAIL_RESTART_ALL", "")
 	t.Setenv("FAIL_RELOAD_ONCE", "")
+	t.Setenv("FAIL_RELOAD_ALL", "")
 	t.Setenv("FAIL_ENABLE", "")
 	t.Setenv("FAIL_DISABLE", "")
 	script := `#!/bin/sh
@@ -197,6 +199,7 @@ case "$1" in
   is-active) exit "${ACTIVE_EXIT:-1}" ;;
   is-enabled) exit "${ENABLED_EXIT:-1}" ;;
   daemon-reload)
+    if [ -n "${FAIL_RELOAD_ALL:-}" ]; then exit 1; fi
     if [ -n "${FAIL_RELOAD_ONCE:-}" ] && [ ! -f "$SYSTEMCTL_FAILED_RELOAD" ]; then
       touch "$SYSTEMCTL_FAILED_RELOAD"
       exit 1
@@ -324,8 +327,8 @@ func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testi
 			t.Fatal(err)
 		}
 		restarted, err := applyLinuxServiceDefinition(path, "new unit", false)
-		if err == nil || restarted {
-			t.Fatalf("applyLinuxServiceDefinition = %v, %v; want failure", restarted, err)
+		if !errors.As(err, new(serviceBackError)) || restarted {
+			t.Fatalf("applyLinuxServiceDefinition = %v, %v; want a failure after which the service is back", restarted, err)
 		}
 		if got, _ := os.ReadFile(path); string(got) != previous {
 			t.Fatalf("unit = %q, want previous restored", got)
@@ -350,8 +353,8 @@ func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testi
 		if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil {
-			t.Fatal("applyLinuxServiceDefinition succeeded despite reload failure")
+		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil || errors.As(err, new(serviceBackError)) {
+			t.Fatalf("applyLinuxServiceDefinition = %v; want a failure without a service that is back", err)
 		}
 		if got, _ := os.ReadFile(path); string(got) != previous {
 			t.Fatalf("unit = %q, want previous restored", got)
@@ -359,6 +362,24 @@ func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testi
 		want := "is-active --quiet masird.service\ndaemon-reload\ndaemon-reload\n"
 		if got := readFileString(t, logPath); got != want {
 			t.Fatalf("systemctl log =\n%s\nwant\n%s", got, want)
+		}
+	})
+
+	t.Run("the service is back although the rest of the rollback failed", func(t *testing.T) {
+		statefulSystemctl(t)
+		t.Setenv("ACTIVE_EXIT", "0")
+		t.Setenv("FAIL_RELOAD_ALL", "1")
+		path := filepath.Join(t.TempDir(), "masird.service")
+		if err := os.WriteFile(path, []byte("previous unit"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := applyLinuxServiceDefinition(path, "new unit", false)
+		if !errors.As(err, new(serviceBackError)) || !strings.Contains(err.Error(), "rolling back") {
+			t.Fatalf("applyLinuxServiceDefinition = %v; want both failures, and a service that is back", err)
+		}
+		t.Setenv("FAIL_RESTART_ALL", "1")
+		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil || errors.As(err, new(serviceBackError)) {
+			t.Fatalf("applyLinuxServiceDefinition = %v; want a failure without a service that is back", err)
 		}
 	})
 

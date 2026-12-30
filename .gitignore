@@ -26,7 +26,7 @@ apps/masir-gui/resources/windows-*/
 .mygo-patched.go.sum
 .mygo-patched.lock
 
-# temporary patched Xray source and workspace
+# the patched Xray source, and the workspace of each run (scripts/with-xray.sh)
 .xray-patched.*
 
 # Python caches (scripts/lima/cli)

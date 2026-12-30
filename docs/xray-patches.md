@@ -29,11 +29,17 @@ Linux, automatic binding uses a scoped IPv6 peer's zone first, then the
 peer address family's default route for unscoped peers. Explicit interface
 settings take precedence.
 
-`scripts/with-xray.sh` prepares an ignored `.xray-patched.*` directory and runs a
-command with a private Go workspace replacing only Xray-core. It preserves the
-caller's working directory, uses the repository's Go toolchain, and removes the
-copy/workspace on exit. Tracked module/workspace files and the module cache are
-not edited. Nested invocations reuse the prepared source.
+`scripts/with-xray.sh` prepares a patched copy in an ignored `.xray-patched.<hash>`
+directory and runs a command with a private Go workspace replacing only Xray-core. It
+preserves the caller's working directory, uses the repository's Go toolchain, and removes
+the workspace on exit. Tracked module/workspace files and the module cache are not edited.
+Nested invocations reuse the prepared source.
+
+The copy stays for later runs, because its path is part of Go's build and test cache keys:
+a new path each time recompiled Xray and threw away every cached test result. The hash
+covers the Xray version, the patches and the script, so a change to any of them prepares a
+new copy, and a run removes the copies no running command uses. The copy is read-only; to
+try something in Xray, change a patch rather than the copy.
 
 Use the normal Make targets for patched CLI/desktop builds and project checks:
 
@@ -83,6 +89,14 @@ Masir needs this for SRV, TXT, MX and similar lookups. Forwarding them to port 5
 stock Xray can do, fails on proxy servers that drop that port. A failed lookup is answered
 with SERVFAIL, and an answer larger than a UDP client accepts is marked truncated so that
 it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the current client.
+
+`patches/xray-dns-retry.patch` keeps lookups working on a slow or lossy line. Stock Xray asks
+once, over one shared connection, so a single silent connection fails every lookup. With the
+patch a lookup asks again over a second connection after 1.5 and 5 seconds, and the first
+answer counts. An expired address, where the server's settings allow it, is used only when no
+new answer comes within a second. `ResetConnections` lets the daemon open new connections
+after sleep or a network change without emptying the cache. Without the patch the daemon
+replaces the whole DNS client instead.
 
 `patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
 connections with RST (and drop other IPv6 packets) when Masir sets

@@ -1,0 +1,130 @@
+diff --git a/ui/list.go b/ui/list.go
+index 65b7370..3ebb3b6 100644
+--- a/ui/list.go
++++ b/ui/list.go
+@@ -100,6 +100,9 @@ type ListElement[T any, K comparable] struct {
+ 	// chosen among several, which chooses it alone as it is released.
+ 	reorder func(rows []int, to int)
+ 	held    bool
++	// within limits where the row dragged, from, may go (ReorderWithin).
++	within func(row int) (first, end int)
++	from   int
+ 	// out drags rows out of the list (DragRows), named by outLabel
+ 	// (DragLabel).
+ 	out      func(rows []int) any
+diff --git a/ui/list_reorder.go b/ui/list_reorder.go
+index 6eec2e4..1fd854d 100644
+--- a/ui/list_reorder.go
++++ b/ui/list_reorder.go
+@@ -48,6 +48,15 @@ func (l *ListElement[T, K]) Reorder(move func(rows []int, to int)) *ListElement[
+ 	return l
+ }
+ 
++// ReorderWithin keeps a row dragged (Reorder) among the rows from first up
++// to end that within returns for it, as those of its section: with the
++// pointer beyond them it goes to the nearest place there, and only they make
++// room for it.
++func (l *ListElement[T, K]) ReorderWithin(within func(row int) (first, end int)) *ListElement[T, K] {
++	l.within = within
++	return l
++}
++
+ // MoveItems returns items with those at the indexes of rows, in order,
+ // moved before the item at index to, or to the end for len(items): what
+ // a list's Reorder does. It makes a new slice.
+@@ -78,6 +87,7 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
+ // reorderRow makes row r drag the rows to reorder.
+ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
+ 	r.element().DragFrom(func() any {
++		l.from = r.i
+ 		row, list := l.c.e.absRect(r.node), l.c.e.absRect(l.id)
+ 		d := &rowDrag{e: l.c.e, list: l.id, gen: l.gen, left: row.X - list.X, high: row.H,
+ 			rows: l.dragged(r.i), end: l.v.endRoom, scroll: l.v.scrollBy, user: l.v.noteUser}
+@@ -120,6 +130,10 @@ func (l *ListElement[T, K]) dropAt(p Point) int {
+ 	if y >= v.top(i)+v.height(i)/2 {
+ 		i++
+ 	}
++	if l.within != nil {
++		first, end := l.within(l.from)
++		i = min(max(i, first), end)
++	}
+ 	return i
+ }
+ 
+diff --git a/ui/masir_reorder_within_test.go b/ui/masir_reorder_within_test.go
+new file mode 100644
+index 0000000..b35a3a4
+--- /dev/null
++++ b/ui/masir_reorder_within_test.go
+@@ -0,0 +1,71 @@
++package ui
++
++import (
++	"fmt"
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/style"
++)
++
++// Only the rows the row dragged may go among make room for it, as far as the
++// pointer goes, and it drops where they do.
++func TestReorderedRowStaysWithinItsSection(t *testing.T) {
++	for _, tc := range []struct {
++		drag   string
++		y      float32 // where the pointer goes in the list, of rows 30 high
++		to     int     // the row it drops before, or -1 for none
++		shifts string  // of A, a, b, c, B, d, e and the note, from their places
++	}{
++		{"b", 2, 1, "[0 30 0 0 0 0 0 0]"},
++		{"b", 208, 4, "[0 0 0 -30 0 0 0 0]"},
++		{"a", 92, 3, "[0 0 -30 0 0 0 0 0]"},
++		{"a", 125, 4, "[0 0 -30 -30 0 0 0 0]"}, // over B
++		{"e", 30, 5, "[0 0 0 0 0 30 0 0]"},
++		{"d", 399, 7, "[0 0 0 0 0 0 -30 0]"}, // past the note, after which nothing goes
++		{"d", 5, -1, "[0 0 0 0 0 0 0 0]"},
++		{"c", 235, -1, "[0 0 0 0 0 0 0 0]"},
++	} {
++		t.Run(fmt.Sprint(tc.drag, tc.y), func(t *testing.T) {
++			var got []int
++			names := []string{"A", "a", "b", "c", "B", "d", "e", "note"}
++			tt := NewTester(func() {
++				// Two sections, A with a, b and c, and B with d and e, and a note.
++				List(names, func(s string) string { return s }, func(s string, _ ListRow) { Text(s) }).
++					RowHeight(30).Style(style.Width(200)).
++					Reorder(func(rows []int, to int) { got = append(rows, to) }).
++					ReorderWithin(func(row int) (int, int) {
++						if row < 4 {
++							return 1, 4
++						}
++						return 5, 7
++					})
++			}, 400, 400)
++			from := tt.e.absRect(rowNodeOf(tt, tc.drag)).Center()
++			to := Point{from.X, tc.y}
++			tt.Press(from, 0)
++			for _, y := range []float32{399, 0, tc.y} { // far beyond, and back
++				tt.MoveTo(Point{from.X, y})
++				for range 20 {
++					for _, still := range []string{"A", "B", "note"} {
++						if at := roomAt(tt, still); at != 0 {
++							t.Fatalf("%s shows %v from its place", still, at)
++						}
++					}
++					tt.Frame()
++				}
++			}
++			tt.Advance(time.Second)
++			if shifts := roomShifts(tt, names...); shifts != tc.shifts {
++				t.Errorf("the rows show %s from their places, want %s", shifts, tc.shifts)
++			}
++			tt.Release(to)
++			if tc.to < 0 && got != nil || tc.to >= 0 && (len(got) != 2 || got[1] != tc.to) {
++				t.Errorf("dropped: %v, want it before row %d", got, tc.to)
++			}
++			if shifts := roomShifts(tt, names...); shifts != "[0 0 0 0 0 0 0 0]" {
++				t.Errorf("after the drop the rows show %s from their places", shifts)
++			}
++		})
++	}
++}
