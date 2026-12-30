@@ -38,7 +38,7 @@ var (
 	holdStartRequest  = holdStartRequestFor
 	triesTunnel       = binaryTriesTunnel
 	confirmUnsafely   = ui.Confirm
-	abandonedStartFor = time.Second
+	abandonedStartFor = 1500 * time.Millisecond
 )
 
 // run calls start, which starts the daemon. When that would bring the tunnel up in a remote
@@ -126,14 +126,21 @@ func (t *connectTrial) watch(a args, own bool) error {
 // way all the same, and must still find the request, or it would take this for a boot and
 // keep the tunnel. started is when the daemon from before began, 0 without one.
 func (t *connectTrial) abandon(started int64) {
-	for end := time.Now().Add(abandonedStartFor); ; time.Sleep(50 * time.Millisecond) {
+	for begin := time.Now(); ; time.Sleep(50 * time.Millisecond) {
 		st, err := statusFrom(t.daemon) // waits for a daemon that is booting
 		if err == nil && st.TunTrialEndsAtMs != 0 {
 			_ = t.end(false)
 			ui.Info(t.left())
 			return
 		}
-		if err == nil && st.StartedAtMs != started || time.Now().After(end) {
+		if err == nil && st.StartedAtMs != started {
+			return
+		}
+		patience := abandonedStartFor
+		if err != nil && started != 0 { // the old daemon is gone, so the new one is coming
+			patience *= 10
+		}
+		if time.Since(begin) > patience {
 			return
 		}
 	}

@@ -1,3 +1,5 @@
+//go:build !windows
+
 package main
 
 import (
@@ -220,5 +222,33 @@ func TestADaemonThatBringsTheTunnelUpAnywayIsReported(t *testing.T) {
 	})
 	if !strings.Contains(strings.Join(strings.Fields(out), " "), "without a trial") {
 		t.Fatalf("it pretends: %s", out)
+	}
+}
+
+// The old daemon can take seconds to stop after Ctrl-C has ended the wait for it.
+func TestABrokenOffRestartStillWatchesTheDaemonThatComes(t *testing.T) {
+	f := setupStart(t, starting{session: session{remote: true, terminal: true}})
+	abandonedStartFor = 100 * time.Millisecond
+	f.id = "t1"
+	comes := time.Now().Add(400 * time.Millisecond)
+	tr := &connectTrial{seconds: 20, id: "t1", daemon: func() (pb.DaemonServiceClient, bool) {
+		if time.Now().Before(comes) {
+			return nil, false
+		}
+		if f.st.StartedAtMs == 1 {
+			f.st.StartedAtMs, f.st.TunTrialEndsAtMs = 2, time.Now().Add(time.Minute).UnixMilli()
+			f.set(true, true)
+		}
+		return f, true
+	}}
+	tr.abandon(1)
+	if strings.Join(f.calls, " ") != "back" || f.st.TunRunning {
+		t.Fatalf("calls %v, tunnel %v", f.calls, f.st.TunRunning)
+	}
+	// Nothing was running and nothing comes: the person is not kept waiting.
+	begin := time.Now()
+	comes = begin.Add(time.Hour)
+	if tr.abandon(0); time.Since(begin) > 600*time.Millisecond {
+		t.Fatalf("waited %s for nothing", time.Since(begin))
 	}
 }

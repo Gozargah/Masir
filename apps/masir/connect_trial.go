@@ -107,9 +107,11 @@ func (t *connectTrial) announce() {
 	ui.Info("This is a remote session with no terminal to ask on. masir keeps the tunnel only if the session still gets its answers and the connection works; otherwise it turns the tunnel off again.")
 }
 
-// surviveHangup is for a closing terminal, which hangs up twice, once from the system and once
-// from the shell. The first one cancels appCtx; the second mustn't end masir before it said no.
-func surviveHangup() { signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP) }
+// surviveHangup keeps masir going long enough to say no when the session is lost. A closing
+// terminal hangs up twice, once from the system and once from the shell: the first one cancels
+// appCtx, and the second would end masir. Without a terminal, printing to sshd's closed pipe
+// would.
+func surviveHangup() { signal.Notify(make(chan os.Signal, 1), syscall.SIGHUP, syscall.SIGPIPE) }
 
 // start brings the tunnel up on trial. When it was on already, there is no trial and id
 // stays empty.
