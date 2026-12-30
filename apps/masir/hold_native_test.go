@@ -323,7 +323,7 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	if around != 0 {
 		t.Errorf("connections went around the tunnel %d times before the limit", around)
 	}
-	for deadline := time.Now().Add(25 * time.Second); leavesFrom() != network; time.Sleep(100 * time.Millisecond) {
+	for deadline := time.Now().Add(80 * time.Second); leavesFrom() != network; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("no network after a version that hangs: connections leave from %q", leavesFrom())
 		}

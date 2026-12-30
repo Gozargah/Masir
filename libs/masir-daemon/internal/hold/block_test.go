@@ -26,12 +26,15 @@ func TestRoutesWinOverTheDaemons(t *testing.T) {
 }
 
 func TestOnlyWindowsBlocksDNSItself(t *testing.T) {
-	for goos, want := range map[string]int{"darwin": 0, "linux": 0, "windows": 2} {
-		if got := len(config(goos, "x", true).AutoSystemWfpBlockLeak); got != want {
-			t.Errorf("%s: %d", goos, got)
+	for goos, want := range map[string][]string{"darwin": nil, "linux": nil, "windows": {"misconfigtun"}} {
+		if got := config(goos, "x", false).AutoSystemWfpBlockLeak; !slices.Equal(got, want) {
+			t.Errorf("%s without KeepDNS: %q", goos, got)
 		}
-		if got := len(config(goos, "x", false).AutoSystemWfpBlockLeak); got != 0 {
-			t.Errorf("%s without KeepDNS: %d", goos, got)
+		if goos == "windows" {
+			want = append(want, "dns")
+		}
+		if got := config(goos, "x", true).AutoSystemWfpBlockLeak; !slices.Equal(got, want) {
+			t.Errorf("%s: %q", goos, got)
 		}
 	}
 	// Xray refuses the filter without a resolver inside the TUN.

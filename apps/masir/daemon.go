@@ -321,13 +321,7 @@ func daemonRollback(args) error {
 	if _, err := os.Stat(prev); err != nil {
 		return fail("there is no previous version to restore")
 	}
-	release := func() {}
-	stop := func() (bool, error) {
-		release = holdTrafficFn("")
-		return stopServiceForInstallFn()
-	}
-	if err := rollbackServiceBinary(bin, stop, restartServiceFn, labelServiceBinary); err != nil {
-		release()
+	if err := rollbackHeld(bin, labelServiceBinary); err != nil {
 		return err
 	}
 	if err := serviceAnswers("", "The previous masir version is back in place, but the service hasn't answered yet."); err != nil {
@@ -335,6 +329,25 @@ func daemonRollback(args) error {
 	}
 	ui.Success("The previous masir version is running.")
 	return nil
+}
+
+// rollbackHeld is rollbackServiceBinary for the installed service, with traffic held.
+func rollbackHeld(bin string, label func(string) error) error {
+	release, restarted := func() {}, false
+	stop := func() (bool, error) {
+		release = holdTrafficFn("")
+		return stopServiceForInstallFn()
+	}
+	restart := func() error {
+		err := restartServiceFn()
+		restarted = err == nil
+		return err
+	}
+	err := rollbackServiceBinary(bin, stop, restart, label)
+	if err != nil && !restarted { // or the hold waits for the tunnel of the version that is back
+		release()
+	}
+	return err
 }
 
 // stageRollbackFile copies from to dst+".rollback" and verifies the copy, leaving dst
@@ -1233,18 +1246,25 @@ func applyHeld(path, text, user string, retry bool, apply func() error) error {
 	return whileHeld(user, apply)
 }
 
-// whileHeld holds traffic for a restart of the service, and lets it go if that fails.
+// whileHeld holds traffic for a restart of the service, and lets it go if that fails and
+// the service isn't back as it was either.
 func whileHeld(user string, restart func() error) error {
 	release := holdTrafficFn(user)
 	err := restart()
-	if err != nil {
+	if err != nil && !errors.As(err, new(serviceBackError)) {
 		release()
 	}
 	return err
 }
 
+// serviceBackError is why a change to the service failed, when the service runs again as
+// it did before. Its tunnel may still be on the way.
+type serviceBackError struct{ error }
+
+func (e serviceBackError) Unwrap() error { return e.error }
+
 // daemonHold keeps traffic from leaving around the tunnel until the daemon that runs now
-// has been replaced by one with a tunnel, or half a minute has passed. See holdTraffic.
+// has been replaced by one with a tunnel, or until its limit. See holdTraffic.
 func daemonHold(a args) error {
 	return masird.RunHold(appCtx, serviceSocket(a.str("user")), os.Stdout)
 }

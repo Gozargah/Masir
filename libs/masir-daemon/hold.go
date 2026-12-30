@@ -19,7 +19,7 @@ import (
 func HoldDir() string { return service.InstallDir() + "-hold" }
 
 // RunHold keeps traffic from leaving around the tunnel until the daemon on socket has been
-// replaced by one whose tunnel runs, or for hold.Limit. It is what `masir daemon hold` does.
+// replaced by one whose tunnel runs, or until its limit. It is what `masir daemon hold` does.
 func RunHold(ctx context.Context, socket string, ready io.WriteCloser) error {
 	if err := wintun.Ensure(assetDir()); err != nil {
 		// The masir that installs an update can run from a directory of the user's. Not the

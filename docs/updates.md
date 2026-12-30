@@ -173,13 +173,15 @@ restarts the service.
   again; on macOS the hold refuses it for that (the first 4,096).
 - It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
   off.
-- After 30 seconds (`hold.Limit`) it ends anyway. **A failed update then has network, but
+- After 30 seconds (`hold.Limit`) it ends anyway. A machine on which the hold itself needs
+  more than ten seconds to start gets three times what it needed, at most 90 seconds,
+  because the new daemon is as slow there. **A failed update then has network, but
   without the tunnel**, and the system's DNS is restored. The same happens at once when
   the hold's process dies: the system removes its TUN and routes. If it is killed on
   macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
   as after a crash (`masir daemon start`). On Linux systemd ends it
   when the new version crashes, so the network is back sooner there.
-- An update never depends on it. If it can't start within 20 seconds, the daemon logs why
+- An update never depends on it. If it can't start within 30 seconds, the daemon logs why
   and restarts as it did before.
 - On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
   one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a

@@ -7,7 +7,7 @@
 // wait or are dropped there, and programs send them again a moment later.
 //
 // It must never cost somebody their network. The hold lets go once the new daemon's
-// tunnel runs, or after Limit when it doesn't, and the system removes the TUN and its
+// tunnel runs, or after a limit when it doesn't, and the system removes the TUN and its
 // routes when the process ends for any other reason. That is why it is a process of its
 // own: a new daemon that hangs can't keep it, and one that crashes doesn't have to clean up.
 package hold
@@ -32,9 +32,15 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// Limit is how long traffic waits for the new daemon's tunnel. After it the network works
-// without the tunnel, so somebody whose update failed can still get help.
+// Limit is how long traffic waits for the new daemon's tunnel, or longer on a slow machine
+// (see limitAfter). After it the network works without the tunnel, so somebody whose
+// update failed can still get help.
 const Limit = 30 * time.Second
+
+// limitAfter is the limit for a hold that needed setup to start. A new daemon does much of
+// the same, loads this program and opens a TUN, so that says how slow this machine is. At
+// most it is three times startTimeout.
+func limitAfter(setup time.Duration) time.Duration { return max(Limit, 3*setup) }
 
 const (
 	pollEvery = 100 * time.Millisecond
@@ -43,7 +49,7 @@ const (
 	// startTimeout bounds what a hold that doesn't come up adds to a restart. The tunnel
 	// still runs meanwhile, so it can be generous: a small Windows server needed ten
 	// seconds during an update, and five with nothing else going on.
-	startTimeout = 20 * time.Second
+	startTimeout = 30 * time.Second
 	// closeLimit and dnsLimit end the process if its cleanup hangs. The system does the
 	// rest of the first. The commands of the second have limits of their own.
 	closeLimit = 15 * time.Second
@@ -82,12 +88,17 @@ var (
 )
 
 // Run holds traffic until the daemon that replaces the running one has its tunnel up, ctx
-// ends, or Limit has passed. It needs the daemon's privileges.
+// ends, or the limit has passed. It needs the daemon's privileges.
 func Run(ctx context.Context, o Options) error {
 	say := func(line string) {
 		_, _ = fmt.Fprintln(o.Ready, line)
 		_ = o.Ready.Close()
 	}
+	// Whoever started this gives up after startTimeout, and the restart goes on. Routes
+	// that are there by then mustn't outlive that, even if opening the TUN hangs.
+	started := time.Now()
+	setup := time.AfterFunc(startTimeout, func() { exit(1) })
+	defer setup.Stop()
 	before, err := askStatus(ctx, o.Socket, askTimeout)
 	if grpcstatus.Code(err) == codes.DeadlineExceeded {
 		say("the daemon didn't say in time whether its tunnel runs")
@@ -98,6 +109,7 @@ func Run(ctx context.Context, o Options) error {
 		return nil
 	}
 	b, err := openBlock(o.KeepDNS)
+	setup.Stop()
 	if err != nil {
 		say(err.Error()) // a Windows service has no stderr that could tell
 		return fmt.Errorf("hold traffic: %w", err)
@@ -116,7 +128,7 @@ func Run(ctx context.Context, o Options) error {
 	began := time.Now()
 	say(sayHolding)
 
-	ctx, cancel := context.WithTimeout(ctx, Limit)
+	ctx, cancel := context.WithTimeout(ctx, limitAfter(began.Sub(started)))
 	defer cancel()
 	why := wait(ctx, o.Socket, before.GetStartedAtMs())
 	// Traffic first: nothing below may keep somebody offline.

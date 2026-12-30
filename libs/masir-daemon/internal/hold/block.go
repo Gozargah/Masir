@@ -45,11 +45,13 @@ func config(goos, name string, keepDNS bool) *tun.Config {
 	case "windows":
 		c.Name, c.Desc = "Masir Hold", "Masir"
 		c.Gateway = []string{address}
+		// For a system with IPv6 half off, where the routes don't take it: see the daemon's
+		// own TUN. Elsewhere it does nothing.
+		c.AutoSystemWfpBlockLeak = []string{"misconfigtun"}
 		if keepDNS {
 			// The local network's route is more specific than any here, and that is where
 			// most resolvers are. macOS and Linux keep the daemon's own override instead.
-			// The second is for a system with IPv6 half off: see the daemon's own TUN.
-			c.AutoSystemWfpBlockLeak = []string{"dns", "misconfigtun"}
+			c.AutoSystemWfpBlockLeak = append(c.AutoSystemWfpBlockLeak, "dns")
 			c.DNS = []string{noResolver} // the filter needs one that it lets lookups go to
 		}
 	default:

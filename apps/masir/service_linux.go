@@ -162,6 +162,9 @@ func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool,
 	}
 	fail := func(cause error) (bool, error) {
 		rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, false)
+		if rb == nil && prior.active {
+			return false, serviceBackError{cause}
+		}
 		return false, withLinuxRollbackError(cause, rb)
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {

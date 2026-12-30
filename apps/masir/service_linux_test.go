@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -324,8 +325,8 @@ func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testi
 			t.Fatal(err)
 		}
 		restarted, err := applyLinuxServiceDefinition(path, "new unit", false)
-		if err == nil || restarted {
-			t.Fatalf("applyLinuxServiceDefinition = %v, %v; want failure", restarted, err)
+		if !errors.As(err, new(serviceBackError)) || restarted {
+			t.Fatalf("applyLinuxServiceDefinition = %v, %v; want a failure after which the service is back", restarted, err)
 		}
 		if got, _ := os.ReadFile(path); string(got) != previous {
 			t.Fatalf("unit = %q, want previous restored", got)
@@ -350,8 +351,8 @@ func TestApplyLinuxServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testi
 		if err := os.WriteFile(path, []byte(previous), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil {
-			t.Fatal("applyLinuxServiceDefinition succeeded despite reload failure")
+		if _, err := applyLinuxServiceDefinition(path, "new unit", false); err == nil || errors.As(err, new(serviceBackError)) {
+			t.Fatalf("applyLinuxServiceDefinition = %v; want a failure without a service that is back", err)
 		}
 		if got, _ := os.ReadFile(path); string(got) != previous {
 			t.Fatalf("unit = %q, want previous restored", got)

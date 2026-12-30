@@ -287,6 +287,55 @@ type hangingCloser struct{ until chan struct{} }
 
 func (c hangingCloser) Close() error { <-c.until; return nil }
 
+func TestASlowMachineGetsMoreTime(t *testing.T) {
+	for setup, want := range map[time.Duration]time.Duration{
+		time.Second:      Limit,
+		10 * time.Second: Limit,
+		20 * time.Second: time.Minute,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			defer restoreSeams()()
+			closed := 0
+			var held time.Time
+			askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
+				return status(1, true, true, true), nil // the new daemon never comes
+			}
+			openBlock = func(bool) (io.Closer, error) {
+				time.Sleep(setup)
+				held = time.Now()
+				return closer{&closed}, nil
+			}
+			takeLock = func(context.Context) (func(), error) { return func() {}, nil }
+			recoverDNS = func() error { return nil }
+			if err := Run(t.Context(), Options{Ready: new(output)}); err != nil {
+				t.Fatal(err)
+			}
+			if took := time.Since(held); closed != 1 || took != want {
+				t.Errorf("after a setup of %s it held for %s, want %s", setup, took, want)
+			}
+		})
+	}
+}
+
+func TestATunThatHangsWhileOpeningDoesNotStay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		defer restoreSeams()()
+		exited := make(chan struct{})
+		exit = func(int) { close(exited) }
+		askStatus = func(context.Context, string, time.Duration) (*pb.Status, error) {
+			return status(1, true, true, true), nil
+		}
+		openBlock = func(bool) (io.Closer, error) { <-exited; return nil, errors.New("gone") }
+		began := time.Now()
+		if err := Run(t.Context(), Options{Ready: new(output)}); err == nil {
+			t.Fatal("no error")
+		}
+		if took := time.Since(began); took != startTimeout {
+			t.Fatalf("ended after %s, want %s", took, startTimeout)
+		}
+	})
+}
+
 func TestATunThatNobodyWaitsForDoesNotStay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		defer restoreSeams()()
