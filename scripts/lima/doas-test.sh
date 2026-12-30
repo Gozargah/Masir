@@ -1,9 +1,10 @@
 #!/bin/sh
 # Runs inside a Lima guest as root, on Alpine (OpenRC) or Ubuntu (systemd): masir for an
-# account that has doas and can't run sudo.
+# account that has doas and can't run sudo, then for one that sudo refuses or allows.
 #
 #   sh doas-test.sh                 # everything
-#   ONLY=persist sh doas-test.sh    # one part: nopass, persist, password, narrow, shim, neither or ssh
+#   ONLY=persist sh doas-test.sh    # one part: nopass, persist, password, narrow, shim, neither,
+#                                 # ssh or both
 #
 # Lima needs sudo for its own account, so sudo stays and only that account's group may run it
 # while this runs: for the test's account the machine has none. Commands run on a terminal of
@@ -80,6 +81,7 @@ cleanup() {
 	if [ -n "$sudo_was" ]; then
 		chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
 	fi
+	rm -f /etc/sudoers.d/zz-masir-doas
 	chmod 4755 "$doas_bin"
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" /etc/doas.conf; else rm -f /etc/doas.conf; fi
 	rm -rf "$work"
@@ -87,6 +89,8 @@ cleanup() {
 trap cleanup EXIT
 
 sysctl -qw net.ipv4.ip_unprivileged_port_start=1024 # as on real machines; Lima sets 0
+# As on real machines too. Classic sudo looks its host name up, for seconds while DNS is down.
+grep -qw "$(hostname)" /etc/hosts || echo "127.0.1.1 $(hostname)" >>/etc/hosts
 install -m 0755 /tmp/masir "$m"
 install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 
@@ -106,11 +110,11 @@ if pid == 0:
         os.setgid(who.pw_gid)
         os.setuid(who.pw_uid)
         os.chdir(who.pw_dir)
-        path = "/usr/local/bin:/usr/bin:/bin"
+        path = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"  # as the system's own login shells have it
         os.environ.clear()
         os.environ.update(HOME=who.pw_dir, USER=account, LOGNAME=account, SHELL="/bin/sh", PATH=path, TERM="xterm")
     os.execvp(argv[0], argv)
-seen, prompts, typed, end = "", 0, False, time.time() + 60
+seen, prompts, typed, status, end = "", 0, False, None, time.time() + 60
 while time.time() < end:
     if select.select([fd], [], [], 0.3)[0]:
         try:
@@ -120,6 +124,11 @@ while time.time() < end:
         if not data:
             break
         seen += data.decode(errors="replace")
+    else:  # `sudo -b` keeps the terminal open after the command
+        done, status = os.waitpid(pid, os.WNOHANG)
+        if done:
+            break
+        status = None
     text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen)
     asked = len(re.findall(r"(?i)(?:doas \(|\[sudo)[^\n]*(?:password|authenticate)[^\n]*:", text))
     if asked > prompts:
@@ -136,7 +145,8 @@ while time.time() < end:
 print(re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", seen).replace("\r", "\n"))
 print(f"PROMPTS={prompts}")
 os.close(fd)
-_, status = os.waitpid(pid, 0)
+if status is None:
+    _, status = os.waitpid(pid, 0)
 sys.exit(os.waitstatus_to_exitcode(status) & 255)
 PY
 
@@ -188,6 +198,7 @@ definition=/etc/init.d/masird
 
 echo "   host: $(grep PRETTY_NAME /etc/os-release | cut -d= -f2- | tr -d '"')"
 "$m" daemon disable >/dev/null 2>&1
+pkill -f '[m]asir daemon run --user' && sleep 1 # what an interrupted run left
 if [ -n "$sudo_was" ]; then
 	# The account that Lima made is in a group of its own.
 	lima=$(awk -F: -v u="$u" '$3>=500 && $3<65534 && $6 ~ /^\/home\// && $1 != u {print $4; exit}' /etc/passwd)
@@ -367,6 +378,113 @@ if chosen ssh; then # a real SSH session
 	if says "can't tell whose masir" || [ "$code" != 1 ]; then ok "$rule: masir started by doas su - itself: exit $code"; else bad "$rule: exec: exit $code: $(said)"; fi
 	near no "doas sh -c 'masir connect --no-check; true'"
 	says 'without doas' && ok "$rule: a root shell that keeps the account is refused" || bad "$rule: doas sh: exit $code: $(said)"
+fi
+
+# Both tools, and sudo itself decides. Every sudo of the guest takes a turn: Ubuntu has sudo-rs
+# as its sudo and classic sudo beside it.
+sudoers() { # line, or nothing for an account that sudo doesn't know
+	rm -f /etc/sudoers.d/zz-masir-doas
+	[ -z "$1" ] || { printf '%s\n' "$1" >"$work/sudoers" && install -m 0440 "$work/sudoers" /etc/sudoers.d/zz-masir-doas; }
+	rm -rf /run/sudo/ts/* # what sudo remembers
+}
+doas_prompts() { grep -cE '^doas \(' "$out"; }
+sudo_prompts() { grep -cE '^\[sudo' "$out"; }
+# steps what sudo-prompts doas-prompts words: install, restart and remove the service, where each
+# command asks sudo and doas that often and says words, or doesn't if they start with "!".
+steps() {
+	for step in enable restart disable; do
+		rm -rf /run/sudo/ts/* # a refusal that needed the password is remembered by some
+		typed "masir daemon $step"
+		case $4 in
+		!*) ! says "${4#!}" ;;
+		*) says "$4" ;;
+		esac && [ "$code" = 0 ] && [ "$(sudo_prompts)" = "$2" ] && [ "$(doas_prompts)" = "$3" ] && ok "$rule: $1: masir daemon $step" ||
+			bad "$rule: $1: masir daemon $step: exit $code, sudo asked $(sudo_prompts) (want $2), doas $(doas_prompts) (want $3): $(said)"
+	done
+}
+both() {
+	version=$(sudo --version 2>&1 | head -1)
+	late=1 # classic sudo refuses a command only after the password; sudo-rs before it
+	case $version in *sudo-rs*) late=0 ;; esac
+	echo "   -- $version"
+	switched="sudo doesn't allow this account, so masir uses doas"
+	switched_command="sudo doesn't allow this account to run this command, so masir uses doas"
+
+	rules nopass "permit nopass $u"
+	rule="not in sudoers"
+	sudoers ''
+	steps "doas nopass" 0 0 "$switched\\."
+	quiet 'masir daemon enable'
+	[ "$code" = 0 ] && [ "$took" -lt 15 ] && within 10 answers && ok "$rule: without a terminal, doas nopass" || bad "$rule: no terminal: exit $code after ${took}s: $(said)"
+	typed 'masir daemon disable'
+	typed 'masir connect --no-check --yes'
+	[ "$(sudo_prompts)$(doas_prompts)" = 00 ] && says "$switched" && within 5 session_up && ok "$rule: the tunnel's daemon without a service" || bad "$rule: session: exit $code: $(said)"
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: the session's daemon stays"
+
+	rules password "permit $u"
+	rule="not in sudoers"
+	steps "doas with a password" 0 1 "$switched\\."
+	typed 'masir connect --no-check --yes'
+	[ "$(sudo_prompts)$(doas_prompts)" = 01 ] && says 'doas asks for your password' && ! says 'sudo asks' && within 5 session_up &&
+		ok "$rule: the tunnel's daemon, one password" || bad "$rule: session: exit $code: $(said)"
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: the session's daemon stays"
+	quiet 'masir daemon enable'
+	[ "$code" = 1 ] && [ "$took" -lt 5 ] && says 'doas can ask for your password only in a terminal' && [ ! -e "$definition" ] &&
+		ok "$rule: without a terminal it fails at once" || bad "$rule: no terminal, password: exit $code after ${took}s: $(said)"
+
+	rules nopass "permit nopass root"
+	rule="both refuse"
+	typed 'masir daemon enable'
+	want "both are named, with root's command" 1 0 "Neither sudo nor doas allows this account.*sudoers or doas\\.conf, or run this as root: *masir daemon enable --user $uid"
+	quiet 'masir daemon enable'
+	[ "$code" = 1 ] && [ "$took" -lt 5 ] && says 'Neither sudo nor doas allows' && ok "$rule: at once without a terminal" || bad "$rule: no terminal: exit $code after ${took}s: $(said)"
+	rm /etc/doas.conf
+	typed 'masir daemon enable'
+	want "doas isn't set up" 1 0 "$switched.*sudo doesn't allow this account, and doas isn't set up"
+
+	rules nopass "permit nopass $u"
+	rule="both allow"
+	sudoers "$u ALL=(ALL:ALL) ALL"
+	steps "sudo wins" 1 0 '!uses doas|doas asks'
+	typed 'masir connect --no-check --yes'
+	[ "$(sudo_prompts)$(doas_prompts)" = 10 ] && ! says 'uses doas|doas asks|Neither' && within 5 session_up && ok "$rule: the tunnel's daemon through sudo" || bad "$rule: session: exit $code: $(said)"
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: the session's daemon stays"
+	typing=wrong
+	typed 'masir daemon enable'
+	typing=$password
+	[ "$code" = 1 ] && [ "$(sudo_prompts)" -ge 2 ] && ! says 'uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ok "$rule: a wrong password doesn't switch to doas" || bad "$rule: wrong password: exit $code: $(said)"
+	quiet 'masir daemon enable'
+	[ "$code" = 1 ] && [ "$took" -lt 5 ] && ! says 'uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ok "$rule: nor does a missing terminal, which fails at once" || bad "$rule: no terminal: exit $code after ${took}s: $(said)"
+	sudoers "$u ALL=(ALL:ALL) NOPASSWD: ALL"
+	steps "sudo without a password" 0 0 '!uses doas|doas asks'
+
+	rule="only id in sudoers"
+	sudoers "$u ALL=(root) NOPASSWD: /usr/bin/id"
+	steps "nopass for id" 0 0 "$switched_command\\."
+	sudoers "$u ALL=(root) /usr/bin/id"
+	steps "a password for id" "$late" 0 "$switched_command\\."
+	typed 'masir connect --no-check --yes'
+	[ "$(sudo_prompts)$(doas_prompts)" = "${late}0" ] && says "$switched_command" && within 5 session_up && ok "$rule: the tunnel's daemon" || bad "$rule: session: exit $code: $(said)"
+	typed 'masir daemon stop'
+	within 10 none_left || bad "$rule: the session's daemon stays"
+	if locale -a 2>/dev/null | grep -qi '^de_DE.utf'; then
+		typed 'LC_ALL=de_DE.UTF-8 masir daemon enable'
+		[ "$code" = 0 ] && says "$switched_command" && ok "$rule: in a German locale" || bad "$rule: German: exit $code: $(said)"
+		typed 'masir daemon disable'
+	fi
+	sudoers ''
+}
+if chosen both && [ -n "$sudo_was" ]; then
+	chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
+	both
+	if classic=$(command -v sudo.ws) && [ "$(readlink -f "$classic")" != "$sudo_bin" ]; then
+		ln -s "$classic" /usr/local/bin/sudo
+		both
+		rm /usr/local/bin/sudo
+	fi
 fi
 
 printf '   %d passed, %d failed\n' "$pass" "$fail"

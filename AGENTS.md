@@ -185,7 +185,12 @@ subscriptions while smoke-testing unless that is the change under test.
   nor an account behind it fails rather than serve root. Windows is exempt from all of it: UAC keeps
   the same account and there is one pipe.
 - **doas is not sudo with another name.** masir uses sudo where it is installed and doas
-  otherwise (`elevator`; a `sudo` that is a script loses to doas). `DOAS_USER` is a name, may
+  otherwise (`elevator`; a `sudo` that is a script loses to doas). With both, it also uses doas
+  when sudo refuses the account or the command, and only then: a wrong password or a missing
+  terminal is no refusal. `sudoRefuses` asks without a password (`sudo -n -v`, `sudo -n -l -- …`),
+  `sudoRefused` reads what sudo said when that couldn't tell, and `sudoAnswer` keeps the choice
+  until masir ends. Pass the command to `elevationAsk` before it runs, so the right tool is
+  named; don't ask sudo for help texts, as it reports unknown accounts to the administrator. `DOAS_USER` is a name, may
   name nobody here, and an old doas may not set it: `elevatedFrom` then asks the process above,
   and what stays unknown is refused, never taken for root's own session. doas has no `-b`, `-S`
   or `-v`, so the session daemon detaches itself (`daemon run --detach`), nothing is asked ahead

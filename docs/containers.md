@@ -17,7 +17,7 @@ On a server where you log in as root, that is root, and the service then serves 
 regular account needs `sudo` or `doas` for it; without either, run
 `masir daemon enable --user <uid>` as root, with that account's uid.
 
-Masir uses `sudo` when it is installed and `doas` otherwise. A rule such as `permit persist :wheel`
+Masir uses `sudo` when it is installed and allows the account, and `doas` otherwise. A rule such as `permit persist :wheel`
 in `/etc/doas.conf` is enough. `doas` asks once per masir command, as `persist` belongs to the
 shell that ran it. Without a terminal it can't ask at all, so scripts need a `nopass` rule. A
 rule for `cmd masir` alone covers installing and removing the service, but not starting it:

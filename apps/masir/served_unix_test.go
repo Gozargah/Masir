@@ -24,7 +24,7 @@ func stubRoot(t *testing.T, root bool, sudoUID string) {
 	t.Setenv("DOAS_USER", "")
 	answer := sudoAnswer
 	t.Cleanup(func() { sudoAnswer = answer })
-	sudoAnswer.asked, sudoAnswer.refusal, sudoAnswer.told = false, "", false
+	sudoAnswer.asked, sudoAnswer.refusal, sudoAnswer.told, sudoAnswer.slow = false, "", false, false
 }
 
 // stubMachine is a machine whose service serves the uid service, or that has no service

@@ -790,6 +790,30 @@ def v11(r):
         machine.doas_only("e2e-service", False)
 
 
+@scenario("V12", "service", "Linux: sudo refuses the account, and doas allows it")
+def v12(r):
+    if MAC:
+        return
+    machine.allow_sudo("e2e-service", False)
+    machine.doas_rule("e2e-service", "permit persist")
+    try:
+        r.fresh()
+        add(r, "good", use=True)
+        switched = "sudo doesn't allow this account, so masir uses doas."
+        r.run("masir connect", ("wait", r"doas \("), prompt_visible(r, "connect"), *password(),
+              want=["doas asks for your password", switched, "Connected in TUN mode"], never=r"\[sudo", timeout=60)
+        r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", r"doas \("), *password(),
+              want=[switched, "installed as a system service"], never=r"\[sudo", timeout=60)
+        r.run("masir daemon restart", ("wait", r"doas \("), *password(), want=[switched, "(?i)service restarted"], never=r"\[sudo", timeout=40)
+        machine.doas_rule("root", "permit")
+        r.run("masir daemon restart", exit=1, want=["Neither sudo nor doas allows this account", "masir daemon restart"], timeout=20)
+        machine.doas_rule("e2e-service", "permit persist")
+        r.run("masir daemon disable", ("wait", r"doas \("), *password(), want="removed", never=r"\[sudo", timeout=60)
+    finally:
+        machine.doas_rule("e2e-service", None)
+        machine.allow_sudo("e2e-service", True)
+
+
 # --- updates -----------------------------------------------------------------------------
 
 def server(mode):

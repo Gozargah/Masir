@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // What sudo says, by what it was asked: "account" for `-v`, "list" for `-l`, "run" otherwise.
@@ -68,7 +69,7 @@ func TestDoasFollowsARefusalBySudo(t *testing.T) {
 		{"a command in sudo-rs", fakeSudo{needsPassword, needsPassword, `echo "sudo: I'm sorry u. I'm afraid I can't do that" >&2; exit 1`},
 			refusedCommand, []string{"sudo -- true 1", "doas -- true 1"}},
 		{"an account, after the password", fakeSudo{needsPassword, needsPassword, `echo 'u is not in the sudoers file.' >&2; exit 1`},
-			refusedCommand, []string{"sudo -- true 1", "doas -- true 1"}},
+			refusedAccount, []string{"sudo -- true 1", "doas -- true 1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := bothTools(t, true, tc.sudo, becomeCommand)
@@ -233,6 +234,19 @@ func TestHelpDoesNotAskSudo(t *testing.T) {
 	calls := bothTools(t, true, fakeSudo{}, "")
 	if got := elevationHelp(); got != "; asks for sudo or doas" || calls()[0] != "" {
 		t.Errorf("help ends in %q after calling %q", got, calls())
+	}
+}
+
+// Its silence is no refusal, and it is asked only once.
+func TestASlowSudoIsNotARefusal(t *testing.T) {
+	calls := bothTools(t, true, fakeSudo{"sleep 5; exit 1", "sleep 5; exit 1", becomeCommand}, becomeCommand)
+	limit := askSudoLimit
+	t.Cleanup(func() { askSudoLimit = limit })
+	askSudoLimit = time.Second
+	var err error
+	printed(t, func() { err = asRootDo("true") })
+	if got := calls(); err != nil || !slices.Equal(got, []string{"sudo -n -v", "sudo -- true"}) {
+		t.Errorf("%v, called %q", err, got)
 	}
 }
 

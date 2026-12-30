@@ -85,15 +85,18 @@ def allow_sudo(name, allowed):
 
 def doas_only(name, only, rule="permit persist"):
     """Linux: gives name doas and no sudo that it can run, or the usual sudo again."""
-    sudo = os.path.realpath(shutil.which("sudo"))
-    if not only:
-        os.chmod(sudo, 0o4755)
+    doas_rule(name, rule if only else None)
+    os.chmod(os.path.realpath(shutil.which("sudo")), 0o4700 if only else 0o4755)
+
+
+def doas_rule(name, rule):
+    """Linux: makes this the only rule for doas, or removes its configuration."""
+    if not rule:
         os.remove("/etc/doas.conf")
         return
     with open("/etc/doas.conf", "w") as f:
         f.write(f"{rule} {name}\n")
     os.chmod("/etc/doas.conf", 0o600)
-    os.chmod(sudo, 0o4700)
 
 
 def must(cmd):

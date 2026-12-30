@@ -58,6 +58,7 @@ var sudoAnswer struct {
 	asked   bool   // about the account
 	refusal string // what sudo doesn't allow, or ""
 	told    bool
+	slow    bool // it took too long to answer
 }
 
 const (
@@ -92,16 +93,35 @@ func sudoRefuses(argv []string) bool {
 	return sudoAnswer.refusal != ""
 }
 
-// askSudo asks sudo something that needs no password. It gives up on one that hangs, on a
-// directory server for example.
+// askSudoLimit is how long sudo may take to answer. Tests shorten it.
+var askSudoLimit = 3 * time.Second
+
+var errSudoIsSlow = errors.New("sudo didn't answer in time")
+
+// askSudo asks sudo something that needs no password. A slow one isn't asked again: sudo looks
+// its own host name up, which takes 10 seconds while DNS is down, for every question. It runs as
+// root, so masir can't end it and leaves it to finish.
 func askSudo(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(appCtx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "sudo", append([]string{"-n"}, args...)...)
+	if sudoAnswer.slow {
+		return "", errSudoIsSlow
+	}
+	cmd := exec.Command("sudo", append([]string{"-n"}, args...)...)
 	cmd.Env = englishMessages(os.Environ())
-	cmd.WaitDelay = time.Second
-	out, err := cmd.CombinedOutput()
-	return strings.TrimSpace(string(out)), err
+	var out []byte
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		out, err = cmd.CombinedOutput()
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return strings.TrimSpace(string(out)), err
+	case <-time.After(askSudoLimit):
+	case <-appCtx.Done():
+	}
+	sudoAnswer.slow = true
+	return "", errSudoIsSlow
 }
 
 // sudoRefusal is what sudo and sudo-rs say when the account or the command isn't allowed. A
@@ -131,6 +151,9 @@ func sudoRefused(err error, said string) bool {
 		return false
 	}
 	sudoAnswer.refusal = refusedCommand
+	if strings.Contains(said, " is not in the sudoers file") {
+		sudoAnswer.refusal = refusedAccount
+	}
 	return true
 }
 
