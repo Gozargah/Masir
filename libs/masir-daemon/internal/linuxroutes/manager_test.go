@@ -23,6 +23,7 @@ type fakeSystem struct {
 	defaults map[bool]string
 	table    string // what nft holds of Masir's
 	noNft    bool
+	failList bool // nft can't list the tables just now
 	holder   chan struct{}
 	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
@@ -101,6 +102,8 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 	switch {
 	case f.noNft:
 		return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+	case args[0] == "list" && f.failList:
+		return []byte("netlink: Error: cache initialization failed"), errors.New("exit status 1")
 	case args[0] == "list" && f.table == "":
 		return []byte("table inet masir_dns\n"), nil
 	case args[0] == "list":
@@ -242,6 +245,41 @@ func TestTheTableComesBackWhenItsProcessDies(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("not repaired")
 		}
+	}
+}
+
+// Adding the table again starts with removing it. When nft can't say whether it is there,
+// that would only end connections.
+func TestAFailedListLeavesTheTableAlone(t *testing.T) {
+	m, f := newFake(t)
+	f.owned = true
+	start(t, m)
+	repair := func() string {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		f.mu.Lock()
+		f.log = nil
+		f.mu.Unlock()
+		m.repair(context.Background())
+		return f.steps()
+	}
+	f.mu.Lock()
+	f.failList = true
+	f.mu.Unlock()
+	if steps := repair(); steps != "" {
+		t.Fatalf("repaired what isn't missing:\n%s", steps)
+	}
+
+	// The process that has the table is known to be gone, whatever nft says.
+	f.mu.Lock()
+	f.table = ""
+	close(f.holder)
+	f.mu.Unlock()
+	repair() // unless the watcher did it first
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.table == "" {
+		t.Fatal("the table didn't come back")
 	}
 }
 
