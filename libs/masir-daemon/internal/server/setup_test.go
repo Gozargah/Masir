@@ -623,7 +623,11 @@ func TestWhatXrayRefusesChangesNothing(t *testing.T) {
 	if err == nil || status.Code(err) == codes.InvalidArgument {
 		t.Fatalf("got %v, want Xray's refusal", err)
 	}
-	contains(t, err.Error(), "address already in use")
+	busyPort := "address already in use"
+	if runtime.GOOS == "windows" {
+		busyPort = "Only one usage of each socket address"
+	}
+	contains(t, err.Error(), busyPort)
 	same(t, before, everything(t, s))
 	if !s.xray.Running() || !listening(uint32(s.state.Settings.ProxyPort)) {
 		t.Error("the old proxy isn't up")
