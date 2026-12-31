@@ -145,8 +145,8 @@ mode with the documented options, DNS leaks, app rules, a clean `docker stop`, a
 an image whose user is root. Alpine's
 strict `rp_filter` makes it the harder host.
 
-Tests that use the service, the port or the tunnel take a lock, `/run/masir-test`, so two can't
-run in one guest at once. Every script has a limit in the guest, a command on a terminal has one of a minute, and the
+The leftover, trial, doas, setup and container tests take a lock, `/run/masir-test`, so two of
+them can't run in one guest at once. Every script has a limit in the guest, a command on a terminal has one of a minute, and the
 whole run stops after two hours (`MASIR_LIMA_LIMIT`, in seconds). The second command that hangs
 ends its script.
 

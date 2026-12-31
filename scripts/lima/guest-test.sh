@@ -701,15 +701,15 @@ if [ -n "${SUB_URL:-}" ]; then
 		# /etc/resolv.conf still names the stopped service.
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 		systemctl mask --runtime --now systemd-resolved >/dev/null 2>&1
-		mkdir -p /run/masir-test
-		echo 'nameserver 127.0.0.53' >/run/masir-test/resolv.conf
-		mount --bind /run/masir-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
+		mkdir -p /run/masir-guest-test
+		echo 'nameserver 127.0.0.53' >/run/masir-guest-test/resolv.conf
+		mount --bind /run/masir-guest-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
 		systemctl restart masird && sleep 3
 		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		! ip -br link | grep -qE '^(tun|utun)' && grep -q 'start systemd-resolved' /tmp/connect.log &&
 			ok "masir refuses while DNS points at a stopped systemd-resolved" ||
 			bad "with DNS at a stopped systemd-resolved: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
-		echo "nameserver $lan" >/run/masir-test/resolv.conf
+		echo "nameserver $lan" >/run/masir-guest-test/resolv.conf
 		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if nft --version >/dev/null 2>&1; then
 			answered=""
@@ -728,7 +728,7 @@ if [ -n "${SUB_URL:-}" ]; then
 		fi
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 		umount "$(readlink -f /etc/resolv.conf)"
-		rm -rf /run/masir-test
+		rm -rf /run/masir-guest-test
 		systemctl unmask --runtime systemd-resolved >/dev/null 2>&1
 		systemctl start systemd-resolved
 		check_inbound
