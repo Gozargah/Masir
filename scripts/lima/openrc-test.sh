@@ -197,7 +197,7 @@ node=$(as_user "masir sub list --nodes" 2>/dev/null | awk '{for (i=2; i<=NF; i++
 	bad "the test subscription did not parse: $(tail -1 /tmp/sub.log)"
 	finish
 }
-as_user "masir use '$node'; masir disconnect" >/dev/null 2>&1
+as_user "masir use '$node'; masir mode proxy; masir disconnect" >/dev/null 2>&1 # the mode: whatever the last test left
 
 lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
 # Ask the network's resolver for example.com's AAAA record, which Xray answers without the
