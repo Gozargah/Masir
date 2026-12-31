@@ -165,6 +165,9 @@ func TestCheckInbound(t *testing.T) {
 		"marked":       {marked + kernel, OK, "outside the tunnel"},
 		"without nft":  {"32762:\tfrom 10.200.0.1 lookup main\n" + marked + kernel, Warn, "container ports"},
 		"without them": {kernel, Warn, "missing"},
+		// Rules that were added without a priority while the tunnel runs.
+		"with wg-quick":             {"32761:\tfrom all lookup main suppress_prefixlength 0\n32762:\tnot from all fwmark 0xca6c lookup 51820\n" + marked + kernel, OK, "outside the tunnel"},
+		"with a network's own rule": {"32762:\tfrom 192.0.2.0/24 lookup main\n" + marked + kernel, OK, "outside the tunnel"},
 	} {
 		runCommand = func(context.Context, string, ...string) ([]byte, error) { return []byte(tc.rules), nil }
 		if r := checkInbound(context.Background(), Env{TunRunning: true}); r.State != tc.want || !strings.Contains(r.Detail, tc.says) {
