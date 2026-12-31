@@ -5,12 +5,16 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	osuser "os/user"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -49,6 +53,9 @@ func setupStart(t *testing.T, s starting) *connectDaemon {
 		preflightGeoForInstall, serviceIsSupported, liveDaemonSocket, abandonedStartFor = oldGeo, oldSupported, oldSocket, oldFor
 	})
 	abandonedStartFor = 0
+	alive := daemonAliveFn
+	stubMachine(t, currentUser(), "")
+	daemonAliveFn = alive
 	held := false
 	begin := func() error {
 		f.calls = append(f.calls, "start")
@@ -207,6 +214,91 @@ func TestAnUnprivilegedDaemonNeedsNoTrial(t *testing.T) {
 	ran := false
 	if err := (daemonStarter{command: "x"}).run(args{}, func() error { ran = true; return nil }); err != nil || !ran {
 		t.Fatalf("ran=%v, %v", ran, err)
+	}
+}
+
+// What the start would be refused for is said before anybody reads about a tunnel on trial.
+func TestARefusedStartAnnouncesNoTrial(t *testing.T) {
+	for name, c := range map[string]struct {
+		argv []string
+		at   func(t *testing.T)
+		says string
+	}{
+		"enable for root beside another account's service": {[]string{"enable", "--user", "0"}, func(t *testing.T) { stubMachine(t, "4242", "") }, "serves user4242, not root"},
+		"enable without a service manager":                 {[]string{"enable"}, func(*testing.T) { serviceIsSupported = func() bool { return false } }, ""},
+		"restart beside root's daemon": {[]string{"restart"}, func(t *testing.T) {
+			stubMachine(t, "", "0")
+			stubRoot(t, true, "4242")
+		}, "already serves root"},
+		"restart of what the container runs": {[]string{"restart"}, func(t *testing.T) {
+			stubMachine(t, "", "")
+			stubRoot(t, true, "")
+			first := firstProcessFn
+			t.Cleanup(func() { firstProcessFn = first })
+			firstProcessFn, daemonAliveFn = func() bool { return true }, func() bool { return true }
+		}, "docker restart"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupStart(t, starting{session: session{remote: true, terminal: true, answer: typeCode}})
+			c.at(t)
+			out, code := runCLI(t, append([]string{"daemon"}, c.argv...)...)
+			if flat := strings.Join(strings.Fields(out), " "); code != 1 || len(f.calls) != 0 || strings.Contains(flat, "remote session") || !strings.Contains(flat, c.says) {
+				t.Errorf("exit %d, calls %v: %s", code, f.calls, out)
+			}
+		})
+	}
+}
+
+// The daemon looks for the request in the directory of whom it serves, so that is where the
+// command has to put it, whatever kind of definition says who that is.
+func TestWhereAStartRequestGoes(t *testing.T) {
+	me := strconv.Itoa(os.Getuid())
+	own, err := paths.ConfigDirNoCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := osuser.LookupId("0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := paths.ConfigDirOf(root.HomeDir)
+	for name, c := range map[string]struct {
+		definition string // of the service; empty: there is none
+		root       bool
+		sudo, user string
+		uid, dir   string
+	}{
+		"systemd":                            {definition: "ExecStart=/x/masir daemon run --user " + me, uid: me, dir: own},
+		"OpenRC":                             {definition: `command_args="daemon run --user ` + me + `"`, uid: me, dir: own},
+		"launchd":                            {definition: "<string>--user</string>\n\t<string>" + me + "</string>", uid: me, dir: own},
+		"OpenRC, for root":                   {definition: `command_args="daemon run --user 0"`, root: true, uid: "0", dir: roots},
+		"OpenRC, for root, by someone":       {definition: `command_args="daemon run --user 0"`, uid: "0", dir: roots},
+		"someone's service, through sudo":    {definition: `command_args="daemon run --user ` + me + `"`, root: true, sudo: "0", uid: me},
+		"no service":                         {uid: me, dir: own},
+		"no service, for root":               {root: true, uid: "0", dir: roots},
+		"no service, through sudo":           {root: true, sudo: me, uid: me},
+		"installing for root":                {root: true, user: "0", uid: "0", dir: roots},
+		"installing for root beside another": {definition: "--user " + me, user: "0", uid: "0", dir: roots},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stubMachine(t, "", "")
+			stubRoot(t, c.root, c.sudo)
+			if c.definition != "" {
+				if err := os.WriteFile(serviceDefinitionPathFn(), []byte(c.definition+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := strconv.Itoa(servedUID(c.user)); got != c.uid {
+				t.Errorf("uid %s, want %s", got, c.uid)
+			}
+			dir, err := servedDir(c.user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.dir != "" && dir != c.dir {
+				t.Errorf("dir %s, want %s", dir, c.dir)
+			}
+		})
 	}
 }
 

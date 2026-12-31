@@ -462,6 +462,58 @@ func TestHeaderClickChecksBothPathsAndShowsEachOutcome(t *testing.T) {
 	}
 }
 
+// Both probes work without the tunnel's DNS, so only a lookup of its own finds it broken.
+func TestConnectionCheckFindsNamesThatFailInTheTunnel(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		tun, resolves            bool
+		internetErr, proxyErr    error
+		title, subtitle, message string
+	}{
+		{"names fail", true, false, nil, nil, "Connection issue", "Host names don't resolve", "The proxy works, but host names don't resolve"},
+		{"names and internet fail", true, false, errFake, nil, "Connection issue", "Host names don't resolve", "The proxy works, but host names don't resolve"},
+		{"the proxy is the cause", true, false, nil, errFake, "Connection issue", "Internet OK · Proxy failed", "Internet works · Proxy failed"},
+		{"names resolve", true, true, nil, nil, "Connected", "Internet OK · Proxy OK", "Internet & proxy are working"},
+		{"no tunnel", false, false, nil, nil, "Connected", "Internet OK · Proxy OK", "Internet & proxy are working"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &featureDaemon{fakeDaemon: ukServers(), internetErr: tc.internetErr, proxyErr: tc.proxyErr}
+			f.status.Settings.Power = true
+			f.status.XrayRunning, f.status.TunRunning = true, tc.tun
+			f.status.ProxyRunning, f.status.ProxyAddress = true, "127.0.0.1:7890"
+			a := newTestApp(f.fakeDaemon)
+			namesResolve = func(context.Context) bool { return tc.resolves }
+			a.d = f
+			a.refreshUI()
+			release := held(a)
+			tt := tester(a)
+			if err := tt.Click("Test connection"); err != nil {
+				t.Fatal(err)
+			}
+			if !a.connection.testing || a.connection.checked {
+				t.Fatal("the check ran in the frame")
+			}
+			release()
+			tt.Frame()
+			if !tt.HasText(tc.title) || !tt.HasText(tc.subtitle) {
+				t.Fatalf("wrong result: %q", tt.Texts())
+			}
+			// A line that is too long keeps the width it has and ends in dots.
+			alone := newTestUI(func() {
+				ui.Row().Children(func() { label(tc.subtitle, sizeCaption, 14, 400, a.palette.text) })
+			}, 900, 60)
+			alone.Frame()
+			want, _ := alone.Find(tc.subtitle)
+			if got, ok := tt.Find(tc.subtitle); !ok || want.W < 50 || got.W < want.W {
+				t.Fatalf("%q needs %v, has %v", tc.subtitle, want.W, got.W)
+			}
+			if message, healthy := a.connectionMessage(); message != tc.message || healthy != (tc.title == "Connected") {
+				t.Fatalf("message %q, healthy %v", message, healthy)
+			}
+		})
+	}
+}
+
 func TestMissingProxyCannotReportAHealthyConnectedState(t *testing.T) {
 	f := &featureDaemon{fakeDaemon: ukServers()}
 	f.status.Settings.Power = true

@@ -406,3 +406,17 @@ func TestUpdateChannelsAreCachedIndependentlyAndFollowSavedSetting(t *testing.T)
 		t.Fatalf("unknown UpdateSettings = %v, want InvalidArgument", err)
 	}
 }
+
+// A program replaced inside a container is the old one again when the container is
+// recreated, with the data that the new one wrote.
+func TestAContainerRefusesToReplaceTheProgram(t *testing.T) {
+	s := newTestServer(t)
+	s.upd = &updates{masir: &update.Runner{}, geo: &update.Runner{}}
+	old := contained
+	t.Cleanup(func() { contained = old })
+	contained = func() bool { return true }
+	_, err := s.StartUpdate(context.Background(), &pb.StartUpdateRequest{Target: pb.UpdateTarget_UPDATE_TARGET_MASIR})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "image") {
+		t.Fatalf("got %v, want a refusal that names the image", err)
+	}
+}

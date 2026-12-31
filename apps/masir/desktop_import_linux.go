@@ -1,4 +1,17 @@
 package main
 
-func stopOfflineService() error  { return run("systemctl", "stop", "masird.service") }
-func startOfflineService() error { return run("systemctl", "start", "masird.service") }
+func stopOfflineService() error {
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	return s.do(s.Stop())
+}
+
+func startOfflineService() error {
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	return s.do(s.Start())
+}

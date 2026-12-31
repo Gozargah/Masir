@@ -47,7 +47,7 @@ def b01(r):
 @scenario("B02", "basics", "Help of every command, wide and narrow")
 def b02(r):
     cmds = ["connect", "disconnect", "status", "doctor", "use", "mode", "sub", "sub add", "sub update", "sub list",
-            "sub remove", "sub test", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
+            "sub move", "sub reset-order", "sub remove", "sub test", "server move", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
             "settings", "settings set", "logs", "daemon", "daemon enable", "daemon disable", "daemon restart",
             "update", "update geo", "update pause", "get-config", "menu", "licenses", "completion"]
     r.term(width=100, height=80)
@@ -447,6 +447,11 @@ def s14(r):
     r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
     r.run("masir server rename 'My copy' Renamed", want="Renamed")
     r.run("EDITOR='perl -pi -e s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("masir server share renamed | masir server add - --name Piped", want='Added "Piped"')
+    r.run("masir server share renamed > ~/server.txt; masir server add --file ~/server.txt --name Filed --json", want='"name": "Filed"', never="socks://")
+    r.run("masir server edit Filed </dev/null", exit=1, want="--file")
+    r.run("masir server edit Filed --file ~/server.txt", exit=1, want=["can't use this JSON", "as it was"])
+    r.run("masir server remove Piped Filed </dev/null", want=['Removed "Piped"', 'Removed "Filed"'])
     r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
     r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
     r.run("masir server remove Twin", want="Removed")
@@ -474,8 +479,50 @@ def s15(r):
     r.quiet("masir disconnect")
 
 
-@scenario("S16", "subs", "Connect with a server that doesn't respond")
+@scenario("S16", "subs", "Reorder subscriptions")
 def s16(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "one", name="b")
+    add(r, "names", name="c")
+
+    def order():
+        return [s["name"] for s in json.loads(r.quiet("masir sub list --json").stdout)["subscriptions"]]
+
+    r.check(order() == ["a", "b", "c"], f"new subscriptions aren't last: {order()}")
+    r.run("masir sub move c first", want="#1 of 3")
+    r.run("masir sub move a before b", want="#2 of 3")
+    r.run("masir sub move c down", want="#2 of 3")
+    r.check(order() == ["a", "c", "b"], f"the order is {order()}")
+    r.run("masir sub update a", want="updated")
+    r.check(order() == ["a", "c", "b"], f"a refresh changed the order to {order()}")
+    r.run("masir sub move c 9", exit=1, want="first, last, up, down")
+    r.run("masir sub move c before nope", exit=1, want="nope")
+    r.run("masir sub move nope last", exit=1, want="nope")
+
+
+@scenario("S17", "subs", "Reorder the servers of a subscription, and go back to the provider's order")
+def s17(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "dead", name="b")
+    first, second, third = nodes(r)[:3]
+    r.run(f"masir server move {third} first", want="#1 of 3")
+    r.run(f"masir server move {first} down", want="#3 of 3")
+    r.check(nodes(r)[:3] == [third, second, first], f"the order is {nodes(r)[:3]}")
+    r.run(f"masir server move {first} before {second}", want="#2 of 3")
+    r.run("masir sub update a", want="updated")
+    r.check(nodes(r)[:3] == [third, first, second], f"a refresh changed the order to {nodes(r)[:3]}")
+    r.run(f"masir server move {first} 9", exit=1, want="first, last, up, down")
+    r.run(f"masir server move {first} before 'Dead 1'", exit=1, want="its own subscription")
+    r.run("masir server move nope last", exit=1, want="nope")
+    r.run("masir sub reset-order a", want="provider's order again")
+    r.check(nodes(r)[:3] == [first, second, third], f"the reset left {nodes(r)[:3]}")
+    r.run("masir sub reset-order a", want="are in the provider's order")
+
+
+@scenario("S18", "subs", "Connect with a server that doesn't respond")
+def s18(r):
     r.fresh()
     r.quiet("masir settings set mixedPort 7899")
     add(r, "dead", use=True)
@@ -562,6 +609,11 @@ def r05(r):
         r.quiet(f"masir rules add --domain {name}.com -o direct --name {name}")
     r.run("masir rules move c first", want="#1 of 3")
     r.run("masir rules move c 2", want="#2 of 3")
+    r.run("masir rules move c down", want="#3 of 3")
+    r.run("masir rules move c up", want="#2 of 3")
+    r.run("masir rules move c before a", want="#1 of 3")
+    r.run("masir rules move c before b", want="#2 of 3")
+    r.run("masir rules move c before nope", exit=1, want="nope")
     order = re.findall(r"^\d\. (\w+)", r.run("masir rules"), re.M)
     r.check(order == ["a", "c", "b", "default"], f"the order is {order}")
     r.run("masir rules move c 9", exit=1, want="1 to 3")

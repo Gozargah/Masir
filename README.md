@@ -90,6 +90,8 @@ If you are on a headless server or prefer using the command line only:
 
    On Windows, extract the zip into a folder such as `%LOCALAPPDATA%\masir` and add that folder to your `PATH`.
 
+The same archive runs on Alpine and in containers; [Containers and Linux without systemd](docs/containers.md) has what differs there, and a tested Dockerfile.
+
 ---
 
 ### macOS Quarantine
@@ -139,8 +141,10 @@ masir status                                           # see what's running
 
 `masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS and Linux (unless it remembers you), Windows shows its permission prompt. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
 
-On macOS and Linux, run ordinary commands as your normal user, without `sudo`; Masir
-asks for permission when needed. If a service is installed but stopped, start it with
+On macOS and Linux, run commands as the account that uses Masir, without `sudo`; Masir
+asks for permission when needed. On a server where you log in as root, run the same
+commands as root: Masir then serves root and never needs `sudo`. One machine's service
+serves one account, and any other account, root included, is told which one that is. If a service is installed but stopped, start it with
 `masir daemon start`. The CLI reuses the service rather than starting a separate daemon.
 
 Then make it yours:
@@ -154,7 +158,9 @@ Run `masir` with no arguments for the full command list, or `masir menu` for an 
 
 ### On a server
 
-A tunnel takes over the system's traffic, and over SSH that can include your own session. So
+A tunnel takes over the system's traffic, and over SSH that can include your own session. On
+Linux Masir keeps connections that others open to the machine
+[out of the tunnel](docs/linux-tun-routing.md), but another VPN's rules or a firewall can get in the way. So
 in a remote session (SSH, or Remote Desktop on Windows) `masir connect` only tries the tunnel
 at first. Once it is up, you type the short code on the screen to keep it. If you can't within
 20 seconds, the daemon turns the tunnel off again by itself. So if the session freezes, wait
@@ -180,8 +186,8 @@ received what the command printed; if its output goes somewhere else, and on mac
 that the way back to the client hasn't moved into the tunnel. Where it can't tell at all, it
 refuses before changing anything; use `--yes` or `--proxy` there. It also refuses, or asks
 in a terminal, when the installed service is an older version that can't try the tunnel first.
-In tmux or screen, what
-counts is where the session was started.
+In tmux or screen, what counts is where the session was started. Becoming root or another user
+with `su`, `sudo` or `sudo su -` doesn't make a session local.
 
 `masir connect` also tests the connection, and fails when it doesn't work.
 
@@ -245,7 +251,9 @@ Matchers combine within a rule (all must match), and each accepts a comma-separa
 | `--source` | the sending device, when sharing over LAN | `192.168.1.20` |
 | `--source-port` | the sending port | `5000-6000` |
 
-Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now. `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
+Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now and which rule decides (`--json` for scripts). `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
+
+The order of the rules decides which one wins. `masir rules move <name>` takes `first`, `last`, `up`, `down`, `before <other>` or a number; in the app, drag a rule up or down in its list. A rule that is off keeps its place.
 
 Geo data comes from [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat), refreshed daily upstream: `geosite:` is the v2fly domain list with hundreds of thousands of extra domains (a far larger ad and tracker list, for one), and `geoip:` covers every country by its two-letter code (`ir`, `de`, `us`, ...) plus lists such as `private`, `google`, `telegram`, `netflix`, `twitter` and `cloudflare`.
 
@@ -286,8 +294,8 @@ masir settings reset mixedPort
 | `masir doctor [--json] [--all]` | Read-only health checks that name the cause and the fix |
 | `masir use [id\|name] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
-| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `update`, `rm`, `test` |
-| `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
+| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `move`, `reset-order`, `update`, `rm`, `test` |
+| `masir server` | Your own servers: `add` them from share links, a file (`--file`) or stdin (`-`), `share`, `copy`, `rename`, `edit`, `rm`, `list`. `move` puts any server above or below the others of its subscription |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
 | `masir update [--check [--json]]` | Install the latest masir release |
@@ -375,7 +383,7 @@ Masir's daemon can run as root (for TUN), so it is built not to be a way for oth
 |---|---|---|---|
 | Proxy mode | yes | yes | yes |
 | TUN mode | yes | yes | yes |
-| System service | launchd | systemd | Windows service |
+| System service | launchd | systemd, OpenRC | Windows service |
 | Updates | yes | yes | yes |
 
 On Windows, TUN runs on the [Wintun](https://www.wintun.net) driver, built into `masir.exe` and written beside the service's copy when it starts, and Masir keeps DNS queries inside the tunnel with Xray's Windows Filtering Platform rules, so lookups can't leak through other network adapters. Windows TUN support is new: if something doesn't work on your setup, please open an issue with the output of `masir logs`.

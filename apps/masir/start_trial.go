@@ -170,23 +170,21 @@ func (d daemonStarter) unsafely(why string, adv advice, start func() error) erro
 	return start()
 }
 
-// servedUser is the uid the daemon serves, as serviceSocket has it; -1 on Windows.
-func servedUser(user string) int {
-	caller := strconv.Itoa(os.Getuid())
-	if elevated() && sudoUser() != "" {
-		caller = sudoUser()
-	}
-	for _, u := range []string{user, definedUser(serviceDefinitionPathFn()), caller} {
-		if uid, err := strconv.Atoi(u); err == nil {
-			return uid
-		}
+// servedUID is servedUser as a number; -1 on Windows, where it is no number.
+func servedUID(user string) int {
+	if uid, err := strconv.Atoi(servedUser(user)); err == nil {
+		return uid
 	}
 	return -1
 }
 
-func (d daemonStarter) ownDaemon() bool {
-	uid := servedUser(d.user)
-	return uid < 0 || uid == os.Getuid()
+func (d daemonStarter) ownDaemon() bool { return servesCaller(d.user) }
+
+// servesCaller reports whether the daemon that serves user is this process's own. Behind
+// sudo it never is: root there has the environment of somebody else.
+func servesCaller(user string) bool {
+	uid := servedUID(user)
+	return uid < 0 || uid == os.Getuid() && !behindSudo()
 }
 
 // daemon finds the daemon that serves d.user: this person's own, or for root somebody's.
@@ -206,11 +204,10 @@ func (d daemonStarter) daemon() func() (pb.DaemonServiceClient, bool) {
 
 // servedDir is where the daemon that serves user keeps its files.
 func servedDir(user string) (string, error) {
-	uid := servedUser(user)
-	if uid < 0 || uid == os.Getuid() {
+	if servesCaller(user) {
 		return paths.ConfigDirNoCreate()
 	}
-	u, err := osuser.LookupId(strconv.Itoa(uid))
+	u, err := osuser.LookupId(strconv.Itoa(servedUID(user)))
 	if err != nil {
 		return "", err
 	}
@@ -230,7 +227,7 @@ func holdStartRequestFor(user string, r startrequest.Request) (interface{ Releas
 	if err != nil {
 		return nil, err
 	}
-	return startrequest.Hold(dir, servedUser(user), r)
+	return startrequest.Hold(dir, servedUID(user), r)
 }
 
 // binaryTriesTunnel asks a masir that isn't this one whether its daemon knows start requests.

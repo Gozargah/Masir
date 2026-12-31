@@ -7,11 +7,13 @@ import (
 	"net"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -531,6 +533,7 @@ func cmdRulesList(a args) error {
 		return err
 	}
 	if a.boolean("json", false) {
+		res.SupportsMovingRules = false // for clients, not about the rules
 		fmt.Println(protojson.MarshalOptions{Multiline: true}.Format(res))
 		return nil
 	}
@@ -654,14 +657,25 @@ func cmdRulesTest(a args) error {
 	if network == "" {
 		network = "tcp"
 	}
-	req := &pb.TestRoutingRequest{Port: port, Network: network}
+	asJSON := a.boolean("json", false)
+	st, err := currentStatus()
+	if err != nil {
+		return err
+	}
+	// As the traffic of an app arrives: without TUN that is the proxy port, which uses the
+	// selected proxy in either mode.
+	req := &pb.TestRoutingRequest{Port: port, Network: network, InboundTag: route.Inbound(st)}
 	kind := "domain"
 	if ip := net.ParseIP(dest); ip != nil {
 		req.Ip, kind = dest, "IP"
 	} else {
 		req.Domain = dest
 	}
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.TestRoutingResponse, error) {
+	ask := call[*pb.TestRoutingResponse]
+	if asJSON {
+		ask = callOnce[*pb.TestRoutingResponse] // it may open no prompt
+	}
+	res, err := ask(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.TestRoutingResponse, error) {
 		return c.TestRouting(ctx, req)
 	})
 	if err != nil {
@@ -670,19 +684,86 @@ func cmdRulesTest(a args) error {
 		}
 		return err
 	}
-	st, _ := currentStatus()
+	place := 0 // of the rule that decided, as `masir rules` numbers them
+	if res.MatchedUserRule && res.RuleTag != "" {
+		rules, _ := listRules()
+		place = 1 + slices.IndexFunc(rules, func(r *pb.RoutingRule) bool { return r.RuleTag == res.RuleTag })
+	}
+	if asJSON {
+		b, err := marshalRoute(dest, req, res, place)
+		if err != nil {
+			return err
+		}
+		fmt.Println(string(b))
+		return nil
+	}
 	var nodes []subNodes
-	if strings.HasPrefix(res.OutboundTag, "sub-") {
+	if _, _, _, ok := route.Server(res.OutboundTag); ok {
 		nodes = loadNodesQuiet()
 	}
 	ui.Note(ui.Visual(strings.Join([]string{
-		fmt.Sprintf("%s  %s:%d (%s)", ui.Dim("Destination"), dest, port, network),
+		fmt.Sprintf("%s  %s", ui.Dim("Destination"), net.JoinHostPort(dest, strconv.Itoa(int(port)))+" ("+network+")"),
 		fmt.Sprintf("%s  %s", ui.Dim("Goes to    "), outboundText(res.OutboundTag, st, nodes)),
+		fmt.Sprintf("%s  %s", ui.Dim("Decided by "), deciderText(res, st, place)),
 	}, "\n")), "Route for "+kind)
 	if res.MatchedUserRule && healthyForStar(st) {
 		starWin(false)
 	}
 	return nil
+}
+
+// deciderText says which rule sent a destination where it goes.
+func deciderText(res *pb.TestRoutingResponse, st *pb.Status, place int) string {
+	none := "no rule matches"
+	if st.GetRevision() != 0 && !st.GetSettings().GetRulesEnabled() { // older daemons can't turn them off
+		none = "rules are off"
+	}
+	switch route.DecidedBy(res) {
+	case route.UserRule:
+		number := ""
+		if place > 0 {
+			number = fmt.Sprintf("#%d ", place)
+		}
+		return "rule " + number + ui.Bold(strconv.Quote(res.RuleTag))
+	case route.ByMode:
+		return ui.Bold("default") + ui.Dim(" ("+none+" • change with `masir mode`)")
+	case route.ByProxy:
+		return ui.Bold("default") + ui.Dim(" ("+none+"; the proxy port uses the selected proxy in either mode)")
+	case route.BuiltIn:
+		why := route.Reason(res.RuleTag)
+		if why == "" {
+			why = res.RuleTag
+		}
+		return "a built-in route" + ui.Dim(" ("+why+")")
+	case route.Undecided:
+		return ui.Bold("default") + ui.Dim(" ("+none+")")
+	}
+	if res.MatchedUserRule { // the daemon doesn't say more
+		return "one of your rules" + ui.Dim(" (`masir update` brings a daemon that names it)")
+	}
+	return "none of your rules"
+}
+
+// marshalRoute renders `rules test --json`. Rule is the person's rule by name, or the name
+// Masir gives its own; ruleNumber is only there for the person's.
+func marshalRoute(dest string, req *pb.TestRoutingRequest, res *pb.TestRoutingResponse, place int) ([]byte, error) {
+	by := map[route.Decider]string{route.UserRule: "rule", route.ByMode: "default", route.ByProxy: "default",
+		route.Undecided: "default", route.BuiltIn: "builtin"}[route.DecidedBy(res)]
+	switch {
+	case by == "" && res.MatchedUserRule:
+		by = "rule" // of an older daemon, unnamed
+	case by == "":
+		by = "unknown"
+	}
+	return json.MarshalIndent(struct {
+		Destination string `json:"destination"`
+		Port        uint32 `json:"port"`
+		Network     string `json:"network"`
+		Outbound    string `json:"outbound"`
+		DecidedBy   string `json:"decidedBy"` // rule, default, builtin or unknown
+		Rule        string `json:"rule,omitempty"`
+		RuleNumber  int    `json:"ruleNumber,omitempty"`
+	}{dest, req.Port, req.Network, res.OutboundTag, by, res.RuleTag, place}, "", "  ")
 }
 
 func listRules() ([]*pb.RoutingRule, error) {
@@ -765,14 +846,20 @@ func outboundText(tag string, st *pb.Status, all []subNodes) string {
 		return ui.Red("block")
 	case tag == "dns-out":
 		return "DNS (answered by masir)"
-	case strings.HasPrefix(tag, "sub-"):
-		for _, s := range all {
-			for _, c := range s.configs {
-				if tag == "sub-"+s.sub.Id+"-"+c.Id {
-					return ui.Cyan(c.Name) + ui.Dim(" (pinned, "+s.sub.Name+")")
-				}
-			}
-		}
+	}
+	sub, cfg, member, ok := route.Server(tag)
+	if !ok {
+		return ui.Magenta(tag)
+	}
+	own := "" // the outbound a server with routes of its own picked
+	if member != "" {
+		own = ui.Dim(", whose own routes pick " + member)
+	}
+	if strings.HasPrefix(tag, "masir-profile/"+sub+"/"+cfg+"/active-") {
+		return outboundText("proxy", st, nil) + own
+	}
+	if s, c, ok := findNode(all, nodeKey(sub, cfg)); ok {
+		return ui.Cyan(c.Name) + ui.Dim(" (pinned, "+s.sub.Name+")") + own
 	}
 	return ui.Magenta(tag)
 }

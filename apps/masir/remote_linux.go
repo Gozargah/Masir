@@ -5,14 +5,49 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
 
 func remoteDesktop() bool { return false }
+
+var procDir = "/proc" // tests have their own
+
+func processAt(pid int) (process, bool) {
+	dir := filepath.Join(procDir, strconv.Itoa(pid))
+	stat, err := os.ReadFile(filepath.Join(dir, "stat"))
+	if err != nil {
+		return process{}, false
+	}
+	// "pid (name) state parent …", and the name can hold spaces and parentheses.
+	from, to := bytes.IndexByte(stat, '('), bytes.LastIndexByte(stat, ')')
+	if from < 0 || to < from {
+		return process{}, false
+	}
+	p := process{name: string(stat[from+1 : to])}
+	if f := strings.Fields(string(stat[to+1:])); len(f) > 1 {
+		p.parent, _ = strconv.Atoi(f[1])
+	}
+	env, _ := os.ReadFile(filepath.Join(dir, "environ"))
+	for v := range bytes.SplitSeq(env, []byte{0}) {
+		name, value, _ := strings.Cut(string(v), "=")
+		if value == "" || !slices.Contains(sshVariables, name) {
+			continue
+		}
+		p.ssh = true
+		if name == "SSH_CONNECTION" {
+			p.sshConnection = value
+		}
+	}
+	return p, true
+}
 
 // progressOf reads the session's connection from the kernel, as `ss -ti` does; no privilege
 // is needed.
@@ -39,31 +74,18 @@ func progressOf(s sshSession) (tcpProgress, bool) {
 	return tcpProgress{}, false
 }
 
+// wayBack names the way that what s sends to its client takes. That isn't the way of a new
+// connection to the client: while the tunnel runs, the daemon keeps replies out of it, by a
+// mark or by their source address (docs/linux-tun-routing.md).
+func wayBack(s sshSession) (string, bool) {
+	reply := &netlink.RouteGetOptions{SrcAddr: s.server.Addr().AsSlice(), Mark: tunroute.ReplyMark}
+	routes, err := netlink.RouteGetWithOptions(s.client.Addr().AsSlice(), reply)
+	if err != nil || len(routes) == 0 { // a link-local client, whose interface is in the address
+		return sourceToward(s.client)
+	}
+	return fmt.Sprintf("%d via %s", routes[0].LinkIndex, routes[0].Gw), true
+}
+
 func withoutZone(a netip.AddrPort) netip.AddrPort {
 	return netip.AddrPortFrom(a.Addr().WithZone(""), a.Port())
-}
-
-// ancestorEnv is name in the environment of the nearest process above this one that has it.
-func ancestorEnv(name string) string {
-	for pid := os.Getppid(); pid > 1; pid = parentOf(pid) {
-		env, _ := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-		for _, kv := range bytes.Split(env, []byte{0}) {
-			if v, ok := strings.CutPrefix(string(kv), name+"="); ok && v != "" {
-				return v
-			}
-		}
-	}
-	return ""
-}
-
-// parentOf is the parent of pid, 0 when it can't be read.
-func parentOf(pid int) int {
-	stat, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	// "pid (name) state ppid ...", and the name can hold anything.
-	f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
-	if len(f) < 2 {
-		return 0
-	}
-	ppid, _ := strconv.Atoi(f[1])
-	return ppid
 }

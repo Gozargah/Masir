@@ -258,6 +258,36 @@ func TestInstallLockOutlivesTheInstallInItsChildren(t *testing.T) {
 	again.Close()
 }
 
+// The service manager is named without its directory. Root runs the one in its own
+// directories, not one that the caller's PATH has first.
+func TestRootCommandIgnoresTheCallersPath(t *testing.T) {
+	theirs, roots := t.TempDir(), t.TempDir()
+	for _, dir := range []string{theirs, roots} {
+		if err := os.WriteFile(filepath.Join(dir, "systemctl"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", theirs+string(os.PathListSeparator)+os.Getenv("PATH"))
+	was := rootPath
+	t.Cleanup(func() { rootPath = was })
+	rootPath = []string{t.TempDir(), roots}
+
+	if cmd := rootCommand("systemctl", "try-restart", "masird.service"); cmd.Path != filepath.Join(roots, "systemctl") || cmd.Err != nil {
+		t.Errorf("runs %s (%v), want root's own", cmd.Path, cmd.Err)
+	}
+	if cmd := rootCommand("/opt/tool"); cmd.Path != "/opt/tool" {
+		t.Errorf("a path became %s", cmd.Path)
+	}
+	// One that root doesn't have fails; it isn't looked for where the caller says.
+	if err := os.Remove(filepath.Join(roots, "systemctl")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := rootCommand("systemctl")
+	if cmd.Path == filepath.Join(theirs, "systemctl") || cmd.Run() == nil {
+		t.Errorf("runs %s", cmd.Path)
+	}
+}
+
 // A package dpkg left half-configured is finished at its own version or a newer one,
 // never replaced by an older one.
 func TestInstallPackageRepairsAnIncompleteInstall(t *testing.T) {

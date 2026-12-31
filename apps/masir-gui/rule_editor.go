@@ -356,6 +356,7 @@ func (a *app) saveRule() {
 				// AddRouting's completion was waiting on the UI queue.
 				if a.ruleByTag(name) == nil {
 					a.rules.rules = append([]*pb.RoutingRule{updated}, a.rules.rules...)
+					a.ruleOrder.edited("", name)
 				}
 			} else {
 				for i, r := range a.rules.rules {
@@ -364,6 +365,8 @@ func (a *app) saveRule() {
 						break
 					}
 				}
+				// Moves name the rule as it was even if a refresh already brought its new name.
+				a.ruleOrder.edited(original, name)
 			}
 			a.indexRules()
 			if original != "" && (reviewOriginal == original || (a.path == ruleDetailsPath && current)) {
@@ -397,11 +400,13 @@ func (a *app) deleteSelectedRule() {
 	tag := st.original
 	page, session := a.path, a.ruleSession
 	st.busy = true
+	a.ruleOrder.removing(tag)
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
+			a.removalAnswered(&a.ruleOrder, tag, err == nil)
 			mine := a.ruleSession == session // as in saveRule
 			current, covered := mine && a.path == page, mine && a.path != page
 			if current || covered {

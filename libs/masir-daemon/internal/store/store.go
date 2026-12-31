@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
@@ -158,6 +159,38 @@ func (s *State) MoveRule(tag string, index int) error {
 	index = min(max(index, 0), len(s.Rules))
 	s.Rules = slices.Insert(s.Rules, index, r)
 	return nil
+}
+
+// MoveRules puts the rules named tags, as a block in that order, before the rule named
+// before, or last when it is empty. It reports whether that changed the order. A rule that
+// is off moves like any other, and keeps its place when others move.
+func (s *State) MoveRules(tags []string, before string) (bool, error) {
+	now := make([]string, len(s.Rules))
+	named := make(map[string]Rule, len(s.Rules))
+	for i, r := range s.Rules {
+		now[i], named[r.Tag] = r.Tag, r
+	}
+	if before == "" && s.ruleIndex("") >= 0 {
+		// Only a file edited by hand can have one. The move may be meant to go before it.
+		return false, fmt.Errorf("move rules: a rule has no name: %w", ErrInvalid)
+	}
+	next, err := order.Move(now, tags, before)
+	if err != nil {
+		return false, fmt.Errorf("move rules: %w", err)
+	}
+	if slices.Equal(next, now) {
+		return false, nil
+	}
+	if len(named) != len(now) {
+		// Only a file edited by hand can have two. Moving by name would lose one of them.
+		return false, fmt.Errorf("move rules: two rules have the same name: %w", ErrInvalid)
+	}
+	rules := make([]Rule, len(next))
+	for i, tag := range next {
+		rules[i] = named[tag]
+	}
+	s.Rules = rules
+	return true, nil
 }
 
 func (s *State) RemoveRule(tag string) error {

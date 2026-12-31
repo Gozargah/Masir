@@ -8,7 +8,8 @@ on this repository's Security tab, rather than in a public issue.
 ## What masir protects
 
 The daemon can run as root (the system service, or the session masir starts for TUN).
-It serves one regular user. The aim is that nothing else on the machine can use it to
+It serves one user: a regular account, or root itself on a machine whose operator is
+root, where there is nothing left to gain. The aim is that nothing else on the machine can use it to
 gain root, and that nobody can make it run code you didn't choose.
 
 - **Who can talk to it.** The socket accepts only the user it serves, and root: the
