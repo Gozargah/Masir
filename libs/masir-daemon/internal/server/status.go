@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -153,7 +154,7 @@ func (g *signal) notify() {
 // bundled reports whether this daemon runs from inside the desktop app's bundle. That
 // copy belongs to the app updater, so an update it starts must not replace it.
 var bundled = sync.OnceValue(func() bool {
-	exe, err := os.Executable()
+	exe, err := paths.Executable()
 	if err != nil {
 		return false
 	}

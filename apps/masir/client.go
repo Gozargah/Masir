@@ -290,6 +290,12 @@ func explain(msg string) advice {
 		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{asRootCommand("systemctl start systemd-resolved")}}
 	case strings.Contains(lower, "set up the dns firewall rule"):
 		return advice{"nftables refused the rule that keeps DNS inside the tunnel. The log says why:", []string{"masir logs"}}
+	case strings.Contains(lower, "resolvconf did not apply"):
+		return advice{"/etc/resolvconf.conf keeps masir from handling this system's DNS. Remove resolvconf=NO or inclusive_interfaces there, or use proxy mode:", []string{"masir connect --proxy"}}
+	case strings.Contains(lower, "default route not found"):
+		return advice{text: "This computer has no default route, so there is no way out for the tunnel. Connect it to a network, then try again."}
+	case strings.Contains(lower, "needs a second routing table"):
+		return advice{"The tunnel needs a second routing table. Add it, then restart the computer:", []string{asRootCommand("sysrc -f /boot/loader.conf net.fibs=2")}}
 	case strings.Contains(lower, "address already in use"):
 		if m := portRe.FindStringSubmatch(msg); m != nil {
 			return advice{fmt.Sprintf("Port %s is taken by another program. Quit it, or move masir to another port, for example:", m[1]),

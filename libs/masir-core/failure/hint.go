@@ -114,6 +114,12 @@ func errorHint(err error, fallback string) string {
 		return "this system's DNS service is stopped. Start systemd-resolved, then connect again"
 	case strings.Contains(msg, "set up the dns firewall rule"):
 		return "nftables refused Masir's DNS rule. Run masir logs to see why"
+	case strings.Contains(msg, "resolvconf did not apply"):
+		return "this system's resolvconf settings keep Masir from handling DNS. Check /etc/resolvconf.conf"
+	case strings.Contains(msg, "default route not found"):
+		return "this computer isn't connected to a network. Connect it, then try again"
+	case strings.Contains(msg, "needs a second routing table"):
+		return "the tunnel needs a second routing table. Add net.fibs=2 to /boot/loader.conf and restart"
 	case strings.Contains(msg, "address already in use") || strings.Contains(msg, "only one usage of each socket address"):
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "failed to start proxy >") || strings.Contains(msg, "configure tunnel routes:"):

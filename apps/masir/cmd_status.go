@@ -148,7 +148,7 @@ func printStatus(st *pb.Status) {
 		[2]string{"DNS Servers", strings.Join(set.GetDnsServers(), ", ")},
 	)
 	if st.TunRunning {
-		rows = append(rows, [2]string{"Local DNS", localdns.ListenAddress() + ui.Dim(" (loopback)")})
+		rows = append(rows, [2]string{"Local DNS", localDNSText(set.GetTunGateway())})
 	}
 	if lvl := set.GetXrayLogLevel(); lvl != "" {
 		rows = append(rows, [2]string{"Xray Log", lvl})
@@ -450,4 +450,13 @@ func formatAge(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
 	}
+}
+
+// localDNSText is where this system's lookups go while the tunnel is up.
+func localDNSText(tunGateway string) string {
+	address, loopback := localdns.Endpoint(tunGateway)
+	if loopback {
+		return address + ui.Dim(" (loopback)")
+	}
+	return address + ui.Dim(" (the tunnel)")
 }

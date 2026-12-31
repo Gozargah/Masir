@@ -10,7 +10,7 @@
   <a href="https://github.com/Gozargah/Masir/releases/latest"><img src="https://img.shields.io/github/v/release/Gozargah/Masir?style=flat&amp;color=00b884" alt="Latest release"></a>
   <a href="https://github.com/Gozargah/Masir/actions/workflows/ci.yml"><img src="https://github.com/Gozargah/Masir/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#building-from-source"><img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?style=flat&amp;logo=go&amp;logoColor=white" alt="Go 1.27 or newer"></a>
-  <a href="#platform-support"><img src="https://img.shields.io/badge/macOS_%C2%B7_Linux_%C2%B7_Windows-30363d?style=flat" alt="macOS, Linux and Windows"></a>
+  <a href="#platform-support"><img src="https://img.shields.io/badge/macOS_%C2%B7_Linux_%C2%B7_Windows_%C2%B7_FreeBSD-30363d?style=flat" alt="macOS, Linux, Windows and FreeBSD"></a>
 </p>
 
 <p><strong>The Xray client that routes the way you want.</strong></p>
@@ -88,6 +88,8 @@ If you are on a headless server or prefer using the command line only:
 
    Make sure `~/.local/bin` is in your `PATH` (e.g. `export PATH="$HOME/.local/bin:$PATH"` in your `~/.zshrc` or `~/.bashrc`).
 
+   On FreeBSD, take `masir-cli-freebsd-<version>-<arch>.tar.gz` and install `sudo` first (`pkg install sudo`): Masir uses it for the tunnel and the service, unless you log in as root.
+
    On Windows, extract the zip into a folder such as `%LOCALAPPDATA%\masir` and add that folder to your `PATH`.
 
 The same archive runs on Alpine and in containers; [Containers and Linux without systemd](docs/containers.md) has what differs there, and a tested Dockerfile.
@@ -139,9 +141,9 @@ masir connect                                          # turn masir on (TUN mode
 masir status                                           # see what's running
 ```
 
-`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS and Linux (unless it remembers you), and Windows shows its permission prompt. Where sudo isn't installed or doesn't allow your account, Masir uses `doas`. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
+`masir connect` uses TUN mode, which needs root (Administrator rights on Windows). If its daemon isn't running with those rights, Masir starts it that way for the session: sudo asks for your password on macOS, Linux and FreeBSD (unless it remembers you), and Windows shows its permission prompt. Where sudo isn't installed or doesn't allow your account, Masir uses `doas`. To never be asked again, run `masir daemon enable` once: it installs the daemon as a system service that starts at boot. Prefer not to? `masir connect --proxy` runs proxy mode only, as your normal user.
 
-On macOS and Linux, run commands as the account that uses Masir, without `sudo` or `doas`;
+On macOS, Linux and FreeBSD, run commands as the account that uses Masir, without `sudo` or `doas`;
 Masir asks for permission when needed. On a server where you log in as root, run the same
 commands as root: Masir then serves root and needs neither. One machine's service
 serves one account, and any other account, root included, is told which one that is. If a service is installed but stopped, start it with
@@ -400,14 +402,17 @@ Masir's daemon can run as root (for TUN), so it is built not to be a way for oth
 
 ## Platform support
 
-| | macOS | Linux | Windows |
-|---|---|---|---|
-| Proxy mode | yes | yes | yes |
-| TUN mode | yes | yes | yes |
-| System service | launchd | systemd, OpenRC | Windows service |
-| Updates | yes | yes | yes |
+| | macOS | Linux | Windows | FreeBSD |
+|---|---|---|---|---|
+| Desktop app | yes | yes | yes | no |
+| Proxy mode | yes | yes | yes | yes |
+| TUN mode | yes | yes | yes | yes |
+| System service | launchd | systemd, OpenRC | Windows service | rc.d |
+| Updates | yes | yes | yes | yes |
 
 On Windows, TUN runs on the [Wintun](https://www.wintun.net) driver, built into `masir.exe` and written beside the service's copy when it starts, and Masir keeps DNS queries inside the tunnel with Xray's Windows Filtering Platform rules, so lookups can't leak through other network adapters. Windows TUN support is new: if something doesn't work on your setup, please open an issue with the output of `masir logs`.
+
+FreeBSD has the command line only, on amd64 and arm64. It is tested on FreeBSD 15.1; [docs/freebsd.md](docs/freebsd.md) covers the service, the tunnel and what differs from Linux.
 
 ## Building from source
 

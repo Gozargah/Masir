@@ -14,3 +14,12 @@ func TestListenAddress(t *testing.T) {
 		t.Fatalf("ListenAddress() = %q, want %q", got, want)
 	}
 }
+
+func TestEndpoint(t *testing.T) {
+	if got, loopback := endpoint("freebsd", "10.10.20.1/24"); got != "10.10.20.1:53" || loopback {
+		t.Errorf("FreeBSD asks %s (loopback %v), want the gateway", got, loopback)
+	}
+	if got, loopback := endpoint("linux", "10.10.20.1/24"); got != ListenAddress() || !loopback {
+		t.Errorf("Linux asks %s (loopback %v), want the listener", got, loopback)
+	}
+}

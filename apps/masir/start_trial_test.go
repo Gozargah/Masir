@@ -311,6 +311,8 @@ func TestWhereAStartRequestGoes(t *testing.T) {
 	}{
 		"systemd":                            {definition: "ExecStart=/x/masir daemon run --user " + me, uid: me, dir: own},
 		"OpenRC":                             {definition: `command_args="daemon run --user ` + me + `"`, uid: me, dir: own},
+		"rc.d":                               {definition: "command_args=\"-f -r /bin/sh -c 'exec /x/masir daemon run --user " + me + " >>/var/log/masird.log'\"", uid: me, dir: own},
+		"rc.d, for root":                     {definition: "exec /x/masir daemon run --user 0 >>/var/log/masird.log", root: true, uid: "0", dir: roots},
 		"launchd":                            {definition: "<string>--user</string>\n\t<string>" + me + "</string>", uid: me, dir: own},
 		"OpenRC, for root":                   {definition: `command_args="daemon run --user 0"`, root: true, uid: "0", dir: roots},
 		"OpenRC, for root, by someone":       {definition: `command_args="daemon run --user 0"`, uid: "0", dir: roots},

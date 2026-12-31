@@ -22,6 +22,7 @@ import (
 
 	coreanalytics "github.com/Gozargah/Masir/libs/masir-core/analytics"
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
@@ -824,7 +825,7 @@ func (s *Server) serviceBinary() string {
 // executable is the running binary, resolved through symlinks so the file itself is
 // replaced, not a link to it.
 func executable() string {
-	p, err := os.Executable()
+	p, err := paths.Executable()
 	if err != nil {
 		return ""
 	}
