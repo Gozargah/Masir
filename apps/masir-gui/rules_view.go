@@ -76,11 +76,11 @@ func (a *app) rulesPanel(p palette) {
 // rules switch, a text keystroke, a traffic or status sample) wakes the key
 // function, compares equal, and leaves the rows made.
 type ruleListKey struct {
-	rules    uint64
-	pending  uint64
-	collapse uint64
-	subs     uint64
-	query    string
+	rules   uint64
+	pending uint64
+	subs    uint64
+	query   string
+	movable bool
 }
 
 func (a *app) ruleListKey() ruleListKey {
@@ -88,11 +88,11 @@ func (a *app) ruleListKey() ruleListKey {
 	a.uiRules.Get()
 	a.uiSubs.Get()
 	return ruleListKey{
-		rules:    a.rulesRev,
-		pending:  a.rulePendingRev,
-		collapse: a.ruleCollapseRev,
-		subs:     a.subsRev,
-		query:    a.ruleQuery,
+		rules:   a.rulesRev,
+		pending: a.rulePendingRev,
+		subs:    a.subsRev,
+		query:   a.ruleQuery,
+		movable: a.movableRules,
 	}
 }
 
@@ -116,23 +116,38 @@ func (a *app) rulesPanelRows(p palette) {
 	// rememberListScroll read its indices against Visible().
 	a.ruleItems = items
 	a.rulesList.Key = func(i int) any {
-		if i < 0 || i >= len(items) {
+		if i == len(items) {
+			return rulesHintKey
+		}
+		if i < 0 || i > len(items) {
 			return nil
 		}
 		return ruleItemKey(items[i])
 	}
-	a.rulesList.Header = func(i int) bool {
-		return i >= 0 && i < len(items) && items[i].rule == nil
+	// The hint after the last rule is a row of the list, and no rule: it stays where it is.
+	a.rulesList.Group = func(i int) (first, end int) {
+		if i >= len(items) {
+			return 0, 0
+		}
+		return 0, len(items)
 	}
 	a.rulesList.Label = func(i int) string {
 		if i < 0 || i >= len(items) {
 			return ""
 		}
-		it := items[i]
-		if it.rule == nil {
-			return it.title
+		return a.metaFor(items[i].rule).info.title
+	}
+	a.reorderRules(p, items)
+	a.rulesList.Menu = func(i int, at ui.Point) {
+		if i >= len(items) {
+			return
 		}
-		return a.metaFor(it.rule).info.title
+		tag := items[i].rule.RuleTag
+		a.showMenu(ruleMenu{tag: tag, x: at.X, y: at.Y})
+		if sw := a.swipes[tag]; sw != nil && sw.open {
+			sw.close(c.Now())
+			sw.loop.Start()
+		}
 	}
 	height := a.ruleListH
 	if height <= 0 {
@@ -162,13 +177,12 @@ func (a *app) rulesPanelRows(p palette) {
 		a.lastRuleTop = target
 		a.lastRuleEnd = target
 	}
-	list := containListScroll(indexedList(&a.rulesList, len(items), func(i int) {
-		it := items[i]
-		if it.rule == nil {
-			a.ruleSectionRow(p, it.title, it.count)
+	list := containListScroll(indexedList(&a.rulesList, len(items)+1, func(i int) {
+		if i == len(items) {
+			a.rulesHintRow(p)
 			return
 		}
-		a.ruleRow(p, it.rule)
+		a.ruleRow(p, items[i])
 	})).Style(style.Padding(0, tw(1.5), tw(1), tw(1)), style.Gap(tw(1.5)), style.NoShrink(true))
 	if a.ruleQuery == "" {
 		list.Style(style.MaxHeight(maxMainListHeight))
@@ -217,20 +231,19 @@ func (a *app) rulesPanelRows(p palette) {
 
 }
 
-// cachedRuleListItems reuses the built rule list items when neither rules, search,
-// collapse state, nor optimistic rule overrides have changed.
+// cachedRuleListItems reuses the built rule list items when neither rules, search
+// nor optimistic rule overrides have changed.
 func (a *app) cachedRuleListItems() []ruleListItem {
 	pendingEmpty := len(a.pend.ruleEnabled) == 0 && len(a.pend.ruleRemoved) == 0
 	if pendingEmpty && a.ruleItems != nil && a.cachedRuleRev == a.rulesRev &&
-		a.cachedRuleQuery == a.ruleQuery && a.cachedRuleCol == a.ruleCollapseRev &&
+		a.cachedRuleQuery == a.ruleQuery &&
 		a.cachedRulePend == a.rulePendingRev && slices.Equal(a.cachedRuleSrc, a.rules.rules) {
 		return a.ruleItems
 	}
-	items := a.ruleListItems(a.filteredRules())
+	items := a.ruleListItems()
 	if pendingEmpty {
 		a.cachedRuleRev = a.rulesRev
 		a.cachedRuleQuery = a.ruleQuery
-		a.cachedRuleCol = a.ruleCollapseRev
 		a.cachedRulePend = a.rulePendingRev
 		a.cachedRuleSrc = a.rules.rules
 	} else {
@@ -239,49 +252,17 @@ func (a *app) cachedRuleListItems() []ruleListItem {
 	return items
 }
 
-// ruleListItems turns the grouped rules into the flat rows the list builds: a header for
-// each section, then its rules.
-func (a *app) ruleListItems(rules []*pb.RoutingRule) []ruleListItem {
-	sections := a.groupRules(rules)
-	items := make([]ruleListItem, 0, len(rules)+len(sections))
-	for _, s := range sections {
-		items = append(items, ruleListItem{title: s.title, count: len(s.rules)})
-		collapsed := a.isRuleSectionCollapsed(s.title) && a.ruleQuery == ""
-		if !collapsed {
-			for _, r := range s.rules {
-				items = append(items, ruleListItem{rule: r})
-			}
-		}
-	}
-	return items
-}
+const (
+	rulesHintHeight float32 = 24
+	rulesHintKey            = "rules-hint"
+	rulesHint               = "Rules apply top to bottom. The first match wins."
+)
 
-// ruleSectionRow is a section's title in the rules list; the list keeps it at the top
-// while its rows scroll under it. Its background is opaque, unlike the list's tint: rows
-// passing under a translucent header would show through it.
-func (a *app) ruleSectionRow(p palette, title string, count int) {
-	collapsed := a.isRuleSectionCollapsed(title) && a.ruleQuery == ""
-	ui.Column().Style(style.Background(p.listHeader), style.Margin(0, -tw(1.5), 0, -tw(1))).Children(func() {
-		ui.Row().Style(style.Padding(tw(1), tw(4), tw(0.5), tw(2))).Style(style.Radius(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-			chevron := iconChevronDown
-			collapseTitle := "Collapse " + title
-			if collapsed {
-				chevron = iconChevronRight
-				collapseTitle = "Expand " + title
-			}
-			iconButton("rule-section-collapse-"+title, chevron, collapseTitle, p, iconXS, variantGhost, 11).OnClick(func() {
-				defer a.refreshUI()
-				a.toggleRuleSectionCollapse(title)
-			})
-			btn := ui.ButtonBase().Key("rule-section-"+title).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.Overflow(style.Clip), style.Cursor(style.CursorPointer))
-			btn.Children(func() {
-				label(fmt.Sprintf("%s (%d)", strings.ToUpper(ltr(title)), count), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
-			})
-			btn.OnClick(func() {
-				defer a.refreshUI()
-				a.toggleRuleSectionCollapse(title)
-			})
-		})
+// rulesHintRow says what the order means. It is the last row of the list, after the rules, and
+// scrolls with them.
+func (a *app) rulesHintRow(p palette) {
+	ui.Row().Key(rulesHintKey).Style(style.Height(rulesHintHeight), style.Padding(0, tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+		label(rulesHint, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
 	})
 }
 
@@ -295,8 +276,9 @@ func (a *app) swipeFor(tag string) *swipe {
 }
 
 // ruleRow is a rule of the list: the row itself, which a two-finger swipe left slides over
-// the buttons behind it, and a right-click menu.
-func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
+// the buttons behind it. The list opens its menu.
+func (a *app) ruleRow(p palette, it ruleListItem) {
+	r := it.rule
 	c := ui.Current()
 	sw := a.swipeFor(r.RuleTag)
 	tick := ui.NewSignal(uint64(0))
@@ -351,7 +333,7 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 			return took
 		})
 		row.Children(func() {
-			a.ruleContent(p, r)
+			a.ruleContent(p, it)
 		})
 		row.OnClick(func() {
 			defer a.refreshUI()
@@ -361,21 +343,12 @@ func (a *app) ruleRow(p palette, r *pb.RoutingRule) {
 				a.openRule(r)
 			}
 		})
-		row.OnPointer(func(ev ui.PointerEvent) {
-			if ev.Kind == ui.PointerPress && ev.Button == 1 {
-				b := row.Bounds()
-				a.showMenu(ruleMenu{tag: r.RuleTag, x: b.X + ev.X, y: b.Y + ev.Y})
-				if sw != nil {
-					sw.close(c.Now())
-					loop.Start()
-				}
-			}
-		})
 	})
 }
 
 // ruleContent is what a rule's row shows: the tile, the title, and where it goes.
-func (a *app) ruleContent(p palette, r *pb.RoutingRule) {
+func (a *app) ruleContent(p palette, it ruleListItem) {
+	r := it.rule
 	info := a.metaFor(r).info
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
 		iconTile(p, func() {
@@ -527,9 +500,6 @@ func (a *app) pinnedServer(ref string) (flag, name string) {
 }
 
 func ruleItemKey(it ruleListItem) string {
-	if it.rule == nil {
-		return "h:" + it.title
-	}
 	return "r:" + it.rule.RuleTag
 }
 
@@ -538,17 +508,6 @@ func (a *app) findRuleScrollRow(items []ruleListItem, key string, savedRow int) 
 		for i, it := range items {
 			if ruleItemKey(it) == key {
 				return i
-			}
-		}
-		if strings.HasPrefix(key, "r:") {
-			tag := key[2:]
-			if r := a.ruleByTag(tag); r != nil {
-				secKey := "h:" + a.metaFor(r).info.section
-				for i, it := range items {
-					if ruleItemKey(it) == secKey {
-						return i
-					}
-				}
 			}
 		}
 	}

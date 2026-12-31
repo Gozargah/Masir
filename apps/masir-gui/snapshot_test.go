@@ -247,6 +247,8 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
+		{"subscriptions-order-dark", true, subscriptionOrderSnapshot},
+		{"subscriptions-order-light", false, subscriptionOrderSnapshot},
 		{"subscription-skipped", true, func(a *app, tt *ui.Tester) {
 			s := a.subscriptions.subscriptions[0]
 			s.Configs = s.Configs[:min(2, len(s.Configs))]
@@ -300,6 +302,8 @@ func TestSnapshots(t *testing.T) {
 			s.Configs = append(s.Configs, manyConfigs(20)...)
 			a.openSubscription("s1")
 		}},
+		{"subscription-details-order-dark", true, subscriptionServersOrderSnapshot},
+		{"subscription-details-order-light", false, subscriptionServersOrderSnapshot},
 		{"subscriptions-refreshing", true, func(a *app, tt *ui.Tester) {
 			subscriptionSnapshotData(a)
 			a.subscriptionRefreshing = map[string]bool{"s1": true}
@@ -369,7 +373,15 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()
 			tt.Advance(50 * time.Millisecond)
 		}},
-		{"rules-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("RULES") }},
+		{"servers-drag-dark", true, serverOrderSnapshot},
+		{"servers-drag-light", false, serverOrderSnapshot},
+		{"rules-dark", true, rulesSnapshot(nil)},
+		{"rules-light", false, rulesSnapshot(nil)},
+		{"rules-search", true, rulesSnapshot(func(a *app, tt *ui.Tester) { a.ruleQuery = "ir"; a.refreshUI() })},
+		{"rules-end-dark", true, rulesSnapshot(endOfRulesSnapshot)},
+		{"rules-end-light", false, rulesSnapshot(endOfRulesSnapshot)},
+		{"rules-drag-dark", true, rulesSnapshot(dragRuleSnapshot)},
+		{"rules-drag-light", false, rulesSnapshot(dragRuleSnapshot)},
 		{"settings-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("Settings") }},
 		{"settings-middle", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
@@ -380,13 +392,13 @@ func TestSnapshots(t *testing.T) {
 		{"settings-logging", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 650)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 780)
 			tt.Advance(time.Second)
 		}},
 		{"settings-select", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
-			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 430)
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: 300}, 0, 780)
 			tt.Advance(time.Second)
 			_ = tt.Click("Warning") // the log level select's trigger
 			tt.Advance(100 * time.Millisecond)
@@ -496,6 +508,25 @@ func TestSnapshots(t *testing.T) {
 			tt.Advance(100 * time.Millisecond)
 		}},
 		{"add-dark", true, func(a *app, tt *ui.Tester) { a.openPage(addSubscriptionPath) }},
+		{"troubleshooting-healthy-dark", true, troubleshootingSnapshot(true, nil)},
+		{"troubleshooting-healthy-light", false, troubleshootingSnapshot(true, nil)},
+		{"troubleshooting-off-dark", true, troubleshootingSnapshot(false, offResults)},
+		{"troubleshooting-problems-dark", true, troubleshootingSnapshot(true, brokenResults)},
+		{"troubleshooting-problems-light", false, troubleshootingSnapshot(true, brokenResults)},
+		{"troubleshooting-problems-end-dark", true, func(a *app, tt *ui.Tester) {
+			troubleshootingSnapshot(true, brokenResults)(a, tt)
+			troubleshootingScrollToEnd(tt)
+		}},
+		{"troubleshooting-problems-end-light", false, func(a *app, tt *ui.Tester) {
+			troubleshootingSnapshot(true, brokenResults)(a, tt)
+			troubleshootingScrollToEnd(tt)
+		}},
+		{"troubleshooting-running-dark", true, troubleshootingRunningSnapshot},
+		{"troubleshooting-running-light", false, troubleshootingRunningSnapshot},
+		{"settings-troubleshooting-dark", true, settingsTroubleshootingSnapshot},
+		{"settings-troubleshooting-light", false, settingsTroubleshootingSnapshot},
+		{"main-connection-error-dark", true, connectionErrorSnapshot},
+		{"main-connection-error-light", false, connectionErrorSnapshot},
 		{"add-error", false, func(a *app, tt *ui.Tester) {
 			a.subURL = "https://provider.example/sub"
 			a.refreshUI()
@@ -693,6 +724,58 @@ func TestSnapshots(t *testing.T) {
 			}})
 		}
 	}
+	for _, dark := range []bool{true, false} {
+		themeName := "light"
+		if dark {
+			themeName = "dark"
+		}
+		list := func(a *app) {
+			a.favourites = map[string]bool{"s1/c1": true, "s1/c2": true}
+			a.favouritesRev++
+			a.open = sectionServers
+		}
+		for name, do := range map[string]func(a *app, tt *ui.Tester){
+			"idle": func(*app, *ui.Tester) {},
+			"running": func(a *app, _ *ui.Tester) {
+				k := serverKey{"s1", "c1"}
+				a.testing[k] = true
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{k: true}, total: 2}
+			},
+			"unmatched": func(a *app, _ *ui.Tester) {
+				a.fastest = &fastestPick{cancel: func() {}, waiting: map[serverKey]bool{{"s1", "c1"}: true}, total: 2}
+				a.query = "nowhere"
+			},
+			"none": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "No server responded", problem: true}
+			},
+			"expired": func(a *app, _ *ui.Tester) {
+				a.expireLatency(time.Now())
+				a.fastestNote = fastestNote{title: "The results are too old now. Try again."}
+			},
+			"refused": func(a *app, _ *ui.Tester) {
+				a.fastestNote = fastestNote{title: "Couldn't test the servers", hint: "Try again in a moment.", problem: true}
+			},
+			"filtered": func(a *app, _ *ui.Tester) { a.query = "Germany" },
+			"long": func(a *app, tt *ui.Tester) {
+				a.d.(*fakeDaemon).configs["s1"] = append(ukServers().configs["s1"], manyConfigs(30)...)
+				a.refreshLists()
+				a.refreshUI()
+				tt.Frame()
+				tt.Advance(time.Second)
+				a.serversList.ScrollToEnd()
+			},
+		} {
+			shots = append(shots, struct {
+				name string
+				dark bool
+				do   func(*app, *ui.Tester)
+			}{"servers-fastest-" + name + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
+				list(a)
+				do(a, tt)
+				a.refreshUI()
+			}})
+		}
+	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10
@@ -766,6 +849,113 @@ func subscriptionSnapshotData(a *app) {
 		{Id: "s4", Name: "My subscription with a very long descriptive name", Url: "https://example.com/sub", ConfigCount: 1},
 	}
 	a.refreshUI()
+}
+
+// subscriptionOrderSnapshot is a daemon that keeps the order, so My Servers is on the page,
+// with the last subscription being dragged above it.
+func subscriptionOrderSnapshot(a *app, tt *ui.Tester) {
+	subscriptionSnapshotData(a)
+	subs := a.subscriptions.subscriptions
+	a.subscriptions.subscriptions = []*pb.Subscription{subs[0], {Id: "local", Name: "My Servers", Local: true, ConfigCount: 3}, subs[1], subs[2]}
+	a.movableSubs = true
+	a.subscriptionOrder.fetched(subscriptionIDs(a.subscriptions.subscriptions))
+	a.subsRev++
+	a.openPage(subscriptionsPath)
+	tt.Frame()
+	tt.Advance(time.Second)
+	subs = a.subscriptions.subscriptions
+	from, _ := tt.Find("Open " + subs[3].Name)
+	to, _ := tt.Find("Open " + subs[1].Name)
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// serverOrderSnapshot is the server list with the last server of the second group being
+// dragged above the group's first.
+func serverOrderSnapshot(a *app, tt *ui.Tester) {
+	subs := []*pb.Subscription{
+		{Id: "s1", Name: "Primary", Configs: []*pb.SubscriptionConfig{{Id: "c1", Name: "🇬🇧 London", Protocol: "vless"}, {Id: "c2", Name: "🇩🇪 Frankfurt", Protocol: "trojan"}}},
+		{Id: "s2", Name: "Work", Configs: []*pb.SubscriptionConfig{{Id: "w1", Name: "🇫🇷 Paris", Protocol: "vless"}, {Id: "w2", Name: "🇳🇱 Amsterdam", Protocol: "vmess"}, {Id: "w3", Name: "🇯🇵 Tokyo", Protocol: "vless"}}},
+	}
+	a.subscriptions.subscriptions, a.subscriptions.servers = subs, nil
+	for _, sub := range subs {
+		for _, cfg := range sub.Configs {
+			srv := server{key: serverKey{sub.Id, cfg.Id}, subName: sub.Name, cfg: cfg}
+			a.subscriptions.servers = append(a.subscriptions.servers, srv)
+			a.subscriptions.byKey[srv.key] = srv
+		}
+	}
+	a.movableServers = true
+	a.serverRowsRev++
+	a.open = sectionServers
+	a.refreshUI()
+	tt.Frame()
+	tt.Advance(time.Second)
+	rows := serverRows(a, tt)
+	from, to := rows["w3"], rows["w1"]
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// subscriptionServersOrderSnapshot is the page of a subscription with an order to reset, and
+// a server being dragged.
+func subscriptionServersOrderSnapshot(a *app, tt *ui.Tester) {
+	s := a.subscriptions.subscriptions[0]
+	s.Url = "https://primary.example/sub"
+	s.UpdatedAtMs = time.Now().Add(-3 * time.Minute).UnixMilli()
+	s.Configs = append(s.Configs, manyConfigs(20)...)
+	s.CustomConfigOrder = true
+	a.movableServers = true
+	a.openSubscription("s1")
+	tt.Frame()
+	tt.Advance(time.Second)
+	from, _ := tt.Find("Use Node 2")
+	to, _ := tt.Find("Use Node 0")
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
+	tt.Frame()
+}
+
+// rulesSnapshot is a list of rules of every kind, long enough for numbers of two digits and
+// to scroll, then what then does to it.
+func rulesSnapshot(then func(a *app, tt *ui.Tester)) func(a *app, tt *ui.Tester) {
+	return func(a *app, tt *ui.Tester) {
+		a.rules.rules = []*pb.RoutingRule{
+			{RuleTag: "ads", RuleJson: `{"domain":["geosite:category-ads-all"]}`, Target: "block"},
+			{RuleTag: "bank", RuleJson: `{"domain":["full:bank.test"]}`, Target: "direct"},
+			{RuleTag: "music", RuleJson: `{"process":["/Applications/Spotify.app/"]}`, Target: "proxy", Disabled: true},
+			{RuleTag: "ir-sites", RuleJson: `{"domain":["geosite:category-ir"]}`, Target: "direct"},
+			{RuleTag: "ir-ips", RuleJson: `{"ip":["geoip:ir"]}`, Target: "direct"},
+			{RuleTag: "video", RuleJson: `{"domain":["domain:a-very-long-name-of-a-video-site.example","domain:b.test"]}`, Target: "config:s1/c2"},
+			{RuleTag: "mail", RuleJson: `{"port":["25"],"network":"tcp"}`, Target: "block"},
+		}
+		a.rules.rules = append(a.rules.rules, manyRules(8)...)
+		a.movableRules = true
+		a.ruleOrder.fetched(ruleTags(a.rules.rules))
+		a.indexRules()
+		a.refreshUI()
+		_ = tt.Click("RULES")
+		tt.Advance(time.Second)
+		if then != nil {
+			then(a, tt)
+		}
+	}
+}
+
+// endOfRulesSnapshot scrolls the rules to their end, where the hint about the order is.
+func endOfRulesSnapshot(a *app, tt *ui.Tester) {
+	tt.Scroll(ui.Point{X: panelWidth / 2, Y: 400}, 0, 2000)
+	tt.Advance(time.Second)
+}
+
+func dragRuleSnapshot(a *app, tt *ui.Tester) {
+	from, _ := tt.Find(ltr("Iran"))
+	to, _ := tt.Find(ltr("bank.test"))
+	tt.Press(from.Center(), 0)
+	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y - 2})
+	tt.Frame()
 }
 
 func headerSessionSnapshot(a *app, tt *ui.Tester) {

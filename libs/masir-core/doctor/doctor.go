@@ -1,6 +1,9 @@
 // Package doctor runs read-only health checks on a masir installation and its
 // network path, and says what to do about what it finds. It never changes
-// anything: every check inspects, and every problem carries a suggested command.
+// anything: every check inspects, and every problem carries advice.
+//
+// The command line and the desktop app share it. Each calls Gather with its own
+// version and way to the daemon, and gets the results in its own words.
 //
 // The checks are split in two: portable ones that work the same on every OS, and
 // per-platform ones that only the OS in question can answer. Checks that do not
@@ -45,6 +48,9 @@ type Result struct {
 	// is empty.
 	Summary string
 	Fix     string // what to do about it, when something is wrong
+	// Cause is the raw error behind Detail when Detail does not quote it, as it
+	// does not for the app. It may hold addresses: redact it before showing it.
+	Cause string
 }
 
 // Check is a single health test.
@@ -53,12 +59,19 @@ type Check struct {
 	Title string
 	Group string // "Connection", "Network", "System"; the CLI groups by it
 	Run   func(ctx context.Context, env Env) Result
+	// Present, when set, says whether the program the check is about runs on this
+	// device. Where it doesn't, the check has only that to say: the command line
+	// prints it, and the app leaves the row out (Present). It looks at the system,
+	// so it is not for the main thread.
+	Present func() bool
 }
 
-// Env is the state the CLI already knows. Checks never talk to the daemon
-// themselves: the caller passes what it saw, so the checks stay testable.
+// Env is the state the program that asks already knows; Gather reads it. Checks
+// never talk to the daemon themselves: the caller passes what it saw, so the
+// checks stay testable.
 type Env struct {
-	CLIVersion    string
+	Client        Client // who asks, which decides the wording
+	ClientVersion string
 	DaemonRunning bool
 	DaemonVersion string
 	XrayVersion   string
@@ -161,7 +174,7 @@ func RunChecks(ctx context.Context, checks []Check, env Env, done func(index int
 			result := Result{
 				State:  Skip,
 				Detail: detail,
-				Fix:    "Please report it with `masir version` output.",
+				Fix:    env.reportIt(),
 			}
 			reports[i] = Report{ID: c.ID, Title: c.Title, Group: c.Group, Result: result}
 			if done != nil {
@@ -196,11 +209,18 @@ func safeRun(ctx context.Context, c Check, env Env) (result Result) {
 			result = Result{
 				State:  Fail,
 				Detail: fmt.Sprintf("This check crashed: %v.", r),
-				Fix:    "Please report it with `masir version` output.",
+				Fix:    env.reportIt(),
+			}
+			if env.Client == App {
+				result.Detail, result.Cause = "This check stopped unexpectedly.", fmt.Sprint(r)
 			}
 		}
 	}()
 	return c.Run(ctx, env)
+}
+
+func (e Env) reportIt() string {
+	return e.words("Please report it with `masir version` output.", "Please report it, with a copy of this report.")
 }
 
 // Worst is the severity a summary should report: Fail beats Warn beats OK.

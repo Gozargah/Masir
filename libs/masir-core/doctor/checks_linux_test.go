@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -227,5 +228,49 @@ func TestCheckIPv6FastFail(t *testing.T) {
 	r = checkIPv6(context.Background(), Env{TunRunning: true})
 	if r.State != OK || r.Summary != "through the tunnel" {
 		t.Fatalf("connected = %+v, want OK through the tunnel", r)
+	}
+}
+
+// The app shows these results to someone who may never open a terminal.
+func TestLinuxAppWording(t *testing.T) {
+	brokenSeams(t)
+	linuxSeams(t)
+	selinuxEnforcing = func() bool { return true }
+	binaryLabelOK = func(string) bool { return false }
+	bin := filepath.Join(t.TempDir(), "masir")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serviceBinary = func() string { return bin }
+	hasIPv6 = func() bool { return true }
+	lookPath = func(string) (string, error) { return "ping", nil }
+	dialIPv6 = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New(rawError) }
+	runCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "journalctl":
+			return []byte("avc: denied { read } comm=masir\n"), nil
+		case name == "ip":
+			return []byte("default via 192.0.2.1 dev eth0 metric 100\n"), nil
+		case slices.Contains(args, "1472"): // the full-size ping
+			return []byte(rawError), errors.New("exit status 1")
+		}
+		return nil, nil
+	}
+	env := wordingEnvs(App)[1]
+	env.LastError, env.TunGateway = "", "127.0.0.1/8" // the loopback stands in for the tunnel
+	for range 7 {
+		env.XrayStarts = append(env.XrayStarts, time.Now())
+	}
+	for _, c := range platformChecks() {
+		r := c.Run(context.Background(), env)
+		if r.State != Warn && r.State != Fail {
+			t.Errorf("%s = %+v, want the problem this test sets up", c.ID, r)
+		}
+		checkAppWords(t, c.ID, r)
+	}
+	for _, env := range wordingEnvs(App) {
+		for _, c := range platformChecks() {
+			checkAppWords(t, c.ID, c.Run(context.Background(), env))
+		}
 	}
 }

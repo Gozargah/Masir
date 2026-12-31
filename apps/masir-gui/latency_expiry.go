@@ -80,6 +80,7 @@ func (a *app) expireLatency(cutoff time.Time) {
 		}
 		delete(a.latency, key)
 	}
+	a.clearFastestNote() // it speaks of results that are gone
 	bump(a.uiLatency)
 }
 
