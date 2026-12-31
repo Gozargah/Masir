@@ -33,12 +33,12 @@ type Manager struct {
 	primary  bool // last successfully applied Tailscale-primary state
 	synced   bool // applied mode matches primary
 	active   bool
-	unlinked bool // no systemd-resolved: the firewall rule alone brings lookups to Masir
-	blocked  bool // the firewall rule was there, so it has to stay
+	unlinked bool     // no systemd-resolved: the firewall rule alone brings lookups to Masir
+	tables   []string // the firewall rule's tables: they were there, so they have to stay
 	stopping bool
 	cancel   context.CancelFunc
 	done     chan struct{}
-	run      func(ctx context.Context, name string, args ...string) ([]byte, error)
+	run      func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
 	// lock is the machine-wide right to change these settings. A Manager has it from the
 	// beginning of Start until they are gone, or left to the next daemon.
 	lock   func() (func(), error)
@@ -52,7 +52,7 @@ const commandTimeout = 5 * time.Second
 
 func New() (*Manager, error) {
 	return &Manager{
-		run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		run: func(ctx context.Context, stdin, name string, args ...string) ([]byte, error) {
 			if _, ok := ctx.Deadline(); !ok {
 				// A command that hangs must not outlive this process: it could undo what
 				// the next daemon sets up.
@@ -60,7 +60,9 @@ func New() (*Manager, error) {
 				ctx, cancel = context.WithTimeout(ctx, commandTimeout)
 				defer cancel()
 			}
-			return exec.CommandContext(ctx, name, args...).CombinedOutput()
+			cmd := exec.CommandContext(ctx, name, args...)
+			cmd.Stdin = strings.NewReader(stdin)
+			return cmd.CombinedOutput()
 		},
 		lock: func() (func(), error) { return lockFile(paths.PrivilegedRunDir, "dns.lock", 0, 0o755) },
 		note: noteRule,
@@ -120,7 +122,7 @@ func (m *Manager) Recover() error {
 	// One limit for all links, so that whoever ends the process if this hangs knows when.
 	ctx, cancel := context.WithTimeout(context.Background(), 4*commandTimeout)
 	defer cancel()
-	out, err := m.run(ctx, "resolvectl", "dns")
+	out, err := m.run(ctx, "", "resolvectl", "dns")
 	if err != nil {
 		return errors.Join(errs...)
 	}
@@ -137,7 +139,7 @@ func (m *Manager) Recover() error {
 
 func (m *Manager) resolvectl(ctx context.Context, action string, args ...string) error {
 	all := append([]string{action}, args...)
-	out, err := m.run(ctx, "resolvectl", all...)
+	out, err := m.run(ctx, "", "resolvectl", all...)
 	if err != nil {
 		return fmt.Errorf("resolvectl %s: %w: %s", strings.Join(all, " "), err, strings.TrimSpace(string(out)))
 	}
@@ -197,12 +199,14 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 		}
 		m.primary = primary
 		m.synced = true
-		m.tryBlockOutside(ctx, servers[0])
+		if err := m.tryBlockOutside(ctx, servers[0]); err != nil {
+			return err
+		}
 		m.startWatch(name)
 		return nil
 	}
 	if err := m.resolvectl(ctx, "dns", name, servers[0]); err != nil {
-		if _, listErr := m.run(ctx, "resolvectl", "dns"); listErr == nil {
+		if _, listErr := m.run(ctx, "", "resolvectl", "dns"); listErr == nil {
 			return err // systemd-resolved works, so this link is the problem
 		}
 		return m.startUnlinked(ctx, name, servers)
@@ -220,7 +224,9 @@ func (m *Manager) Start(ctx context.Context, name string, servers []string) erro
 	}
 	m.primary = primary
 	m.synced = true
-	m.tryBlockOutside(ctx, servers[0])
+	if err := m.tryBlockOutside(ctx, servers[0]); err != nil {
+		return m.rollbackStart(name, err)
+	}
 	m.startWatch(name)
 	return nil
 }
@@ -329,7 +335,7 @@ func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
 			return
 		case <-t.C:
 			m.mu.Lock()
-			if m.active && m.iface == name && m.blocked {
+			if m.active && m.iface == name && len(m.tables) > 0 {
 				m.keepBlocked(ctx)
 			}
 			if m.active && m.iface == name && !m.unlinked {
@@ -366,7 +372,8 @@ func (m *Manager) Leave() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cancel, m.done = nil, nil
-	m.active, m.unlinked, m.blocked, m.synced = false, false, false, false
+	m.active, m.unlinked, m.synced = false, false, false
+	m.tables = nil
 	m.iface, m.servers = "", nil
 	m.release()
 }
@@ -405,17 +412,16 @@ func (m *Manager) Stop() error {
 	if m.unlinked {
 		// Every lookup is redirected to a listener that closes next, so the rule has to be
 		// gone for certain.
-		if err := m.deleteTable(); err != nil {
+		if err := m.removeTables(); err != nil {
 			return err // still active, so a later Stop tries again
 		}
-		m.active, m.unlinked, m.blocked = false, false, false
+		m.active, m.unlinked = false, false
 		m.iface, m.servers = "", nil
 		return nil
 	}
 	if err := m.unblockOutside(); err != nil {
 		return err // still active, so a later Stop tries again
 	}
-	m.blocked = false
 	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
 		// Keep active/iface/servers so a later Stop retries the revert.
 		return fmt.Errorf("revert systemd-resolved link %s: %w", name, err)
@@ -452,7 +458,7 @@ func (m *Manager) detectTailscalePrimary(ctx context.Context) (bool, error) {
 // resolvectlLinks parses the "Link N (name): value" lines printed by
 // resolvectl dns/domain/default-route.
 func (m *Manager) resolvectlLinks(ctx context.Context, action string) (map[string]string, error) {
-	out, err := m.run(ctx, "resolvectl", action)
+	out, err := m.run(ctx, "", "resolvectl", action)
 	if err != nil {
 		return nil, fmt.Errorf("resolvectl %s: %w: %s", action, err, strings.TrimSpace(string(out)))
 	}
