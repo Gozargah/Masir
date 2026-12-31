@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
@@ -352,6 +355,39 @@ func TestADaemonThatBringsTheTunnelUpAnywayIsReported(t *testing.T) {
 	})
 	if !strings.Contains(strings.Join(strings.Fields(out), " "), "without a trial") {
 		t.Fatalf("it pretends: %s", out)
+	}
+}
+
+// bootingDaemon accepts calls and doesn't answer them before it is up.
+type bootingDaemon struct {
+	*connectDaemon
+	up time.Time
+}
+
+func (d bootingDaemon) GetStatus(ctx context.Context, r *pb.GetStatusRequest, o ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-time.After(time.Until(d.up)):
+		return d.connectDaemon.GetStatus(ctx, r, o...)
+	}
+}
+
+// Nothing ran before, and the start failed because the daemon took too long to answer. It
+// still comes, and finds the request only while masir waits.
+func TestAFailedStartWaitsForADaemonThatBoots(t *testing.T) {
+	f := setupStart(t, starting{session: session{remote: true, terminal: true}})
+	oldTimeout := statusTimeout
+	t.Cleanup(func() { statusTimeout = oldTimeout })
+	statusTimeout, abandonedStartFor = 50*time.Millisecond, 100*time.Millisecond
+	f.id = "t1"
+	f.st.StartedAtMs, f.st.TunTrialEndsAtMs = 2, time.Now().Add(time.Minute).UnixMilli()
+	f.set(true, true)
+	d := bootingDaemon{f, time.Now().Add(400 * time.Millisecond)}
+	tr := &connectTrial{seconds: 20, id: "t1", daemon: func() (pb.DaemonServiceClient, bool) { return d, true }}
+	tr.abandon(0)
+	if strings.Join(f.calls, " ") != "back" || f.st.TunRunning {
+		t.Fatalf("calls %v, tunnel %v", f.calls, f.st.TunRunning)
 	}
 }
 

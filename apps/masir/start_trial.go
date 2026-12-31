@@ -143,7 +143,8 @@ func (t *connectTrial) abandon(started int64) {
 			return
 		}
 		patience := abandonedStartFor
-		if err != nil && started != 0 { // the old daemon is gone, so the new one is coming
+		// The old daemon is gone, so the new one is coming; or it is there and still boots.
+		if err != nil && (started != 0 || !errors.Is(err, errNoDaemon)) {
 			patience *= 10
 		}
 		if time.Since(begin) > patience {
