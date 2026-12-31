@@ -53,7 +53,7 @@ func healthyForStar(st *pb.Status) bool {
 }
 
 func verifiedForStar(st *pb.Status, c *connectivity) bool {
-	return healthyForStar(st) && c != nil && c.Internet.OK && c.Proxy.OK && c.SubscriptionIssue == ""
+	return healthyForStar(st) && c != nil && c.Internet.OK && c.Proxy.OK && !c.NamesFail && c.SubscriptionIssue == ""
 }
 
 func usableSubscription(sub *pb.Subscription) bool {

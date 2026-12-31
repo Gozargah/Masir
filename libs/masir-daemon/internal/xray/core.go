@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
@@ -20,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all" // registers all protocols/transports
+	"github.com/xtls/xray-core/proxy/tun"
 )
 
 // Core owns the single Xray instance. Everything else in masird talks to this, never to *core.Instance.
@@ -136,6 +138,29 @@ func (c *Core) Running() bool {
 	return c.inst != nil
 }
 
+// TunName is the interface name of the running TUN, or empty without one. Xray picks the
+// name where the config leaves it out, as it does on Windows.
+func (c *Core) TunName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.inst == nil {
+		return ""
+	}
+	handler, err := c.inst.Inbound.GetHandler(context.Background(), "tun-in")
+	if err != nil {
+		return ""
+	}
+	settings, err := handler.ProxySettings().GetInstance()
+	if err != nil {
+		return ""
+	}
+	config, ok := settings.(*tun.Config)
+	if !ok {
+		return ""
+	}
+	return config.Name
+}
+
 func (c *Core) GetVersion() string {
 	return core.Version()
 }
@@ -146,7 +171,7 @@ const SelectedInboundTag = "masir-selected"
 
 // DNSUpstreamRuleTag names the rule for Masir's DNS over HTTPS requests. Like
 // SelectedInboundTag's, it may not lead to a provider's direct outbound.
-const DNSUpstreamRuleTag = "masir-dns-upstream"
+const DNSUpstreamRuleTag = route.DNSUpstream
 
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")

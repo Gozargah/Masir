@@ -161,11 +161,12 @@ alive() {
 }
 # Packets to a public address that pass by the tunnel, for a connection of this machine.
 bypass() {
+	# Without the mark: Xray connects directly itself where a rule says so, and must.
 	nft -f - <<-EOF
 		table inet masir_test {
 		 chain out {
 		  type filter hook postrouting priority 10;
-		  oifname "pub0" ip daddr 198.51.100.0/24 counter
+		  oifname "pub0" ip daddr 198.51.100.0/24 meta mark != 0x353 counter
 		 }
 		}
 	EOF
@@ -440,27 +441,76 @@ if [ -n "${SUB_URL:-}" ]; then
 		su - "$u" -c "/usr/local/bin/masir status --no-check" 2>/dev/null | grep -q "TUN" &&
 			ok "status reports TUN mode" ||
 			bad "status does not report TUN mode"
+		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		# An app rule has to find the program behind a connection, which belongs to another
 		# user than the daemon. The test server carries no traffic, so only a direct rule that
-		# matches lets curl through.
-		if command -v curl >/dev/null 2>&1; then
-			fetch() { su - "$u" -c "curl -s -m 8 -o /dev/null http://1.1.1.1/" >/dev/null 2>&1; }
+		# matches lets curl through. What it asks for comes from the host: a reply lost on the
+		# internet would look like a rule that doesn't match.
+		app_host=${SUB_URL#*://}
+		app_host=${app_host%%/*}
+		app_ip=$(getent ahostsv4 "${app_host%%:*}" | awk '{print $1; exit}')
+		if ! command -v curl >/dev/null 2>&1 || ! nft --version >/dev/null 2>&1 || [ -z "$app_ip" ]; then
+			note "curl, nft or the host's address is missing; app rules cannot be checked"
+		else
+			nft -f - <<-EOF
+				add table ip masir_test_app
+				delete table ip masir_test_app
+				table ip masir_test_app {
+				 chain out {
+				  type nat hook output priority -100;
+				  oifname "$dev" ip daddr 198.51.100.7 tcp dport 80 dnat to $app_ip:${app_host##*:}
+				 }
+				}
+			EOF
+			fetch() { su - "$u" -c "curl -s -m 3 -o /dev/null http://198.51.100.7/" >/dev/null 2>&1; }
 			su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
-			if fetch; then
+			if ! curl -s -m 3 -o /dev/null --interface "$dev" http://198.51.100.7/; then
+				bad "the host doesn't answer outside the tunnel, so the app rule cannot be checked"
+			elif fetch; then
 				bad "curl got through without the app rule, so the rule cannot be checked"
 			else
-				su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
-				fetch && ok "an app rule matches a program the user runs" || bad "the app rule did not match curl"
-				su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				missed=0
+				for _ in 1 2 3 4 5 6 7 8 9 10; do
+					su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+					fetch || missed=$((missed + 1))
+					su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				done
+				[ "$missed" = 0 ] && ok "an app rule matches a program's first request, 10 times of 10" ||
+					bad "the app rule missed the first request $missed times of 10: $(tail -1 /tmp/rule.log)"
+				# Xray keeps a list of the machine's addresses. Connections forwarded from a container,
+				# which has none of them, make it read the list again just before the tunnel's changes.
+				ip netns add masir-test
+				ip link add masir-test0 type veth peer name masir-test1 netns masir-test
+				ip addr add 10.200.200.1/24 dev masir-test0
+				ip link set masir-test0 up
+				ip -n masir-test addr add 10.200.200.2/24 dev masir-test1
+				ip -n masir-test link set masir-test1 up
+				ip -n masir-test route add default via 10.200.200.1
+				forward=$(sysctl -n net.ipv4.ip_forward)
+				sysctl -qw net.ipv4.ip_forward=1
+				(while :; do ip netns exec masir-test curl -s -m 0.1 -o /dev/null http://198.51.100.9/; done) &
+				container=$!
+				missed=0
+				for net in 21 22 23 24 25; do
+					su - "$u" -c "/usr/local/bin/masir settings set gateway 10.10.$net.1/24" >/dev/null 2>&1
+					su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+					ip -4 -br addr | grep -qF "10.10.$net.1/" && fetch || missed=$((missed + 1))
+					su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				done
+				kill "$container"
+				wait "$container" 2>/dev/null
+				[ "$missed" = 0 ] && ok "an app rule matches as soon as the tunnel has another address, 5 times of 5" ||
+					bad "the app rule did not match after the tunnel's address changed, $missed times of 5"
+				su - "$u" -c "/usr/local/bin/masir settings reset gateway" >/dev/null 2>&1
+				sysctl -qw "net.ipv4.ip_forward=$forward"
+				ip netns delete masir-test
 			fi
-		else
-			note "curl is missing; app rules cannot be checked"
+			nft delete table ip masir_test_app
 		fi
 		# Count the DNS packets that leave for the network, past Masir's own rule: Xray's carry
 		# its mark, any other is a leak. systemd-resolved is asked for a name that fails, and
 		# the network's resolver is asked directly. The same lookups after disconnecting prove
 		# that the count works.
-		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
 		# Ask the network's resolver for example.com's AAAA record, which Xray answers without
 		# the server. $1 is udp or tcp; it succeeds when a reply without an error comes back.

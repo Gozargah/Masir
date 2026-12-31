@@ -32,8 +32,12 @@ func (a *app) openSubscription(id string) {
 }
 
 func (a *app) selectedSubscription() *pb.Subscription {
+	return a.subscriptionByID(a.subscriptionPage.id)
+}
+
+func (a *app) subscriptionByID(id string) *pb.Subscription {
 	for _, s := range a.subscriptions.subscriptions {
-		if s.Id == a.subscriptionPage.id {
+		if s.Id == id {
 			return s
 		}
 	}
@@ -98,6 +102,7 @@ type subscriptionsKey struct {
 	active     serverKey
 	hasActive  bool
 	refreshing string
+	movable    bool
 }
 
 func (a *app) subscriptionsKey() subscriptionsKey {
@@ -117,6 +122,7 @@ func (a *app) subscriptionsKey() subscriptionsKey {
 		active:     active,
 		hasActive:  hasActive,
 		refreshing: strings.Join(ids, ","),
+		movable:    a.movableSubs,
 	}
 }
 
@@ -127,6 +133,11 @@ func (a *app) subscriptionsView(p palette) {
 }
 func (a *app) subscriptionsBody(p palette) {
 	subs := providerSubscriptions(a.subscriptions.subscriptions)
+	listed := subs
+	if a.movableSubs {
+		// With My Servers, so that what a move goes next to is what the list shows.
+		listed = a.subscriptions.subscriptions
+	}
 	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
 		ui.Column().Style(style.Padding(pageInset, pageInset, 0)).Style(style.NoShrink(true)).Children(func() {
 			add := func() {
@@ -148,18 +159,23 @@ func (a *app) subscriptionsBody(p palette) {
 				})
 			}, add)
 		})
-		if len(subs) == 0 {
+		if len(listed) == 0 {
 			label("No subscriptions yet. Add a subscription to import servers.", sizeBody, 18, 400, p.muted).Style(style.Padding(0, pageInset, pageInset))
 			return
 		}
 		a.subscriptionList.Key = func(i int) any {
-			if i < 0 || i >= len(subs) {
+			if i < 0 || i >= len(listed) {
 				return nil
 			}
-			return subs[i].Id
+			return listed[i].Id
 		}
-		containListScroll(indexedList(&a.subscriptionList, len(subs), func(i int) {
-			a.subscriptionCard(p, subs[i])
+		a.reorderSubscriptions(p, listed)
+		containListScroll(indexedList(&a.subscriptionList, len(listed), func(i int) {
+			if listed[i].Local {
+				a.localSubscriptionCard(p, listed[i])
+				return
+			}
+			a.subscriptionCard(p, listed[i])
 		})).Label("Subscription list").Style(style.Padding(0, pageInset, pageInset)).ScrollbarInsets(style.Pad(0, 2, 0)).Style(style.Gap(8), style.Grow(1), style.Basis(0), style.MinHeight(0))
 	})
 }
@@ -192,7 +208,10 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 	}
 	id, session, nav := st.id, st.session, a.navRev
 	st.busy, st.err = true, ""
-	a.async(func() {
+	if action == "remove" {
+		a.subscriptionOrder.removing(id)
+	}
+	send := func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		var err error
@@ -201,8 +220,16 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			_, err = a.d.AlterSubscription(ctx, req)
 		case "remove":
 			_, err = a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
+		case "reset-order":
+			_, err = a.d.ResetConfigOrder(ctx, &pb.ResetConfigOrderRequest{SubscriptionId: id})
 		}
 		a.postUI(func() {
+			if action == "remove" {
+				a.removalAnswered(&a.subscriptionOrder, id, err == nil)
+			}
+			if action == "reset-order" {
+				a.sendMove(a.serverOrder(id))
+			}
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
 			same := a.subscriptionPage.id == id && a.subscriptionPage.session == session
@@ -212,17 +239,23 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			if !same || a.navRev != nav {
 				if err != nil {
 					title, act := "Couldn't save the subscription", "Save subscription"
-					if action == "remove" {
+					switch action {
+					case "remove":
 						title, act = "Couldn't remove the subscription", "Remove subscription"
+					case "reset-order":
+						title, act = "Couldn't reset the order", "Reset server order"
 					}
 					a.actionError(title, reportError(act, err, "try again in a moment"))
 				}
 				return
 			}
 			if err != nil {
-				if action == "remove" {
+				switch action {
+				case "remove":
 					a.subscriptionPage.err = reportError("Remove subscription", err, "couldn't remove the subscription. Try again")
-				} else {
+				case "reset-order":
+					a.subscriptionPage.err = reportError("Reset server order", err, "couldn't reset the order. Try again")
+				default:
 					a.subscriptionPage.err = reportError("Save subscription", err, "check the subscription details and try again")
 				}
 				return
@@ -242,7 +275,12 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 				}
 			}
 		})
-	})
+	}
+	if action == "reset-order" {
+		a.resetOrder(a.serverOrder(id), send)
+		return
+	}
+	a.async(send)
 }
 
 // The card opens Details; its refresh action stays on the list.
@@ -265,11 +303,7 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 
 					ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(8)).Children(func() {
 						label(subscriptionProvider(s), sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
-						n := fmt.Sprintf("%d nodes", s.ConfigCount)
-						if s.ConfigCount == 1 {
-							n = "1 node"
-						}
-						label(n, sizeCaption, 14, 400, p.muted)
+						label(nodeCount(s.ConfigCount), sizeCaption, 14, 400, p.muted)
 					})
 				})
 
@@ -449,4 +483,11 @@ func (a *app) subscriptionRefreshButton(p palette, s *pb.Subscription) ui.Elemen
 		}
 	})
 	return b
+}
+
+func nodeCount(n uint32) string {
+	if n == 1 {
+		return "1 node"
+	}
+	return fmt.Sprintf("%d nodes", n)
 }

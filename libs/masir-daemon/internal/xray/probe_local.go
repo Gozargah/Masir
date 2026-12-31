@@ -25,6 +25,7 @@ const DefaultProbeURL = "https://www.google.com/generate_204"
 type LatencyOptions struct {
 	CurrentTunName  func() string `json:"-"` // snapshot after acquiring the worker slot
 	TunName         string        // active Masir TUN to exclude from the probe route
+	DNSServers      []string      // plain DNS servers to ask while that TUN runs
 	URL             string        // probe URL; empty means DefaultProbeURL
 	Attempts        int           // requests per config; the fastest wins (default 2)
 	Timeout         time.Duration // limit for one request (default 12s)
@@ -144,6 +145,12 @@ func measureDelayLocal(ctx context.Context, cfgJSON []byte, opt LatencyOptions) 
 		return measureThrough(ctx, engine.inst.Instance, "", opt)
 	}
 
+	ownDNS := !opt.Full && len(opt.DNSServers) > 0
+	if ownDNS {
+		if cfgJSON, err = withProbeDNS(cfgJSON, opt.DNSServers); err != nil {
+			return 0, err
+		}
+	}
 	cfg, err := loadConfig(bytes.NewReader(cfgJSON))
 	if err != nil {
 		return 0, fmt.Errorf("load config: %w", err)
@@ -157,7 +164,7 @@ func measureDelayLocal(ctx context.Context, cfgJSON []byte, opt LatencyOptions) 
 	if !opt.Full {
 		keep := cfg.App[:0] // filter in place, reusing the same backing array
 		for _, app := range cfg.App {
-			if essentialApps[app.Type] {
+			if essentialApps[app.Type] || ownDNS && app.Type == dnsConfigType {
 				keep = append(keep, app)
 			}
 		}

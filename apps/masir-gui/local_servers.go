@@ -413,13 +413,17 @@ func (a *app) showLocalServers(id string) {
 }
 
 func (a *app) deleteServer(key serverKey) {
+	order := a.serverOrder(key.sub)
+	order.removing(key.cfg)
 	a.async(func() {
 		_, err := callRPC(func(ctx context.Context) (*pb.RemoveLocalConfigResponse, error) {
 			return a.d.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: key.cfg})
 		})
 		a.postUI(func() {
+			gone := err == nil || status.Code(err) == codes.NotFound
+			a.removalAnswered(order, key.cfg, gone)
 			a.refreshLists()
-			if err != nil && status.Code(err) != codes.NotFound {
+			if !gone {
 				a.fail("Couldn't delete the server", err)
 				return
 			}
