@@ -1287,24 +1287,29 @@ func asRootDo(argv ...string) error {
 }
 
 // runSudo runs argv as root through sudo, or doas when sudo refuses. On a terminal sudo's words
-// go straight there.
+// go straight there. Without one they wait for the end, with those of the command: sudo may
+// print a lecture, which can be any text, before it says that it can't ask.
 func runSudo(argv []string) error {
+	terminal := canAskPassword()
 	var said bytes.Buffer
-	words := &toolWords{prefix: "sudo: ", command: os.Stderr, passing: canAskPassword()}
 	cmd := sudoCommand(argv)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
-	if _, doas := rootTools(); doas || !words.passing {
-		cmd.Stderr = io.MultiWriter(words, &said)
-		cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
+	if !terminal {
+		cmd.Stderr = &said
+	} else if _, doas := rootTools(); doas {
+		cmd.Stderr = io.MultiWriter(os.Stderr, &said)
 	}
+	cmd.WaitDelay = time.Second // what the command leaves running may keep its stderr
 	err := cmd.Run()
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && words.own() {
-		if failure := sudoAsksInVain(words.held.String(), argv); failure != nil {
+	if errors.As(err, &exit) {
+		if failure := sudoAsksInVain(sudosLastLines(said.String()), argv); failure != nil {
 			return failure
 		}
 	}
-	_ = words.release()
+	if !terminal {
+		_, _ = os.Stderr.Write(said.Bytes())
+	}
 	switch {
 	case err == nil || errors.Is(err, exec.ErrWaitDelay):
 		return nil

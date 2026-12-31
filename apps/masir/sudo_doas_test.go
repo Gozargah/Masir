@@ -169,20 +169,39 @@ func withoutDoas(t *testing.T) {
 	}
 }
 
+// lecture is what the port's sudo on FreeBSD prints first for an account that has never given it
+// a password, also when it then can't ask for one.
+const lecture = `
+We trust you have received the usual lecture from the local System
+Administrator. It usually boils down to these three things:
+
+    #1) Respect the privacy of others.
+    #2) Think before you type.
+    #3) With great power comes great responsibility.
+
+For security reasons, the password you type will not be visible.
+
+`
+
 // Without a terminal, masir says what to do when sudo needs the password.
 func TestSudoWithoutATerminalIsExplained(t *testing.T) {
 	const wants = "This needs root, and sudo can ask for your password only in a terminal."
 	enable := []string{"/usr/local/bin/masir", "daemon", "enable", "--user", "1000", "--confirmed"}
 	for name, tc := range map[string]struct{ says, headline, printed string }{
-		"classic":       {"sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", wants, ""},
-		"classic, -n":   {"sudo: a password is required", wants, ""},
-		"sudo 1.8.21":   {"sudo: no tty present and no askpass program specified", wants, ""},
-		"sudo-rs":       {"sudo: A terminal is required to authenticate", wants, ""},
-		"sudo-rs, -n":   {"sudo: interactive authentication is required", wants, ""},
-		"with DNS down": {"sudo: unable to resolve host h: Name or service not known\nsudo: a password is required", wants, ""},
+		"classic":        {"sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", wants, ""},
+		"classic, -n":    {"sudo: a password is required", wants, ""},
+		"sudo 1.8.21":    {"sudo: no tty present and no askpass program specified", wants, ""},
+		"sudo-rs":        {"sudo: A terminal is required to authenticate", wants, ""},
+		"sudo-rs, -n":    {"sudo: interactive authentication is required", wants, ""},
+		"with DNS down":  {"sudo: unable to resolve host h: Name or service not known\nsudo: a password is required", wants, ""},
+		"with a lecture": {lecture + "sudo: a terminal is required to read the password; either use the -S option\nsudo: a password is required", wants, ""},
+		"with a lecture of the administrator's own": {"Mind the gap.\nsudo: unable to resolve host h\nsudo: a password is required", wants, ""},
+		"with a long lecture":                       {strings.Repeat("Mind the gap. ", 1000) + "\nsudo: a password is required", wants, ""},
 		// Anything else is shown as it is.
 		"other words":         {"sudo: account validation failure", "", "sudo: account validation failure\n"},
-		"the command's own":   {"masir: it failed\nsudo: a password is required", "", "masir: it failed\nsudo: a password is required\n"},
+		"the command's own":   {"sudo: a password is required\nmasir: it failed", "", "sudo: a password is required\nmasir: it failed\n"},
+		"after a lecture":     {lecture + "masir: it failed", "", lecture + "masir: it failed\n"},
+		"a quote of sudo's":   {"masir: it failed: sudo: a password is required", "", "masir: it failed: sudo: a password is required\n"},
 		"after a warning":     {"sudo: unable to resolve host h\nit failed", "", "sudo: unable to resolve host h\nit failed\n"},
 		"in another language": {"sudo: ein Passwort ist notwendig", "", "sudo: ein Passwort ist notwendig\n"},
 	} {
@@ -220,6 +239,13 @@ func TestSudoWithoutATerminalIsExplained(t *testing.T) {
 				}
 			})
 		}
+	}
+	// The session's log can have lines of another daemon after sudo's.
+	bothTools(t, false, fakeSudo{run: "echo '" + lecture + "sudo: a password is required\n12:00:00 stopped' >&2; exit 1"}, "")
+	log, _ := os.Create(filepath.Join(t.TempDir(), "log"))
+	defer log.Close()
+	if headline, _ := describe(startElevatedDaemon("1000", false, log)); headline != wants {
+		t.Errorf("a shared log: %s", headline)
 	}
 	// A warning of sudo's that doesn't stop it is still shown.
 	bothTools(t, false, fakeSudo{run: `echo 'sudo: unable to resolve host h' >&2; ` + becomeCommand}, "")

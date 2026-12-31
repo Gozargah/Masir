@@ -439,7 +439,7 @@ fi
 sudoers() { # line, or nothing for an account that sudo doesn't know
 	rm -f /etc/sudoers.d/zz-masir-doas
 	[ -z "$1" ] || { printf '%s\n' "$1" >"$work/sudoers" && install -m 0440 "$work/sudoers" /etc/sudoers.d/zz-masir-doas; }
-	rm -rf /run/sudo/ts/* # what sudo remembers
+	rm -rf /run/sudo/ts/* /var/lib/sudo/lectured/* /var/db/sudo/lectured/* # what sudo remembers
 }
 doas_prompts() { grep -cE '^doas \(' "$out"; }
 sudo_prompts() { grep -cE '^\[sudo' "$out"; }
@@ -460,17 +460,21 @@ steps() {
 # changes nothing.
 unasked() {
 	typed 'masir disconnect; masir daemon stop' # a saved tunnel would put a starting daemon on trial
+	rm -rf /var/lib/sudo/lectured/* /var/db/sudo/lectured/* # a new account's sudo may lecture it first
+	quiet 'sudo true'
+	! says 'great power' || echo "   -- $1: this sudo lectures without a terminal"
 	for step in 'daemon enable' 'connect --no-check --yes'; do
 		quiet "masir $step"
 		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal.*ssh -t.*NOPASSWD.*as root: *masir daemon enable --user '"$uid" &&
-			! says 'sudo: |uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ! pgrep -u 0 -f '[m]asir daemon run --user' >/dev/null &&
+			! says 'sudo: |great power|uses doas|doas asks|Neither' && [ ! -e "$definition" ] && ! pgrep -u 0 -f '[m]asir daemon run --user' >/dev/null &&
 			ok "$rule: $1: without a terminal, masir $step says what to do" || bad "$rule: $1: no terminal, masir $step: exit $code after ${took}s: $(said)"
 	done
 	quiet 'masir daemon stop' # connect leaves the account's own idle daemon, which enable would ask about
 	typed 'masir daemon enable'
+	rm -rf /var/lib/sudo/lectured/* /var/db/sudo/lectured/* /run/sudo/ts/*
 	for step in restart disable; do
 		quiet "masir daemon $step"
-		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal' && says "as root: *masir daemon $step" && ! says 'sudo: ' && [ -e "$definition" ] &&
+		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal' && says "as root: *masir daemon $step" && ! says 'sudo: |great power' && [ -e "$definition" ] &&
 			ok "$rule: $1: nor masir daemon $step" || bad "$rule: $1: no terminal, masir daemon $step: exit $code after ${took}s: $(said)"
 	done
 	typed 'masir daemon disable'

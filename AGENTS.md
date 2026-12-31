@@ -227,8 +227,9 @@ subscriptions while smoke-testing unless that is the change under test.
   and keeps the person's `PATH`, as a sudo without a `secure_path` does (Alpine, macOS): pass
   everything as arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr, after its prompt if that is there too, are the only
   way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
-  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
-  only for wordings it knows, and it is no reason to use doas.
+  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's lines, but
+  only for wordings it knows, and it is no reason to use doas. sudo may lecture an account first,
+  in any words, so without a terminal nothing on stderr is passed on before the command ended.
 - **One list of exit codes.** `exit_code.go` has them all and README's table says what they
   mean: a number means the same whichever command returns it. Add new ones to both.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the

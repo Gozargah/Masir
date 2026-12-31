@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs inside a FreeBSD guest as root (docs/freebsd.md says how): masir for an account that has
-# doas and can't run sudo, with the rc.d service and the tunnel.
+# doas and can't run sudo, with the rc.d service and the tunnel. Then what masir says when sudo
+# has to ask an account that has never used it, and there is no terminal.
 #
 #   sh freebsd-doas-test.sh
 #
@@ -36,6 +37,7 @@ command -v doas >/dev/null || {
 [ ! -f /usr/local/etc/rc.d/masird ] || { echo "FAIL: a masir service is installed already" && exit 2; }
 
 u=masirdoas
+new=masirsudo # its account for sudo
 password=doas-pass
 conf=/usr/local/etc/doas.conf
 m=/usr/local/bin/masir
@@ -58,7 +60,8 @@ cleanup() {
 	if [ -f "$work/doas.conf" ]; then cp -p "$work/doas.conf" $conf; else rm -f $conf; fi
 	rm -f /usr/local/etc/sudoers.d/zz-masir-doas
 	rm -f "$m" /usr/local/bin/geoip.dat /usr/local/bin/geosite.dat
-	pw userdel -n $u -r
+	pw userdel -n masirdoas -r
+	pw userdel -n $new -r 2>/dev/null
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -205,7 +208,7 @@ chown "${sudo_was% *}" "$sudo_bin" && chmod "${sudo_was#* }" "$sudo_bin"
 echo "   -- $(sudo --version | head -1)"
 sudoers() { # line, or nothing for an account that sudo doesn't know
 	rm -f /usr/local/etc/sudoers.d/zz-masir-doas
-	[ -z "$1" ] || { umask 337; echo "$1" >/usr/local/etc/sudoers.d/zz-masir-doas; umask 022; }
+	[ -z "${1:-}" ] || { umask 337; echo "$1" >/usr/local/etc/sudoers.d/zz-masir-doas; umask 022; }
 	rm -rf /var/run/sudo/ts/* /var/db/sudo/ts/*
 }
 switched="sudo doesn't allow this account, so masir uses doas"
@@ -239,6 +242,55 @@ typed 'masir daemon disable'
 quiet 'masir connect --no-check --yes'
 [ "$code" = 1 ] && says 'sudo can ask for your password only in a terminal' && ! says 'asks for your password|sudo: ' && none_root && ok "$rule: nor does connect promise a prompt" || bad "$rule: connect without a terminal: exit $code: $(said)"
 typed 'masir daemon stop'
+
+# sudo's lecture comes before what it says about the terminal, until an account has given its
+# password once. masir passes neither on.
+pw useradd -n $new -m -s /bin/sh
+echo $password | pw usermod -n $new -h 0
+u=$new
+uid=$(id -u $u)
+home=$(awk -F: -v u=$u '$1 == u {print $6}' /etc/passwd)
+sudoers "$u ALL=(ALL) ALL"
+lectured() {
+	quiet 'sudo true'
+	[ "$code" = 1 ] && says 'great power.*sudo: a (terminal|password) is required'
+}
+explained() { # command, and the one for root
+	quiet "$1"
+	[ "$code" = 1 ] && [ "$took" -lt 15 ] && says 'sudo can ask for your password only in a terminal' && says "as root: *$2" && ! says 'great power|will not be visible|sudo: |asks for your password|doas' &&
+		ok "$rule: $1 says what to do" || bad "$rule: $1: exit $code after ${took}s: $(said)"
+}
+for rule in "a new account, sudo alone" "a new account, doas is there"; do
+	[ "$rule" != "a new account, sudo alone" ] || chmod 0700 "$doas_bin"
+	lectured && ok "$rule: sudo lectures it without a terminal" || bad "$rule: no lecture, so this proves nothing: $(said)"
+	explained 'masir daemon enable' "masir daemon enable --user $uid"
+	[ ! -e /usr/local/etc/rc.d/masird ] && ok "$rule: and nothing is installed" || bad "$rule: installed"
+	explained 'masir connect --no-check --yes' "masir daemon enable --user $uid"
+	none_root && ok "$rule: and no root daemon runs" || bad "$rule: a root daemon runs"
+	quiet 'masir daemon stop' # connect leaves the account's own daemon
+
+	# The service, by root itself: sudo still doesn't know the account.
+	timeout --foreground -k 5 60 env -i HOME=/root PATH="$PATH" "$m" daemon enable --user "$uid" --confirmed >"$out" 2>&1 </dev/null && within 10 answers || bad "$rule: no service: $(said)"
+	explained 'masir daemon restart' 'masir daemon restart'
+	explained 'masir daemon disable' 'masir daemon disable'
+	answers && ok "$rule: and the service runs on" || bad "$rule: the service is gone"
+	timeout --foreground -k 5 60 env -i HOME=/root PATH="$PATH" "$m" daemon disable --user "$uid" >"$out" 2>&1 </dev/null
+
+	# And what a killed daemon leaves.
+	daemon -f "$m" daemon run --user "$uid"
+	within 10 sh -c "su -l $u -c 'masir status --no-check' </dev/null | grep -q privileged"
+	quiet 'masir connect --no-check --yes'
+	within 5 tun_up || bad "$rule: no tunnel to kill: $(said)"
+	pkill -9 -f 'masir daemon run'
+	sleep 1
+	explained 'masir disconnect' 'masir daemon cleanup'
+	explained 'masir daemon cleanup' 'masir daemon cleanup'
+	quiet 'masir daemon stop'
+	timeout --foreground -k 5 60 env -i HOME=/root PATH="$PATH" "$m" daemon cleanup >"$out" 2>&1 </dev/null
+	grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && bad "$rule: leftovers stay: $(said)" || ok "$rule: root's command removes them"
+	lectured || bad "$rule: sudo has no lecture any more, so this proved nothing: $(said)"
+	chmod 4755 "$doas_bin"
+done
 
 printf '   %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

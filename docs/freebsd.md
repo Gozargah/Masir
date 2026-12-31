@@ -187,4 +187,6 @@ not confirmed, without a terminal, and with pf rules that make the tunnel cut th
 `scripts/freebsd-doas-test.sh`, copied and run the same way, is masir for an account that has
 `doas` and can't run `sudo`: with `nopass`, with a password typed in a terminal, and without a
 terminal. Then sudo refuses that account, or allows it with a password, and masir falls back to
-`doas` or says what to do. It installs the `doas` package. Each script stops after 15 minutes.
+`doas` or says what to do. The last part is an account that has never used sudo, whose lecture comes
+before the words that masir looks for. It installs the `doas` package. Each script stops after 15
+minutes.

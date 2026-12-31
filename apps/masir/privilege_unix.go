@@ -209,14 +209,15 @@ func sessionDaemon(user string, idle bool) ([]string, error) {
 	return argv, err
 }
 
-// writtenSince is what the file holds after the first offset bytes, up to 4 KB of it.
+// writtenSince is what the file holds after the first offset bytes, up to 64 KB of it:
+// sudo's lecture can be a file of any length.
 func writtenSince(path string, offset int64) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 4096))
+	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 64<<10))
 	return string(b)
 }
 
