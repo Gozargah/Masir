@@ -27,6 +27,8 @@ type instance struct {
 	observers *liveObservatory
 	dns       *liveDNS // nil when the config has no DNS section
 	dnsHeard  atomic.Int64
+	finishing []outbound.Handler // removed outbounds that may still carry connections
+	liveRules bool               // the dispatcher follows routes when it is replaced
 	// leaving holds, for each outbound tag that has no count of its connections, the
 	// contexts of the handlers it was taken from. One ends when its handler closes.
 	leaving map[string][]context.Context
@@ -123,6 +125,7 @@ func (i *instance) assemble(cfg *core.Config, routes *router.Config, dns *appdns
 	dispatch.Init(i.Outbound, i.Router, i.Policy, i.Stats, i.FakeDNS)
 	if custom, ok := any(dispatch).(routerSetter); ok {
 		custom.SetRouter(i.routes)
+		i.liveRules = true
 	}
 	internet.InitSystemDialer(i.DNS, i.Outbound)
 
@@ -146,6 +149,7 @@ func (i *instance) removeOutbound(tag string) {
 	if handler == nil {
 		return
 	}
+	i.rememberDrained(handler)
 	if m, ok := any(i.Outbound).(interface{ DrainHandler(outbound.Handler) }); ok {
 		m.DrainHandler(handler)
 	} else {

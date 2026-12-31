@@ -73,6 +73,8 @@ func TestRules(t *testing.T) {
 		want      error
 	}{
 		"duplicate":        {"first", `{"domain":["full:c.com"]}`, direct, ErrExists},
+		"outboundtag":      {"x", `{"domain":["full:c.com"],"outboundtag":"direct"}`, direct, ErrInvalid},
+		"BalancerTag":      {"x", `{"domain":["full:c.com"],"BalancerTag":"b"}`, direct, ErrInvalid},
 		"outboundTag":      {"x", `{"domain":["full:c.com"],"outboundTag":"direct"}`, direct, ErrInvalid},
 		"reserved tag":     {"masir-x", `{"domain":["full:c.com"]}`, direct, ErrInvalid},
 		"no tag":           {"", `{"domain":["full:c.com"]}`, direct, ErrInvalid},

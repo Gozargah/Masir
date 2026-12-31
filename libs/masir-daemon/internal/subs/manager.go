@@ -207,6 +207,9 @@ type Manager struct {
 	OnChange          func(ctx context.Context)
 	OnRefresh         func(ctx context.Context)
 	BuildProbeProfile func(Config) ([]byte, error)
+	// MayProbe says why a server must not be tested now, with an error that is told and not
+	// saved: it is no verdict on the server. Nil allows every test.
+	MayProbe func(Config) error
 
 	now func() time.Time
 }
@@ -651,6 +654,15 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 			if saveErr != nil {
 				continue
 			}
+			batch = slices.DeleteFunc(batch, func(r latencyResult) bool {
+				if r.untested {
+					report(r.configID, r.Latency)
+				}
+				return r.untested
+			})
+			if len(batch) == 0 {
+				continue
+			}
 			if batch, saveErr = m.saveLatencies(subID, batch, expectedContent); saveErr != nil {
 				cancel()
 				continue
@@ -669,12 +681,18 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 			}
 			l = Latency{Error: err.Error(), TestedAt: l.TestedAt}
 		}
-		finished <- latencyResult{id, l}
+		finished <- latencyResult{configID: id, Latency: l}
 	}
 	var probes []xray.Probe
 	for _, c := range configs {
 		if ctx.Err() != nil {
 			break
+		}
+		if m.MayProbe != nil {
+			if err := m.MayProbe(c); err != nil {
+				finished <- latencyResult{configID: c.ID, Latency: Latency{Error: err.Error(), TestedAt: m.now()}, untested: true}
+				continue
+			}
 		}
 		p := xray.Probe{Tag: c.ID, Outbound: c.Outbound, Servers: c.servers()}
 		if c.Profile != nil {
@@ -703,6 +721,7 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 type latencyResult struct {
 	configID string
 	Latency
+	untested bool // see MayProbe
 }
 
 // saveLatencies saves results in one write and returns those it kept: not the ones whose

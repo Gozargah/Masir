@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"net/url"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
@@ -25,7 +27,6 @@ import (
 const (
 	ProxyInboundTag = route.ProxyInbound
 	TunInboundTag   = route.TunInbound
-	proxyTag        = "proxy"
 
 	// FallbackBalancer is the balancer the catch-all rule points at. Its selector names
 	// the outbound the fallback currently takes, and the daemon switches modes by
@@ -50,6 +51,11 @@ type Input struct {
 	ActiveProfile        *subs.OutboundProfile
 	ActiveID             string // empty for callers that do not persist a selected config
 	ActiveSubscriptionID string
+	// Exit is the hop proxied traffic leaves through after the selected server; nil for none.
+	Exit *Exit
+	// ServersOnly keeps a profile away from the person's own network: its health checks, as
+	// Exit does, and its "direct" rules. It is for a latency test while the exit hop is on.
+	ServersOnly bool
 	// Skip names rules left out of this config without being disabled: the daemon
 	// suspends one it can't verify (see server.gate), and brings it back once it can.
 	Skip map[string]bool
@@ -102,10 +108,16 @@ func Build(in Input) (Output, error) {
 	st := in.State
 	hasProxy := len(in.Active) > 0 || in.ActiveProfile != nil
 	proxy := profileTarget{tag: "direct"}
-	var graph profileGraph
+	graph := profileGraph{serversOnly: in.Exit != nil || in.ServersOnly}
 	var profiles []*subs.OutboundProfile
 	if hasProxy {
-		proxy.tag = proxyTag
+		proxy.tag = xray.ProxyTag
+	}
+	// Nothing that was chosen before the exit hop came on may lead to the server after it: see
+	// xray.ExitProxyTag.
+	role := "active-"
+	if in.Exit != nil && hasProxy {
+		proxy.tag, role = xray.ExitProxyTag, "active-exit-"
 	}
 
 	// Outbounds: built-ins, the selection, pinned configs, custom ones, then DNS plumbing.
@@ -121,9 +133,9 @@ func Build(in Input) (Output, error) {
 			return Output{}, fmt.Errorf("selected profile revision: %w", err)
 		}
 		var members []json.RawMessage
-		namespace := "masir-profile/active-" + digest
+		namespace := "masir-profile/" + role + digest
 		if in.ActiveSubscriptionID != "" && in.ActiveID != "" {
-			namespace = fmt.Sprintf("masir-profile/%s/%s/active-%s", in.ActiveSubscriptionID, in.ActiveID, digest)
+			namespace = fmt.Sprintf("masir-profile/%s/%s/%s%s", in.ActiveSubscriptionID, in.ActiveID, role, digest)
 		}
 		proxy, members, err = graph.add(in.ActiveProfile, namespace)
 		if err != nil {
@@ -140,6 +152,19 @@ func Build(in Input) (Output, error) {
 		}
 		outbounds = append(outbounds, o)
 		serverOutbounds = append(serverOutbounds, in.Active)
+	}
+
+	// From here on proxy is where proxied traffic goes. With an exit hop that is the hop, and
+	// no rule, balancer or default below names the server or "direct" in its place. The hop
+	// is not one of serverOutbounds: its endpoint must never be looked up directly.
+	var exitRule obj
+	if in.Exit != nil {
+		hop, rule, err := exitOutbounds(in, proxy)
+		if err != nil {
+			return Output{}, err
+		}
+		outbounds, exitRule = append(outbounds, hop...), rule
+		proxy = profileTarget{tag: xray.ExitTag}
 	}
 
 	var resolved []ResolvedRule
@@ -168,6 +193,12 @@ func Build(in Input) (Output, error) {
 					rr.setTarget(profileTarget{tag: "block"})
 				}
 				rr.FellBack = true
+				break
+			}
+			if in.Exit != nil && in.isActive(r.Target.SubscriptionID, c) {
+				// The same server, so the same path. A rule pinned to another server leaves
+				// from that one: the person named it, and one device can't be behind two.
+				rr.setTarget(proxy)
 				break
 			}
 			tag := "sub-" + r.Target.SubscriptionID + "-" + c.ID
@@ -311,6 +342,9 @@ func Build(in Input) (Output, error) {
 		// First, so neither the routing mode nor a user rule can send this traffic direct.
 		rules = slices.Insert(rules, 0, any(obj{"ruleTag": xray.SelectedInboundTag, "inboundTag": []string{xray.SelectedInboundTag}, "outboundTag": proxy.tag}))
 	}
+	if exitRule != nil {
+		rules = slices.Insert(rules, 0, any(exitRule))
+	}
 	userIPRules := false
 	for _, rr := range resolved {
 		var m map[string]json.RawMessage
@@ -320,6 +354,10 @@ func Build(in Input) (Output, error) {
 		if _, ok := m["ip"]; ok {
 			userIPRules = true
 		}
+		// Masir says these, in whatever spelling the decoder would take for them.
+		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
+			return strings.EqualFold(key, "ruleTag") || strings.EqualFold(key, "outboundTag") || strings.EqualFold(key, "balancerTag")
+		})
 		m["ruleTag"], _ = json.Marshal(rr.Rule.Tag)
 		m["outboundTag"], _ = json.Marshal(rr.OutboundTag)
 		rules = append(rules, m)
@@ -332,7 +370,12 @@ func Build(in Input) (Output, error) {
 		fallback = "direct"
 	}
 	defaultRoute := obj{"ruleTag": route.Default, "network": "tcp,udp", "balancerTag": FallbackBalancer}
-	if st.Settings.Fallback == store.FallbackProxy && proxy.scoped {
+	named := proxy.scoped
+	if in.Exit != nil && st.Settings.Fallback == store.FallbackProxy {
+		// A balancer that finds no outbound makes Xray use its first one, which is direct.
+		named, fallback = true, "block"
+	}
+	if st.Settings.Fallback == store.FallbackProxy && named {
 		delete(defaultRoute, "balancerTag")
 		defaultRoute["outboundTag"] = proxy.tag
 	}
@@ -382,6 +425,11 @@ func Build(in Input) (Output, error) {
 	}
 	graph.applyObservers(config)
 	if len(graph.scopes) > 0 {
+		if in.ServersOnly {
+			for _, scope := range graph.scopes {
+				scope["serversOnly"] = true
+			}
+		}
 		config["masirProfileRoutes"] = graph.scopes
 	}
 	for i, outbound := range outbounds {

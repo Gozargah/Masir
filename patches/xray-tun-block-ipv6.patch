@@ -13,8 +13,8 @@ diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
  	verify bool
  	// stamps is set if connections carry the times of RFC 7323 when the other side does
  	stamps bool
-+	// blockIPv6 refuses IPv6 TCP with RST and drops other IPv6 packets so
-+	// IPv6-preferring clients fall back to IPv4 immediately.
++	// blockIPv6 refuses IPv6 TCP with RST and drops other IPv6 packets so IPv6-preferring
++	// clients fall back to IPv4 at once. Never in a tunnel to another system (Remote).
 +	blockIPv6 bool
  	// handle is given every new connection that the other side opens. Without it those are refused
  	handle func(conn net.Conn, destination net.Destination)
@@ -23,7 +23,7 @@ diff --git a/proxy/tun/stack.go b/proxy/tun/stack.go
  		addresses: options.Addresses,
  		verify:    options.Remote,
  		stamps:    options.Remote,
-+		blockIPv6: os.Getenv("MASIR_TUN_BLOCK_IPV6") == "1",
++		blockIPv6: !options.Remote && os.Getenv("MASIR_TUN_BLOCK_IPV6") == "1",
  		conns:     make(map[flow]*tcpConn),
  		sockets:   make(map[netip.AddrPort]*udpSocket),
  	}

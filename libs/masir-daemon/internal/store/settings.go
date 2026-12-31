@@ -22,6 +22,14 @@ const (
 	UpdateChannelBeta   UpdateChannel = "beta"
 )
 
+// ExitHop is where proxied traffic leaves for the internet, past the selected server.
+type ExitHop string
+
+const (
+	ExitHopNone ExitHop = "none"
+	ExitHopWARP ExitHop = "warp"
+)
+
 type Settings struct {
 	Power         bool     `json:"power"`
 	Tun           bool     `json:"tun"`
@@ -46,6 +54,9 @@ type Settings struct {
 	RulesEnabled bool `json:"rulesEnabled"`
 	// UpdateChannel selects stable releases or beta pre-releases for masir updates.
 	UpdateChannel UpdateChannel `json:"updateChannel"`
+	// ExitHop sends proxied traffic on through WARP. The device's keys are in a file of
+	// their own (see the warp package).
+	ExitHop ExitHop `json:"exitHop"`
 }
 
 // Bounds for subscription refresh intervals, in minutes: the daemon looks for due
@@ -81,6 +92,7 @@ func DefaultSettings() Settings {
 		Analytics:          true,
 		RulesEnabled:       true,
 		UpdateChannel:      UpdateChannelStable,
+		ExitHop:            ExitHopNone,
 	}
 }
 
@@ -96,6 +108,15 @@ func ValidUpdateChannel(channel UpdateChannel) error {
 		return nil
 	}
 	return fmt.Errorf("update channel must be stable or beta, not %q: %w", channel, ErrInvalid)
+}
+
+// ValidExitHop checks that hop is none or warp.
+func ValidExitHop(hop ExitHop) error {
+	switch hop {
+	case ExitHopNone, ExitHopWARP:
+		return nil
+	}
+	return fmt.Errorf("exit hop must be none or warp, not %q: %w", hop, ErrInvalid)
 }
 
 // NormalizeXrayLogLevel lowercases a level and turns Xray's "warn" shorthand into
@@ -147,6 +168,9 @@ func (s Settings) Validate() error {
 		return err
 	}
 	if err := ValidXrayLogLevel(s.XrayLogLevel); err != nil {
+		return err
+	}
+	if err := ValidExitHop(s.ExitHop); err != nil {
 		return err
 	}
 	return ValidUpdateChannel(s.UpdateChannel)

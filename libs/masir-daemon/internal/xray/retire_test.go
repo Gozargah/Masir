@@ -70,3 +70,27 @@ func TestPinnedOutboundLeavesNoCounters(t *testing.T) {
 		t.Fatalf("still tracked: %v, %v", c.spent, c.inst.leaving)
 	}
 }
+
+// Turning the exit hop on ends the connections of servers it no longer needs, instead of
+// letting them finish. Their counters must leave as well.
+func TestExitHopLeavesNoCounters(t *testing.T) {
+	needsPatchedXray(t)
+	const gone, retired = "sub-s1-c1", "sub-s1-c2"
+	free := func(tag string) string { return fmt.Sprintf(`,{"tag":%q,"protocol":"freedom"}`, tag) }
+	c := startCore(t, profile(t, "", baseOutbounds+free(gone)+free(retired), ""))
+	apply(t, c, profile(t, "", baseOutbounds+free(gone), ""))
+	apply(t, c, profile(t, "", baseOutbounds+fmt.Sprintf(`,{"tag":%q,"protocol":"blackhole"}`, ExitTag), ""))
+	got := map[string]bool{}
+	for deadline := time.Now().Add(10 * time.Second); !got[gone] || !got[retired]; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("forgot only %v", got)
+		}
+		read, gen, _, err := c.OutboundTraffic(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tag := range c.ForgetCounters(gen, read) {
+			got[tag] = true
+		}
+	}
+}

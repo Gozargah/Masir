@@ -49,6 +49,7 @@ var (
 	canElevateSilentlyFn     = canElevateSilently
 	serviceDefinitionPathFn  = serviceDefinitionPath
 	serviceAliveFn           = func() bool { return client.AliveAt(serviceSocket("")) }
+	serviceStatusFn          = serviceStatus
 	interactiveFn            = ui.Interactive
 	serviceInstallDir        = service.InstallDir
 	serviceBinaryPath        = service.BinaryPath
@@ -87,7 +88,7 @@ func awaitRunningService() error {
 // startSessionDaemon starts a daemon that no service supervises, and says done.
 func startSessionDaemon(done string) error {
 	s := ui.Spin("Starting the masir daemon")
-	if err := ensureDaemon(false); err != nil {
+	if err := daemonEnsure(false); err != nil {
 		failWith(s, "", err)
 		return errReported
 	}
@@ -268,7 +269,7 @@ func daemonRestart(args) error {
 		if err != nil {
 			return err
 		}
-		if err := waitFor(func() bool { return !daemonAlive() }, 10*time.Second, "the daemon didn't stop"); err != nil {
+		if err := waitFor(func() bool { return !daemonAliveFn() }, 10*time.Second, "the daemon didn't stop"); err != nil {
 			return err
 		}
 	}
@@ -327,8 +328,27 @@ func daemonRollback(args) error {
 	if err := serviceAnswers("", "The previous masir version is back in place, but the service hasn't answered yet."); err != nil {
 		return err
 	}
-	ui.Success("The previous masir version is running.")
+	rolledBack()
 	return nil
+}
+
+// rolledBack says that the previous version runs, and what a person can't see: one from
+// before the exit hop ignores that setting, and sends proxied traffic out from the server.
+func rolledBack() {
+	ui.Success("The previous masir version is running.")
+	if st, err := serviceStatusFn(); err == nil && exitHop(st.GetSettings()) == "" {
+		ui.Warn("This version has no exit hop. If yours was on, sites see your server's address now, not Cloudflare's. After the next update, check it with `masir settings get exitHop`.")
+	}
+}
+
+// serviceStatus asks the service's daemon, as root or as the person it serves.
+func serviceStatus() (*pb.Status, error) {
+	conn, c, err := client.DialSocket(serviceSocket(""))
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return promptStatus(c)
 }
 
 // rollbackHeld is rollbackServiceBinary for the installed service, with traffic held.

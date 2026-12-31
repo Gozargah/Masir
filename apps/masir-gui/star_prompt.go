@@ -18,7 +18,7 @@ func (a *app) starPromptDelay() time.Duration {
 
 func (a *app) healthyConnection(now time.Time) bool {
 	if !a.reachable || !a.connected() || a.connection.testing || len(a.subscriptions.servers) == 0 ||
-		a.status.GetLastError() != "" || len(a.connectionHealth(now)) > 0 {
+		a.status.GetLastError() != "" || len(a.connectionHealth(now)) > 0 || a.exitHopIssue() != "" {
 		return false
 	}
 	if key, ok := a.activeLatencyTarget(); ok {

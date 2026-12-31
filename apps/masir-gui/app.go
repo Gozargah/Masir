@@ -296,6 +296,7 @@ type app struct {
 	serverListH  float32            // the server list's height with no search, so filtering keeps it
 	ruleListH    float32            // the rules list's height with no search, so filtering keeps it
 	pend         pending            // changes shown ahead of the daemon
+	exit         exitHopState       // the exit hop's setting, beside what the status says
 
 	// sizeEveryFrame says a frame drawn by a resize is told by resizing, so the window
 	// takes a height in each of the display's frames rather than every heightStep.
@@ -488,6 +489,9 @@ func (a *app) applyStatus(st *pb.Status) {
 	if previousConnection != a.connectionIdentity() {
 		a.connection.checked = false
 		a.connection.generation++
+		if !previousConnection.samePath(a.connectionIdentity()) {
+			a.exit.err = "" // it was about the server, or the connection, of before
+		}
 	}
 	if !st.GetServiceInstalled() {
 		a.disableConnectOnLaunch()

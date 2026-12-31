@@ -283,7 +283,8 @@ func badge(text string, icon *ui.SVG, fg, bg style.Color, h float32, glyph float
 }
 
 // latencyBadge shows a measurement: a dot and the milliseconds, colored by how slow it is.
-// ms is negative for a failed probe and zero for none yet. It reports a click.
+// ms is negative for a failed probe, latencyNotTested for one that wasn't made, and zero for
+// none yet. It reports a click.
 func latencyBadge(key string, ms int64, testing bool, p palette, source ...func() (int64, bool)) ui.Element {
 	read := func() (int64, bool) { return ms, testing }
 	if len(source) > 0 {
@@ -293,7 +294,7 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 		ms, pending := read()
 		fg, bg, dot := p.tertiary, p.neutralSurface, style.Transparent
 		switch {
-		case ms < 0:
+		case ms < 0 && ms != latencyNotTested:
 			fg, bg = p.errorC, p.errorSurface
 		case ms > 0 && ms < degradedLatencyMS:
 			fg, bg, dot = p.healthy, p.healthySurface, p.healthy
@@ -310,7 +311,12 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 		}
 		return fg, bg, dot
 	}
-	b := ui.ButtonBase().Key(key).Label("Test latency").Tooltip("Click to test latency").Style(style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center), style.Radius(4), style.Padding(2, 4.5, 3), style.Gap(tw(.5)), style.Background(func() style.Color { _, bg, _ := colors(); return bg }))
+	b := ui.ButtonBase().Key(key).Label("Test latency").Tooltip(func() string {
+		if ms, _ := read(); ms == latencyNotTested {
+			return "Not tested: this isn't a proxy server, and WARP is on"
+		}
+		return "Click to test latency"
+	}).Style(style.Cursor(style.CursorPointer), style.NoShrink(true), style.Align(style.Center), style.Radius(4), style.Padding(2, 4.5, 3), style.Gap(tw(.5)), style.Background(func() style.Color { _, bg, _ := colors(); return bg }))
 	c := ui.Current()
 	start := c.Now()
 	b.Children(func() {
@@ -341,7 +347,10 @@ func latencyBadge(key string, ms int64, testing bool, p palette, source ...func(
 		}, func() {
 			ui.Text(func() string {
 				v, _ := read()
-				if v < 0 {
+				switch {
+				case v == latencyNotTested:
+					return "Not tested"
+				case v < 0:
 					return "Timeout"
 				}
 				return "—"

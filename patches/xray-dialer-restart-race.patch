@@ -1,0 +1,49 @@
+diff --git a/transport/internet/dialer.go b/transport/internet/dialer.go
+--- a/transport/internet/dialer.go
++++ b/transport/internet/dialer.go
+@@ -55,14 +55,17 @@
+ }
+ 
+ var (
+-	dnsClient dns.Client
+-	obm       outbound.Manager
++	// An instance that closes may still dial while the next one starts and sets these.
++	systemDNS       atomic.Pointer[dns.Client]
++	systemOutbounds atomic.Pointer[outbound.Manager]
+ )
+ 
+ func LookupForIP(ctx context.Context, domain string, strategy DomainStrategy, localAddr net.Address) ([]net.IP, error) {
+-	if dnsClient == nil {
++	initialized := systemDNS.Load()
++	if initialized == nil || *initialized == nil {
+ 		return nil, errors.New("DNS client not initialized")
+ 	}
++	dnsClient := *initialized
+ 
+ 	ips, _, err := dnsClient.LookupIP(ctx, domain, dns.IPOption{
+ 		IPv4Enable: (localAddr == nil && strategy.PreferIP4()) || (localAddr != nil && localAddr.Family().IsIPv4() && (strategy.PreferIP4() || strategy.FallbackIP4())),
+@@ -245,10 +248,11 @@
+ 	}
+ 
+ 	if len(sockopt.DialerProxy) > 0 {
+-		if obm == nil {
++		obm := systemOutbounds.Load()
++		if obm == nil || *obm == nil {
+ 			return nil, errors.New("there is no outbound manager for dialerProxy")
+ 		}
+-		h := obm.GetHandler(sockopt.DialerProxy)
++		h := (*obm).GetHandler(sockopt.DialerProxy)
+ 		if h == nil {
+ 			return nil, errors.New("there is no outbound handler for dialerProxy")
+ 		}
+@@ -259,8 +263,8 @@
+ }
+ 
+ func InitSystemDialer(dc dns.Client, om outbound.Manager) {
+-	dnsClient = dc
+-	obm = om
++	systemDNS.Store(&dc)
++	systemOutbounds.Store(&om)
+ }
+ 
+ var skippedDNSServers atomic.Pointer[[]netip.Addr]

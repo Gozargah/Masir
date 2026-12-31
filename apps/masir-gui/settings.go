@@ -208,6 +208,7 @@ func sameList(a, b []string) bool {
 // restoreDefaults puts back what the daemon says each setting is when it isn't
 // customized. Power, the privacy choice, and the rules stay as the person left them.
 func (a *app) restoreDefaults() {
+	exitHop := a.pend.exitHop.gen
 	a.async(func() {
 		res, err := callRPC(func(ctx context.Context) (*pb.GetSettingsResponse, error) {
 			return a.d.GetSettings(ctx, &pb.GetSettingsRequest{})
@@ -233,6 +234,7 @@ func (a *app) restoreDefaults() {
 				a.portText, a.portEdited, a.portErr = fmt.Sprint(d.GetProxyPort()), false, ""
 				a.dns.text, a.dns.err = strings.Join(d.GetDnsServers(), ", "), ""
 				a.tunDNS.text, a.tunDNS.err = strings.Join(d.GetTunDns(), ", "), ""
+				a.restoreExitHop(d, exitHop)
 				a.notifySuccess("Settings restored to their defaults")
 			}, nil, func(ctx context.Context) error {
 				_, err := a.d.UpdateSettings(ctx, req)

@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -93,5 +95,17 @@ func TestTrafficUpdatesExplainPanelRebuilds(t *testing.T) {
 	tt.Advance(time.Second)
 	if builds != before {
 		t.Error("traffic digit animation failed to settle")
+	}
+}
+
+// A server that wasn't tested has not failed.
+func TestLatencyBadgeOfAServerThatWasNotTested(t *testing.T) {
+	ms := latencyOf(&pb.LatencyResult{Error: failure.NotTested + ": this config has no proxy server in it, and the exit hop is on"})
+	tt := newTestUI(func() { latencyBadge("probe", ms, false, paletteFor()) }, 150, 40)
+	if !tt.HasText("Not tested") || tt.HasText("Timeout") {
+		t.Fatalf("the badge says %q", tt.Texts())
+	}
+	if got := latencyOf(&pb.LatencyResult{Error: "timeout"}); got != -1 {
+		t.Fatalf("a failed probe reads %d", got)
 	}
 }

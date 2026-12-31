@@ -14,12 +14,18 @@ import (
 )
 
 func DialContext(ctx context.Context, endpoint string) (net.Conn, error) {
+	if err := refused(endpoint); err != nil {
+		return nil, err
+	}
 	var dialer net.Dialer
 	return dialer.DialContext(ctx, "unix", endpoint)
 }
 
 // Alive reports whether something accepts connections on endpoint.
 func Alive(endpoint string) bool {
+	if refused(endpoint) != nil {
+		return false
+	}
 	conn, err := net.DialTimeout("unix", endpoint, 500*time.Millisecond)
 	if err != nil {
 		return false

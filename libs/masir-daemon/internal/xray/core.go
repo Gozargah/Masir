@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"slices"
@@ -117,7 +118,10 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 
 // applyLocked is the only place that changes c.cur, so c.cur always describes what Xray runs.
 func (c *Core) applyLocked(ctx context.Context, p *Profile) error {
-	if c.inst == nil || p.needsRestart(c.cur) {
+	// Changing where proxied traffic leaves needs the rules replaced in one step. Stock Xray
+	// can't do that while it runs.
+	exits := c.cur != nil && (p.hasOutbound(ExitTag) || c.cur.hasOutbound(ExitTag))
+	if c.inst == nil || p.needsRestart(c.cur) || exits && !c.inst.liveRules {
 		return c.restartLocked(ctx, p)
 	}
 	if err := c.applyLiveLocked(ctx, c.cur, p); err != nil {
@@ -152,8 +156,9 @@ const DNSUpstreamRuleTag = route.DNSUpstream
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")
 
-// Selected reaches the network only through the selected server. Unlike Core.Dial it
-// ignores the routing mode and the user's rules, and it never falls back to direct.
+// Selected reaches the network only through the selected server, and past it the exit hop
+// when there is one. Unlike Core.Dial it ignores the routing mode and the user's rules, and
+// it never falls back to direct.
 type Selected struct{ Core *Core }
 
 // Running reports whether a connection can be made through the selected server.
@@ -171,6 +176,10 @@ func (s Selected) Dial(ctx context.Context, network, addr string) (net.Conn, err
 	if !c.hasSelectionLocked() {
 		return nil, ErrNoSelection
 	}
+	return c.dialSelectedLocked(ctx, network, addr)
+}
+
+func (c *Core) dialSelectedLocked(ctx context.Context, network, addr string) (net.Conn, error) {
 	dest, err := corenet.ParseDestination(network + ":" + addr)
 	if err != nil {
 		return nil, err
@@ -323,6 +332,9 @@ func (c *Core) stopLocked() error {
 
 // applyLiveLocked order: sync inbounds, add/replace outbounds, swap rules, then drop outbounds nothing needs.
 // The fallback goes last: retargeting its balancer is atomic, so the mode changes all at once.
+//
+// The exit hop is the exception. What it replaces is removed before the rules change and
+// added after, so for that moment proxied traffic is refused. It never takes the old way out.
 func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err error) {
 	defer recoverXray(&err)
 	table, err := next.replacementRouting(old)
@@ -338,6 +350,23 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	oldOut := byTag(old.outbounds)
 	nextOut := byTag(next.outbounds)
 
+	exit := planExit(old, next)
+	if exit.remove {
+		c.inst.cutExit(ctx)
+	}
+	if exit.starting {
+		gone := func(tag string) bool {
+			_, keep := nextOut[tag]
+			return selectedOutbound(tag) || !keep && isProfileOutbound(tag)
+		}
+		c.cutServers(ctx, gone)
+		maps.DeleteFunc(oldOut, func(tag string, _ item) bool { return gone(tag) })
+		// The old health checks may go out directly. Balancers do without results until the
+		// new ones have some.
+		c.inst.observers.retain(next)
+	}
+	var late []item
+
 	var leaving []item
 	for _, o := range old.outbounds {
 		if _, keep := nextOut[o.Tag]; !keep && isProfileOutbound(o.Tag) {
@@ -349,6 +378,10 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	}
 
 	for _, o := range next.outbounds {
+		if o.Tag == ExitTag && (exit.remove || exit.starting) {
+			late = append(late, o)
+			continue
+		}
 		if retired, ok := c.retired[o.Tag]; ok && bytes.Equal(retired.item.JSON, o.JSON) {
 			delete(c.retired, o.Tag)
 			continue
@@ -378,7 +411,7 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	c.inst.routes.staging = true
 	c.inst.routes.publication.Unlock()
 
-	if (len(old.observers) > 0 || len(next.observers) > 0) && !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
+	if !bytes.Equal(marshal(old.observers), marshal(next.observers)) {
 		if err := c.inst.observers.configure(c.inst, next); err != nil {
 			return err
 		}
@@ -387,9 +420,17 @@ func (c *Core) applyLiveLocked(ctx context.Context, old, next *Profile) (err err
 	if err := c.publishRouting(ctx, old, next, table); err != nil {
 		return err
 	}
+	for _, o := range late {
+		if err := c.addOutbound(ctx, o); err != nil {
+			return err
+		}
+	}
 
 	retiredAny := false
 	for _, o := range old.outbounds {
+		if _, removed := oldOut[o.Tag]; !removed || o.Tag == ExitTag {
+			continue // cut above
+		}
 		if _, keep := nextOut[o.Tag]; !keep {
 			if isProfileOutbound(o.Tag) {
 				c.retireOutboundDeferred(o)

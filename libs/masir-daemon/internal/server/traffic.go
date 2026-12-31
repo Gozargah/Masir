@@ -134,6 +134,9 @@ func (s *Server) trafficAttributionLocked() (activeSub, activeCfg string, tagToS
 	}
 	tagToServer = make(map[string]string)
 	for _, rr := range s.resolved {
+		if rr.OutboundTag == xray.ExitTag {
+			continue // pinned to the selected server, whose own outbound counts it
+		}
 		if rr.Rule.Target.Kind == store.TargetConfig && rr.OutboundTag != "" && !rr.FellBack {
 			tagToServer[rr.OutboundTag] = rr.Rule.Target.SubscriptionID + "/" + rr.Rule.Target.ConfigID
 		}
@@ -200,6 +203,10 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 	maps.Copy(s.outboundServer, tagToServer)
 
 	for tag, cur := range raw {
+		shown := tag
+		if tag == xray.ExitProxyTag {
+			shown = xray.ProxyTag // the same server
+		}
 		prev := s.lastXrayOutbound[tag]
 		var deltaUp, deltaDown uint64
 		if cur.Up >= prev.Up {
@@ -221,11 +228,11 @@ func (s *Server) updateTraffic(raw map[string]xray.Traffic, gen uint64, ok bool,
 				serverKey = subID + "/" + configID
 			}
 		} else {
-			out := s.cumulativeOutbound[tag]
+			out := s.cumulativeOutbound[shown]
 			out.Up += deltaUp
 			out.Down += deltaDown
-			s.cumulativeOutbound[tag] = out
-			if tag == "proxy" {
+			s.cumulativeOutbound[shown] = out
+			if shown == xray.ProxyTag {
 				if activeSub != "" && activeCfg != "" {
 					serverKey = activeSub + "/" + activeCfg
 				}

@@ -20,6 +20,7 @@ func (a *app) settingsView(p palette) {
 			ScrollbarInsets(style.Pad(0, 2, 0)).Children(func() {
 			ui.Column().Style(style.Gap(tw(3)), style.Padding(0, tw(4), tw(0), tw(4)), style.NoShrink(true)).Children(func() {
 				a.advancedSection(p)
+				a.exitHopSection(p)
 				a.dnsSection(p)
 				a.loggingSection(p)
 				a.troubleshootingSection(p)
@@ -317,7 +318,15 @@ func labelOf(opts []choice, value string) string {
 // value too wide to share the line.
 func (a *app) selectRow(p palette, key, title, hint, current string, opts []choice, inline bool, set func(string)) {
 	selected := ui.NewSignal(labelOf(opts, current))
-	ui.Watch(binding(a, func() string { return labelOf(opts, a.settingChoice(key, current)) }), func(v, _ string) { selected.Set(v) })
+	type shown struct {
+		label   string
+		refused uint64
+	}
+	ui.Watch(binding(a, func() shown {
+		// A refusal can come back before a frame drew the choice: the label is then the same
+		// as the last one watched, and only the count tells the drop-down to go back.
+		return shown{labelOf(opts, a.settingChoice(key, current)), a.exit.refused}
+	}), func(v, _ shown) { selected.Set(v.label) })
 	draw := func() {
 		sel := ui.SelectBase(selected)
 		sel.Trigger.Label(title).Style(style.Cursor(style.CursorPointer)).Style(style.Height(inputHeight)).Style(style.Padding(0, 10)).Style(style.Radius(inputRadius)).Style(style.Gap(6)).Style(style.Align(style.Center)).Style(style.Background(p.subdued)).Style(style.BorderWidth(1), style.BorderColor(p.borderDefault))
@@ -337,6 +346,8 @@ func (a *app) selectRow(p palette, key, title, hint, current string, opts []choi
 				glyph = iconLayers
 			case "loglevel":
 				glyph = iconTerminal
+			case "exit-hop":
+				glyph = iconRoute
 			}
 			ui.Icon(glyph).Style(style.FontSize(14), style.TextColor(p.muted), style.NoShrink(true))
 			ui.Text(selected).Style(style.FontSize(sizeSubhead), style.FixedLineHeight(16), style.FontWeight(400), style.TextColor(p.text)).Style(style.Grow(1), style.Basis(0), style.MinWidth(0), style.SingleLine(true))
@@ -697,6 +708,8 @@ func (a *app) settingChoice(key, fallback string) string {
 		return a.dohURL()
 	case "loglevel":
 		return a.logLevel()
+	case "exit-hop":
+		return a.exitHop()
 	}
 	return fallback
 }

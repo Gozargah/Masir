@@ -121,6 +121,7 @@ func printStatus(st *pb.Status) {
 	case st.ActiveStale:
 		rows = append(rows, [2]string{"Active Proxy", st.ActiveConfigName + ui.Yellow(" (no longer in its subscription; still used)")})
 	}
+	rows = append(rows, exitRows(st)...)
 	port := fmt.Sprintf("%d", set.GetProxyPort())
 	if st.ProxyRunning {
 		port = st.ProxyAddress
@@ -217,6 +218,8 @@ type connectivity struct {
 	// NamesFail says that the tunnel is up and host names don't resolve, which looks like
 	// a filtered network from the outside and isn't.
 	NamesFail bool `json:"namesFail,omitempty"`
+	// Exit is the exit hop, which the proxy's own test doesn't go through. Nil without one.
+	Exit *probeResult `json:"exit,omitempty"`
 }
 
 // showConnectivity prints the Connectivity section: direct internet and the active
@@ -227,7 +230,11 @@ func showConnectivity(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 	if st.ActiveConfigId != "" {
 		proxy.Prefix = ui.Cyan(ui.Visual(st.ActiveConfigName))
 	}
-	live := ui.NewLive(ui.LiveRow{Label: "Internet"}, proxy)
+	rows := []ui.LiveRow{{Label: "Internet"}, proxy}
+	if exitChecked(st) {
+		rows = append(rows, ui.LiveRow{Label: "Exit", Prefix: ui.Cyan("WARP")})
+	}
+	live := ui.NewLive(rows...)
 	conn := measureConnectivity(c, st, func(row int, r probeResult) { live.Set(row, r.text()) })
 	live.Stop()
 	conn.verdict()
@@ -259,6 +266,15 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 			done(1, conn.Proxy)
 		}
 	}()
+	if exitChecked(st) {
+		wg.Go(func() {
+			r := probeExit(c, st)
+			conn.Exit = &r
+			if done != nil {
+				done(2, r)
+			}
+		})
+	}
 	wg.Wait()
 	conn.NamesFail = !conn.Internet.OK && st.TunRunning && !namesResolve()
 	return conn
@@ -369,6 +385,8 @@ func (r probeResult) text() string {
 	switch {
 	case r.Skipped != "":
 		return ui.Dim("– " + r.Skipped)
+	case r.OK && r.LatencyMs == 0:
+		return ui.Green("✔")
 	case r.OK:
 		return ui.Green("✔") + " " + latencyText(&pb.LatencyResult{LatencyMs: r.LatencyMs})
 	default:
@@ -381,6 +399,8 @@ func (c *connectivity) verdict() {
 		return
 	}
 	switch {
+	case c.Proxy.OK && c.Exit != nil && c.Exit.Error != "":
+		fmt.Println(ui.Red("✖") + " The active proxy works, but WARP behind it doesn't, so proxied traffic is blocked. `masir settings set exitHop none` goes without it.")
 	case c.Internet.OK && c.Proxy.OK:
 		fmt.Println(ui.Green("✔") + " Online, and the active proxy works.")
 	case c.Proxy.OK && c.NamesFail:

@@ -6,12 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/app/observatory"
 	"github.com/xtls/xray-core/app/observatory/burst"
+	"github.com/xtls/xray-core/app/routing"
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
+	corenet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/session"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -114,7 +119,42 @@ func (o *liveObservatory) retain(p *Profile) {
 	}
 }
 
+// NoDirectKey beside an observatory's settings lists the outbounds that leave from the person's own
+// address. With the key, also when its list is empty, no health check does that. Without it a
+// provider's checks go wherever the provider says.
+const NoDirectKey = "masirNoDirect"
+
+// serverProbes is a dispatcher for health checks that refuses the ones through an outbound that
+// has no server. The check then fails, and the balancers see that outbound as down. Leaving it
+// out of the observatory instead would make some of them take it for a working one.
+type serverProbes struct {
+	routing.Dispatcher
+	direct []string
+}
+
+func (p serverProbes) Dispatch(ctx context.Context, dest corenet.Destination) (*buf.Link, error) {
+	if tag := session.GetForcedOutboundTagFromContext(ctx); slices.Contains(p.direct, tag) {
+		return nil, fmt.Errorf("no health check through %s: it doesn't lead to a server", tag)
+	}
+	return p.Dispatcher.Dispatch(ctx, dest)
+}
+
 func startObserver(inst *instance, raw []byte) (observer, error) {
+	var spec map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return nil, err
+	}
+	dispatcher := routing.Dispatcher(inst.Dispatcher)
+	noDirect, serversOnly := spec[NoDirectKey]
+	if serversOnly {
+		var direct []string
+		if err := json.Unmarshal(noDirect, &direct); err != nil {
+			return nil, err
+		}
+		dispatcher = serverProbes{dispatcher, direct}
+		delete(spec, NoDirectKey)
+		raw = marshal(spec)
+	}
 	cfg, err := loadConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -131,9 +171,14 @@ func startObserver(inst *instance, raw []byte) (observer, error) {
 				// Xray uses zero for its default and waits for positive intervals.
 				settings.ProbeInterval = max(settings.ProbeInterval, int64(time.Second))
 			}
-			o = observatory.New(inst.Ctx, settings, inst.Outbound, inst.Dispatcher)
+			o = observatory.New(inst.Ctx, settings, inst.Outbound, dispatcher)
 		case *burst.Config:
-			o = burst.New(inst.Ctx, settings, inst.Outbound, inst.Dispatcher)
+			if serversOnly && settings.PingConfig != nil {
+				// After a failed check Xray asks this address whether the network is down,
+				// without any outbound. Unasked, it counts the check as failed.
+				settings.PingConfig.Connectivity = ""
+			}
+			o = burst.New(inst.Ctx, settings, inst.Outbound, dispatcher)
 		default:
 			continue
 		}

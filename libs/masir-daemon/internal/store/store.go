@@ -256,9 +256,11 @@ func (s *State) newRule(tag string, raw []byte, target Target) (Rule, error) {
 	if err := json.Unmarshal(raw, &m); err != nil || m == nil {
 		return Rule{}, fmt.Errorf("rule is not a JSON object: %w", ErrInvalid)
 	}
-	for _, k := range []string{"outboundTag", "balancerTag"} {
-		if _, ok := m[k]; ok {
-			return Rule{}, fmt.Errorf("rule JSON can't set %s; use the target: %w", k, ErrInvalid)
+	for key := range m {
+		for _, k := range []string{"outboundTag", "balancerTag"} {
+			if strings.EqualFold(key, k) { // as Xray reads it
+				return Rule{}, fmt.Errorf("rule JSON can't set %s; use the target: %w", k, ErrInvalid)
+			}
 		}
 	}
 	if t, ok := m["ruleTag"]; ok {
@@ -392,6 +394,9 @@ func Load(dir string) (State, error) {
 	if st.Settings.UpdateChannel == "" {
 		st.Settings.UpdateChannel = UpdateChannelStable
 	}
+	if st.Settings.ExitHop == "" {
+		st.Settings.ExitHop = ExitHopNone
+	}
 	if err := st.Settings.Validate(); err != nil {
 		return State{}, fmt.Errorf("%s: %w", settingsFile, err)
 	}
@@ -464,7 +469,8 @@ func settingsEqual(a, b Settings) bool {
 		a.XrayLogLevel == b.XrayLogLevel &&
 		a.Analytics == b.Analytics &&
 		a.RulesEnabled == b.RulesEnabled &&
-		a.UpdateChannel == b.UpdateChannel
+		a.UpdateChannel == b.UpdateChannel &&
+		a.ExitHop == b.ExitHop
 }
 
 func RulesEqual(a, b []Rule) bool {

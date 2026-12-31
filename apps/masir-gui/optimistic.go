@@ -100,6 +100,7 @@ type pending struct {
 	subInterval   opt[uint32]
 	analytics     opt[bool]
 	updateChannel opt[pb.UpdateChannel]
+	exitHop       opt[pb.ExitHop]
 	ruleEnabled   map[string]*opt[bool]
 	ruleRemoved   map[string]*opt[bool]
 }
@@ -130,6 +131,7 @@ func (p *pending) caughtUp() {
 	p.gateway.caughtUp()
 	p.subInterval.caughtUp()
 	p.analytics.caughtUp()
+	p.exitHop.caughtUp()
 	for k, o := range p.ruleEnabled {
 		o.caughtUp()
 		if !o.on {

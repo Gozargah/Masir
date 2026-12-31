@@ -89,6 +89,11 @@ type Server struct {
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
 
+	exit         exitHop       // guarded by mu
+	exitRegister sync.Mutex    // one registration at a time; taken before mu
+	exitKick     chan struct{} // the exit hop changed and wants a check
+	exitService  exitService
+
 	// prepareTimer builds the next start's Xray a moment after masir turns off. It is nil
 	// until Boot. Guarded by mu.
 	prepareTimer *time.Timer
@@ -141,6 +146,8 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 		state:              store.State{Settings: store.DefaultSettings()},
 		logs:               newHub(),
 		changes:            newSignal(),
+		exitKick:           make(chan struct{}, 1),
+		exitService:        cloudflareExit,
 		tests:              map[string]context.CancelFunc{},
 		probes:             map[uint64]context.CancelFunc{},
 		shutdownCtx:        shutdownCtx,
@@ -175,7 +182,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
-		out, err := compose.Build(compose.Input{State: state, ActiveProfile: c.Profile})
+		out, err := compose.Build(compose.Input{State: state, ActiveProfile: c.Profile, ServersOnly: s.exitHopOn()})
 		if err != nil {
 			return nil, err
 		}
@@ -184,6 +191,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		}
 		return out.Config, nil
 	}
+	m.MayProbe = s.mayProbe
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
 	m.KeepOrder() // after Log is set: a failure belongs in the log
 	s.subs = m
@@ -197,6 +205,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	s.initUpdates(dir)
 	s.mu.Lock()
 	s.dir, s.state = dir, st
+	s.loadExitDeviceLocked()
 	s.initDiagnostics()
 	m.Diagnostic = s.diagnostic
 	s.heldPorts.Store(true)
@@ -233,6 +242,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	go s.retryFailed(ctx)
 	go s.maintainUpdates(ctx)
 	go s.analyticsLoop(ctx)
+	go s.watchExit(ctx)
 	return nil
 }
 

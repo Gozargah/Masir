@@ -29,6 +29,27 @@ type connectionIdentity struct {
 	content              string
 	power, tun, proxy    bool
 	fallback             pb.Fallback
+	// The way out after the server: a check from before the hop came, went or broke says
+	// nothing about the path now.
+	exitHop     pb.ExitHop
+	exitState   pb.ExitHopState
+	exitCountry string
+}
+
+// samePath reports whether nothing but a registration came between c and next. A registration
+// hides the hop's state while it lasts, and one that fails leaves the hop as it was.
+func (c connectionIdentity) samePath(next connectionIdentity) bool {
+	const registering = pb.ExitHopState_EXIT_HOP_STATE_REGISTERING
+	if c.exitState == registering || next.exitState == registering {
+		return c.sameServer(next)
+	}
+	return c == next
+}
+
+// sameServer is samePath whatever became of the hop's health.
+func (c connectionIdentity) sameServer(next connectionIdentity) bool {
+	c.exitState, c.exitCountry = next.exitState, next.exitCountry
+	return c == next
 }
 
 func (a *app) activeConfigContentID() string {
@@ -54,6 +75,10 @@ func (a *app) connectionIdentity() connectionIdentity {
 		tun:       st.GetTunRunning(),
 		proxy:     st.GetProxyRunning(),
 		fallback:  st.GetSettings().GetFallback(),
+
+		exitHop:     st.GetSettings().GetExitHop(),
+		exitState:   st.GetExitHop().GetState(),
+		exitCountry: st.GetExitHop().GetCountry(),
 	}
 }
 
@@ -90,6 +115,8 @@ func (a *app) connectionMessage() (string, bool) {
 		return "Waiting for daemon", false
 	case s.testing:
 		return "Checking…", false
+	case a.connected() && a.exitHopIssue() != "":
+		return a.exitHopIssue() + ". Proxied traffic is blocked", false
 	case !s.checked || s.identity != a.connectionIdentity():
 		if !a.wantsOn() {
 			return "Disconnected", false

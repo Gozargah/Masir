@@ -102,7 +102,10 @@ replaces the whole DNS client instead.
 connections with RST (and drop other IPv6 packets) when Masir sets
 `MASIR_TUN_BLOCK_IPV6=1`. Masir's DNS is IPv4-only, and this lets IPv6-preferring
 applications fall back to IPv4 immediately instead of waiting for a proxy with no
-IPv6 egress. Tailscale's more specific IPv6 routes bypass Masir's TUN.
+IPv6 egress. Tailscale's more specific IPv6 routes bypass Masir's TUN. Only the system's
+own TUN does this. WireGuard and MASQUE outbounds build their tunnels on the same stack,
+and IPv6 inside those is left alone: the exit hop looks names up inside WARP and tries
+their IPv6 addresses first.
 
 `patches/xray-tun-cloexec.patch` sets close-on-exec on the macOS TUN, kqueue and
 route sockets and on Linux's `/dev/net/tun` descriptor. Masir's latency probes

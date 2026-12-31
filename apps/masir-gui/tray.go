@@ -143,6 +143,9 @@ func (a *app) trayFooterState() trayFooter {
 				tone = "degraded"
 			}
 		}
+		if a.exitHopIssue() != "" {
+			tone = "degraded"
+		}
 	case a.connectFailed():
 		if a.switchOn() {
 			state, tone = "Couldn't connect", "degraded"
@@ -265,6 +268,9 @@ func (a *app) tooltip() string {
 		s := fmt.Sprintf("Masir: Connected · %s", mode)
 		if srv, ok := a.active(); ok {
 			_, name, _ := serverDisplay(srv)
+			if a.exitHopOn() {
+				name += " → WARP"
+			}
 			s += " (" + name + ")"
 		}
 		return s

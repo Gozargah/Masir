@@ -35,6 +35,8 @@ func errorHint(err error, fallback string) string {
 		return "Masir lost contact with the background service. Try again in a moment"
 	case code == codes.Unimplemented:
 		return "update Masir to use this feature"
+	case exitHint(msg) != "":
+		return exitHint(msg)
 	case client.ErrorReason(err) == "ROOT_REQUIRED":
 		return "install the background service to use tunnel mode"
 	case client.ErrorReason(err) == "RULES_BROKEN":

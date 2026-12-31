@@ -67,5 +67,8 @@ func actionAdvice(err error) advice {
 	if strings.Contains(err.Error(), "connection error") {
 		return advice{"Start the background service:", []string{"masir daemon start"}}
 	}
+	if failure.IsExitHop(err) {
+		return advice{} // the message says what to do; a 403 here is Cloudflare's, not the provider's
+	}
 	return explain(err.Error())
 }

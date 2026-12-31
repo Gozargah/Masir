@@ -840,6 +840,12 @@ func outboundText(tag string, st *pb.Status, all []subNodes) string {
 			return ui.Cyan("proxy") + ui.Dim(" · "+st.ActiveConfigName)
 		}
 		return ui.Cyan("proxy")
+	case tag == "masir-exit":
+		name := "proxy"
+		if st != nil && st.ActiveConfigName != "" {
+			name = st.ActiveConfigName
+		}
+		return ui.Cyan(name) + ui.Dim(" → ") + ui.Cyan("WARP")
 	case tag == "direct":
 		return ui.Green("direct")
 	case tag == "block":

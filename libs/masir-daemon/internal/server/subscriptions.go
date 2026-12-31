@@ -8,6 +8,8 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscriptionsRequest) (*pb.ListSubscriptionsResponse, error) {
@@ -146,6 +148,10 @@ func (s *Server) UpdateSubscription(ctx context.Context, req *pb.UpdateSubscript
 func (s *Server) TestSubscriptionLatency(req *pb.TestSubscriptionLatencyRequest, stream pb.DaemonService_TestSubscriptionLatencyServer) error {
 	ctx, cancel := s.stoppingContext(stream.Context())
 	defer cancel()
+	// The servers are tested as they are built now, and that may send a provider's health
+	// checks from the person's own address.
+	comesOn := s.untilExitHop()
+	defer context.AfterFunc(comesOn, cancel)()
 	err := s.subs.TestLatency(ctx, req.SubscriptionId, req.ConfigIds, req.ProbeUrl, s.probeTunName, func(id string, l subs.Latency) {
 		if ctx.Err() != nil {
 			return
@@ -153,6 +159,9 @@ func (s *Server) TestSubscriptionLatency(req *pb.TestSubscriptionLatencyRequest,
 		// A send fails only once the client is gone, which also cancels ctx and stops the test.
 		_ = stream.Send(&pb.TestSubscriptionLatencyResponse{ConfigId: id, Result: toPBLatency(&l)})
 	})
+	if comesOn.Err() != nil {
+		return status.Error(codes.Aborted, "the exit hop was turned on during the latency test")
+	}
 	if ctx.Err() != nil {
 		return nil
 	}

@@ -1024,7 +1024,7 @@ func TestFullSubscriptionConfigIsCompositionBaseline(t *testing.T) {
 	if strings.Contains(string(got["log"]), `debug`) {
 		t.Fatal("Masir logging override was ignored")
 	}
-	if !strings.Contains(string(got["masirProfileRoutes"]), `domainMatcher`) || !strings.Contains(string(got["masirProfileRoutes"]), `provider.example`) {
+	if !strings.Contains(string(got["masirProfileRoutes"]), `IPIfNonMatch`) || !strings.Contains(string(got["masirProfileRoutes"]), `provider.example`) {
 		t.Fatal("non-balanced provider routing was discarded")
 	}
 

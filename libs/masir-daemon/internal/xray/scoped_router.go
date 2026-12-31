@@ -56,13 +56,15 @@ func (r *scopedRouter) PickRoute(ctx routing.Context) (routing.Route, error) {
 			query.outerRuleTag = route.GetRuleTag()
 		}
 		picked := scope.pick(ctx)
+		serversOnly := scope.serversOnly
 		switch route.GetRuleTag() {
-		case SelectedInboundTag, DNSUpstreamRuleTag:
-			// The provider's rules may send this destination direct, which would show
-			// the person's address. A server takes it instead.
-			if scope.direct[picked.GetOutboundTag()] {
-				return &localRoute{Context: ctx, tag: scope.serverOrBlock()}, nil
-			}
+		case SelectedInboundTag, DNSUpstreamRuleTag, ExitServerTag:
+			serversOnly = true
+		}
+		// The provider's rules may send this destination direct, which would show the
+		// person's address. A server takes it instead.
+		if serversOnly && scope.direct[picked.GetOutboundTag()] {
+			return &localRoute{Context: ctx, tag: scope.serverOrBlock()}, nil
 		}
 		return picked, nil
 	}
@@ -89,6 +91,7 @@ type profileRouter struct {
 	loopbacks     map[string]string
 	firstServer   string
 	direct        map[string]bool // outbounds that leave without a server
+	serversOnly   bool            // none of them may be used, whatever the rule
 	scope         json.RawMessage
 }
 
@@ -186,17 +189,18 @@ func (r *scopedRouter) configureScopes(inst *instance, p *Profile) error {
 			continue
 		}
 		var settings struct {
-			conf.RouterConfig
+			Routing       conf.RouterConfig `json:"routing"` // the provider's; the rest is Masir's
 			FirstOutbound string            `json:"firstOutbound"`
 			Loopbacks     map[string]string `json:"loopbacks"`
 			FirstServer   string            `json:"firstServer"`
 			Direct        map[string]bool   `json:"direct"`
+			ServersOnly   bool              `json:"serversOnly"`
 		}
 		if err := json.Unmarshal(raw, &settings); err != nil {
 			closeCreated()
 			return err
 		}
-		cfg, err := settings.Build()
+		cfg, err := settings.Routing.Build()
 		if err != nil {
 			closeCreated()
 			return fmt.Errorf("build provider routing: %w", err)
@@ -219,7 +223,8 @@ func (r *scopedRouter) configureScopes(inst *instance, p *Profile) error {
 			router: scope, prefix: strings.TrimPrefix(tag, "masir-profile-route/"),
 			firstOutbound: settings.FirstOutbound, loopbacks: settings.Loopbacks,
 			firstServer: settings.FirstServer, direct: settings.Direct,
-			scope: append(json.RawMessage(nil), raw...),
+			serversOnly: settings.ServersOnly,
+			scope:       append(json.RawMessage(nil), raw...),
 		}
 		created = append(created, createdScope)
 		next[tag] = createdScope
