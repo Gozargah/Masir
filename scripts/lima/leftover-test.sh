@@ -27,7 +27,17 @@ mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/n
 	exit 3
 }
 echo $$ >"$lock/pid"
-trap 'rm -rf "$lock"' EXIT
+# restore puts back what this changes in the guest, as far as it has. A sudo that still asked for
+# a password would keep every later script out, as the runner comes in through it. No output:
+# after a run that was cut short nobody may be there to read it.
+hash="" filter="" slowed=""
+restore() {
+	rm -f /etc/sudoers.d/zz-masir-test
+	[ -z "$hash" ] || echo "$u:$hash" | chpasswd -e
+	[ -z "$filter" ] || echo "$filter" >/proc/sys/net/ipv4/conf/all/rp_filter
+	[ -z "$slowed" ] || svc_as_before
+} >/dev/null 2>&1
+trap 'trap "" HUP INT TERM PIPE; restore; rm -rf "$lock"' EXIT
 trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
 
 pass=0
@@ -98,7 +108,7 @@ password() { # yes: sudo asks for one
 kill_session() { pkill -KILL -f "$masir daemon run --user"; sleep 0.5; pkill -KILL -f "$masir daemon run"; sleep 0.5; }
 connect() { as connect --yes; soon tunnel && soon table || bad "masir connect brought no tunnel: $(printf '%s' "$out" | tail -4)"; }
 finish() {
-	[ "$u" = root ] || { password no; echo "$u:$hash" | chpasswd -e 2>/dev/null; }
+	restore
 	printf '   %d passed, %d failed\n' "$pass" "$fail"
 	[ "$fail" = 0 ]
 	exit
@@ -274,6 +284,7 @@ check "nothing is left of either" gone
 echo "   a service, which starts again by itself"
 kill_session
 $masir daemon enable --user "$uid" >/tmp/enable.log 2>&1 || bad "daemon enable: $(tail -1 /tmp/enable.log)"
+slowed=yes
 svc_slow
 sleep 2
 connect
@@ -340,6 +351,4 @@ check "lookups work after the hold" lookups
 as disconnect
 check "nothing is left after the update" gone
 
-svc_as_before
-echo "$filter" >/proc/sys/net/ipv4/conf/all/rp_filter
 finish

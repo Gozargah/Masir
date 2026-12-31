@@ -203,8 +203,10 @@ guest() {
 	guest-test.sh | trial-test.sh | doas-test.sh) limit=1200 ;;
 	*) limit=600 ;;
 	esac
+	# bash runs its trap only once the command it waits for has ended, which can take that command's
+	# own limit of 60 seconds. Killed before that, a script leaves the guest as it was in the middle.
 	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes -o ServerAliveInterval=15 "lima-$vm" \
-		"sudo env $vars timeout -k 30 $limit $shell /tmp/$script" </dev/null
+		"sudo env $vars timeout -k 90 $limit $shell /tmp/$script" </dev/null
 	ended=$?
 	case $ended in 124 | 137 | 143) say "   FAIL  $script was stopped after $limit seconds" ;; esac
 	return "$ended"
