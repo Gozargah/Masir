@@ -11,7 +11,9 @@ masir apply setup.json
 masir connect
 ```
 
-Both work as your normal user, ask no questions, and print plain text when the output is piped.
+Both work as the account that masir serves, ask no questions, and print plain text when the
+output is piped. That is your normal user, without `sudo`, or root on a server where root is the
+only account.
 
 ## The file
 
@@ -63,7 +65,8 @@ A rule needs one of these:
 
 `via` and `active` name a server by its `subscription` and `server` names, because ids differ
 between machines. Without a `subscription` it is one of your own `servers`. When several
-servers there have the same name, `number` picks one: `1` is the first.
+servers there have the same name, `number` picks one: `1` is the first in
+the provider's own order.
 
 A field masir doesn't know is an error, so a typing mistake can't leave something out.
 
@@ -73,6 +76,9 @@ A field masir doesn't know is an error, so a typing mistake can't leave somethin
   its setup, and TUN needs the system service. `masir connect` turns masir on, after a file is
   applied.
 - What masir fetches or measures: the servers of a subscription, latencies, traffic.
+- The order you gave the servers of a subscription. Your subscriptions and your own servers are
+  in the file in your order, and a new machine lists them so. Applying a file never reorders
+  those that are there already.
 - An active server that its subscription no longer has. Export says so.
 
 ## Applying it
@@ -106,6 +112,11 @@ needs no network.
   doesn't have, masir refreshes that subscription once, since the provider may have added it.
   If the server still isn't there, the file can't be applied, and nothing is changed.
 
+While a tunnel that was turned on from a remote session [waits to be confirmed](../README.md#on-a-server),
+masir doesn't apply a file: another server or other rules would change what the person is
+finding out. Nothing is changed then, and the exit code is `1`. Apply the file again once the
+tunnel is confirmed, or off again. A setup that was in place before stays, whatever becomes of the tunnel.
+
 `--dry-run` shows the changes and makes none. The daemon does the same work, downloads
 included, and stops before the change, so it finds the same problems:
 
@@ -119,6 +130,8 @@ included, and stops before the change, so it finds the same problems:
 
 The daemon has to be as new as the `masir` you run. An older one can't apply a setup, and masir
 says how to update it.
+
+The numbers mean the same for [every command](../README.md#exit-status).
 
 | Exit code | Meaning |
 |---|---|
@@ -146,9 +159,10 @@ deploy.
 
 ## Provisioning a server
 
-This script installs masir on a Linux server with systemd, applies a setup and connects. Run it
-as root, for example as the user data of a new server or from a configuration tool. It needs
-`setup.json` beside it, and an account that masir works for.
+This script installs masir on a Linux server with systemd or OpenRC, applies a setup and
+connects. Run it as root, for example as the user data of a new server or from a configuration
+tool. It needs `setup.json` beside it, and an account that masir works for. If that is root, leave
+out `--user` and each `sudo -Hu "$user"`.
 
 ```sh
 #!/bin/sh

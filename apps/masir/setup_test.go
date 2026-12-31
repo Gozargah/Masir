@@ -176,6 +176,8 @@ func TestApplyFailures(t *testing.T) {
 			1, "", []string{"routing.json: operation not permitted", "Nothing was changed."}},
 		"files that can't be put back": {setupErr(t, codes.Internal, "SETUP_NOT_UNDONE"),
 			1, "SETUP_NOT_UNDONE", []string{"couldn't put every file back", "masir daemon restart"}},
+		"a tunnel on trial": {setupErr(t, codes.FailedPrecondition, "TUNNEL_ON_TRIAL"),
+			1, "TUNNEL_ON_TRIAL", []string{"waits to be confirmed", "apply the file again", "Nothing was changed."}},
 		"an older daemon": {status.Error(codes.Unimplemented, "unknown method ApplySetup"),
 			1, "", []string{"older than this masir", "masir daemon ", "Nothing was changed."}},
 		"no answer": {status.Error(codes.DeadlineExceeded, "context deadline exceeded"),

@@ -2,12 +2,12 @@
 
 `make lima-test` boots throwaway Linux guests with [Lima](https://lima-vm.io), installs
 masir as the service in each, and checks the parts that only exist on Linux: the systemd
-unit, its capability bound, the sandbox, the TUN, the service's ownership of its socket,
+unit and the OpenRC script, their capability bound, the sandbox, the TUN, the service's ownership of its socket,
 and SELinux.
 
 It is not part of `make test`: it needs `limactl`, boots virtual machines and downloads
-cloud images on the first run. Run it when a change touches the Linux unit
-(`apps/masir/service_linux.go`), the daemon's privileges, TUN, the update path, or
+cloud images on the first run. Run it when a change touches the Linux service
+(`apps/masir/service_linux.go`, `service_openrc_linux.go`), the daemon's privileges, TUN, the update path, or
 SELinux.
 
 `make lima-cli-test` is a separate check of the command line in a real terminal; see
@@ -31,16 +31,18 @@ does not boot under Virtualization.framework, so the `arch` guest is pinned to Q
 ## Running
 
 ```sh
-make lima-test                          # ubuntu, arch, fedora
+make lima-test                          # ubuntu, arch, fedora, alpine
 make lima-test LIMA_FLAGS="--only arch,fedora"
 bash scripts/lima-test.sh --geo         # also run `masir update geo` in each guest
+bash scripts/lima-test.sh --containers  # also masir in Docker, on ubuntu and alpine
+bash scripts/lima-test.sh --no-reboot   # skip the part that boots without IPv6
 bash scripts/lima-test.sh --recreate    # delete and boot the guests again
 bash scripts/lima-test.sh --keep        # leave them running (limactl shell masir-test-arch)
 bash scripts/lima-test.sh --clean       # delete them afterwards
 ```
 
 The guests are named `masir-test-<distro>` so they never collide with your own Lima
-instances. Each check prints `PASS`, `FAIL` or `SKIP`; the script exits non-zero if any
+instances; `MASIR_LIMA_PREFIX` replaces `masir-test-`. Each check prints `PASS`, `FAIL` or `SKIP`; the script exits non-zero if any
 check fails and ends with a summary. A copy of each guest's output is kept under
 `dist/lima-logs/<distro>.log`, and the start log (image download, boot) under
 `dist/lima-logs/masir-test-<distro>.start.log` — `tail -f` either one while the run is
@@ -48,7 +50,7 @@ going.
 
 ## What each guest proves
 
-Every guest runs `scripts/lima/guest-test.sh` as root:
+The guests with systemd run `scripts/lima/guest-test.sh` as root:
 
 - `masir daemon enable --user <uid>` installs the service and the unit from the binary
   built for this host's architecture.
@@ -64,8 +66,11 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   guest does `sub add` → `use` → `connect`; a `tun` device must appear and status must say
   TUN. The local DNS resolver must listen on `127.0.2.2:53`: the script first sets
   `net.ipv4.ip_unprivileged_port_start` back to 1024, because Lima's 0 lets any process
-  bind port 53 and hides a missing capability. An app rule must match a program the user
-  runs. With systemd-resolved masked, the tunnel must still answer lookups through the
+  bind port 53 and hides a missing capability. An app rule must match a program's first
+  request after `masir rules add`, ten times in a row, and at once after the tunnel's
+  address changed while a container keeps connecting, five times. The host answers those requests, because a reply lost on the internet
+  looks like a rule that didn't match; this is a `SKIP` without `curl` and `nft` in the
+  guest. With systemd-resolved masked, the tunnel must still answer lookups through the
   nftables rule, or, without `nft`, refuse to start and name it. Without `python3` these
   steps are a `SKIP`, not a failure.
 - No packet to a probed address leaves past the tunnel while the service restarts into a
@@ -74,10 +79,47 @@ Every guest runs `scripts/lima/guest-test.sh` as root:
   the script looks 14 seconds later. With one that crashes it does when the script looks
   after eight. This needs `nft` and a `curl` with HTTP/2
   in the guest, and is a `SKIP` without them.
+- A latency measurement leaves by the network interface and not by the tunnel, also for a
+  config that sets a socket mark of its own.
+- After a `kill -9`, `scripts/lima/leftover-test.sh` runs next: `status`, `doctor` and
+  `disconnect` name the DNS rule that is left, `disconnect` removes it with and without a
+  terminal, and nothing is removed while a daemon, a restarting service or an update's hold
+  uses it. The script gives the guest's user a password for that, and takes it back.
+- masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
+  `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
+  and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
+  the boot loader.
 - On Fedora (SELinux) it switches to Enforcing, checks the daemon runs in
   `unconfined_service_t`, that the audit log has no denials, and — when `semanage` is
   installed — that an `fcontext` rule exists for the service binary.
 - `--geo` runs `masir update geo --force` and checks the service is still active.
+
+Then they run `scripts/lima/root-test.sh`, the same machine with root as its operator: no
+`SUDO_UID`, and `sudo` hidden behind a private mount. Root connects without a service,
+installs a service that serves uid 0, adds a subscription, restarts, reconciles the unit and
+removes it. It also checks both guards: a root shell is refused where the service serves the
+regular user, and the regular user where it serves root. It never uses the host, so
+`bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
+
+Last comes `scripts/lima/trial-test.sh`: root over a real SSH connection, from a network
+namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
+without a terminal, by itself. A session from the internet stays outside the tunnel. A routing rule of the
+test's own makes a tunnel that cuts the session off all the same: that one goes away, and so
+does one that nobody confirms; root can log in again after each. It covers `su -` and `sudo su -`, which clear sshd's variables, and
+an update's restart in the middle of a trial. The other scripts connect with `--yes`, because
+they run over SSH too.
+
+Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
+OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
+so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
+is then rebooted, where the service and the tunnel must come back, and the service removed.
+All of that runs twice: for the regular user, and for a root login that the service serves.
+
+`--containers` installs Docker on Ubuntu and Alpine and runs `scripts/lima/container-test.sh`
+with the Dockerfile from [containers.md](containers.md): proxy mode without privileges, TUN
+mode with the documented options, DNS leaks, app rules, a clean `docker stop`, and the same for
+an image whose user is root. Alpine's
+strict `rp_filter` makes it the harder host.
 
 ## Adding a distro
 
@@ -89,7 +131,7 @@ debian  template:debian     auto
 ```
 
 `template:` names come from `limactl start --list-templates`. `vm-type` is `auto` or
-`qemu`; `flags` may contain `selinux` or `qemu-required`. Nothing else needs changing:
+`qemu`; `flags` is `selinux`, `qemu-required` or `openrc`. Nothing else needs changing:
 the guest script detects the regular user, systemd and SELinux on its own.
 
 ## Notes and limits

@@ -104,7 +104,9 @@ func Run(ctx context.Context, o Options) error {
 		say("the daemon didn't say in time whether its tunnel runs")
 		return err
 	}
-	if err != nil || !before.GetTunRunning() { // no daemon has no tunnel either
+	// No daemon has no tunnel either. One on trial isn't saved, so the next daemon comes up
+	// without it, and holding traffic would only cut off the session that is trying it.
+	if err != nil || !before.GetTunRunning() || before.GetTunTrialEndsAtMs() != 0 {
 		say(sayIdle)
 		return nil
 	}

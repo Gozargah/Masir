@@ -12,12 +12,16 @@ const (
 	exitUnreachable            = 20 // the release host couldn't be reached
 )
 
-// Exit codes of `masir apply`, for scripts. 0 is a setup that is in place, whether or not it
-// needed changes. These, but for exitSetupChanged, mean that nothing was changed.
+// Exit codes for scripts. A number means the same whichever command returns it. This is the
+// whole list beside 0, 1, 130 (the person quit) and those of `masir doctor`; README has the
+// same table, and codedReason names them for --json.
 const (
-	exitInvalidSetup = 40 // the file can't be applied here
-	exitSetupChanged = 42 // with --exit-code: something changed, or would with --dry-run
-	exitSetupFetch   = 43 // a subscription couldn't be downloaded; the same file may work later
+	exitNoConnectivity = 30 // masir is on, and the connection doesn't work
+	exitRolledBack     = 31 // the tunnel was turned off again (see connectTrial)
+
+	exitInvalidSetup = 40 // the setup file can't be applied here; nothing was changed
+	exitSetupChanged = 42 // apply --exit-code: something changed, or would with --dry-run
+	exitSetupFetch   = 43 // a subscription couldn't be downloaded; nothing was changed, and the same file may work later
 )
 
 // codedError is an error that picks the process's exit status.

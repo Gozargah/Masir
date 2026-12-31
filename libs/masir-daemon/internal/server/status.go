@@ -77,6 +77,9 @@ func (s *Server) status() *pb.Status {
 		Revision:         s.changes.revision.Load(),
 		LogReplayMarker:  true,
 	}
+	if s.trial != nil {
+		st.TunTrialEndsAtMs = s.trial.ends.UnixMilli()
+	}
 	if !s.id.Privileged {
 		st.TunUnavailableReason = "ROOT_REQUIRED"
 	}

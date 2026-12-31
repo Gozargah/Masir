@@ -38,7 +38,9 @@ func (m *Manager) Fetch(ctx context.Context, rawURL string) (*Fetched, error) {
 // them. Nothing is saved, and nobody else sees it, until Commit. Unlike the manager's own
 // methods it can so be tried out, and dropped.
 type Draft struct {
-	subs    []*Subscription // as they are listed, the person's own servers among them
+	// subs are as they are listed, the person's own servers among them, but each with its
+	// servers in the provider's order: that is what is saved, and what a name is looked up in.
+	subs    []*Subscription
 	before  map[string]*cachedSub
 	changed map[string]bool // by id; added ones too
 	removed []string
@@ -56,7 +58,7 @@ type Draft struct {
 func (m *Manager) Draft() (*Draft, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	all, failed, err := m.listLocked()
+	all, failed, err := m.listAsProvided()
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +101,7 @@ func (d *Draft) Servers(id string) []Config {
 // Add adds a subscription with the servers in f, after the others, and returns its id.
 func (d *Draft) Add(name, url string, interval uint32, f *Fetched) string {
 	at := d.now
-	for _, s := range d.subs { // the list is in this order
+	for _, s := range d.subs { // the list is by age where the person didn't order it
 		if !s.CreatedAt.Before(at) {
 			at = s.CreatedAt.Add(time.Millisecond)
 		}
@@ -291,10 +293,21 @@ func (m *Manager) Commit(d *Draft, journal string, more []userfs.File) error {
 	for _, id := range d.removed {
 		delete(m.subCache, id)
 		delete(m.failures, id)
+		m.forgetOrder(id)
 	}
 	if len(d.Own()) == 0 {
 		delete(m.subCache, LocalID)
+		if d.changed[LocalID] {
+			m.forgetOrder(LocalID)
+		}
 	}
+	// The order isn't part of the change: listing copes with one that is behind.
+	for _, s := range d.subs {
+		if d.changed[s.ID] && !s.Local() {
+			m.keepServerOrder(s)
+		}
+	}
+	m.keepOrder() // a place for the new ones
 	return nil
 }
 

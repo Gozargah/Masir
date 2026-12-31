@@ -50,6 +50,14 @@ func (s *Server) ApplySetup(ctx context.Context, req *pb.ApplySetupRequest) (*pb
 		}
 		return nil, setupInvalid(problems)
 	}
+	if !req.DryRun { // before downloading anything
+		s.mu.Lock()
+		err := s.setupMustWaitLocked()
+		s.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
 	want, problems := func() (*setup.Want, []string) {
 		ctx, cancel := context.WithTimeout(ctx, linkTimeout)
 		defer cancel()
@@ -87,6 +95,17 @@ func (s *Server) ApplySetup(ctx context.Context, req *pb.ApplySetupRequest) (*pb
 	}
 }
 
+// setupMustWaitLocked refuses a setup while the tunnel is on trial. The person is finding out
+// whether they still reach this machine with what runs now, and another server or other rules
+// would change the answer. A trial that starts later finds the setup in place, or waits for it.
+// Expects s.mu held.
+func (s *Server) setupMustWaitLocked() error {
+	if s.trial == nil {
+		return nil
+	}
+	return setupError(codes.FailedPrecondition, "TUNNEL_ON_TRIAL", "the tunnel is on trial and waits to be confirmed", nil)
+}
+
 // changeToSetup plans want and, unless that needs a download first or it is a dry run,
 // makes it so.
 func (s *Server) changeToSetup(ctx context.Context, want *setup.Want, req *pb.ApplySetupRequest, fetched map[string]*subs.Fetched) (plan *setup.Plan, unreadable int, err error) {
@@ -101,6 +120,11 @@ func (s *Server) changeToSetup(ctx context.Context, want *setup.Want, req *pb.Ap
 	)
 	stop := status.Error(codes.Aborted, "planned")
 	err = s.changeWith(ctx, "", func(st *store.State) error {
+		if !req.DryRun {
+			if err := s.setupMustWaitLocked(); err != nil {
+				return err
+			}
+		}
 		var err error
 		if draft, err = s.subs.Draft(); err != nil {
 			return err

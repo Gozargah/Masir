@@ -7,14 +7,19 @@ package compose
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
+	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -22,8 +27,8 @@ import (
 )
 
 const (
-	ProxyInboundTag = "masir-proxy"
-	TunInboundTag   = "tun-in"
+	ProxyInboundTag = route.ProxyInbound
+	TunInboundTag   = route.TunInbound
 	proxyTag        = "proxy"
 
 	// FallbackBalancer is the balancer the catch-all rule points at. Its selector names
@@ -44,6 +49,7 @@ type Input struct {
 	Proxy                bool            // the mixed proxy inbound
 	Tun                  bool            // the TUN inbound
 	TunName              string          // interface name; empty lets Xray pick
+	NoIPv6               bool            // the TUN can't have an IPv6 address, see NoIPv6
 	LogDir               string          // where Xray writes its error log; empty keeps it on stdout
 	Active               json.RawMessage // the selected config's outbound; nil when nothing is selected
 	ActiveProfile        *subs.OutboundProfile
@@ -233,20 +239,22 @@ func Build(in Input) (Output, error) {
 	if in.Tun {
 		tunDNS := []string{localdns.Address()}
 		gateways := []string{st.Settings.TunGateway}
-		if st.Settings.TunGateway != "" {
-			// Provide an IPv6 ULA gateway prefix to match the ::/0 routing in
-			// autoSystemRoutingTable and ensure IPv6 traffic has a valid interface address.
+		if st.Settings.TunGateway != "" && !in.NoIPv6 {
+			// Provide an IPv6 ULA gateway prefix to match the ::/0 route and ensure
+			// IPv6 traffic has a valid interface address.
 			gateways = append(gateways, "fd00::1/64")
 		}
 		settings := obj{
 			"autoOutboundsInterface": "auto",
-			"autoSystemRoutingTable": []string{"0.0.0.0/0", "::/0"},
 			"dns":                    tunDNS,
 			"gateway":                gateways,
 			"mtu":                    1500,
 		}
 		if in.TunName != "" {
 			settings["name"] = in.TunName
+		}
+		if goos != "linux" { // there the daemon owns the routes, see internal/linuxroutes
+			settings["autoSystemRoutingTable"] = []string{"0.0.0.0/0", "::/0"}
 		}
 		switch goos {
 		case "windows":
@@ -298,12 +306,12 @@ func Build(in Input) (Output, error) {
 	rules := []any{
 		// Bootstrap queries are Xray's own plain-DNS lookups for proxy server
 		// names; keep them on the explicit direct path before the hijack.
-		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
+		obj{"ruleTag": route.DNSBootstrap, "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
 		// Hijack DNS before the self-process anti-loop rule: Masir's own
 		// loopback resolver forwards through the TUN from the daemon process,
 		// and must reach dns-out rather than be sent direct.
-		obj{"ruleTag": "masir-dns-hijack", "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
-		obj{"ruleTag": "masir-anti-loop", "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
+		obj{"ruleTag": route.DNSHijack, "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
+		obj{"ruleTag": route.AntiLoop, "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
 		upstream,
 	}
 	if hasProxy {
@@ -330,12 +338,12 @@ func Build(in Input) (Output, error) {
 	if proxy.scoped {
 		fallback = "direct"
 	}
-	defaultRoute := obj{"ruleTag": "masir-default-route", "network": "tcp,udp", "balancerTag": FallbackBalancer}
+	defaultRoute := obj{"ruleTag": route.Default, "network": "tcp,udp", "balancerTag": FallbackBalancer}
 	if st.Settings.Fallback == store.FallbackProxy && proxy.scoped {
 		delete(defaultRoute, "balancerTag")
 		defaultRoute["outboundTag"] = proxy.tag
 	}
-	rules = append(rules, obj{"ruleTag": "masir-lan-bypass", "ip": privateRanges, "outboundTag": "direct"})
+	rules = append(rules, obj{"ruleTag": route.LANBypass, "ip": privateRanges, "outboundTag": "direct"})
 	if in.Proxy {
 		// Unmatched traffic on the mixed proxy port must use the selection.
 		proxyFallback := "block"
@@ -343,7 +351,7 @@ func Build(in Input) (Output, error) {
 			proxyFallback = proxy.tag
 		}
 		rules = append(rules, obj{
-			"ruleTag": "masir-proxy-default-route", "inboundTag": []string{ProxyInboundTag},
+			"ruleTag": route.ProxyDefault, "inboundTag": []string{ProxyInboundTag},
 			"network": "tcp,udp", "outboundTag": proxyFallback,
 		})
 	}
@@ -425,6 +433,25 @@ func TunName() string {
 			return name
 		}
 	}
+}
+
+// ipv6Setting is what Linux gives new interfaces. It is missing when the kernel runs
+// without IPv6 (ipv6.disable=1).
+var ipv6Setting = "/proc/sys/net/ipv6/conf/default/disable_ipv6"
+
+// NoIPv6 reports whether this system refuses IPv6 on a new interface such as the TUN. Many
+// servers have it turned off, and an address or a route that is refused would keep the
+// tunnel from starting. There is no IPv6 traffic to take in then; if another interface does
+// have it, linuxroutes turns it on for the TUN.
+func NoIPv6() bool {
+	if goos != "linux" {
+		return false
+	}
+	data, err := os.ReadFile(ipv6Setting)
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return strings.TrimSpace(string(data)) != "0"
 }
 
 type obj = map[string]any

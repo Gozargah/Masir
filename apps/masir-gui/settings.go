@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -351,9 +352,9 @@ type guiSettings struct {
 	ConnectOnLaunch        *bool                    `json:"connect_on_launch,omitempty"`
 	UpdateChannel          string                   `json:"update_channel,omitempty"`
 	CollapsedSubscriptions []string                 `json:"collapsed_subscriptions,omitempty"`
-	CollapsedRuleSections  []string                 `json:"collapsed_rule_sections,omitempty"`
 	FavouriteServers       []string                 `json:"favourite_servers,omitempty"`
 	FavouriteConfigs       map[string]favouriteMeta `json:"favourite_configs,omitempty"`
+	FavouriteOrder         []string                 `json:"favourite_order,omitempty"`
 	ServerScrollKey        string                   `json:"server_scroll_key,omitempty"`
 	ServerScrollRow        int                      `json:"server_scroll_row,omitempty"`
 	RuleScrollKey          string                   `json:"rule_scroll_key,omitempty"`
@@ -378,13 +379,6 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(collapsed)
-	var collapsedRules []string
-	for title, c := range a.collapsedRules {
-		if c {
-			collapsedRules = append(collapsedRules, title)
-		}
-	}
-	sort.Strings(collapsedRules)
 	favourites := make([]string, 0, len(a.favourites))
 	var favouriteConfigs map[string]favouriteMeta
 	for id, on := range a.favourites {
@@ -399,6 +393,12 @@ func (a *app) currentGUISettings() guiSettings {
 		}
 	}
 	sort.Strings(favourites)
+	var favouriteOrder []string
+	for _, id := range a.favouriteOrder {
+		if a.favourites[id] {
+			favouriteOrder = append(favouriteOrder, id)
+		}
+	}
 	channel := ""
 	if a.rememberedChannel != pb.UpdateChannel_UPDATE_CHANNEL_UNSPECIFIED {
 		channel = updateChannelString(a.rememberedChannel)
@@ -409,9 +409,9 @@ func (a *app) currentGUISettings() guiSettings {
 		ConnectOnLaunch:        &connect,
 		UpdateChannel:          channel,
 		CollapsedSubscriptions: collapsed,
-		CollapsedRuleSections:  collapsedRules,
 		FavouriteServers:       favourites,
 		FavouriteConfigs:       favouriteConfigs,
+		FavouriteOrder:         favouriteOrder,
 		ServerScrollKey:        a.serverScrollKey,
 		ServerScrollRow:        a.serverScrollRow,
 		RuleScrollKey:          a.ruleScrollKey,
@@ -478,22 +478,20 @@ func (a *app) loadGUISettings() {
 			a.collapsedSubs[id] = true
 		}
 	}
-	if len(s.CollapsedRuleSections) > 0 {
-		if a.collapsedRules == nil {
-			a.collapsedRules = make(map[string]bool)
-		}
-		for _, title := range s.CollapsedRuleSections {
-			a.collapsedRules[title] = true
-		}
-	}
 	a.favourites = map[string]bool{}
 	a.favouriteMeta = map[string]favouriteMeta{}
+	a.favouriteOrder = nil
 	for _, id := range s.FavouriteServers {
 		if _, ok := parseFavouriteID(id); ok {
 			a.favourites[id] = true
 			if m, ok := s.FavouriteConfigs[id]; ok {
 				a.favouriteMeta[id] = m
 			}
+		}
+	}
+	for _, id := range s.FavouriteOrder {
+		if a.favourites[id] && !slices.Contains(a.favouriteOrder, id) {
+			a.favouriteOrder = append(a.favouriteOrder, id)
 		}
 	}
 	a.favouritesRev++

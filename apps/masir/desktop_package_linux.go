@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +37,7 @@ func desktopCommands() []*cobra.Command {
 		flagSpec{names: []string{"version"}, help: "The release version"},
 		flagSpec{names: []string{"format"}, help: "deb or rpm"},
 		flagSpec{names: []string{"dir"}, help: "Where to put the files"},
-		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try when direct fails"})
+		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try first"})
 	fetch.Hidden = true
 	install := leaf("install-package", "Install a verified desktop package as root", installPackageCommand, cobra.NoArgs,
 		flagSpec{names: []string{"package"}, help: "The downloaded package"},
@@ -283,7 +284,7 @@ func reconcilePackageServiceUnit(user string) (bool, error) {
 	var restarted bool
 	err := syncServiceUnitWith(user, func(path, text string) error {
 		return applyHeld(path, text, user, false, func() (err error) {
-			restarted, err = applyLinuxServiceDefinition(path, text, false)
+			restarted, err = replaceServiceDefinition(path, text, false)
 			return err
 		})
 	})
@@ -433,11 +434,10 @@ func packageManagerBusy(format, output string) bool {
 	return strings.Contains(strings.ToLower(output), "lock")
 }
 
-// installedServiceVersion asks the service's binary, which prints "masir version <v>".
-// liveServiceVersion asks the running service that serves user for its version, over
-// that user's privileged socket.
+// liveServiceVersion asks the running service for its version, over the privileged socket
+// of whom it serves. That is user, who runs the app, unless the definition says otherwise.
 func liveServiceVersion(user string) (string, error) {
-	uid, err := strconv.Atoi(user)
+	uid, err := strconv.Atoi(cmp.Or(definedUser(serviceDefinitionPathFn()), user))
 	if err != nil {
 		return "", err
 	}
@@ -455,10 +455,15 @@ func liveServiceVersion(user string) (string, error) {
 	return res.GetStatus().GetVersion(), nil
 }
 
-// restartInstalledService restarts the running service through systemd, which runs the
-// binary on disk. try-restart never starts a unit that isn't running.
+// restartInstalledService restarts the running service through its manager, which runs the
+// binary on disk. It never starts a service that isn't running.
 func restartInstalledService() error {
-	if out, err := rootCommand("/usr/bin/systemctl", "try-restart", "masird.service").CombinedOutput(); err != nil {
+	s, err := currentLinuxService()
+	if err != nil {
+		return err
+	}
+	argv := s.TryRestart()
+	if out, err := rootCommand(argv[0], argv[1:]...).CombinedOutput(); err != nil {
 		return fmt.Errorf("restart the service: %w: %s", err, lastLine(string(out)))
 	}
 	return nil
@@ -505,11 +510,14 @@ func lastLine(s string) string {
 	return strings.TrimSpace(s)
 }
 
+// rootPath is where rootCommand's tools are.
+var rootPath = []string{"/usr/sbin", "/usr/bin", "/sbin", "/bin"}
+
 // rootCommand runs a tool by absolute path with a fixed environment: root must not take
 // PATH, or anything else, from the person who started it (sudo -E, su without -).
 func rootCommand(name string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
-	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root", "LC_ALL=C"}
+	cmd := exec.Command(rootTool(name), args...)
+	cmd.Env = []string{"PATH=" + strings.Join(rootPath, ":"), "HOME=/root", "LC_ALL=C"}
 	if installLock != nil {
 		// apt, dpkg and the service import hold the install lock too: flock lasts
 		// until every copy of the descriptor closes, so a killed install-package
@@ -517,6 +525,22 @@ func rootCommand(name string, args ...string) *exec.Cmd {
 		cmd.ExtraFiles = []*os.File{installLock}
 	}
 	return cmd
+}
+
+// rootTool is where a tool that is named without its directory is, such as the service
+// manager's: in rootPath, and never where the caller's PATH would find it. One that isn't
+// installed fails by a path there.
+func rootTool(name string) string {
+	if strings.ContainsRune(name, filepath.Separator) {
+		return name
+	}
+	for _, dir := range rootPath {
+		tool := filepath.Join(dir, name)
+		if st, err := os.Stat(tool); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
+			return tool
+		}
+	}
+	return filepath.Join(rootPath[0], name)
 }
 
 // installLock is the lock install-package holds while it runs, nil otherwise.

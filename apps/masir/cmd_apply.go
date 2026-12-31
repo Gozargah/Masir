@@ -168,6 +168,9 @@ func applyFailure(err error, dry bool) error {
 				return fmt.Sprintf("%q: %s", p.Field, failure.RefreshHint(errors.New(p.Description), false))
 			}),
 			note: unchanged + " Apply the file again once they can be reached."})
+	case "TUNNEL_ON_TRIAL":
+		return &userError{headline: "The tunnel was just turned on from a remote session and waits to be confirmed, so masir changes nothing else now.", cause: err,
+			advice: advice{"Confirm it there, or wait until it turns off by itself. Then apply the file again.", nil}, note: unchanged}
 	case "SETUP_NOT_UNDONE":
 		return &userError{headline: "Couldn't save the setup, and couldn't put every file back.", cause: err,
 			details: hideAddresses(sentence(status.Convert(err).Message())),

@@ -29,12 +29,15 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	if err != nil {
 		return err
 	}
+	routes := tunRoutes()
 	if adopt {
 		m.Adopt()
-	} else if err := m.Recover(); err != nil && !(runtime.GOOS == "linux" && errors.Is(err, systemdns.ErrInUse)) {
+	} else if err := m.Recover(); err == nil {
+		routes.recover()
+	} else if runtime.GOOS != "linux" || !errors.Is(err, systemdns.ErrInUse) {
 		return err // on Linux another user's daemon never kept this one from starting
 	}
-	c.systemDNS = &macDNS{
+	dns := &macDNS{
 		manager: m,
 		startLocal: func(listen, upstream string) (localServer, error) {
 			return localdns.Start(listen, upstream)
@@ -48,7 +51,21 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 			return err
 		},
 	}
+	c.systemDNS = dns
+	if routes != nil {
+		c.systemDNS = &routedDNS{routes: routes, dns: dns}
+	}
 	return nil
+}
+
+// takeover is what has the system's DNS, or nil.
+func (c *Core) takeover() *macDNS {
+	d := c.systemDNS
+	if r, ok := d.(*routedDNS); ok {
+		d = r.dns
+	}
+	m, _ := d.(*macDNS)
+	return m
 }
 
 // errRouteHeld says that a route can only be checked once traffic isn't held anymore.
@@ -59,8 +76,8 @@ var errRouteHeld = errors.New("traffic is held")
 func (c *Core) CheckHeldRoute(ctx context.Context) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	m, ok := c.systemDNS.(*macDNS)
-	if !ok || m.unchecked == nil || m.active == "" {
+	m := c.takeover()
+	if m == nil || m.unchecked == nil || m.active == "" {
 		return nil
 	}
 	check := m.unchecked
@@ -68,12 +85,19 @@ func (c *Core) CheckHeldRoute(ctx context.Context) error {
 	return check(ctx)
 }
 
-// RecoverSystemDNS restores the system's DNS unless a tunnel is using it.
+// RecoverSystemDNS restores the system's DNS, and its routes, unless a tunnel uses them.
 func (c *Core) RecoverSystemDNS() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if m, ok := c.systemDNS.(*macDNS); ok && m.active == "" && !m.pending {
-		return m.manager.Recover()
+	m := c.takeover()
+	if m == nil || m.active != "" || m.pending {
+		return nil
+	}
+	if err := m.manager.Recover(); err != nil {
+		return err
+	}
+	if r, ok := c.systemDNS.(*routedDNS); ok {
+		r.routes.recover()
 	}
 	return nil
 }
@@ -199,6 +223,14 @@ func (m *macDNS) after(ctx context.Context, p *Profile) error {
 	}
 	m.active = raw
 	m.pending = false
+	return nil
+}
+
+// reserve makes sure that no other daemon has the DNS, and keeps it so until close.
+func (m *macDNS) reserve() error {
+	if r, ok := m.manager.(interface{ Reserve() error }); ok {
+		return r.Reserve()
+	}
 	return nil
 }
 

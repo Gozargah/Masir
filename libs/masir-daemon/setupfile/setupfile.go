@@ -79,7 +79,8 @@ type Rule struct {
 type Ref struct {
 	Subscription string `json:"subscription,omitempty"`
 	Server       string `json:"server"`
-	// Number tells servers with the same name apart: 2 is the second one in the list.
+	// Number tells servers with the same name apart: 2 is the second one in the provider's
+	// list, whatever order the person gave it here.
 	Number int `json:"number,omitempty"`
 }
 

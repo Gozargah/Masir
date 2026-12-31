@@ -16,7 +16,9 @@ var (
 )
 
 // Resolve returns the current user, or when running as root the user named by flagUser
-// (a name or uid), falling back to SUDO_UID: the daemon always serves one regular user.
+// (a name or uid), falling back to SUDO_UID. That user may be root itself, on a machine
+// whose operator is root, but only by name: a caller that forgot to say whom the daemon
+// serves gets an error, not a daemon that quietly serves root.
 func Resolve(flagUser string) (Identity, error) {
 	if geteuid() != 0 {
 		u, err := user.Current()
@@ -35,9 +37,6 @@ func Resolve(flagUser string) (Identity, error) {
 	u, err := lookup(spec)
 	if err != nil {
 		return Identity{}, err
-	}
-	if u.Uid == "0" {
-		return Identity{}, errors.New("the daemon serves a regular user, not root")
 	}
 	return from(u, true), nil
 }

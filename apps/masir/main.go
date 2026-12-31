@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -70,7 +71,9 @@ func main() {
 	ui.Interrupted = func() bool { return ctx.Err() != nil }
 	// fang parses arguments and renders help; errors that reach it are cobra's usage
 	// errors (unknown command, bad flag), which handleError prints in masir's style.
-	cliLogEnabled = !internalRun() && !elevated()
+	// The app's permission prompt leaves no trace of the account behind it, but its helpers
+	// always name one: only a root that is the person gets a log in root's directory.
+	cliLogEnabled = !internalRun() && (!elevated() || rootIsPerson() && !slices.Contains(os.Args, "--user"))
 	err := executeCLI(ctx, os.Args[1:])
 	stop()
 	if elevatedResult != "" {
@@ -92,7 +95,7 @@ func internalRun() bool {
 		return false
 	}
 	switch os.Args[2] {
-	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label":
+	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label", "cleanup":
 		return true
 	}
 	return false
@@ -100,8 +103,7 @@ func internalRun() bool {
 
 // mayRunAsRoot reports whether a command is one a privileged masir exists to run: the
 // daemon itself, the update helpers, and installing, removing or restoring the service.
-// Everything else is a client command, and a root client can't reach the daemon it
-// starts (see rootRefusal).
+// Everything else is a client command, for the person's own account (see rootRefusal).
 func mayRunAsRoot(path string) bool {
 	switch path {
 	case "masir daemon run",
@@ -110,12 +112,14 @@ func mayRunAsRoot(path string) bool {
 		"masir daemon import-desktop",
 		"masir daemon sync-self",
 		"masir daemon unit",
+		"masir daemon tries-tunnel",
 		"masir daemon sync-unit",
 		"masir daemon check",
 		"masir daemon enable",
 		"masir daemon disable",
 		"masir daemon rollback",
 		"masir daemon label",
+		"masir daemon cleanup",
 		"masir desktop install-package",
 		// An installed service is restarted through the service manager; without one,
 		// daemonRestart refuses a root caller itself.
@@ -123,6 +127,21 @@ func mayRunAsRoot(path string) bool {
 		return true
 	}
 	return false
+}
+
+// needsNoDaemon reports whether a command works without the machine's daemon, so whom that
+// daemon serves doesn't matter. The app runs the desktop helpers.
+func needsNoDaemon(path string) bool {
+	return mayRunAsRoot(path) || path == "masir version" || path == "masir licenses" ||
+		strings.HasPrefix(path, "masir desktop ")
+}
+
+// clientRefusal is why this account can't run the command at path here, or nil.
+func clientRefusal(path string) error {
+	if err := rootRefusal(path); err != nil || needsNoDaemon(path) {
+		return err
+	}
+	return otherUserRefusal(path)
 }
 
 // typedArgs is what the person typed after masir.
@@ -270,6 +289,10 @@ func codedReason(code int) string {
 		return "unit_pending"
 	case exitUnreachable:
 		return "release_unreachable"
+	case exitNoConnectivity:
+		return "no_connectivity"
+	case exitRolledBack:
+		return "rolled_back"
 	case exitInvalidSetup:
 		return "invalid_setup"
 	case exitSetupFetch:
@@ -314,12 +337,18 @@ func rootCmd() *cobra.Command {
 
 	connect := leaf("connect", "Turn masir on: TUN mode unless --proxy", cmdConnect, cobra.NoArgs,
 		flagSpec{names: []string{"proxy", "p"}, bool: true, help: "proxy only, no TUN"},
-		flagSpec{names: []string{"tun", "t"}, bool: true, def: true, help: "system-wide TUN"})
+		flagSpec{names: []string{"tun", "t"}, bool: true, def: true, help: "system-wide TUN"},
+		flagSpec{names: []string{"check"}, bool: true, def: true, help: "test connectivity"},
+		flagSpec{names: []string{"no-check"}, bool: true, help: "skip the connectivity test"},
+		flagSpec{names: []string{"yes", "y"}, bool: true, help: "in a remote session: keep the tunnel without asking"},
+		flagSpec{names: []string{"confirm-within"}, help: "in a remote session: seconds to confirm the tunnel (default 20)"})
 	connect.Aliases = []string{"start"}
 	connect.Example = "# Route all system traffic through masir (TUN)\n" +
 		"masir connect\n" +
 		"# Only apps set to use the proxy port\n" +
-		"masir connect --proxy"
+		"masir connect --proxy\n" +
+		"# Over SSH, have a minute to confirm that you still get through\n" +
+		"masir connect --confirm-within 60"
 
 	disconnect := leaf("disconnect", "Turn masir off; the daemon keeps running", cmdDisconnect, cobra.NoArgs)
 	disconnect.Aliases = []string{"stop"}
@@ -384,7 +413,13 @@ func rootCmd() *cobra.Command {
 		"masir sub edit\n" +
 		"# Rename it, and refresh it every 6 hours\n" +
 		"masir sub edit Work --rename Office --interval 360"
-	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subUpdate, subRemove, subUse, subTest)
+	subMove := leaf("move <name> <where> [other]", "Move a subscription: first, last, up, down, or before another one", cmdSubMove, cobra.RangeArgs(2, 3))
+	subMove.ValidArgsFunction = completeSubMove
+	subMove.Example = "# List this subscription above every other one\n" +
+		"masir sub move Work first\n" +
+		"# Put it right above another one\n" +
+		"masir sub move Work before Sweden"
+	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subMove, subResetOrderCommand(), subUpdate, subRemove, subUse, subTest)
 	listByDefault(sub, cmdSubList,
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
@@ -433,15 +468,18 @@ func rootCmd() *cobra.Command {
 	rulesRemove := leaf("remove [names...]", "Remove rules", cmdRulesRemove, cobra.ArbitraryArgs)
 	rulesRemove.Aliases = []string{"rm"}
 	rulesRemove.ValidArgsFunction = completeRules
-	rulesMove := leaf("move <name> <position>", "Move a rule: a number, first, or last; the first match wins", cmdRulesMove, cobra.ExactArgs(2))
+	rulesMove := leaf("move <name> <where> [other]", "Move a rule: first, last, up, down, a number, or before another one", cmdRulesMove, cobra.RangeArgs(2, 3))
 	rulesMove.ValidArgsFunction = completeRuleMove
 	rulesMove.Example = "# Check this rule before every other one\n" +
 		"masir rules move netflix first\n" +
+		"# Check it right before another one, as the first match wins\n" +
+		"masir rules move netflix before streaming\n" +
 		"# Make it the third rule\n" +
 		"masir rules move netflix 3"
-	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
+	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes, and which rule decides", cmdRulesTest, cobra.ExactArgs(1),
 		flagSpec{names: []string{"port"}, help: "Destination port (default 443)"},
-		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"})
+		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"},
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"})
 	rulesTest.Example = "# Where does Netflix go?\n" +
 		"masir rules test netflix.com\n" +
 		"# Check a UDP destination\n" +
@@ -473,15 +511,26 @@ func rootCmd() *cobra.Command {
 	getConfig := leaf("get-config", "Print the Xray config masir runs", cmdGetConfig, cobra.NoArgs)
 	getConfig.Aliases = []string{"config"}
 
-	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs)
+	// Starting a daemon turns a saved tunnel on, as connecting does.
+	onTrial := []flagSpec{
+		{names: []string{"yes", "y"}, bool: true, help: "don't ask; in a remote session, keep a tunnel that comes up"},
+		{names: []string{"confirm-within"}, help: "in a remote session: seconds to confirm a tunnel that comes up (default 20)"}}
+	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs, onTrial...)
 	restart.Aliases = []string{"reload"}
-	enable := leaf("enable", "Install as a root service (needed for TUN); asks for sudo", daemonEnable, cobra.NoArgs,
+	asks := "; asks for sudo"
+	if elevated() {
+		asks = ""
+	}
+	enable := leaf("enable", "Install as a root service (needed for TUN)"+asks, daemonEnable, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid to serve (default: you)"},
-		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"})
+		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"},
+		flagSpec{names: []string{"watched"}, bool: true, help: "The masir that asked for permission watches over the tunnel"})
+	addFlags(enable, onTrial)
 	_ = enable.Flags().MarkHidden("confirmed")
+	_ = enable.Flags().MarkHidden("watched")
 	enable.Aliases = []string{"install"}
-	disable := leaf("disable", "Remove the root service; asks for sudo", daemonDisable, cobra.NoArgs,
-		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: you)"},
+	disable := leaf("disable", "Remove the root service"+asks, daemonDisable, cobra.NoArgs,
+		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: read from the service)"},
 		flagSpec{names: []string{"ports"}, bool: true, help: "Wait for the ports the service was using (default: yes)"},
 		flagSpec{names: []string{"stopped"}, bool: true, help: "The service's daemon has already stopped"})
 	_ = disable.Flags().MarkHidden("ports")
@@ -510,19 +559,23 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"},
 		flagSpec{names: []string{"retry"}, bool: true, help: "Retry loading the Linux service definition"})
 	syncUnitCmd.Hidden = true // an update applies a definition that changed
+	cleanup := leaf("cleanup", "Remove what a killed daemon left in the system's network", daemonCleanup, cobra.NoArgs)
+	cleanup.Hidden = true // masir disconnect runs it with root rights
 	checkRules := leaf("check", "Answer whether the rules on stdin can run (a daemon asks a new version this)", daemonCheck, cobra.NoArgs)
 	checkRules.Hidden = true // the daemon runs it on a downloaded version before installing it
+	triesTunnelCmd := leaf("tries-tunnel", "Answer whether this daemon can try a saved tunnel before keeping it", daemonTriesTunnel, cobra.NoArgs)
+	triesTunnelCmd.Hidden = true // another version asks the service's binary
 	importDesktop := leaf("import-desktop", "Install signed desktop components into a legacy service", daemonImportDesktop, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The signed desktop component directory"},
 		flagSpec{names: []string{"user"}, help: "The user the service serves"})
 	importDesktop.Hidden = true
 	daemonGroup := group("daemon", "Manage the masir daemon",
-		leaf("start", "Start the daemon in the background", daemonStart, cobra.NoArgs),
+		leaf("start", "Start the daemon in the background", daemonStart, cobra.NoArgs, onTrial...),
 		leaf("stop", "Stop the daemon", daemonStop, cobra.NoArgs),
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
-		leaf("label", "Relabel the service binary for SELinux and restart; asks for sudo", daemonLabel, cobra.NoArgs),
-		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
+		leaf("label", "Relabel the service binary for SELinux and restart"+asks, daemonLabel, cobra.NoArgs),
+		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, cleanup, checkRules, triesTunnelCmd, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
 	targets := []string{"masir\tthe app itself", "geo\tgeosite.dat and geoip.dat"}
@@ -642,7 +695,7 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 		if jsonOutput(cmd) {
 			reportError = reportJSON
 		}
-		if err := rootRefusal(cmd.CommandPath()); err != nil {
+		if err := clientRefusal(cmd.CommandPath()); err != nil {
 			exitStatus = reportError(err)
 			return nil
 		}

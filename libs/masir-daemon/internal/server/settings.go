@@ -82,6 +82,10 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			}
 		},
 		commit: func(st store.State) {
+			if turnOn && s.trial != nil { // the proxy was asked for, and outlives the trial
+				s.trial.idle = false
+				s.trialFromIdle.Store(false)
+			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
 			if req.Analytics != nil {
@@ -121,10 +125,14 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 	wasIdle := false
 	start := time.Now()
 	ctx, took := steps.With(ctx)
+	var trial *tunTrial // the one this ends, if any
 	err := s.changeWith(ctx, "", func(st *store.State) error {
+		if !req.On {
+			*st = trial.saved(*st) // a tunnel nobody confirmed isn't the next connect's choice
+		}
 		st.Settings.Power = req.On
 		return nil
-	}, changeHooks{
+	}, s.endingTrial(&trial, changeHooks{
 		begin: func() {
 			if req.On {
 				wasIdle = s.idle.Swap(false) // turning masir on ends idle
@@ -142,7 +150,7 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 				"tun": st.Settings.Tun,
 			})
 		},
-	})
+	}))
 	if err != nil {
 		s.trackError("power_changed_failed", err, map[string]any{"on": req.On}, false)
 		return nil, err
@@ -198,24 +206,25 @@ func (s *Server) SetTunEnabled(ctx context.Context, req *pb.SetTunEnabledRequest
 	// and what runs matches, composing and applying the same config again only makes the
 	// person wait.
 	s.mu.Lock()
-	same := s.state.Settings.Tun == req.Enabled && s.lastErr == "" &&
+	same := s.state.Settings.Tun == req.Enabled && s.lastErr == "" && s.trial == nil &&
 		s.xray.Running() == (s.state.Settings.XrayRuns() && !s.idle.Load())
 	s.mu.Unlock()
 	if same {
 		return &pb.SetTunEnabledResponse{}, nil
 	}
 	prevTun := false
+	var trial *tunTrial
 	err := s.changeWith(ctx, fmt.Sprintf("tun enabled: %v", req.Enabled), func(st *store.State) error {
 		st.Settings.Tun = req.Enabled
 		return nil
-	}, changeHooks{
+	}, s.endingTrial(&trial, changeHooks{
 		begin: func() { prevTun = s.state.Settings.Tun },
 		commit: func(st store.State) {
 			if prevTun != req.Enabled {
 				s.trackLocked(st, "tun_changed", map[string]any{"enabled": req.Enabled})
 			}
 		},
-	})
+	}))
 	if err != nil {
 		s.trackError("tun_failed", err, map[string]any{"enabled": req.Enabled}, false)
 		return nil, err

@@ -69,6 +69,8 @@ type Server struct {
 	draft   *subs.Draft   // what subs will hold, while a setup is applied. Guarded by mu.
 
 	upd          *updates    // set by Boot
+	updProxyRest update.Rest // a proxy that just failed an update's request
+	updProxy     string      // the selection it failed with; see updateProxyChangedLocked
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
 	stopTracked  sync.Once   // daemon_stopped is recorded once
 	subCount     atomic.Int64
@@ -89,6 +91,11 @@ type Server struct {
 	// masir on: a daemon the CLI started for other work (subscriptions, rules,
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
+
+	// trial is the tunnel nobody has confirmed yet; nil when what runs is what is saved.
+	// Guarded by mu. trialFromIdle says the daemon was idle before it, for Idle.
+	trial         *tunTrial
+	trialFromIdle atomic.Bool
 
 	// prepareTimer builds the next start's Xray a moment after masir turns off. It is nil
 	// until Boot. Guarded by mu.
@@ -181,6 +188,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.Log = s.Log
 	m.OnChange = s.subscriptionsChanged
 	m.OnRefresh = s.subscriptionsRefreshed
+	m.ProbeDNS = s.probeDNS
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
@@ -194,6 +202,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		return out.Config, nil
 	}
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
+	m.KeepOrder() // after Log is set: a failure belongs in the log
 	s.subs = m
 	s.refreshSubscriptionCounts()
 
@@ -221,8 +230,13 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	if err := update.RecoverGeo(s.xray.AssetDir()); err != nil {
 		s.diagnostic(ctx, "warn", "Recover geo data", err)
 	}
+	trial, lasts := s.tryAtBootLocked()
 	if err := s.reconcileLocked(ctx); err != nil {
 		log.Printf("start xray: %v", err)
+	}
+	if trial != nil {
+		s.startTrialClock(trial, lasts)
+		s.Log("info", fmt.Sprintf("the saved tunnel is on trial for %s: a command started this daemon and waits for it to be confirmed", lasts))
 	}
 	// Boot is the handover, and it ends with this first apply: whatever the daemon this
 	// one replaced was holding, it has either let go or the apply above reported it. A
@@ -248,8 +262,9 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 // always-on proxy is switched on. Call it before Boot.
 func (s *Server) StartIdle() { s.idle.Store(true) }
 
-// Idle reports whether the daemon is still idle.
-func (s *Server) Idle() bool { return s.idle.Load() }
+// Idle reports whether the daemon is still idle. A tunnel on trial doesn't count: a restart
+// goes back to what was there before it.
+func (s *Server) Idle() bool { return s.idle.Load() || s.trialFromIdle.Load() }
 
 // Stopped is closed when a client asks the daemon to shut down.
 func (s *Server) Stopped() <-chan struct{} { return s.stopped }

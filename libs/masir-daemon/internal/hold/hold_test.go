@@ -145,6 +145,11 @@ func TestRun(t *testing.T) {
 	}{
 		"no tunnel": {at: func(time.Duration) *pb.Status { return status(1, false, true, false) }, said: sayIdle},
 		"no daemon": {at: func(time.Duration) *pb.Status { return nil }, said: sayIdle},
+		"tunnel on trial": {at: func(time.Duration) *pb.Status {
+			st := status(1, true, true, true)
+			st.TunTrialEndsAtMs = 1
+			return st
+		}, said: sayIdle},
 		"tunnel back": {func(d time.Duration) *pb.Status {
 			switch {
 			case d < time.Second:
