@@ -174,6 +174,25 @@ func TestCheckInbound(t *testing.T) {
 			t.Errorf("%s = %+v, want %v", name, r, tc.want)
 		}
 	}
+	// With nft installed, its own error says more than to install it.
+	old := replyMarkNote
+	defer func() { replyMarkNote = old }()
+	const problem = "exit status 1: Could not process rule: No such file or directory (ct direction reply accept)"
+	runCommand = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("32762:\tfrom 10.200.0.1 lookup main\n" + marked + kernel), nil
+	}
+	for _, note := range []string{"", problem} {
+		replyMarkNote = filepath.Join(t.TempDir(), "reply-marks")
+		if note != "" {
+			if err := os.WriteFile(replyMarkNote, []byte(note+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := checkInbound(context.Background(), Env{TunRunning: true})
+		if r.State != Warn || strings.Contains(r.Fix, "Install nftables") != (note == "") || !strings.Contains(r.Detail, note) {
+			t.Errorf("with the note %q = %+v", note, r)
+		}
+	}
 	if r := checkInbound(context.Background(), Env{}); r.State != Skip {
 		t.Errorf("tunnel off = %+v, want Skip", r)
 	}

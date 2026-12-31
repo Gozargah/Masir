@@ -20,7 +20,7 @@ const (
 	tailscaleMark = 0x80000
 	tailscaleMask = 0xff0000
 
-	markTable = "inet masir_tun"
+	markTable = "masir_tun" // its name; a table has a family too
 
 	// tunnelMark, on a connection, means that it belongs to the tunnel although its first
 	// packet came in from outside, so its replies aren't marked.
@@ -175,6 +175,25 @@ func markRules(tun string, p ports, foreign []rule, strict bool) string {
 		%s
 	}
 `, strings.Join(pre, "\n\t\t"), strings.Join(out, "\n\t\t"))
+}
+
+// markForms are the tables to mark replies with, the best first. A kernel can be built
+// without the inet family, which covers IPv4 and IPv6 in one table. The rules are the same.
+func markForms(ipv6 bool) [][]string {
+	split := []string{"ip " + markTable}
+	if ipv6 {
+		split = append(split, "ip6 "+markTable)
+	}
+	return [][]string{{"inet " + markTable}, split}
+}
+
+// tablesWith is what nft reads to add tables that all have the same content.
+func tablesWith(tables []string, content string) string {
+	var b strings.Builder
+	for _, t := range tables {
+		fmt.Fprintf(&b, "table %s {\n%s}\n", t, content)
+	}
+	return b.String()
 }
 
 func set(ports []uint16) string {

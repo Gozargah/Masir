@@ -8,19 +8,20 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 )
 
-// holdTable installs rules as a table that belongs to a running nft process, and returns
+// holdTables installs rules, which are tables that belong to a running nft process, and returns
 // what ends both. ended is closed when the process is gone, which the kernel doesn't tell
 // those who watch the firewall. Nobody else can remove such a table. A reload of the system's firewall
 // starts with "flush ruleset", and in the milliseconds until the daemon had a table back,
 // replies went into the tunnel, where Xray answers them with a reset. It needs Linux 5.12.
 //
 // The table goes away with the process, which ends when the daemon does: its input closes.
-func holdTable(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error) {
+func holdTables(ctx context.Context, tables []string, rules string) (release func(), ended <-chan struct{}, err error) {
 	// systemd sends its signal to stop to every process of the service at once. The table
 	// has to stay until the daemon has taken the routes away.
 	cmd := exec.Command("sh", "-c", `trap "" TERM INT HUP; exec nft -i`)
@@ -52,7 +53,7 @@ func holdTable(ctx context.Context, rules string) (release func(), ended <-chan 
 		// The caller removed any other table of this name. An nft or a kernel that doesn't know
 		// the owner flag refuses the whole table.
 		out, err := exec.CommandContext(ctx, "nft", "list", "tables").Output()
-		if err == nil && bytes.Contains(out, []byte("table "+markTable+"\n")) {
+		if err == nil && !slices.ContainsFunc(tables, func(t string) bool { return !listed(out, t) }) {
 			return release, gone, nil
 		}
 		if text := problems.String(); strings.Contains(text, "Error") {

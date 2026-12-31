@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 )
 
 // kernel is the part of the system's routing that the Manager changes.
@@ -40,7 +41,7 @@ var errNoFamily = errors.New("address family not supported")
 type Manager struct {
 	kernel kernel
 	run    func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
-	hold   func(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error)
+	hold   func(ctx context.Context, tables []string, rules string) (release func(), ended <-chan struct{}, err error)
 	proc   string // /proc
 	notes  string // where a note outlives this process, or empty
 
@@ -48,8 +49,10 @@ type Manager struct {
 	tun      string // empty while the tunnel is down
 	release  func() // ends the process that holds the table, if one does
 	ended    <-chan struct{}
-	marking  bool // replies are marked; without nft, rules for the own addresses stand in
-	validate bool // Masir turned on src_valid_mark, this process or one that was killed
+	marking  bool      // replies are marked; without nft, rules for the own addresses stand in
+	tables   []string  // what marks them
+	refused  time.Time // when nft last refused every form of the table
+	validate bool      // Masir turned on src_valid_mark, this process or one that was killed
 	lastErr  string
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -58,7 +61,7 @@ type Manager struct {
 func newManager(k kernel) *Manager {
 	return &Manager{
 		kernel: k,
-		hold:   holdTable,
+		hold:   holdTables,
 		proc:   "/proc",
 		run: func(ctx context.Context, stdin, name string, args ...string) ([]byte, error) {
 			cmd := exec.CommandContext(ctx, name, args...)
@@ -74,6 +77,10 @@ var watchInterval = 10 * time.Second
 // settleTime keeps a program that changes the firewall many times in a row from making the
 // daemon look as often.
 const settleTime = 100 * time.Millisecond
+
+// refusedWait is the time between attempts to add a table that nft refused. What a kernel
+// lacks doesn't come back in seconds, as nft itself does when somebody installs it.
+const refusedWait = time.Minute
 
 // Recover removes what a daemon that crashed left behind.
 func (m *Manager) Recover() error {
@@ -177,8 +184,11 @@ func (m *Manager) repair(ctx context.Context) {
 	// Only the names: nothing here depends on how nft prints a table. When nft can't tell,
 	// the table is most likely fine, and adding it again would first remove it, which ends
 	// connections from the network that send something just then.
-	if tables, err := m.run(ctx, "", "nft", "list", "tables"); err == nil {
-		missing = !bytes.Contains(tables, []byte("table "+markTable+"\n"))
+	if there, err := m.presentTables(ctx); err == nil {
+		missing = !m.marking || slices.ContainsFunc(m.tables, func(t string) bool { return !slices.Contains(there, t) })
+	}
+	if !m.marking && time.Since(m.refused) < refusedWait {
+		missing = false
 	}
 	if missing && ctx.Err() == nil {
 		was := m.marking
@@ -212,16 +222,15 @@ func (m *Manager) mark(ctx context.Context) error {
 	}
 	strict := m.strictFilter()
 	rules := markRules(m.tun, m.existingPorts(), foreignMarks(foreign), strict)
-	if err := m.dropTable(ctx); err != nil {
-		return fmt.Errorf("can't mark replies to connections from the network: %w", err)
+	var release func()
+	var ended <-chan struct{}
+	err := m.dropTables(ctx)
+	if err == nil {
+		release, ended, err = m.addTables(ctx, rules)
 	}
-	release, ended, err := m.hold(ctx, "table "+markTable+" {\n\tflags owner\n"+rules+"}\n")
+	m.noteProblem(err)
 	if err != nil {
-		// Linux before 5.12, for example.
-		log.Printf("tunnel routes: a reload of the firewall can end connections from the network: %v", err)
-		if out, err := m.run(ctx, "table "+markTable+" {\n"+rules+"}\n", "nft", "-f", "-"); err != nil {
-			return fmt.Errorf("can't mark replies to connections from the network: %w: %s", err, bytes.TrimSpace(out))
-		}
+		return fmt.Errorf("can't mark replies to connections from the network: %w", err)
 	}
 	m.release, m.ended = release, ended
 	m.marking = true
@@ -230,6 +239,48 @@ func (m *Manager) mark(ctx context.Context) error {
 		m.validateMark()
 	}
 	return nil
+}
+
+// addTables adds the table in the first form that the kernel takes, and keeps others from
+// removing it where it can.
+func (m *Manager) addTables(ctx context.Context, rules string) (release func(), ended <-chan struct{}, err error) {
+	_, noIPv6 := m.kernel.rules(true)
+	for i, tables := range markForms(!errors.Is(noIPv6, errNoFamily)) {
+		release, ended, holdErr := m.hold(ctx, tables, tablesWith(tables, "\tflags owner\n"+rules))
+		if holdErr != nil {
+			var out []byte
+			if out, err = m.run(ctx, tablesWith(tables, rules), "nft", "-f", "-"); err != nil {
+				err = fmt.Errorf("%w: %s", err, systemdns.NftProblem(out))
+				if ctx.Err() != nil || errors.Is(err, exec.ErrNotFound) {
+					return nil, nil, err
+				}
+				continue
+			}
+			// Linux before 5.12, for example.
+			log.Printf("tunnel routes: a reload of the firewall can end connections from the network: %v", holdErr)
+		}
+		if i > 0 {
+			log.Printf("tunnel routes: this kernel has no inet firewall tables; using %s", strings.Join(tables, " and "))
+		}
+		m.tables, m.refused = tables, time.Time{}
+		return release, ended, nil
+	}
+	m.refused = time.Now()
+	return nil, nil, err
+}
+
+// noteProblem leaves nft's error for doctor, or takes it back. Without nft there is none:
+// doctor then says to install it.
+func (m *Manager) noteProblem(err error) {
+	if m.notes == "" {
+		return
+	}
+	file := filepath.Join(m.notes, leftover.ReplyMarkNote)
+	if err == nil || errors.Is(err, exec.ErrNotFound) {
+		_ = os.Remove(file)
+	} else if err := os.WriteFile(file, []byte(strings.TrimPrefix(err.Error(), "exit status 1: ")+"\n"), 0o644); err != nil {
+		log.Printf("tunnel routes: %v", err)
+	}
 }
 
 // sync makes the system's rules and routes what they should be. It changes nothing when
@@ -336,7 +387,9 @@ func (m *Manager) remove() error {
 		}
 	}
 	m.marking = false
-	if err := m.dropTable(context.Background()); err != nil && !errors.Is(err, exec.ErrNotFound) {
+	m.refused = time.Time{}
+	m.noteProblem(nil)
+	if err := m.dropTables(context.Background()); err != nil && !errors.Is(err, exec.ErrNotFound) {
 		errs = append(errs, err)
 	}
 	if m.validate || m.validMarkNoted() {
@@ -360,16 +413,52 @@ func (m *Manager) validMarkNoted() bool {
 	return err == nil
 }
 
-func (m *Manager) dropTable(ctx context.Context) error {
+// listed reports whether a table is in what "nft list tables" says.
+func listed(out []byte, table string) bool {
+	return bytes.Contains(out, []byte("table "+table+"\n"))
+}
+
+// presentTables lists Masir's tables in the firewall, whichever form added them.
+func (m *Manager) presentTables(ctx context.Context) ([]string, error) {
+	out, err := m.run(ctx, "", "nft", "list", "tables")
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, systemdns.NftProblem(out))
+	}
+	var present []string
+	for _, family := range []string{"inet", "ip", "ip6"} {
+		if t := family + " " + markTable; listed(out, t) {
+			present = append(present, t)
+		}
+	}
+	return present, nil
+}
+
+func (m *Manager) dropTables(ctx context.Context) error {
 	if m.release != nil {
 		m.release()
 		m.release, m.ended = nil, nil
 	}
-	// Adding it first makes the removal succeed when it isn't there.
-	out, err := m.run(ctx, "add table "+markTable+"\ndelete table "+markTable+"\n", "nft", "-f", "-")
-	if err != nil {
-		return fmt.Errorf("remove the firewall table: %w: %s", err, bytes.TrimSpace(out))
+	tables, err := m.presentTables(ctx)
+	if errors.Is(err, exec.ErrNotFound) {
+		return fmt.Errorf("remove the firewall table: %w", err)
 	}
+	if err != nil {
+		// nft can't tell which there are, so go by what this process added, or most add.
+		if tables = m.tables; len(tables) == 0 {
+			tables = markForms(false)[0]
+		}
+	}
+	if len(tables) > 0 {
+		// Adding one first makes the removal succeed when it isn't there.
+		var remove strings.Builder
+		for _, t := range tables {
+			fmt.Fprintf(&remove, "add table %[1]s\ndelete table %[1]s\n", t)
+		}
+		if out, err := m.run(ctx, remove.String(), "nft", "-f", "-"); err != nil {
+			return fmt.Errorf("remove the firewall table: %w: %s", err, systemdns.NftProblem(out))
+		}
+	}
+	m.tables = nil
 	return nil
 }
 

@@ -11,12 +11,14 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
+	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
@@ -43,6 +45,7 @@ var (
 	hasIPv6          = hasGlobalIPv6
 	lookPath         = exec.LookPath
 	findLeftover     = leftover.Look
+	replyMarkNote    = filepath.Join(paths.PrivilegedRunDir, leftover.ReplyMarkNote)
 	dialIPv6         = func(ctx context.Context, network, address string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
@@ -216,14 +219,31 @@ func checkInbound(ctx context.Context, env Env) Result {
 				"Turn Masir off and on again."),
 		}
 	case byAddress:
+		const effect = "Services of this machine stay reachable, but published container ports and some UDP services don't."
+		if problem := markProblem(); problem != "" {
+			return Result{
+				State:  Warn,
+				Detail: "nftables refused the rules that mark replies to connections from the network: " + problem + ". " + effect,
+				Fix:    "This system's kernel probably lacks a part of nftables that they need. With a kernel that has it, " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
+			}
+		}
 		return Result{
 			State:  Warn,
-			Detail: "Replies to connections from the network can't be marked. Services of this machine stay reachable, but published container ports and some UDP services don't.",
+			Detail: "Replies to connections from the network can't be marked. " + effect,
 			// Masir marks replies as soon as nft is there, but adds its DNS rule only when it connects.
 			Fix: "Install nftables (the `nft` command), then " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
 		}
 	}
 	return Result{State: OK, Detail: "Connections from the network to this machine stay outside the tunnel.", Summary: "outside the tunnel"}
+}
+
+// markProblem is nft's error, which the daemon noted, or empty: without nft there is none.
+func markProblem() string {
+	data, err := os.ReadFile(replyMarkNote)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
 }
 
 // addressRule reports whether a line of `ip rule show` sends what one address of the machine

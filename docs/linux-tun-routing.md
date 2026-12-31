@@ -33,6 +33,11 @@ whose first packet came in from outside, unless it came out of the tunnel. This 
 services of the machine and connections that it forwards, such as a container's published
 port. A connection that a container opens goes into the tunnel.
 
+A kernel without the `inet` family gets the same rules in a table `ip masir_tun`, and in
+`ip6 masir_tun` if it has IPv6. The rules need nftables' `ct` expressions with connection
+marks, for which nothing can stand in: without the marks, some of what belongs in the tunnel
+would leave outside. Where the kernel lacks them, it is as [without nft](#without-nft).
+
 This is how `wg-quick` does it. The alternative, a copy of the default route for replies
 beside Xray's route in main, would have to follow each DHCP change, and needs something
 else for a default route without a metric.
@@ -123,7 +128,8 @@ sudo nft delete table inet masir_tun
 sudo nft delete table inet masir_dns
 ```
 
-"No such file or directory" means that this one wasn't there. The firewall table
+On a kernel without the `inet` family the tables are `ip` and `ip6` ones; `sudo nft list tables`
+shows them. "No such file or directory" means that this one wasn't there. The firewall table
 `inet masir_tun` is gone already where the daemon could keep it to itself.
 
 - What the loop shows at 32762 is from a time [without `nft`](#without-nft). Remove each rule
@@ -151,6 +157,10 @@ addresses as its source to the main table:
 - Published container ports don't answer, and neither do UDP services that listen on all
   addresses.
 - A program that picks the address of the physical interface itself goes past the tunnel.
+
+The same holds if `nft` is there and the kernel refuses the rules. `masir connect` and
+`masir doctor` then show nft's error, which the daemon keeps in `/run/masir/reply-marks`, and the
+daemon tries again every minute.
 
 The daemon logs this, `masir connect` and `masir doctor` warn, and once `nft` is installed
 the daemon marks replies within seconds. The [DNS table](linux-tun-dns.md) comes only with the

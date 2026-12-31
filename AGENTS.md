@@ -273,10 +273,12 @@ subscriptions while smoke-testing unless that is the change under test.
     (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
     routes and remove them after: Xray resets a connection it doesn't know. That is also why
     a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
-    stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
-    measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
-    address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
-    session across every change.
+    stays exact, because `masir_dns` compares all of it, and it is what keeps latency
+    measurements out of the tunnel. Both tables fall back to `ip` and `ip6` on a kernel without
+    `inet` (`firewallForms`, `markForms`): a form covers every family the system has or isn't
+    used, and what looks for or removes a table asks for all three families. A machine can have
+    IPv6 off, and then refuses every IPv6 address and route: ask `compose.NoIPv6` before adding
+    one. `make lima-test` holds an SSH session across every change.
   - *FreeBSD:* the TUN's reader recognizes replies and sends them out through FIB 1
     (`EscapeFIB`, `patches/xray-tun-freebsd-replies.patch`). The tunnel's own sockets use that
     table as well, and so must any socket the daemon opens outside Xray while the tunnel runs, as
