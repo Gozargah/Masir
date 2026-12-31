@@ -12,20 +12,20 @@ import (
 	"github.com/xtls/xray-core/app/outbound"
 )
 
-// A person who opens one site again and again gives Masir a single name to go by. The second
-// death comes right after the first reconnect.
+// A person who opens one site gives Masir a single name to go by. The second death comes
+// right after the first reconnect.
 func TestDNSComesBackEachTimeItsConnectionDies(t *testing.T) {
 	needsRetryPatch(t)
 	l, dial, d := xhttpProxy(t)
-	if err := lookup(d, "a.short.test"); err != nil {
+	if err := lookup(d, "before.test"); err != nil {
 		t.Fatal(err)
 	}
 	for i := range 2 {
-		time.Sleep(3 * time.Second) // the address expires, and a connection counts as open
+		time.Sleep(3 * time.Second) // then a connection counts as open
 		l.die()
 		died := time.Now()
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-		for lookupWithin(ctx, d, "b.short.test") != nil && ctx.Err() == nil {
+		for lookupWithin(ctx, d, fmt.Sprintf("n%d.test", i)) != nil && ctx.Err() == nil {
 			time.Sleep(100 * time.Millisecond)
 		}
 		cancel()
@@ -35,6 +35,26 @@ func TestDNSComesBackEachTimeItsConnectionDies(t *testing.T) {
 		if !echoes(dial()) {
 			t.Errorf("death %d: the proxy still doesn't work", i+1)
 		}
+	}
+}
+
+// DNS seems to work then: the expired address is used. But the connections to the server are
+// as dead as those of a lookup that fails.
+func TestAnExpiredAddressDoesNotHideADeadConnection(t *testing.T) {
+	needsRetryPatch(t)
+	logged := captureLog(t)
+	l, dial, d := xhttpProxy(t)
+	if err := lookup(d, "a.short.test"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(3 * time.Second)
+	l.die()
+	if err := lookup(d, "a.short.test"); err != nil {
+		t.Fatalf("the expired address isn't used: %v", err)
+	}
+	waitForLog(t, logged, "DNS answers again")
+	if !echoes(dial()) {
+		t.Error("the proxy still doesn't work")
 	}
 }
 

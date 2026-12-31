@@ -368,12 +368,17 @@ func TestALookupReportsOnlySilence(t *testing.T) {
 				return false
 			}
 		}
-		stop := d.watch()
-		time.Sleep(stallAfter - time.Millisecond)
-		stop()
-		time.Sleep(time.Second)
+		d.watch()()
+		time.Sleep(2 * stallAfter)
 		if reported() {
-			t.Error("reported a lookup that ended in time")
+			t.Error("reported a lookup from the cache")
+		}
+		ended := d.watch()
+		time.Sleep(time.Second)
+		ended()
+		time.Sleep(stallAfter)
+		if !reported() {
+			t.Error("missed a silence behind an expired address")
 		}
 		d.watch()
 		time.Sleep(time.Second)
@@ -448,7 +453,7 @@ func proxyOver(t *testing.T, serverStream, clientStream string) (l *link, dial f
 	host, linkPort, _ := net.SplitHostPort(l.addr)
 	client, err := ParseProfile(fmt.Appendf(nil, `{"inbounds":[],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":%q,"port":%s,
 		"users":[{"id":%q,"encryption":"none"}]}]},"streamSettings":%s}],"routing":{"rules":[]},
-		"dns":{"servers":[{"address":"h2c://%s/dns-query","timeoutMs":8000}]}}`, host, linkPort, id, clientStream, dohServer(t)))
+		"dns":{"servers":[{"address":"h2c://%s/dns-query","timeoutMs":8000,"serveStale":true,"serveExpiredTTL":3600}]}}`, host, linkPort, id, clientStream, dohServer(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

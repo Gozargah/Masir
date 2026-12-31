@@ -49,6 +49,9 @@ type liveDNS struct {
 // patches/xray-dns-retry.patch does after 1.5 seconds.
 const stallAfter = 2500 * time.Millisecond
 
+// cachedWithin is how soon a lookup ends that needed no server.
+const cachedWithin = 500 * time.Millisecond
+
 type dnsClient struct {
 	*appdns.DNS
 	holds int // lookups using it, plus one while it is current; guarded by liveDNS.mu
@@ -62,11 +65,13 @@ func (d *liveDNS) heardSince(t time.Time) bool {
 	return d != nil && d.heard != nil && d.heard.Load() > t.UnixNano()
 }
 
-// watch reports a lookup that waits while the DNS servers send nothing at all, unless stop is
-// called first. That may be the name's own trouble, so whoever hears of it must check.
-func (d *liveDNS) watch() (stop func() bool) {
+// watch reports a lookup if the DNS servers send nothing at all after it began. That may be
+// the name's own trouble, so whoever hears of it must check. Call ended when the lookup ends:
+// only one from the cache tells nothing. A later end doesn't mean that a server answered, as
+// an expired address stands in for the answer after a second.
+func (d *liveDNS) watch() (ended func()) {
 	began := time.Now()
-	return time.AfterFunc(stallAfter, func() {
+	timer := time.AfterFunc(stallAfter, func() {
 		if d.heardSince(began) {
 			return
 		}
@@ -74,7 +79,12 @@ func (d *liveDNS) watch() (stop func() bool) {
 		case d.stalls <- began:
 		default: // one is enough
 		}
-	}).Stop
+	})
+	return func() {
+		if time.Since(began) < cachedWithin {
+			timer.Stop()
+		}
+	}
 }
 
 // answers reports whether the DNS server answers a question that isn't in the cache. The name

@@ -86,9 +86,10 @@ so that new connections start afresh, when:
 - an address of this computer is gone (checked every two seconds; the tunnel's own
   addresses don't count, and neither does a new address);
 - the computer slept, which shows as a check that comes more than 15 seconds late;
-- DNS is silent: a lookup waits 2.5 seconds while the DNS server sends nothing at all, and a
-  question of Masir's own gets nothing within another 1.5. The second question tells a dead
-  connection from a name that has trouble of its own. This covers what the first two miss,
+- DNS is silent: for 2.5 seconds after a lookup began the DNS server sends nothing at all, and
+  a question of Masir's own gets nothing within another 1.5. The second question tells a dead
+  connection from a name that has trouble of its own. A lookup that got an expired address
+  counts too: the connections to the proxy server are as dead as DNS's. This covers what the first two miss,
   such as a router that restarted, or a system that keeps an address while its network is down.
 
 Then `internal/xray/recover.go` doesn't rest until DNS answers. A server can't announce that it
@@ -99,9 +100,9 @@ is back, so there is always a question on its way to it:
   slow, and the connections stay.
 - After two minutes, or without a network address, it asks every 12 seconds, and sooner when a
   server sends something again.
-- A new address is tried at once.
+- A new address is tried at once, and the two minutes begin again.
 - Only a real answer ends it. Its question asks for a random name under `.invalid`, which
-  exists nowhere, so no cache can answer it.
+  exists nowhere, so no cache can answer it, and goes past the static hosts of a provider.
 
 Connections that got stuck on a dead server can take minutes to end. While it tries, Masir
 closes an outbound of its own after two more tries if the server sent nothing meanwhile. The
