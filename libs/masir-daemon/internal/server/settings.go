@@ -88,16 +88,8 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
-			if req.Analytics != nil && s.analytics != nil {
-				if *req.Analytics {
-					s.analytics.SetEnabled(true)
-					s.trackLocked(st, "analytics_enabled", map[string]any{"source": "settings"})
-				} else {
-					// Opt-out disables the client before tracking: analytics_disabled
-					// must not be queued through the client being closed.
-					s.analytics.SetEnabled(false)
-					s.trackLocked(st, "analytics_disabled", map[string]any{"source": "settings"})
-				}
+			if req.Analytics != nil {
+				s.setAnalyticsLocked(st, "settings")
 			}
 			if s.subs != nil {
 				s.subs.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
@@ -108,6 +100,21 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		return nil, err
 	}
 	return &pb.UpdateSettingsResponse{Settings: toPBSettings(out)}, nil
+}
+
+// setAnalyticsLocked follows a changed analytics setting. Expects s.mu held.
+func (s *Server) setAnalyticsLocked(st store.State, source string) {
+	if s.analytics == nil {
+		return
+	}
+	// Opt-out disables the client before tracking: analytics_disabled must not be queued
+	// through the client being closed.
+	s.analytics.SetEnabled(st.Settings.Analytics)
+	event := "analytics_disabled"
+	if st.Settings.Analytics {
+		event = "analytics_enabled"
+	}
+	s.trackLocked(st, event, map[string]any{"source": source})
 }
 
 func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.SetPowerResponse, error) {

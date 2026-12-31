@@ -158,12 +158,20 @@ Run `masir` with no arguments for the full command list, or `masir menu` for an 
 
 ### On a server
 
-A tunnel takes over the system's traffic, and over SSH that can include your own session. So
+A tunnel takes over the system's traffic, and over SSH that can include your own session. On
+Linux Masir keeps connections that others open to the machine
+[out of the tunnel](docs/linux-tun-routing.md), but another VPN's rules or a firewall can get in the way. So
 in a remote session (SSH, or Remote Desktop on Windows) `masir connect` only tries the tunnel
 at first. Once it is up, you type the short code on the screen to keep it. If you can't within
 20 seconds, the daemon turns the tunnel off again by itself. So if the session freezes, wait
 that long, then log in again. Nothing is saved before you confirm: a restart in the meantime
 goes back too.
+
+`masir daemon start`, `restart` and `enable` do the same when they bring up a tunnel that you
+had turned on before. A boot of the machine doesn't: it has nobody to ask, so a tunnel you
+confirmed comes back by itself. One that nobody confirmed is saved as off and stays off, also
+after a reboot, until you run `masir connect` again; Masir stays on in proxy mode meanwhile.
+Restarting a tunnel that is up already asks nothing, because your session lives with it.
 
 ```sh
 masir connect --confirm-within 60    # more time to confirm (5 to 600 seconds)
@@ -176,19 +184,29 @@ then keeps the tunnel only if it sees for itself that replies still reach the SS
 that the connection works, and turns it off again otherwise. On Linux it checks that the client
 received what the command printed; if its output goes somewhere else, and on macOS and Windows,
 that the way back to the client hasn't moved into the tunnel. Where it can't tell at all, it
-refuses before changing anything; use `--yes` or `--proxy` there. In tmux or screen, what
-counts is where the session was started. Becoming root or another user with `su` or
-`sudo su -` (or `doas su -`) doesn't make a session local.
+refuses before changing anything; use `--yes` or `--proxy` there. It also refuses, or asks
+in a terminal, when the installed service is an older version that can't try the tunnel first.
+In tmux or screen, what counts is where the session was started. Becoming root or another user
+with `su`, `sudo su -` or `doas su -` doesn't make a session local.
 
-`masir connect` also tests the connection, and its exit status says how it went:
+`masir connect` also tests the connection, and fails when it doesn't work.
+
+### Exit status
+
+A number means the same whichever command returns it.
 
 | Exit status | Meaning |
 |---|---|
-| 0 | Connected, and the connection works (or wasn't tested, with `--no-check`) |
+| 0 | It worked. For `masir connect`, the connection does too (unless `--no-check` skipped the test) |
+| 1 | It failed. The message says why, and what is left running, if anything |
 | 30 | Connected, but the server doesn't respond, names don't resolve, or nothing answers. Masir stays on |
 | 31 | The tunnel was turned off again: nobody confirmed it, it cut the session off, or the connection didn't work |
+| 40 | `masir apply`: the file can't be applied here. Nothing was changed; correct the file |
+| 42 | `masir apply --exit-code`: something changed, or would with `--dry-run` |
+| 43 | `masir apply`: a subscription couldn't be downloaded. Nothing was changed; try again later |
 | 130 | You quit |
-| 1 | Anything else. The message says what is left running, if anything |
+
+`masir doctor` answers with its worst finding instead: 0 for none, 1 for a warning, 2 for a problem.
 
 ## Routing rules
 
@@ -238,7 +256,9 @@ Matchers combine within a rule (all must match), and each accepts a comma-separa
 | `--source` | the sending device, when sharing over LAN | `192.168.1.20` |
 | `--source-port` | the sending port | `5000-6000` |
 
-Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now. `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
+Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now and which rule decides (`--json` for scripts). `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
+
+The order of the rules decides which one wins. `masir rules move <name>` takes `first`, `last`, `up`, `down`, `before <other>` or a number; in the app, drag a rule up or down in its list. A rule that is off keeps its place.
 
 Geo data comes from [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat), refreshed daily upstream: `geosite:` is the v2fly domain list with hundreds of thousands of extra domains (a far larger ad and tracker list, for one), and `geoip:` covers every country by its two-letter code (`ir`, `de`, `us`, ...) plus lists such as `private`, `google`, `telegram`, `netflix`, `twitter` and `cloudflare`.
 
@@ -279,21 +299,36 @@ masir settings reset mixedPort
 | `masir doctor [--json] [--all]` | Read-only health checks that name the cause and the fix |
 | `masir use [id\|name] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
-| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `update`, `rm`, `test` |
-| `masir server` | Your own servers: `add` one from its share link, `share`, `copy`, `rename`, `edit`, `rm`, `list` |
+| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `move`, `reset-order`, `update`, `rm`, `test` |
+| `masir server` | Your own servers: `add` them from share links, a file (`--file`) or stdin (`-`), `share`, `copy`, `rename`, `edit`, `rm`, `list`. `move` puts any server above or below the others of its subscription |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
+| `masir export [-o <file>] [--redact]` | Write the whole setup as one file |
+| `masir apply <file> [--dry-run] [--prune]` | Make this machine's setup match such a file |
 | `masir update [--check [--json]]` | Install the latest masir release |
 | `masir update geo [--disable-broken-rules]` | Refresh geosite.dat and geoip.dat, unless that would break a rule |
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
 | `masir traffic [--json]` | Download and upload through masir, live |
 | `masir logs [--no-follow] [--level debug\|info\|warn\|error]` | Show recent daemon and Xray activity, then follow it |
 | `masir get-config` | Print the exact Xray config masir runs |
-| `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service |
+| `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service. Over SSH they [ask you to confirm](#on-a-server) a tunnel that comes up |
 | `masir daemon rollback` | Put the service's previous version back after an update that didn't start |
 | `masir menu` | Every command, one pick away |
 
 Every command has `--help` with examples.
+
+## One file for the whole setup
+
+`masir export` writes your subscriptions, servers, rules, settings and active server as one JSON file, and `masir apply` makes a machine match it: to set up a server without the interactive steps, keep the setup in version control, or take it to another machine.
+
+```sh
+masir export -o setup.json             # readable only by you
+masir apply setup.json --dry-run       # show what would change
+masir apply setup.json && masir connect
+masir export | ssh server masir apply -
+```
+
+Applying the same file again changes nothing. All of the file is applied or, if anything goes wrong, nothing is. What the file doesn't have is left alone unless you pass `--prune`, and masir isn't turned on or off. **The file holds your subscription addresses and servers**, so treat it like a password; `--redact` leaves them out. The format, the exit codes and an example for provisioning a server are in [docs/setup-file.md](docs/setup-file.md).
 
 ## Right-to-left text
 
@@ -335,6 +370,7 @@ masir rules --json
 masir settings list --json
 masir traffic --json
 masir use --fastest && masir connect --proxy
+masir apply setup.json --json | jq '.changes'
 ```
 
 The daemon's gRPC API (`masir.daemon.v1.DaemonService`, defined in [`libs/masir-proto`](libs/masir-proto/proto/masir/daemon/v1/daemon.proto)) listens on a Unix socket (a named pipe on Windows), with server reflection enabled, so tools like [grpcurl](https://github.com/fullstorydev/grpcurl) work out of the box. Where the socket is depends on how the daemon runs, and neither needs root to connect:

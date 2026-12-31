@@ -7,6 +7,7 @@
 #   bash scripts/lima-test.sh arch fedora     # only these
 #   bash scripts/lima-test.sh --geo           # also update geo data in each guest
 #   bash scripts/lima-test.sh --containers    # also masir in Docker, on ubuntu and alpine
+#   bash scripts/lima-test.sh --no-reboot     # skip the part that boots without IPv6
 #   bash scripts/lima-test.sh --recreate      # delete and boot the VMs again
 #   bash scripts/lima-test.sh --keep          # leave the VMs running afterwards
 #   bash scripts/lima-test.sh --clean         # remove the test VMs afterwards
@@ -26,6 +27,7 @@ prefix=${MASIR_LIMA_PREFIX:-masir-test-}
 geo=0
 containers=0
 recreate=0
+reboot=1
 keep=0
 clean=0
 only=""
@@ -42,6 +44,7 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 	--geo) geo=1 ;;
 	--containers) containers=1 ;;
+	--no-reboot) reboot=0 ;;
 	--recreate) recreate=1 ;;
 	--keep) keep=1 ;;
 	--clean) clean=1 ;;
@@ -178,6 +181,12 @@ reboot_guest() {
 	return 1
 }
 
+# put_masir copies what every script starts from; a reboot can empty /tmp. scp, not limactl
+# copy: the latter drives the guest's rsync, which some older images ship broken.
+put_masir() {
+	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$1:/tmp/" </dev/null
+}
+
 run_guest() {
 	vm=$1
 	flags=$2
@@ -186,9 +195,7 @@ run_guest() {
 		say "   no ssh config at $cfg"
 		return 1
 	}
-	# scp, not limactl copy: the latter drives the guest's rsync, which some older
-	# images ship broken.
-	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$vm:/tmp/" </dev/null || return 1
+	put_masir "$vm" || return 1
 	bad=0
 	if [ "$flags" = openrc ]; then
 		script="$root/scripts/lima/openrc-test.sh"
@@ -202,12 +209,14 @@ run_guest() {
 		done
 	else
 		guest "$vm" "$guest_script" "SUB_URL='$sub_url'" "GEO='$geo'" "MASIR_LIMA_DISTRO='$vm'" || bad=1
-		# From a file, not stdin: it starts itself again where sudo can't run.
-		scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$vm:/tmp/" </dev/null &&
-			ssh -F "$cfg" -o BatchMode=yes "lima-$vm" \
-				"sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh" </dev/null || bad=1
-		scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/trial-test.sh" "lima-$vm:/tmp/" </dev/null &&
-			ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo bash /tmp/trial-test.sh" </dev/null || bad=1
+		if [ -n "$sub_url" ]; then
+			say "   -- what a killed daemon leaves"
+			run_leftover "$vm" || bad=1
+		fi
+		say "   -- masir for root"
+		run_root "$vm" || bad=1
+		say "   -- the tunnel's trial"
+		run_trial "$vm" || bad=1
 	fi
 	say "   -- doas instead of sudo"
 	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/doas-test.sh" "lima-$vm:/tmp/" </dev/null &&
@@ -247,6 +256,49 @@ EOF
 	esac
 }
 
+# run_leftover kills daemons in the guest that run_guest has set up.
+run_leftover() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/leftover-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/leftover-test.sh"
+}
+
+# run_root is masir for a machine whose person is root. It removes the service of run_guest.
+run_root() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	# From a file, not stdin: it starts itself again where sudo can't run.
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh"
+}
+
+# run_trial is the tunnel's trial for root over SSH, with a service of its own.
+run_trial() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/trial-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/trial-test.sh"
+}
+
+# run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and
+# back again, because the next run uses the same guest.
+run_guest_without_ipv6() {
+	vm=$1
+	cfg="$HOME/.lima/$vm/ssh.config"
+	ipv6_boot() {
+		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo bash -s $1" <"$root/scripts/lima/ipv6-boot.sh" || return 1
+		# A guest that takes too long to shut down can't be started again until it is stopped.
+		limactl stop "$vm" </dev/null >/dev/null 2>&1 || limactl stop -f "$vm" </dev/null >/dev/null 2>&1
+		limactl start --tty=false "$vm" </dev/null >/dev/null 2>&1 && wait_ready "$vm"
+	}
+	if ! ipv6_boot off; then
+		say "   SKIP  this guest can't be booted with ipv6.disable=1"
+		return 0
+	fi
+	put_masir "$vm" && guest "$vm" "$guest_script" "SUB_URL='$sub_url'" ONLY=no-ipv6 "MASIR_LIMA_DISTRO='$vm'"
+	result=$?
+	ipv6_boot on || say "   note: $vm still boots without IPv6; --recreate replaces it"
+	return "$result"
+}
+
 summary() {
 	printf '\n===== summary =====\n'
 	[ -n "$passed" ] && printf '  passed:  %s\n' "$passed"
@@ -277,6 +329,11 @@ while IFS=$'\t' read -r distro template vmtype flags <&3; do
 	say "   log: $log (tail -f it to watch this guest)"
 	run_guest "$prefix$distro" "$flags" 2>&1 | tee "$log"
 	status=${PIPESTATUS[0]}
+	if [ "$reboot" = 1 ] && [ -n "$sub_url" ] && [ "$flags" != openrc ]; then
+		say "   again without IPv6 in the kernel"
+		run_guest_without_ipv6 "$prefix$distro" 2>&1 | tee -a "$log"
+		[ "${PIPESTATUS[0]}" = 0 ] || status=1
+	fi
 	[ "$status" = 0 ] && passed="$passed $distro" || failed="$failed $distro"
 
 	if [ "$keep" = 0 ] && [ "$clean" = 1 ]; then

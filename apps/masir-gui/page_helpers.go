@@ -100,15 +100,29 @@ func thinButton(key, text string, primary, disabled, loading bool, p palette) ui
 	return designButton(key, text, primary, disabled, loading, p, 26, sizeCaption, 12, tw(1.5))
 }
 
+// thinIconButton is thinButton with an icon before its text.
+func thinIconButton(key string, icon *ui.SVG, text string, p palette) ui.Element {
+	return iconedButton(key, icon, text, false, false, false, p, 26, sizeCaption, 12, tw(1.5))
+}
+
 func designButton(key, text string, primary, disabled, loading bool, p palette, height, size, spinner, radius float32) ui.Element {
+	return iconedButton(key, nil, text, primary, disabled, loading, p, height, size, spinner, radius)
+}
+
+// iconedButton is designButton with an icon before its text, when there is one. It is as
+// high as the spinner, which takes its place while the button is loading.
+func iconedButton(key string, icon *ui.SVG, text string, primary, disabled, loading bool, p palette, height, size, spinner, radius float32) ui.Element {
 	bg, fg, hover := p.cardHover, p.text, p.cardActive
 	if primary {
 		bg, fg, hover = p.accent, s.Hex("#ffffff"), p.accentHover
 	}
 	b := ui.ButtonBase().Key(key).Label(text).Disabled(disabled || loading).Style(s.Height(height), s.Padding(0, tw(3.5)), s.Radius(radius), s.Gap(tw(1.5)), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true), s.Cursor(s.CursorPointer), s.Background(bg), s.TextColor(fg), s.Hover(s.Background(hover)), s.Disabled(s.Opacity(0.5)), ui.Animate(&ui.Transition{Animation: appMotion(120 * time.Millisecond), Colors: true}))
 	b.Children(func() {
-		if loading {
+		switch {
+		case loading:
 			ui.Spinner().Style(s.Width(spinner), s.Height(spinner))
+		case icon != nil:
+			ui.Icon(icon).Style(s.FontSize(spinner), s.NoShrink(true))
 		}
 		ui.Text(text).Style(s.FontSize(size), s.FixedLineHeight(18), s.FontWeight(500))
 	})

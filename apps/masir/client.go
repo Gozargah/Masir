@@ -298,6 +298,8 @@ func explain(msg string) advice {
 		return advice{text: "A port masir needs is taken by another program. Quit the other VPN or proxy, then try again."}
 	case strings.Contains(lower, "operation not permitted") && strings.Contains(lower, "tun"):
 		return advice{"TUN needs the daemon to run as root. Set that up once:", []string{"masir daemon enable"}}
+	case strings.Contains(lower, "configure tunnel routes") || strings.Contains(lower, "failed to start proxy >") && !strings.Contains(lower, "wintun"):
+		return advice{"The daemon's log has what the system answered:", []string{"masir logs"}}
 	case strings.Contains(lower, "wintun.dll"):
 		return advice{"TUN on Windows needs wintun.dll beside masir.exe; the service writes it there from masir.exe when it starts. " +
 			"Reinstall the service, and look at the log if this persists:", []string{"masir daemon enable", "masir logs"}}
@@ -328,6 +330,8 @@ func explain(msg string) advice {
 		return advice{"Nothing accepted the connection. Check the address and port, or switch proxy:", []string{"masir use"}}
 	case strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out"):
 		return advice{"The request timed out. Check your connection, or try another proxy:", []string{"masir use --fastest"}}
+	case strings.Contains(lower, "which masir doesn't allow"): // it says what to change
+		return advice{}
 	case strings.Contains(lower, "certificate") || strings.Contains(lower, "tls handshake"):
 		return advice{text: "TLS failed. The network may be filtered, or the server's certificate is wrong."}
 	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "404") || strings.Contains(lower, "429"):

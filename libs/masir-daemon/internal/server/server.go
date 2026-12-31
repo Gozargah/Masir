@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/update"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -64,8 +66,11 @@ type Server struct {
 	logs    *hub
 	changes *signal
 	subs    *subs.Manager // set by Boot
+	draft   *subs.Draft   // what subs will hold, while a setup is applied. Guarded by mu.
 
 	upd          *updates    // set by Boot
+	updProxyRest update.Rest // a proxy that just failed an update's request
+	updProxy     string      // the selection it failed with; see updateProxyChangedLocked
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
 	stopTracked  sync.Once   // daemon_stopped is recorded once
 	subCount     atomic.Int64
@@ -164,6 +169,14 @@ func New(xc *xray.Core, id identity.Identity) *Server {
 // done keeps subscriptions fresh and retries a config that failed to start. It fails
 // only if state can't be loaded, so a UI can still connect and fix a broken config.
 func (s *Server) Boot(ctx context.Context, dir string) error {
+	// A setup that was being saved when the last daemon died is undone before anything reads
+	// a part of it.
+	if err := userfs.RecoverTogether(filepath.Join(dir, setupJournal)); err != nil {
+		return fmt.Errorf("undo a setup that wasn't saved whole: %w", err)
+	}
+	userfs.RemoveLeftovers(dir, func(target string) bool {
+		return target == setupJournal || target == renderedConfig || store.IsFile(target)
+	})
 	st, err := store.Load(dir)
 	if err != nil {
 		return err
@@ -175,6 +188,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.Log = s.Log
 	m.OnChange = s.subscriptionsChanged
 	m.OnRefresh = s.subscriptionsRefreshed
+	m.ProbeDNS = s.probeDNS
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
@@ -188,6 +202,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		return out.Config, nil
 	}
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
+	m.KeepOrder() // after Log is set: a failure belongs in the log
 	s.subs = m
 	s.refreshSubscriptionCounts()
 
@@ -215,8 +230,13 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	if err := update.RecoverGeo(s.xray.AssetDir()); err != nil {
 		s.diagnostic(ctx, "warn", "Recover geo data", err)
 	}
+	trial, lasts := s.tryAtBootLocked()
 	if err := s.reconcileLocked(ctx); err != nil {
 		log.Printf("start xray: %v", err)
+	}
+	if trial != nil {
+		s.startTrialClock(trial, lasts)
+		s.Log("info", fmt.Sprintf("the saved tunnel is on trial for %s: a command started this daemon and waits for it to be confirmed", lasts))
 	}
 	// Boot is the handover, and it ends with this first apply: whatever the daemon this
 	// one replaced was holding, it has either let go or the apply above reported it. A

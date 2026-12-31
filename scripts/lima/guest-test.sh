@@ -4,6 +4,7 @@
 # service's ownership of its socket, and SELinux where it exists.
 #
 #   SUB_URL=https://… GEO=1 bash guest-test.sh
+#   ONLY=no-ipv6 bash guest-test.sh   # after a full run, booted with ipv6.disable=1
 #
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
@@ -135,6 +136,288 @@ else
 	note "nsenter or the service PID is missing; sandbox probes not run"
 fi
 
+# A machine that people reach from the internet: the default route leads to the namespace
+# masir-peer, where a client with the address 203.0.113.50 lives. masir-box stands in for a
+# container with a published port. Lima's own SSH comes from the connected network, so it
+# survives whatever happens here.
+peer() { ip netns exec masir-peer "$@"; }
+as_user() { su - "$u" -c "/usr/local/bin/masir $*"; }
+# Ask a service for its first line, as a new connection from the internet. $1 is the
+# client's address, $2 the server's and $3 its port.
+banner() { peer timeout 6 bash -c "exec 3<>/dev/tcp/$1/$2 && { [ $2 = 22 ] || printf 'GET / HTTP/1.0\r\n\r\n' >&3; } && head -1 <&3" 2>/dev/null | tr -d '\r\n'; }
+# An SSH session in which the server speaks all the time, so that a reset ends it at once.
+hold() {
+	peer ssh -n -i /run/masir-inbound/key -o BatchMode=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@$1" \
+		'while :; do echo tick; sleep 0.05; done' >"/run/masir-inbound/$2" 2>&1 &
+}
+# The session is alive if it got further in the last seconds.
+alive() {
+	local before after
+	before=$(wc -l <"/run/masir-inbound/$1")
+	sleep 3
+	after=$(wc -l <"/run/masir-inbound/$1")
+	[ "$after" -ge $((before + 20)) ]
+}
+# Packets to a public address that pass by the tunnel, for a connection of this machine.
+bypass() {
+	# Without the mark: Xray connects directly itself where a rule says so, and must.
+	nft -f - <<-EOF
+		table inet masir_test {
+		 chain out {
+		  type filter hook postrouting priority 10;
+		  oifname "pub0" ip daddr 198.51.100.0/24 meta mark != 0x353 counter
+		 }
+		}
+	EOF
+	timeout 3 bash -c 'exec 3<>/dev/tcp/198.51.100.7/80' 2>/dev/null
+	nft list table inet masir_test | awk '/daddr 198.51.100.0/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}'
+	nft delete table inet masir_test
+}
+leftovers() {
+	ip rule
+	ip -6 rule
+	ip route show table 7353 2>/dev/null
+	ip -6 route show table 7353 2>/dev/null
+	nft list tables 2>/dev/null | grep masir_tun
+}
+# IPv6 can be off in two ways: the disable_ipv6 sysctl, where the kernel refuses addresses
+# and routes, and the kernel parameter ipv6.disable=1, where it knows nothing of IPv6. $1
+# says which. Nothing may be tried that fails, now or by the check that runs every 10 s.
+check_without_ipv6() {
+	local since report said
+	since=$(date '+%F %T')
+	as_user connect --yes >/tmp/connect.log 2>&1
+	ip -br link | grep -qE '^utun' && ok "$1: the tunnel comes up" || {
+		bad "$1: no tunnel: $(tail -4 /tmp/connect.log | tr '\n' ' ')"
+		return
+	}
+	case "$(ip -4 route get 1.1.1.1)" in *"dev utun"*) ok "$1: IPv4 goes into the tunnel" ;; *) bad "$1: IPv4 passes by the tunnel" ;; esac
+	[ -z "$(ip -6 rule 2>/dev/null | grep -E 'lookup 7353|fwmark')" ] || bad "$1: there are routing rules for IPv6"
+	report=$(as_user doctor 2>&1)
+	printf '%s\n' "$report" | grep -qE 'Default route: +✔' && printf '%s\n' "$report" | grep -qE 'Inbound connections: +✔' &&
+		! printf '%s\n' "$report" | grep -qE 'IPv6 path: +[^✔]' && ok "$1: doctor finds nothing wrong with the network" ||
+		bad "$1: doctor: $(printf '%s\n' "$report" | grep -E 'route|Inbound|IPv6' | tr '\n' ' ')"
+	[ "$(timeout 21 ip monitor rule 2>/dev/null | wc -l)" = 0 ] &&
+		! journalctl -u masird --since "$since" -o cat --no-pager | grep -E 'tunnel routes:|rule was removed' &&
+		ok "$1: nothing is repaired again and again" || bad "$1: the daemon keeps repairing"
+	said=$(timeout 6 /usr/local/bin/masir daemon hold --user "$uid" 2>/tmp/hold.log | head -1)
+	[ "$said" = holding ] && ok "$1: an update can hold traffic" || bad "$1: an update can't hold traffic: $said $(tail -1 /tmp/hold.log)"
+	as_user disconnect >/dev/null 2>&1
+	[ -z "$(leftovers 2>/dev/null | grep -E '7353|0x353|masir_tun')" ] && ok "$1: disconnect removes everything" ||
+		bad "$1: disconnect leaves: $(leftovers 2>/dev/null | grep -E '7353|0x353|masir_tun' | tr '\n' ' ')"
+}
+check_inbound() {
+	command -v nft >/dev/null 2>&1 && command -v ssh >/dev/null 2>&1 || {
+		note "nft or ssh is missing; connections from the network cannot be checked"
+		return
+	}
+	local home v6=1 clean
+	home=$(getent passwd "$u" | cut -d: -f6)
+	mkdir -p /run/masir-inbound
+	ssh-keygen -q -t ed25519 -N '' -C masir-inbound-test -f /run/masir-inbound/key
+	cat /run/masir-inbound/key.pub >>"$home/.ssh/authorized_keys"
+
+	ip netns add masir-peer
+	# Many clouds have a smaller MTU than the tunnel's 1500.
+	ip link add pub0 mtu 1400 type veth peer name gw0 mtu 1400 netns masir-peer
+	ip addr add 10.200.0.1/30 dev pub0
+	ip link set pub0 up
+	peer sysctl -qw net.ipv4.ip_forward=1
+	peer ip link set lo up
+	peer ip addr add 10.200.0.2/30 dev gw0
+	peer ip link set gw0 up
+	peer ip addr add 203.0.113.50/32 dev lo
+	peer ip route add default via 10.200.0.1 src 203.0.113.50
+	ip route add default via 10.200.0.2 dev pub0 metric 50
+	ip addr add 2001:db8:1::1/64 dev pub0 nodad 2>/dev/null &&
+		peer ip addr add 2001:db8:1::2/64 dev gw0 nodad &&
+		peer ip addr add 2001:db8:2::50/128 dev lo &&
+		peer ip -6 route add default via 2001:db8:1::1 src 2001:db8:2::50 &&
+		ip -6 route add default via 2001:db8:1::2 dev pub0 metric 50 || v6=0
+	# The peer reaches 10.200.0.1 over the shared link, so its source has to be chosen.
+	peer ip route change 10.200.0.0/30 dev gw0 src 203.0.113.50
+	peer ip -6 route change 2001:db8:1::/64 dev gw0 src 2001:db8:2::50 2>/dev/null ||
+		peer ip -6 route replace 2001:db8:1::1/128 dev gw0 src 2001:db8:2::50
+	clean=$(leftovers)
+	case "$(banner 10.200.0.1 22)" in SSH-*) ;; *)
+		bad "the test network does not work even without masir"
+		return
+		;;
+	esac
+
+	# Without a firewall the kernel tracks no connections yet, which is the hard case for
+	# the ones that exist already. Lima has a table of its own, which would make it.
+	nft flush ruleset
+	hold 10.200.0.1 held4
+	[ "$v6" = 1 ] && hold 2001:db8:1::1 held6
+	sleep 2
+	as_user connect --yes >/tmp/connect.log 2>&1
+	ip -br link | grep -qE '^utun' || bad "no tunnel for the inbound checks: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
+	nft delete table inet masir_tun 2>/dev/null && bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)" ||
+		ok "nobody but the daemon can remove the marks"
+	alive held4 && ok "an SSH session survives connect" || bad "an SSH session died on connect"
+	case "$(banner 10.200.0.1 22)" in SSH-*) ok "a new connection from the internet reaches a service" ;; *) bad "a new connection from the internet gets no answer" ;; esac
+	[ "$(peer timeout 20 ssh -n -i /run/masir-inbound/key -o BatchMode=yes -o StrictHostKeyChecking=no \
+		-o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$u@10.200.0.1" 'head -c 20000000 /dev/zero' | wc -c)" = 20000000 ] &&
+		ok "a download over that connection finishes" || bad "a download over that connection stalls"
+	if [ "$v6" = 1 ]; then
+		alive held6 && ok "an IPv6 SSH session survives connect" || bad "an IPv6 SSH session died on connect"
+		case "$(banner 2001:db8:1::1 22)" in SSH-*) ok "a new IPv6 connection reaches a service" ;; *) bad "a new IPv6 connection gets no answer" ;; esac
+	else
+		note "no IPv6 in this guest"
+	fi
+	peer ping -c 1 -W 2 -I 203.0.113.50 10.200.0.1 >/dev/null 2>&1 && ok "the machine answers a ping from the internet" || bad "no answer to a ping from the internet"
+	[ "$(bypass)" = 0 ] && ok "the machine's own traffic goes into the tunnel" || bad "the machine's own traffic passes by the tunnel"
+
+	as_user disconnect >/dev/null 2>&1
+	alive held4 && ok "the SSH session survives disconnect" || bad "the SSH session died on disconnect"
+	[ "$(leftovers)" = "$clean" ] && ok "disconnect removes the routes, rules and marks" ||
+		bad "disconnect leaves something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"
+	[ "$(bypass)" -gt 0 ] && ok "the machine's own traffic is direct again" || bad "the count of direct traffic proves nothing"
+
+	# A default route without a metric beats every other one in the main table.
+	ip route del default via 10.200.0.2 dev pub0 metric 50
+	ip route add default via 10.200.0.2 dev pub0
+	# The published port, as Docker does it.
+	ip netns add masir-box
+	ip link add box0 type veth peer name eth0 netns masir-box
+	ip addr add 172.30.0.1/24 dev box0
+	ip link set box0 up
+	ip netns exec masir-box ip link set lo up
+	ip netns exec masir-box ip addr add 172.30.0.2/24 dev eth0
+	ip netns exec masir-box ip link set eth0 up
+	ip netns exec masir-box ip route add default via 172.30.0.1
+	local forward
+	forward=$(cat /proc/sys/net/ipv4/ip_forward)
+	sysctl -qw net.ipv4.ip_forward=1
+	publish() {
+		nft -f - <<-EOF
+			table ip masir_box {
+			 chain pre { type nat hook prerouting priority -100; iifname "pub0" tcp dport 8080 dnat to 172.30.0.2:80; }
+			 chain post { type nat hook postrouting priority 100; ip saddr 172.30.0.0/24 oifname != "box0" masquerade; }
+			}
+		EOF
+	}
+	publish
+	command -v python3 >/dev/null 2>&1 &&
+		(cd /run/masir-inbound && exec ip netns exec masir-box python3 -m http.server 80 >/dev/null 2>&1) &
+	sleep 1
+	as_user connect --yes >/tmp/connect.log 2>&1
+	[ "$(bypass)" = 0 ] && ok "the tunnel has the traffic beside a default route without a metric" ||
+		bad "a default route without a metric takes the traffic past the tunnel"
+	alive held4 && ok "the SSH session survives another connect" || bad "the SSH session died on another connect"
+	if command -v python3 >/dev/null 2>&1; then
+		case "$(banner 10.200.0.1 8080)" in HTTP/*) ok "a published container port answers" ;; *) bad "a published container port does not answer" ;; esac
+	else
+		note "python3 is missing; the published port cannot be checked"
+	fi
+	case "$(ip route get 198.51.100.7 from 172.30.0.2 iif box0 2>&1)" in
+	*"dev utun"*) ok "a container's own traffic goes into the tunnel" ;;
+	*) bad "a container's own traffic passes by the tunnel" ;;
+	esac
+
+	# What a restart of nftables.service does. One lost packet is enough to end a session.
+	for _ in $(seq 20); do
+		nft flush ruleset
+		publish
+		sleep 0.1
+	done
+	alive held4 && ok "the SSH session survives reloads of the firewall" || bad "the SSH session died on a reload of the firewall"
+	# What a restart of systemd-networkd does.
+	ip rule del pref 32765
+	sleep 1
+	ip rule | grep -q '^32765:' && ok "a removed routing rule comes back" || bad "a removed routing rule does not come back"
+
+	# The strict filter looks up the way back of each packet.
+	as_user disconnect >/dev/null 2>&1
+	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo "$f $(cat "$f")"; done >/run/masir-inbound/rp_filter
+	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 1 >"$f"; done
+	as_user connect --yes >/tmp/connect.log 2>&1
+	case "$(banner 10.200.0.1 22)" in SSH-*) ok "connections get in with the strict reverse path filter" ;; *) bad "the strict reverse path filter drops connections" ;; esac
+	while read -r f value; do echo "$value" >"$f"; done </run/masir-inbound/rp_filter
+
+	# A crash, after which systemd starts the daemon again.
+	systemctl kill -s KILL masird
+	sleep 8
+	case "$(banner 10.200.0.1 22)" in SSH-*) ok "a service answers after the daemon crashed" ;; *) bad "a service does not answer after the daemon crashed" ;; esac
+	as_user disconnect >/dev/null 2>&1
+	[ "$(leftovers)" = "$clean" ] && ok "nothing is left of the crashed daemon" ||
+		bad "the crashed daemon left something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"
+
+	# Without nft, services of the machine itself still answer.
+	local nft_path
+	nft_path=$(readlink -f "$(command -v nft)")
+	: >/run/masir-inbound/none
+	mount --bind /run/masir-inbound/none "$nft_path"
+	as_user connect --yes >/tmp/connect.log 2>&1
+	if ip -br link | grep -qE '^utun'; then
+		case "$(banner 10.200.0.1 22)" in SSH-*) ok "without nft a service still answers" ;; *) bad "without nft a service does not answer" ;; esac
+		alive held4 && ok "without nft the SSH session survives" || bad "without nft the SSH session died"
+		grep -q nftables /tmp/connect.log && ok "connect says what does not work without nft" || bad "connect does not warn without nft: $(tr '\n' ' ' </tmp/connect.log)"
+	else
+		note "the tunnel needs nft here: $(tail -1 /tmp/connect.log)"
+	fi
+	as_user disconnect >/dev/null 2>&1
+	umount "$nft_path"
+
+	if [ -d /proc/sys/net/ipv6 ]; then
+		local all default
+		all=$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6) default=$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)
+		sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
+		check_without_ipv6 "disable_ipv6=1"
+		# Off for new interfaces, while another one has it: that traffic belongs in the tunnel.
+		sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=1
+		ip addr add 2001:db8:1::1/64 dev pub0 nodad 2>/dev/null
+		as_user connect --yes >/tmp/connect.log 2>&1
+		case "$(ip -6 route get 2001:db8:ffff::1 2>&1)" in
+		*"dev utun"*) ok "IPv6 that only new interfaces lack goes into the tunnel" ;;
+		*) bad "IPv6 that only new interfaces lack passes by the tunnel: $(tail -2 /tmp/connect.log | tr '\n' ' ')" ;;
+		esac
+		as_user disconnect >/dev/null 2>&1
+		sysctl -qw net.ipv6.conf.all.disable_ipv6="$all" net.ipv6.conf.default.disable_ipv6="$default"
+	fi
+
+	# Stopping the daemon has to clean up as well.
+	as_user connect --yes >/dev/null 2>&1
+	systemctl stop masird
+	[ "$(leftovers)" = "$clean" ] && ok "stopping the service removes the routes, rules and marks" ||
+		bad "stopping the service leaves something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"
+	alive held4 && ok "the SSH session outlived everything" || bad "the SSH session died on the way"
+	# Nothing but the loss of the process that keeps the marks can end a session.
+	systemctl start masird
+	sleep 3
+	pkill -KILL -x nft
+	sleep 1
+	nft list tables | grep -qx 'table inet masir_tun' && ok "the marks come back when they are lost" || bad "the marks do not come back when they are lost"
+	as_user disconnect >/dev/null 2>&1
+
+	pkill -f 'http.server 80$' 2>/dev/null
+	pkill -f /run/masir-inbound/key 2>/dev/null
+	nft delete table ip masir_box
+	ip netns del masir-box
+	ip netns del masir-peer
+	ip link del pub0 2>/dev/null
+	ip link del box0 2>/dev/null
+	sysctl -qw net.ipv4.ip_forward="$forward"
+	sed -i '/masir-inbound-test/d' "$home/.ssh/authorized_keys"
+	rm -rf /run/masir-inbound
+}
+
+finish() {
+	printf '   %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
+	[ "$fail" = 0 ]
+	exit
+}
+
+# The service and its subscription are there from the full run.
+if [ "${ONLY:-}" = no-ipv6 ]; then
+	[ -d /proc/sys/net/ipv6 ] && bad "the kernel still has IPv6, so this proves nothing"
+	check_without_ipv6 "ipv6.disable=1"
+	check_inbound
+	finish
+fi
+
 if [ -n "${SUB_URL:-}" ]; then
 	su - "$u" -c "/usr/local/bin/masir sub add '$SUB_URL' --name lima" >/tmp/sub.log 2>&1 ||
 		su - "$u" -c "/usr/local/bin/masir sub update --name lima" >/tmp/sub.log 2>&1
@@ -158,27 +441,76 @@ if [ -n "${SUB_URL:-}" ]; then
 		su - "$u" -c "/usr/local/bin/masir status --no-check" 2>/dev/null | grep -q "TUN" &&
 			ok "status reports TUN mode" ||
 			bad "status does not report TUN mode"
+		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		# An app rule has to find the program behind a connection, which belongs to another
 		# user than the daemon. The test server carries no traffic, so only a direct rule that
-		# matches lets curl through.
-		if command -v curl >/dev/null 2>&1; then
-			fetch() { su - "$u" -c "curl -s -m 8 -o /dev/null http://1.1.1.1/" >/dev/null 2>&1; }
+		# matches lets curl through. What it asks for comes from the host: a reply lost on the
+		# internet would look like a rule that doesn't match.
+		app_host=${SUB_URL#*://}
+		app_host=${app_host%%/*}
+		app_ip=$(getent ahostsv4 "${app_host%%:*}" | awk '{print $1; exit}')
+		if ! command -v curl >/dev/null 2>&1 || ! nft --version >/dev/null 2>&1 || [ -z "$app_ip" ]; then
+			note "curl, nft or the host's address is missing; app rules cannot be checked"
+		else
+			nft -f - <<-EOF
+				add table ip masir_test_app
+				delete table ip masir_test_app
+				table ip masir_test_app {
+				 chain out {
+				  type nat hook output priority -100;
+				  oifname "$dev" ip daddr 198.51.100.7 tcp dport 80 dnat to $app_ip:${app_host##*:}
+				 }
+				}
+			EOF
+			fetch() { su - "$u" -c "curl -s -m 3 -o /dev/null http://198.51.100.7/" >/dev/null 2>&1; }
 			su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
-			if fetch; then
+			if ! curl -s -m 3 -o /dev/null --interface "$dev" http://198.51.100.7/; then
+				bad "the host doesn't answer outside the tunnel, so the app rule cannot be checked"
+			elif fetch; then
 				bad "curl got through without the app rule, so the rule cannot be checked"
 			else
-				su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
-				fetch && ok "an app rule matches a program the user runs" || bad "the app rule did not match curl"
-				su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				missed=0
+				for _ in 1 2 3 4 5 6 7 8 9 10; do
+					su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+					fetch || missed=$((missed + 1))
+					su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				done
+				[ "$missed" = 0 ] && ok "an app rule matches a program's first request, 10 times of 10" ||
+					bad "the app rule missed the first request $missed times of 10: $(tail -1 /tmp/rule.log)"
+				# Xray keeps a list of the machine's addresses. Connections forwarded from a container,
+				# which has none of them, make it read the list again just before the tunnel's changes.
+				ip netns add masir-test
+				ip link add masir-test0 type veth peer name masir-test1 netns masir-test
+				ip addr add 10.200.200.1/24 dev masir-test0
+				ip link set masir-test0 up
+				ip -n masir-test addr add 10.200.200.2/24 dev masir-test1
+				ip -n masir-test link set masir-test1 up
+				ip -n masir-test route add default via 10.200.200.1
+				forward=$(sysctl -n net.ipv4.ip_forward)
+				sysctl -qw net.ipv4.ip_forward=1
+				(while :; do ip netns exec masir-test curl -s -m 0.1 -o /dev/null http://198.51.100.9/; done) &
+				container=$!
+				missed=0
+				for net in 21 22 23 24 25; do
+					su - "$u" -c "/usr/local/bin/masir settings set gateway 10.10.$net.1/24" >/dev/null 2>&1
+					su - "$u" -c "/usr/local/bin/masir rules add --process curl -o direct --name lima-app" >/tmp/rule.log 2>&1
+					ip -4 -br addr | grep -qF "10.10.$net.1/" && fetch || missed=$((missed + 1))
+					su - "$u" -c "/usr/local/bin/masir rules remove lima-app" >/dev/null 2>&1
+				done
+				kill "$container"
+				wait "$container" 2>/dev/null
+				[ "$missed" = 0 ] && ok "an app rule matches as soon as the tunnel has another address, 5 times of 5" ||
+					bad "the app rule did not match after the tunnel's address changed, $missed times of 5"
+				su - "$u" -c "/usr/local/bin/masir settings reset gateway" >/dev/null 2>&1
+				sysctl -qw "net.ipv4.ip_forward=$forward"
+				ip netns delete masir-test
 			fi
-		else
-			note "curl is missing; app rules cannot be checked"
+			nft delete table ip masir_test_app
 		fi
 		# Count the DNS packets that leave for the network, past Masir's own rule: Xray's carry
 		# its mark, any other is a leak. systemd-resolved is asked for a name that fails, and
 		# the network's resolver is asked directly. The same lookups after disconnecting prove
 		# that the count works.
-		dev=$(ip -4 route show default | awk '/ via / {for (i=1; i<NF; i++) if ($i=="dev") print $(i+1); exit}')
 		lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
 		# Ask the network's resolver for example.com's AAAA record, which Xray answers without
 		# the server. $1 is udp or tcp; it succeeds when a reply without an error comes back.
@@ -229,6 +561,10 @@ if [ -n "${SUB_URL:-}" ]; then
 			count_dns connect
 			[ "$own" -gt 0 ] && ok "Xray gets out again after a reconnect in the same daemon" ||
 				bad "Xray's own connections did not get out after a reconnect"
+			nft delete table inet masir_dns
+			sleep 5
+			nft list table inet masir_dns >/dev/null 2>&1 && ok "a removed DNS rule comes back beside systemd-resolved" ||
+				bad "a removed DNS rule does not come back beside systemd-resolved"
 		fi
 		# A restart into a new version must not let traffic out around the tunnel. Count what
 		# leaves for an address that only the prober asks, past Xray's own packets, which carry
@@ -269,12 +605,37 @@ if [ -n "${SUB_URL:-}" ]; then
 			printf '\0\0\0\0\0' >/tmp/empty.grpc
 			su - "$u" -c "curl -sS -m 15 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart"
 		}
+		# Measure the latency of a config that connects to $1; $2 is more of its outbound.
+		measure() {
+			local config='{"outbounds":[{"protocol":"freedom","settings":{"redirect":"'$1':443"}'$2'}]}' size
+			size=$(printf '%02x' ${#config}) # below 128, so one byte of protobuf
+			printf "\\0\\0\\0\\0\\x$(printf '%02x' $((${#config} + 2)))\\x0a\\x$size%s" "$config" >/tmp/measure.grpc
+			su - "$u" -c "curl -sS -m 4 --http2-prior-knowledge --unix-socket '$service_socket' -H 'content-type: application/grpc' -H 'te: trailers' --data-binary @/tmp/measure.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/TestLatency" >/dev/null 2>&1
+		}
 		starts() { journalctl -u masird --since "$began" -o cat --no-pager | grep -c 'starting: user='; }
 		tunnel_up() { ip -br link | grep -qE '^(tun|utun)'; }
 		held() { pgrep -f 'daemon hold' >/dev/null; }
 		if ! nft --version >/dev/null 2>&1 || ! curl -V 2>/dev/null | grep -q HTTP2; then
 			note "nft or curl with HTTP/2 is missing; restarts into a new version cannot be checked"
 		else
+			# A latency measurement is of the real network, also for a server whose config sets a
+			# mark of its own. Nothing answers at that address; the packets are what counts.
+			for sockopt in '' ',"streamSettings":{"sockopt":{"mark":255}}'; do
+				nft -f - <<-EOF
+					table inet masir_test {
+					 chain out {
+					  type filter hook postrouting priority 10;
+					  ip daddr 198.51.100.77 oifname "$dev" counter
+					  ip daddr 198.51.100.77 oifname "utun*" counter
+					 }
+					}
+				EOF
+				measure 198.51.100.77 "$sockopt"
+				set -- $(nft list table inet masir_test | awk '/daddr 198.51.100.77/ {for (i=1; i<NF; i++) if ($i=="packets") print $(i+1)}')
+				nft delete table inet masir_test
+				[ "${1:-0}" -gt 0 ] && [ "${2:-0}" = 0 ] && ok "a latency measurement passes by the tunnel${sockopt:+, whatever mark its config sets}" ||
+					bad "a latency measurement${sockopt:+ with a mark of its own} sent ${1:-0} packets on $dev and ${2:-0} into the tunnel"
+			done
 			leaked systemctl restart masird || bad "a plain restart failed: $(tail -1 /tmp/restart.log)"
 			[ "$leaks" -gt 0 ] && ok "the count sees traffic leave during a plain restart ($leaks packets)" ||
 				bad "no packet left during a plain restart, so the next checks prove nothing"
@@ -368,6 +729,7 @@ if [ -n "${SUB_URL:-}" ]; then
 		rm -rf /run/masir-test
 		systemctl unmask --runtime systemd-resolved >/dev/null 2>&1
 		systemctl start systemd-resolved
+		check_inbound
 	fi
 else
 	note "no subscription server (python3 missing on the host); TUN not tested"
@@ -412,5 +774,4 @@ else
 	note "geo update not requested (--geo)"
 fi
 
-printf '   %d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skip"
-[ "$fail" = 0 ]
+finish

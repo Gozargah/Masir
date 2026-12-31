@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
+
+	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
 
 func remoteDesktop() bool { return false }
@@ -33,8 +37,13 @@ func processAt(pid int) (process, bool) {
 	}
 	env, _ := os.ReadFile(filepath.Join(dir, "environ"))
 	for v := range bytes.SplitSeq(env, []byte{0}) {
-		if c, ok := bytes.CutPrefix(v, []byte("SSH_CONNECTION=")); ok {
-			p.sshConnection = string(c)
+		name, value, _ := strings.Cut(string(v), "=")
+		if value == "" || !slices.Contains(sshVariables, name) {
+			continue
+		}
+		p.ssh = true
+		if name == "SSH_CONNECTION" {
+			p.sshConnection = value
 		}
 	}
 	return p, true
@@ -63,6 +72,18 @@ func progressOf(s sshSession) (tcpProgress, bool) {
 		}
 	}
 	return tcpProgress{}, false
+}
+
+// wayBack names the way that what s sends to its client takes. That isn't the way of a new
+// connection to the client: while the tunnel runs, the daemon keeps replies out of it, by a
+// mark or by their source address (docs/linux-tun-routing.md).
+func wayBack(s sshSession) (string, bool) {
+	reply := &netlink.RouteGetOptions{SrcAddr: s.server.Addr().AsSlice(), Mark: tunroute.ReplyMark}
+	routes, err := netlink.RouteGetWithOptions(s.client.Addr().AsSlice(), reply)
+	if err != nil || len(routes) == 0 { // a link-local client, whose interface is in the address
+		return sourceToward(s.client)
+	}
+	return fmt.Sprintf("%d via %s", routes[0].LinkIndex, routes[0].Gw), true
 }
 
 func withoutZone(a netip.AddrPort) netip.AddrPort {

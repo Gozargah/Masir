@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/doctor"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -21,7 +23,7 @@ func cmdConnect(a args) error {
 	var trial *connectTrial
 	if tun {
 		var err error
-		if trial, err = newConnectTrial(a); err != nil {
+		if trial, err = newConnectTrial(a, "masir connect", "masir connect --proxy"); err != nil {
 			return err
 		}
 		if err := ensurePrivilegedFor(tunNeedsPrivilege, trial != nil); err != nil {
@@ -88,6 +90,9 @@ func connectOnTrial(a args, trial *connectTrial) error {
 		return trial.back("masir couldn't tell what runs, so it turned the tunnel off again.", advice{})
 	}
 	sayConnected(sp, st)
+	if st.TunTrialEndsAtMs != 0 {
+		trial.ends = time.UnixMilli(st.TunTrialEndsAtMs)
+	}
 	if trial.id == "" { // the session came through this tunnel
 		sayRouting(st)
 		return checkConnection(a, st)
@@ -126,6 +131,9 @@ func sayConnected(sp *ui.Spinner, st *pb.Status) {
 }
 
 func sayRouting(st *pb.Status) {
+	if st.TunRunning {
+		warnTunnelRoutes(st)
+	}
 	switch {
 	case st.ActiveConfigId == "":
 		ui.Warn("No proxy selected yet, so everything goes direct. Pick one with `masir use`.")
@@ -172,10 +180,32 @@ func checkConnection(a args, st *pb.Status) error {
 	return nil
 }
 
+// warnTunnelRoutes says so when the tunnel is up but the machine's traffic goes past it,
+// or when it can cut off connections to this machine.
+func warnTunnelRoutes(st *pb.Status) {
+	env := doctor.Env{TunRunning: true, TunGateway: st.Settings.GetTunGateway()}
+	for _, r := range doctor.RunChecks(appCtx, doctor.TunnelRoutes(), env, nil) {
+		if r.State == doctor.Warn {
+			ui.Warn(r.Detail + " " + r.Fix)
+		}
+	}
+}
+
 func cmdDisconnect(args) error {
-	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
+	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: false})
-	}); err != nil {
+	})
+	// Also without an answer: what a killed service left stays until somebody starts it.
+	if left := findLeftover(appCtx); left.Any() && !cancelled(err) {
+		if cerr := removeLeftover(left); cerr != nil {
+			return cerr
+		}
+		if err != nil && serviceIsInstalled() && !daemonAliveFn() {
+			ui.Info("The masir service is stopped, so masir is off. `masir daemon start` starts it.")
+			return nil
+		}
+	}
+	if err != nil {
 		return err
 	}
 	st, err := currentStatus()

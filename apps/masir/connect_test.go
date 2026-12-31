@@ -26,7 +26,16 @@ type connectDaemon struct {
 	seconds  uint32
 	startErr error
 	endErr   error
-	noNet    bool // direct internet fails
+	noNet    bool   // direct internet fails
+	noNames  bool   // names don't resolve in the tunnel, though the probes work
+	id       string // of the trial; empty: t1
+}
+
+func (f *connectDaemon) trialID() string {
+	if f.id == "" {
+		return "t1"
+	}
+	return f.id
 }
 
 func (f *connectDaemon) GetStatus(context.Context, *pb.GetStatusRequest, ...grpc.CallOption) (*pb.GetStatusResponse, error) {
@@ -59,12 +68,12 @@ func (f *connectDaemon) StartTunTrial(_ context.Context, r *pb.StartTunTrialRequ
 		return &pb.StartTunTrialResponse{}, nil
 	}
 	f.set(true, true)
-	f.st.TunTrialEndsAtMs = time.Now().Add(time.Minute).UnixMilli()
+	f.st.TunTrialEndsAtMs = time.Now().Add(time.Duration(r.Seconds) * time.Second).UnixMilli()
 	return &pb.StartTunTrialResponse{TrialId: "t1"}, nil
 }
 
 func (f *connectDaemon) EndTunTrial(ctx context.Context, r *pb.EndTunTrialRequest, _ ...grpc.CallOption) (*pb.EndTunTrialResponse, error) {
-	if r.TrialId != "t1" || ctx.Err() != nil {
+	if r.TrialId != f.trialID() || ctx.Err() != nil {
 		return nil, errors.New("ended with the wrong id, or too late")
 	}
 	call := "back"
@@ -118,7 +127,7 @@ func setupConnect(t *testing.T, s session) *connectDaemon {
 	daemonDial = func() (pb.DaemonServiceClient, error) { return f, nil }
 	remoteSession = func() bool { return s.remote }
 	interactiveFn = func() bool { return s.terminal }
-	namesResolve = func() bool { return !f.noNet }
+	namesResolve = func(context.Context) bool { return !f.noNet && !f.noNames }
 	trialCode = func() string { return "482" }
 	askCode = func(ctx context.Context, msg string, validate func(string) error) (string, error) {
 		if s.answer == nil {
@@ -144,11 +153,16 @@ func setupConnect(t *testing.T, s session) *connectDaemon {
 // connect runs the command as the shell would, and returns its output and exit status.
 func connect(t *testing.T, argv ...string) (string, int) {
 	t.Helper()
+	return runCLI(t, append([]string{"connect"}, argv...)...)
+}
+
+func runCLI(t *testing.T, argv ...string) (string, int) {
+	t.Helper()
 	old := exitStatus
 	t.Cleanup(func() { exitStatus = old })
 	exitStatus = 0
 	out, err := captureCommandOutput(t, func() error {
-		return executeCLI(context.Background(), append([]string{"connect"}, argv...))
+		return executeCLI(context.Background(), argv)
 	})
 	if err != nil {
 		exitStatus = 1
@@ -321,7 +335,7 @@ func TestATrialTheDaemonEndedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.endErr = st.Err()
-	if out, code := connect(t); code != exitRolledBack || !strings.Contains(out, "Nobody confirmed the tunnel within 20 seconds") {
+	if out, code := connect(t); code != exitRolledBack || !strings.Contains(out, "The trial ended before the tunnel was confirmed") {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 }
@@ -366,6 +380,27 @@ func TestTheDaemonForATrialStartsWithoutASavedTunnel(t *testing.T) {
 	}
 }
 
+// The probes look names up outside the tunnel, so they work while nothing else on the system
+// does. That is not a tunnel to keep unasked.
+func TestNamesThatFailInTheTunnel(t *testing.T) {
+	f := setupConnect(t, session{})
+	f.noNames = true
+	if out, code := connect(t); code != exitNoConnectivity || !f.st.TunRunning {
+		t.Errorf("exit %d, tunnel %v: %s", code, f.st.TunRunning, out)
+	}
+	f = setupConnect(t, session{remote: true, path: fakeReplies{ok: true}})
+	f.noNames = true
+	if out, code := connect(t); code != exitRolledBack || f.st.TunRunning {
+		t.Errorf("unattended: exit %d, tunnel %v: %s", code, f.st.TunRunning, out)
+	}
+	// Without the tunnel nothing goes through it, so nobody asks.
+	f = setupConnect(t, session{})
+	f.noNames = true
+	if out, code := connect(t, "--proxy"); code != 0 {
+		t.Errorf("proxy mode: exit %d: %s", code, out)
+	}
+}
+
 func TestConnectivityFailed(t *testing.T) {
 	good, bad, none := probeResult{OK: true}, probeResult{Error: "timeout"}, probeResult{Skipped: "no proxy selected"}
 	for _, c := range []struct {
@@ -375,6 +410,7 @@ func TestConnectivityFailed(t *testing.T) {
 		{&connectivity{Internet: good, Proxy: good}, false},
 		{&connectivity{Internet: bad, Proxy: good}, false}, // a filtered network
 		{&connectivity{Internet: bad, Proxy: good, NamesFail: true}, true},
+		{&connectivity{Internet: good, Proxy: good, NamesFail: true}, true},
 		{&connectivity{Internet: good, Proxy: bad}, true},
 		{&connectivity{Internet: bad, Proxy: bad}, true},
 		{&connectivity{Internet: good, Proxy: none}, false},
@@ -388,6 +424,7 @@ func TestConnectivityFailed(t *testing.T) {
 }
 
 func TestRemoteSession(t *testing.T) {
+	atRealSession(t)
 	above := sshAbove
 	t.Cleanup(func() { sshAbove = above })
 	sshAbove = func() (bool, string) { return false, "" } // these tests may run over SSH
@@ -409,6 +446,7 @@ func TestRemoteSession(t *testing.T) {
 
 // `su -` clears sshd's variables, and the session is as remote as before.
 func TestRemoteSessionBehindSu(t *testing.T) {
+	atRealSession(t)
 	above := sshAbove
 	t.Cleanup(func() { sshAbove = above })
 	for _, n := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
@@ -442,28 +480,32 @@ func TestParseSSHConnection(t *testing.T) {
 }
 
 func TestSSHReplies(t *testing.T) {
-	loop := netip.MustParseAddr("127.0.0.1")
-	other := netip.MustParseAddr("192.0.2.1")
+	session := sshSession{netip.MustParseAddrPort("127.0.0.1:9"), netip.MustParseAddrPort("127.0.0.1:22")}
+	now, ok := wayBack(session)
+	if !ok {
+		t.Fatal("no way to this system")
+	}
+	const other = "another way"
 	gone := tcpProgress{acked: ^uint64(0)}
 	for name, c := range map[string]struct {
-		at     []tcpProgress // one reading after another; the last stays
-		source netip.Addr
-		want   bool
+		at   []tcpProgress // one reading after another; the last stays
+		way  string
+		want bool
 	}{
 		"acknowledged":                      {[]tcpProgress{{acked: 100}, {100, 50}, {150, 0}}, other, true},
-		"never acknowledged":                {[]tcpProgress{{acked: 100}, {100, 50}}, loop, false},
-		"only what was sent before arrived": {[]tcpProgress{{100, 50}, {150, 0}, {150, 80}}, loop, false},
-		"nothing sent, the route is as was": {[]tcpProgress{{acked: 100}}, loop, true},
+		"never acknowledged":                {[]tcpProgress{{acked: 100}, {100, 50}}, now, false},
+		"only what was sent before arrived": {[]tcpProgress{{100, 50}, {150, 0}, {150, 80}}, now, false},
+		"nothing sent, the route is as was": {[]tcpProgress{{acked: 100}}, now, true},
 		"nothing sent, the route has moved": {[]tcpProgress{{acked: 100}}, other, false},
-		"unknown, the route is as it was":   {nil, loop, true},
+		"unknown, the route is as it was":   {nil, now, true},
 		"unknown, the route has moved":      {nil, other, false},
-		"the session is gone":               {[]tcpProgress{{acked: 100}, gone}, loop, false},
-		"the session is gone at once":       {[]tcpProgress{gone}, loop, false},
+		"the session is gone":               {[]tcpProgress{{acked: 100}, gone}, now, false},
+		"the session is gone at once":       {[]tcpProgress{gone}, now, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			i := 0
-			r := &sshReplies{ssh: sshSession{client: netip.AddrPortFrom(loop, 9)}, source: c.source, visible: c.at != nil, progress: func(sshSession) (tcpProgress, bool) {
+			r := &sshReplies{ssh: session, way: c.way, visible: c.at != nil, progress: func(sshSession) (tcpProgress, bool) {
 				if c.at == nil {
 					return tcpProgress{}, false
 				}

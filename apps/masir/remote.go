@@ -10,11 +10,14 @@ import (
 	"time"
 )
 
+// sshVariables are what sshd sets for a session.
+var sshVariables = []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"}
+
 // remoteSession reports whether the person reaches this system over the network, where a
 // tunnel that takes the wrong traffic cuts them off. A tmux or screen session answers for
 // the login that started it, not for the one looking at it now.
 var remoteSession = func() bool {
-	for _, name := range []string{"SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"} {
+	for _, name := range sshVariables {
 		if os.Getenv(name) != "" {
 			return true
 		}
@@ -35,10 +38,10 @@ func sshConnection() string {
 }
 
 // sshAbove looks for an SSH session among the processes that led to this one, and for its
-// connection. `su -`, `sudo su -` and `sudo -i` start with a clean environment, and that is
-// how many people become root on a server: sshd's variables are gone, and the session can be
-// cut off all the same. The connection is only known where the system shows it, which takes
-// root or the same account.
+// connection. sudo drops sshd's variables, and `su -`, `sudo su -` and `sudo -i` start with a
+// clean environment, which is how many people become root on a server. The session can be cut
+// off all the same. The connection is only known where the system shows it, which takes root
+// or the same account.
 var sshAbove = func() (ssh bool, connection string) {
 	for pid := os.Getppid(); pid > 1; {
 		p, ok := processAt(pid)
@@ -48,19 +51,21 @@ var sshAbove = func() (ssh bool, connection string) {
 		if p.sshConnection != "" {
 			return true, p.sshConnection
 		}
+		ssh = ssh || p.ssh
 		if strings.HasPrefix(p.name, "sshd") || p.name == "dropbear" {
 			return true, ""
 		}
 		pid = p.parent
 	}
-	return false, ""
+	return ssh, ""
 }
 
 // process is what sshAbove has to know about one.
 type process struct {
 	name          string // the kernel's, which can be cut short
 	parent        int
-	sshConnection string // from its environment, when it can be read
+	ssh           bool // sshd's variables are in its environment, when that can be read
+	sshConnection string
 }
 
 // replies watches whether what this system sends still reaches the person.
@@ -76,12 +81,12 @@ var watchReplies = func() (replies, bool) {
 	if !ok {
 		return nil, false
 	}
-	source, ok := sourceToward(ssh.client)
+	way, ok := wayBack(ssh)
 	if !ok {
 		return nil, false
 	}
 	_, visible := progressOf(ssh)
-	return &sshReplies{ssh: ssh, source: source, visible: visible, progress: progressOf}, true
+	return &sshReplies{ssh: ssh, way: way, visible: visible, progress: progressOf}, true
 }
 
 // sshSession is the TCP connection of an SSH session.
@@ -106,13 +111,13 @@ func parseSSHConnection(v string) (sshSession, bool) {
 
 // sourceToward is the address this system would send from to reach dst, which tells the
 // ways out apart. Connecting a UDP socket looks the route up and sends nothing.
-func sourceToward(dst netip.AddrPort) (netip.Addr, bool) {
+func sourceToward(dst netip.AddrPort) (string, bool) {
 	c, err := net.DialUDP("udp", nil, net.UDPAddrFromAddrPort(dst))
 	if err != nil {
-		return netip.Addr{}, false
+		return "", false
 	}
 	defer c.Close()
-	return c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap(), true
+	return c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap().String(), true
 }
 
 // How long sshReplies waits for the client to acknowledge what it was sent.
@@ -133,8 +138,8 @@ type tcpProgress struct{ acked, inFlight uint64 }
 // a reset, which ends the session on this side while the client still waits.
 type sshReplies struct {
 	ssh     sshSession
-	source  netip.Addr // where replies left from before the tunnel
-	visible bool       // the system showed the connection before the tunnel
+	way     string // wayBack before the tunnel
+	visible bool   // the system showed the connection before the tunnel
 	before  tcpProgress
 	// progress is progressOf; tests play a session.
 	progress func(sshSession) (tcpProgress, bool)
@@ -165,8 +170,8 @@ func (r *sshReplies) reach() bool {
 			return false // something was sent and not acknowledged
 		}
 	}
-	source, ok := sourceToward(r.ssh.client)
-	return ok && source == r.source
+	way, ok := wayBack(r.ssh)
+	return ok && way == r.way
 }
 
 // waitUntil asks done until it says yes, for at most d or until the user quits.

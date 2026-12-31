@@ -31,6 +31,7 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/hold"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/server"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/wintun"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -52,6 +53,13 @@ type Options struct {
 	// NoReexec makes Run return ErrRestart after an update instead of starting the new
 	// binary itself, for a supervisor (the Windows service manager) to restart it.
 	NoReexec bool
+}
+
+// StartsTunnel reports whether a privileged daemon that starts with the files in dir brings
+// the tunnel up.
+func StartsTunnel(dir string) (bool, error) {
+	st, err := store.Load(dir)
+	return err == nil && st.Settings.Power && st.Settings.Tun, err
 }
 
 // ErrRestart means an update installed a new binary that should now be started.

@@ -72,18 +72,22 @@ var (
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
 )
 
-func daemonStart(args) error {
+func daemonStart(a args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
 		if serviceAliveFn() { // starting is restarting, which would drop every connection
 			return awaitRunningService()
 		}
-		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon start", privileged: true}.run(a, func() error {
+			return elevatedStep(restartCommand(), "Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		})
 	}
 	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
 		return nil
 	}
-	return startSessionDaemon("Daemon started in the background.")
+	return daemonStarter{command: "masir daemon start", privileged: elevated()}.run(a, func() error {
+		return startSessionDaemon("Daemon started in the background.")
+	})
 }
 
 // awaitRunningService says that the service runs once its daemon answers: one that is still
@@ -220,10 +224,9 @@ func definedUser(path string) string {
 // paint over that prompt and over what sudo or doas says about a wrong password, so there is one
 // only when nothing will be asked.
 //
-// The work is restarting the service: which tool that takes is said before a spinner runs.
-func elevatedStep(doing, failed, done string, work func() error) error {
-	restart := restartCommand()
-	chooseElevator(restart...)
+// argv is what the work runs as root: which tool that takes is said before a spinner runs.
+func elevatedStep(argv []string, doing, failed, done string, work func() error) error {
+	chooseElevator(argv...)
 	if canElevateSilentlyFn() {
 		s := ui.Spin(doing)
 		if err := work(); err != nil {
@@ -236,7 +239,7 @@ func elevatedStep(doing, failed, done string, work func() error) error {
 		s.Stop(done)
 		return nil
 	}
-	ui.Info(doing + "; " + elevationAsk(restart...) + ".")
+	ui.Info(doing + "; " + elevationAsk(argv...) + ".")
 	if err := work(); err != nil {
 		switch {
 		case cancelled(err):
@@ -272,9 +275,11 @@ func daemonStop(args) error {
 	return nil
 }
 
-func daemonRestart(args) error {
+func daemonRestart(a args) error {
 	if serviceIsInstalled() {
-		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon restart", privileged: true}.run(a, func() error {
+			return elevatedStep(restartCommand(), "Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		})
 	}
 	// Without a service this starts a session daemon, as a client command does, so the
 	// same accounts are turned away (see rootRefusal).
@@ -284,11 +289,15 @@ func daemonRestart(args) error {
 	if err := otherUserRefusal("masir daemon restart"); err != nil {
 		return err
 	}
+	if firstProcessFn() && daemonAliveFn() {
+		return advised("The daemon is what this container runs, so stopping it ends the container.", "Restart the container instead:", "docker restart <container>")
+	}
+	return daemonStarter{command: "masir daemon restart", privileged: elevated()}.run(a, restartSessionDaemon)
+}
+
+func restartSessionDaemon() error {
 	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
-		if firstProcessFn() {
-			return advised("The daemon is what this container runs, so stopping it ends the container.", "Restart the container instead:", "docker restart <container>")
-		}
 		done = "Daemon restarted."
 		ctx, cancel := rpc()
 		_, err := c.Shutdown(ctx, &pb.ShutdownRequest{})
@@ -311,7 +320,12 @@ func daemonEnable(a args) error {
 		}
 		user = currentUser()
 	}
-	return enableService(user, a.boolean("confirmed", false))
+	if err := cantEnable(user); err != nil { // before anybody reads about a trial
+		return err
+	}
+	return daemonStarter{command: "masir daemon enable", user: user, privileged: true, installs: true}.run(a, func() error {
+		return enableService(user, a.boolean("confirmed", false) || a.boolean("yes", false))
+	})
 }
 
 // daemonLabel relabels the system service's copy of masir for SELinux and restarts
@@ -727,6 +741,14 @@ func ensureDaemon(idle bool) error {
 	return client.Start(appCtx, bin, idle)
 }
 
+// cantEnable is why no service can be installed for user, or nil.
+func cantEnable(user string) error {
+	if !serviceIsSupported() { // before whom masir serves: nothing here can run a service
+		return noService(user)
+	}
+	return enableRefusal(user)
+}
+
 // enableService installs the daemon as a privileged service serving user (a uid, or a
 // SID on Windows). Run as the user, it re-runs itself with privileges: sudo or doas asks
 // for the password, or Windows for permission.
@@ -734,10 +756,7 @@ func enableService(user string, confirmed bool) error {
 	if user == "" {
 		user = installUser()
 	}
-	if !serviceIsSupported() { // before whom masir serves: nothing here can run a service
-		return noService(user)
-	}
-	if err := enableRefusal(user); err != nil {
+	if err := cantEnable(user); err != nil {
 		return err
 	}
 	src, err := self()
@@ -754,7 +773,7 @@ func enableService(user string, confirmed bool) error {
 		if err != nil {
 			return err
 		}
-		argv := []string{"daemon", "enable", "--user", user}
+		argv := []string{"daemon", "enable", "--user", user, "--watched"}
 		if confirmed || approved {
 			argv = append(argv, "--confirmed")
 		}
@@ -1216,9 +1235,9 @@ func asRootByHand(argv []string) string {
 		return ""
 	}
 	switch argv[2] {
-	case "enable", "disable", "rollback", "label", "sync-unit":
+	case "enable", "disable", "rollback", "label", "sync-unit", "cleanup":
 		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
-			return a == "--confirmed" // masir's own note that it already asked
+			return a == "--confirmed" || a == "--watched" // masir's own notes to itself
 		}), " ")
 	}
 	return ""

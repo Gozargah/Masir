@@ -80,7 +80,7 @@ func TestAddressesPutIntoMasirsMessagesAreHidden(t *testing.T) {
 func TestWithoutSudoAndDoasTheSameCommandIsAdvised(t *testing.T) {
 	for want, argv := range map[string][]string{
 		"masir daemon disable --user 1000":            {"/x/masir", "daemon", "disable", "--user", "1000"},
-		"masir daemon enable --user 1001":             {"/x/masir", "daemon", "enable", "--user", "1001", "--confirmed"},
+		"masir daemon enable --user 1001":             {"/x/masir", "daemon", "enable", "--user", "1001", "--watched", "--confirmed"},
 		"masir daemon restart":                        {"systemctl", "restart", "masird.service"},
 		"masir daemon enable --user " + currentUser(): {"/x/masir", "daemon", "sync-self", "--from", "/tmp/gone"},
 	} {

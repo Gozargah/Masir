@@ -20,12 +20,15 @@ func TestSSHAbove(t *testing.T) {
 		ssh        bool
 		connection string
 	}{
-		"local":                  {[]proc{{"bash", "HOME=/root"}, {"gnome-terminal", ""}}, false, ""},
-		"su from an SSH login":   {[]proc{{"bash", "HOME=/root"}, {"su", "TERM=x"}, {"bash", "A=1\x00SSH_CONNECTION=" + from + "\x00B=2"}, {"sshd-session", ""}}, true, from},
-		"another account's":      {[]proc{{"sh", "HOME=/x"}, {"su", "-"}, {"bash", "-"}, {"sshd", "-"}}, true, ""},
-		"dropbear":               {[]proc{{"ash", "-"}, {"dropbear", "-"}}, true, ""},
-		"a name with spaces":     {[]proc{{"tmux: server) S 1 (", ""}, {"sshd", ""}}, true, ""},
-		"nothing above is shown": {nil, false, ""},
+		"local":                     {[]proc{{"bash", "HOME=/root"}, {"gnome-terminal", ""}}, false, ""},
+		"su from an SSH login":      {[]proc{{"bash", "HOME=/root"}, {"su", "TERM=x"}, {"bash", "A=1\x00SSH_CONNECTION=" + from + "\x00B=2"}, {"sshd-session", ""}}, true, from},
+		"sudo from an SSH login":    {[]proc{{"sudo", "TERM=x"}, {"bash", "SSH_CLIENT=192.0.2.7 51000 22\x00SSH_CONNECTION=" + from}, {"sshd", ""}}, true, from},
+		"only a terminal's name":    {[]proc{{"su", ""}, {"tmux: server", "SSH_TTY=/dev/pts/0"}}, true, ""},
+		"variables without a value": {[]proc{{"bash", "SSH_CONNECTION=\x00SSH_TTY="}}, false, ""},
+		"another account's":         {[]proc{{"sh", "HOME=/x"}, {"su", "-"}, {"bash", "-"}, {"sshd", "-"}}, true, ""},
+		"dropbear":                  {[]proc{{"ash", "-"}, {"dropbear", "-"}}, true, ""},
+		"a name with spaces":        {[]proc{{"tmux: server) S 1 (", ""}, {"sshd", ""}}, true, ""},
+		"nothing above is shown":    {nil, false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			procDir = t.TempDir()

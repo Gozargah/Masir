@@ -2,14 +2,18 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/identity"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -142,17 +146,13 @@ func TestATrialNeverGoesBackToTheTunnel(t *testing.T) {
 	}
 	try(t, s, 100*time.Millisecond)
 	waitTrialOver(t, s)
-	if s.xray.Running() {
-		t.Fatal("the trial went back to a tunnel")
-	}
+	wantRuns(t, s, true, true, false)
 	s.mu.Lock()
 	s.lastErr = "something"
 	s.retryLocked(context.Background())
 	s.mu.Unlock()
-	if s.xray.Running() {
-		t.Fatal("a retry brought the tunnel back")
-	}
-	wantSaved(t, s, true, true)
+	wantRuns(t, s, true, true, false)
+	wantSaved(t, s, true, false) // nor does the next start
 }
 
 func TestNothingIsOnTrialWhenTheTunnelIsOnAlready(t *testing.T) {
@@ -323,5 +323,274 @@ func TestStartTunTrialRefusals(t *testing.T) {
 	}
 	if err := endTrial(s, "", true); reasonOf(err) != "TRIAL_OVER" {
 		t.Fatalf("ending no trial = %v, want TRIAL_OVER", err)
+	}
+}
+
+// started is a daemon that starts with a saved tunnel.
+func started(t *testing.T, before func(*Server)) *Server {
+	t.Helper()
+	old := mayTunnel
+	mayTunnel = func(identity.Identity) bool { return true }
+	t.Cleanup(func() { mayTunnel = old })
+	s := newTestServer(t)
+	s.state.Settings.Power, s.state.Settings.Tun = true, true
+	if err := store.Save(s.dir, s.state); err != nil {
+		t.Fatal(err)
+	}
+	if before != nil {
+		before(s)
+	}
+	boot(t.Context(), t, s, s.dir)
+	return s
+}
+
+func command(t *testing.T, seconds int) (*startrequest.Held, func(*Server)) {
+	t.Helper()
+	h := new(startrequest.Held)
+	return h, func(s *Server) {
+		held, err := startrequest.Hold(s.dir, os.Getuid(), startrequest.Request{ID: "cmd", Seconds: seconds})
+		if err != nil {
+			t.Fatal(err)
+		}
+		*h = *held
+		t.Cleanup(h.Release)
+	}
+}
+
+func TestACommandStartsTheSavedTunnelOnTrial(t *testing.T) {
+	_, ask := command(t, 30)
+	s := started(t, ask)
+	wantRuns(t, s, true, true, true)
+	wantSaved(t, s, true, false) // a crash or a reboot now leaves the tunnel off
+	if left := time.Until(time.UnixMilli(s.status().TunTrialEndsAtMs)); left < 20*time.Second || left > 30*time.Second {
+		t.Fatalf("the trial ends in %s, want 30s", left)
+	}
+	if err := endTrial(s, "cmd", true); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns(t, s, true, true, true)
+	wantSaved(t, s, true, true)
+}
+
+func TestACommandsTrialGoesBackToProxyMode(t *testing.T) {
+	_, ask := command(t, 30)
+	s := started(t, ask)
+	if err := endTrial(s, "cmd", false); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns(t, s, true, true, false)
+	wantSaved(t, s, true, false)
+}
+
+// Whoever confirms may be gone, so the daemon ends the trial by its own clock.
+func TestACommandsTrialEndsByItself(t *testing.T) {
+	h, ask := command(t, 1) // shorter than any command may ask for
+	s := started(t, ask)
+	h.Release()
+	s.mu.Lock()
+	if left := time.Until(s.trial.ends); left > minTrialSeconds*time.Second || left < time.Second {
+		t.Errorf("the trial ends in %s, want at most %ds", left, minTrialSeconds)
+	}
+	trial := s.trial
+	s.mu.Unlock()
+	s.trialExpired(trial)
+	wantRuns(t, s, true, true, false)
+	wantSaved(t, s, true, false)
+}
+
+// A daemon that comes back during a trial, while the command still waits, has no tunnel.
+func TestACrashDuringACommandsTrialLeavesTheTunnelOff(t *testing.T) {
+	_, ask := command(t, 30)
+	s := started(t, ask)
+	next := newTestServer(t)
+	s.BeginShutdown()
+	boot(t.Context(), t, next, s.dir)
+	wantRuns(t, next, true, true, false)
+	if next.status().TunTrialEndsAtMs != 0 {
+		t.Fatal("the next daemon tries the tunnel again")
+	}
+}
+
+func TestABootWithNobodyThereIsNoTrial(t *testing.T) {
+	h, ask := command(t, 30)
+	for name, before := range map[string]func(*Server){
+		"no request": nil,
+		"a dead command's file": func(s *Server) {
+			raw := []byte(`{"id":"cmd","seconds":30}`)
+			if err := os.WriteFile(startrequest.Path(s.dir), raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := started(t, before)
+			wantRuns(t, s, true, true, true)
+			wantSaved(t, s, true, true)
+			if s.status().TunTrialEndsAtMs != 0 {
+				t.Fatal("a boot is on trial")
+			}
+		})
+	}
+	// Nothing to try: the command changes nothing.
+	t.Run("idle", func(t *testing.T) {
+		s := started(t, func(s *Server) { ask(s); s.StartIdle() })
+		wantSaved(t, s, true, true)
+		if s.trial != nil {
+			t.Fatal("an idle daemon tries the tunnel")
+		}
+	})
+	h.Release()
+}
+
+func TestATunnelThatCannotBeTriedSafelyStaysOff(t *testing.T) {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs a directory that can't be written to")
+	}
+	_, ask := command(t, 30)
+	s := started(t, func(s *Server) {
+		ask(s)
+		// What Boot itself writes first.
+		if err := os.MkdirAll(filepath.Join(s.dir, "subscriptions"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(s.dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(s.dir, 0o700) })
+	})
+	if s.trial != nil || s.state.Settings.Tun {
+		t.Fatal("the tunnel comes up without a way back")
+	}
+}
+
+// A setup changes what the person is judging, so it waits. Nothing is downloaded or changed
+// for it, and the trial goes on.
+func TestNoSetupIsAppliedDuringATrial(t *testing.T) {
+	p := newProvider(t)
+	for name, keep := range map[string]bool{"kept": true, "not kept": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestServer(t)
+			doc := setupDoc(t, p)
+			id := try(t, s, longTrial)
+			before, asked := everything(t, s), p.requests()
+			if _, err := tryApply(s, doc); reasonOf(err) != "TUNNEL_ON_TRIAL" || status.Code(err) != codes.FailedPrecondition {
+				t.Fatalf("apply = %v, want TUNNEL_ON_TRIAL", err)
+			}
+			if p.requests() != asked {
+				t.Error("it downloaded something first")
+			}
+			if len(apply(t, s, doc, dryRun).Changes) == 0 {
+				t.Error("a dry run changes nothing, and should say what it would")
+			}
+			same(t, before, everything(t, s))
+			wantRuns(t, s, true, true, true)
+			if err := endTrial(s, id, keep); err != nil {
+				t.Fatal(err)
+			}
+			apply(t, s, doc)
+			wantSaved(t, s, keep, keep)
+		})
+	}
+}
+
+// A trial that begins while a setup downloads what it needs stops the setup.
+func TestATrialThatBeginsDuringADownload(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	doc := setupDoc(t, p)
+	id, tried := "", sync.Once{}
+	p.asking = func() { tried.Do(func() { id = try(t, s, longTrial) }) }
+	if _, err := tryApply(s, doc); reasonOf(err) != "TUNNEL_ON_TRIAL" {
+		t.Fatalf("apply = %v, want TUNNEL_ON_TRIAL", err)
+	}
+	if n := len(subscriptions(t, s)); n != 0 {
+		t.Errorf("%d subscriptions were saved", n)
+	}
+	wantSaved(t, s, false, false)
+	if err := endTrial(s, id, false); err != nil {
+		t.Fatal(err)
+	}
+	wantRuns(t, s, false, false, false)
+}
+
+// A setup that is in place when a trial begins outlives it.
+func TestATrialThatEndsKeepsTheSetup(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	doc := setupDoc(t, p)
+	apply(t, s, doc)
+	before := everything(t, s)
+	if err := endTrial(s, try(t, s, longTrial), false); err != nil {
+		t.Fatal(err)
+	}
+	same(t, before, everything(t, s))
+	if res := apply(t, s, doc); len(res.Changes) != 0 {
+		t.Errorf("the trial took something back:\n%s", lines(res.Changes))
+	}
+}
+
+// However a change is saved, the trial isn't in it.
+func TestASaveHookNeverSeesTheTrial(t *testing.T) {
+	s := newTestServer(t)
+	try(t, s, longTrial)
+	err := s.changeWith(t.Context(), "", func(st *store.State) error { st.Settings.AllowLAN = true; return nil }, changeHooks{
+		save: func(prev, next store.State) error {
+			if prev.Settings.Power || prev.Settings.Tun || next.Settings.Power || next.Settings.Tun || !next.Settings.AllowLAN {
+				t.Errorf("saved %+v after %+v", next.Settings, prev.Settings)
+			}
+			return nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// halfASetup leaves the files as a daemon does that died while it saved a setup.
+func halfASetup(t *testing.T, dir string) {
+	t.Helper()
+	old, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, _ := json.Marshal(map[string]any{"files": map[string]any{"settings.json": old, "inbounds.json": nil}})
+	for name, data := range map[string][]byte{setupJournal: journal, "inbounds.json": []byte(`[{"tag":"half"}]`)} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The undo has the tunnel as it was saved before, which is on. It mustn't come after the trial
+// saved it as off, or the start after this one brings the tunnel up with nobody there.
+func TestAnUndoneSetupDoesNotBringTheTunnelBack(t *testing.T) {
+	_, ask := command(t, 30)
+	s := started(t, func(s *Server) {
+		halfASetup(t, s.dir)
+		ask(s)
+	})
+	if s.status().TunTrialEndsAtMs == 0 {
+		t.Fatal("no trial")
+	}
+	wantSaved(t, s, true, false)
+}
+
+// A setup that couldn't be undone when it failed is undone before anything else is saved, or
+// the next start would put its older files over that.
+func TestASaveComesAfterAnUndo(t *testing.T) {
+	s := newTestServer(t)
+	if err := store.Save(s.dir, s.state); err != nil {
+		t.Fatal(err)
+	}
+	id := try(t, s, longTrial)
+	halfASetup(t, s.dir)
+	if err := endTrial(s, id, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, setupJournal)); !os.IsNotExist(err) {
+		t.Fatalf("the next start would undo the confirmed tunnel: %v", err)
+	}
+	wantSaved(t, s, true, true)
+	if st, err := store.Load(s.dir); err != nil || len(st.Inbounds) != 0 {
+		t.Errorf("half a setup is left: %v, %v", st.Inbounds, err)
 	}
 }

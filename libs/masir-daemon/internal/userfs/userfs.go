@@ -71,10 +71,23 @@ func Write(path string, data []byte) error { return write(path, data, true) }
 func WriteOutput(path string, data []byte) error { return write(path, data, false) }
 
 func write(path string, data []byte, sync bool) error {
-	if p := current(); p != nil {
-		return p.write(path, data, sync)
+	tmp, err := stage(path, data, sync)
+	if err != nil {
+		return err
 	}
-	return writePlain(path, data, sync)
+	if err := Rename(tmp, path); err != nil {
+		_ = Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+// stage writes data to a temporary file beside path, for a Rename to put in its place.
+func stage(path string, data []byte, sync bool) (tmp string, err error) {
+	if p := current(); p != nil {
+		return p.stage(path, data, sync)
+	}
+	return stagePlain(path, data, sync)
 }
 
 // MkdirAll creates dir and any missing parents, mode 0700 for dir itself.
@@ -184,60 +197,51 @@ func RemoveAll(path string) error {
 	return p.root.RemoveAll(r)
 }
 
-func (p *pin) write(path string, data []byte, sync bool) error {
+func (p *pin) stage(path string, data []byte, sync bool) (string, error) {
 	r, err := p.rel(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	dir, base := filepath.Split(r)
-	tmp := filepath.Join(dir, "."+base+"-"+randomSuffix())
+	name := "." + filepath.Base(r) + "-" + randomSuffix()
+	tmp := filepath.Join(filepath.Dir(r), name)
 	f, err := p.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer p.root.Remove(tmp) // no-op after a successful rename
 	if p.chown {
-		if err := f.Chown(p.uid, p.gid); err != nil {
-			f.Close()
-			return err
-		}
+		err = f.Chown(p.uid, p.gid)
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
+	if err = fill(f, data, sync, err); err != nil {
+		_ = p.root.Remove(tmp)
+		return "", err
 	}
-	if sync {
-		if err := f.Sync(); err != nil {
-			f.Close()
-			return err
-		}
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return p.root.Rename(tmp, r)
+	return filepath.Join(filepath.Dir(path), name), nil
 }
 
-func writePlain(path string, data []byte, sync bool) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+func stagePlain(path string, data []byte, sync bool) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer os.Remove(tmp.Name()) // no-op after a successful rename
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
+	if err := fill(f, data, sync, nil); err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
 	}
-	if sync {
-		if err := tmp.Sync(); err != nil {
-			tmp.Close()
-			return err
-		}
+	return f.Name(), nil
+}
+
+// fill writes data to f and closes it, unless err says that preparing it failed already.
+func fill(f *os.File, data []byte, sync bool, err error) error {
+	if err == nil {
+		_, err = f.Write(data)
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	if err == nil && sync {
+		err = f.Sync()
 	}
-	return os.Rename(tmp.Name(), path)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
 }
 
 // tempName matches the names write gives its temporary files, with the target's name in
@@ -252,6 +256,21 @@ func TempTarget(name string) (string, bool) {
 		return "", false
 	}
 	return m[1], true
+}
+
+// RemoveLeftovers deletes the temporary files in dir that a process that died during a write
+// left behind: hidden copies, credentials included, of the files that ours names. No write to
+// those files may be going on. What can't be deleted now is left for the next time.
+func RemoveLeftovers(dir string, ours func(target string) bool) {
+	entries, err := ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if target, ok := TempTarget(e.Name()); ok && e.Type().IsRegular() && ours(target) {
+			_ = Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // mkdirAllIn creates the missing directories of rel inside root, mode 0700 for the last

@@ -463,6 +463,7 @@ steps() {
 # unasked what: sudo needs the password and has no terminal to ask on. masir says so itself, and
 # changes nothing.
 unasked() {
+	typed 'masir disconnect; masir daemon stop' # a saved tunnel would put a starting daemon on trial
 	for step in 'daemon enable' 'connect --no-check --yes'; do
 		quiet "masir $step"
 		[ "$code" = 1 ] && [ "$took" -lt 10 ] && says 'sudo can ask for your password only in a terminal.*ssh -t.*NOPASSWD.*as root: *masir daemon enable --user '"$uid" &&
@@ -504,7 +505,7 @@ both() {
 	typed 'masir connect --no-check --yes'
 	[ "$(sudo_prompts)$(doas_prompts)" = 01 ] && says 'doas asks for your password' && ! says 'sudo asks' && within 5 session_up &&
 		ok "$rule: the tunnel's daemon, one password" || bad "$rule: session: exit $code: $(said)"
-	typed 'masir daemon stop'
+	typed 'masir disconnect; masir daemon stop' # a saved tunnel would put a starting daemon on trial
 	within 10 none_left || bad "$rule: the session's daemon stays"
 	quiet 'masir daemon enable'
 	[ "$code" = 1 ] && [ "$took" -lt 5 ] && says 'doas can ask for your password only in a terminal' && [ ! -e "$definition" ] &&

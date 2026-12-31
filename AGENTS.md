@@ -123,11 +123,23 @@ subscriptions while smoke-testing unless that is the change under test.
   anything. Meanwhile `s.state` is what runs, and every save goes through `trial.saved`, so a
   restart, a crash or `BeginShutdown` goes back by itself. An explicit `SetPower` or
   `SetTunEnabled` ends the trial and is saved. When a trial ends the tunnel must be down
-  whatever else fails, even if the saved state asks for it (then the daemon idles). The CLI
+  whatever else fails, and saved as off (`goBackTo`): the next start has nobody to ask. The CLI
   asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
-  a frozen terminal still arrive. Whether a session is remote can't be read from the
-  environment alone: `su -` clears it, so `sshAbove` asks the processes above. Keep both RPCs separate from `SetPower`: an older daemon
-  must refuse a trial, not ignore a field and keep the tunnel.
+  a frozen terminal still arrive. With nobody to ask, `sshReplies` judges the session itself,
+  or else `wayBack`: the way its replies take, which on Linux isn't the way of a
+  new connection to the client. Whether a session is remote can't be read from the
+  environment alone: sudo, doas and `su -` clear it, so `sshAbove`, the one place that decides it, asks
+  the processes above. Keep both RPCs separate from `SetPower`: an older daemon must refuse a
+  trial, not ignore a field and keep the tunnel.
+- **A person's command is on trial, a boot is not.** `masir daemon start`, `restart` and
+  `enable` go through `daemonStarter`, which keeps a start request
+  (`libs/masir-core/startrequest`) locked while it runs; `Boot` begins the trial only while
+  that lock is held. Never decide by the file, its age or an argument in a service
+  definition: those outlive the command, and a boot would then lose its tunnel. It works the
+  same under every service manager, so keep it out of the systemd, OpenRC, launchd and Windows
+  code. The request goes to the directory of whom the daemon serves (`servedDir`), so
+  `definedUser` must be able to read the uid from every kind of service definition. What a
+  command refuses, it refuses before it announces a trial.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps
@@ -160,7 +172,8 @@ subscriptions while smoke-testing unless that is the change under test.
   runs. Work that restarts the service for an update goes through `holdTrafficFn`
   (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
   ends after `hold.Limit` whatever the new version does, a tunnel on trial isn't held, a
-  failed hold never stops an update, and it is its own process with nothing left behind when it dies. Don't replace it
+  failed hold never stops an update, and it is its own process with nothing left behind when
+  it dies. Don't replace it
   with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
   system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
   `docs/updates.md`.
@@ -201,6 +214,8 @@ subscriptions while smoke-testing unless that is the change under test.
   way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
   the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
   only for wordings it knows, and it is no reason to use doas.
+- **One list of exit codes.** `exit_code.go` has them all and README's table says what they
+  mean: a number means the same whichever command returns it. Add new ones to both.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the
   socket a daemon actually answers on, and the tail of the daemon's log; the daemon
   logs a timestamped `starting:` line before it resolves its user. Keep both: ten
@@ -229,6 +244,22 @@ subscriptions while smoke-testing unless that is the change under test.
   own binary and restarts the service only when the file changed (the CLI and the app call
   it after a daemon update). A change to the unit must keep that path working, or existing
   installs never see it.
+- **On Linux the daemon owns the tunnel's routes, not Xray.** Default routes live in table
+  7353, behind policy rules right before main's (`internal/linuxroutes`,
+  `docs/linux-tun-routing.md`); never put one in the main table, where it takes the replies
+  of SSH and published ports with it. `inet masir_tun` marks replies with one bit
+  (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
+  routes and remove them after: Xray resets a connection it doesn't know. That is also why
+  a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
+  stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
+  measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
+  address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
+  session across every change.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
+  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
+  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
+  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
+  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).
@@ -278,6 +309,27 @@ subscriptions while smoke-testing unless that is the change under test.
   `scripts/build-gui.sh` and `scripts/dev-gui.sh`) compile
   `apps/masir-gui/router_transition_patched.go`, so the normal test loop uses the stock
   router and `router_transition_stock.go`. Edit the transition in `app.pageTransition`.
+- **Rows are reordered by dragging, up and down alone.** Give `listState` a `Reorder` and a
+  `Lifted` look (`reorder.go`, `list_state.go`); no menu or button moves a row, the command
+  line has those. `patches/mygo-list-reorder-room.patch` keeps the row dragged in its
+  column and inside its list, and has the other rows slide out of its way, so the gap is
+  where a drop puts it. The slide only paints: a row keeps its place in the layout and shows
+  beside it, as a `Draggable` does. The patch changes nothing in MyGo's API, so there is no
+  `mygo_patched` code for it, and the stock MyGo of the headless tests draws a line and lets
+  the row follow the pointer sideways: its own tests are in the patch
+  (`ui/masir_reorder_lock_test.go`, run with `GOWORK=off go test ./ui` in a patched copy of
+  MyGo), and by hand a drag in a `make gui-dev` window shows it. A row's child must not take
+  `OnPointer`, which stops a drag that starts there; its context menu goes in
+  `listState.Menu`. A list under a search offers no drag: what is between two rows isn't shown.
+  A list with other rows in it, as headers or the hint under the rules, sets
+  `listState.Group`, so a row is dropped only in its own group;
+  `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
+  `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
+- **A provider's list keeps the provider's order.** The order a person gives the servers of
+  a subscription is saved beside it (`order.json`) and laid over what the daemon lists
+  (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go
+  by the provider's list, so a move of a row can't change what runs. Don't look servers up
+  in the arranged list. My Servers has no provider: its own list is reordered.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the
@@ -294,6 +346,18 @@ subscriptions while smoke-testing unless that is the change under test.
   moved Masir.app is repaired, and "Remove" records `cli-install=off` in app data so the
   next launch does not reinstall it. `MASIR_CLI_INSTALL=1` forces the install from a
   development build; `MASIR_NO_CLI_INSTALL=1` disables it.
+- **What a person sets up belongs in `masir export`.** A new setting needs a line in
+  `setupfile.SettingsOf` and in the `settings` table of `internal/setup`; anything else needs
+  a field in `setupfile.File`, a step in `internal/setup`, and a line in `docs/setup-file.md`.
+  A change that older files can't mean needs a new format version.
+- **A setup is applied whole or not at all.** `ApplySetup` plans on a `subs.Draft` and a copy
+  of the state, downloads before the change, applies Xray once through `changeWith`, and saves
+  every file with `userfs.WriteTogether`; `Boot` undoes one that was cut short. Don't apply a
+  part of a setup through another request, and don't let the CLI fall back to single requests
+  when the daemon is older. During a tunnel's trial it is refused (`setupMustWaitLocked`), before
+  a download and again under the lock. Every save of the state goes through `saveDiff` or a hook
+  that gets `trial.saved`; `saveDiff` finishes an undo first, or the next start would put older
+  files over what it saved, a tunnel among them.
 - **Geo files are verified, not just downloaded.** `scripts/fetch-geo.sh` checks an
   existing `build/geo` file against the source sum and downloads to a temporary file; a
   killed download must never leave a truncated `.dat` that later builds reuse. Use

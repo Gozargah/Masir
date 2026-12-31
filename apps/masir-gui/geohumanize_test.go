@@ -97,17 +97,18 @@ func TestRuleInfoHumanization(t *testing.T) {
 	tests := []struct {
 		json     string
 		wantTit  string
-		wantSec  string
+		wantSum  string
 		wantFlag bool
 		wantIcon *ui.SVG
 	}{
-		{`{"domain":["geosite:category-ir"]}`, "Iran Websites", "Website Categories", true, iconGlobe},
-		{`{"domain":["geosite:category-ai-!cn"]}`, "AI (Excluding China)", "Website Categories", false, iconGlobe},
-		{`{"domain":["geosite:category-ai-cn"]}`, "AI China", "Website Categories", true, iconGlobe},
-		{`{"domain":["geosite:category-bank-ir"]}`, "Iran Banks", "Website Categories", true, iconGlobe},
-		{`{"ip":["geoip:private"]}`, "Private IPs", "IP Ranges & Ports", false, iconLayers},
-		{`{"ip":["geoip:ir"]}`, "Iran", "IP Ranges & Ports", true, iconLayers},
-		{`{"ip":["geoip:cn"]}`, "China", "IP Ranges & Ports", true, iconLayers},
+		{`{"domain":["geosite:category-ir"]}`, "Iran Websites", "", true, iconGlobe},
+		{`{"domain":["geosite:category-ai-!cn"]}`, "AI (Excluding China)", "", false, iconGlobe},
+		{`{"domain":["geosite:category-ai-cn"]}`, "AI China", "", true, iconGlobe},
+		{`{"domain":["geosite:category-bank-ir"]}`, "Iran Banks", "", true, iconGlobe},
+		{`{"ip":["geoip:private"]}`, "Private IPs", "", false, iconLayers},
+		{`{"ip":["geoip:ir"]}`, "Iran", "IPs", true, iconLayers},
+		{`{"ip":["geoip:de"],"network":"tcp"}`, "Germany", "IPs TCP", true, iconLayers},
+		{`{"ip":["geoip:cn"]}`, "China", "IPs", true, iconLayers},
 	}
 
 	for _, tc := range tests {
@@ -116,8 +117,8 @@ func TestRuleInfoHumanization(t *testing.T) {
 		if inf.title != tc.wantTit {
 			t.Errorf("ruleInfo(%s) title = %q, want %q", tc.json, inf.title, tc.wantTit)
 		}
-		if inf.section != tc.wantSec {
-			t.Errorf("ruleInfo(%s) section = %q, want %q", tc.json, inf.section, tc.wantSec)
+		if inf.summary != tc.wantSum {
+			t.Errorf("ruleInfo(%s) summary = %q, want %q", tc.json, inf.summary, tc.wantSum)
 		}
 		if tc.wantFlag && inf.flag == "" {
 			t.Errorf("ruleInfo(%s) expected flag, got empty", tc.json)
