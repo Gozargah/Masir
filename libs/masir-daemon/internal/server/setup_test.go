@@ -400,6 +400,33 @@ func TestWhatTheFileDoesntHave(t *testing.T) {
 	}
 }
 
+// A new rule pushes the others down, and that isn't a move of theirs.
+func TestAddingARuleFirstIsOneChange(t *testing.T) {
+	s := newTestServer(t)
+	doc := func(names ...string) string {
+		var rules []string
+		for _, n := range names {
+			rules = append(rules, fmt.Sprintf(`{"name":%q,"match":{"domain":["%s.example"]},"target":"block"}`, n, n))
+		}
+		return `{"version":1,"rules":[` + strings.Join(rules, ",") + `]}`
+	}
+	apply(t, s, doc("a", "b"))
+	for _, tc := range []struct {
+		doc, want, order string
+	}{
+		{doc("new", "a", "b"), "add rule new: goes to block", "new a b"},
+		{doc("last"), "add rule last: goes to block", "last new a b"}, // the others stay after it
+		{doc("last", "x", "a", "new", "b"), "add rule x: goes to block\nchange rule new: moved to position 4", "last x a new b"},
+	} {
+		if got := lines(apply(t, s, tc.doc).Changes); got != tc.want {
+			t.Errorf("changes:\n%s\nwant:\n%s", got, tc.want)
+		}
+		if got := ruleOrder(t, s); got != tc.order {
+			t.Errorf("rules in order: %s, want %s", got, tc.order)
+		}
+	}
+}
+
 func TestAFileThatCantBeAppliedChangesNothing(t *testing.T) {
 	rule := func(r string) string { return `{"version":1,"rules":[` + r + `]}` }
 	s := newTestServer(t)
@@ -487,6 +514,32 @@ func TestARedactedSetupIsRefused(t *testing.T) {
 	_, err = tryApply(s, string(raw))
 	contains(t, strings.Join(setupProblems(err), "\n"), `Subscription "One": its secret was left out`, `Server "Home": its secret`,
 		`Outbound "exit": its secret`, `Inbound "extra": its secret`, "settings.dohDns: its secret")
+}
+
+// The address of a DNS server can name an account, and what apply prints ends up in the logs
+// of a CI.
+func TestADNSServersAddressIsntShown(t *testing.T) {
+	s := newTestServer(t)
+	doc := func(address string) string {
+		return fmt.Sprintf(`{"version":1,"settings":{"mixedPort":%d,"dohDns":%q}}`, s.state.Settings.ProxyPort, address)
+	}
+	none := fmt.Sprintf(`{"version":1,"settings":{"mixedPort":%d}}`, s.state.Settings.ProxyPort)
+	for _, tc := range []struct {
+		doc     string
+		options []setupOption
+		want    string // of the changes, and then of what isn't in the file
+	}{
+		{doc("https://dns.example/my-account"), nil, "change setting dohDns: https://1.1.1.1/dns-query → dns.example"},
+		{none, nil, "setting dohDns: dns.example"},
+		{doc("https://dns.example/my-account-2"), nil, "change setting dohDns: a new address at dns.example"},
+		{doc("https://me:my-account@other.example/my-account"), nil, "change setting dohDns: dns.example → other.example"},
+		{none, []setupOption{prune}, "change setting dohDns: other.example → https://1.1.1.1/dns-query"},
+	} {
+		res := apply(t, s, tc.doc, tc.options...)
+		if got := strings.TrimSpace(lines(res.Changes) + lines(res.NotInSetup)); got != tc.want {
+			t.Errorf("got  %s\nwant %s", got, tc.want)
+		}
+	}
 }
 
 // The heart of it: whatever step fails, and however late, what is saved and what runs are
@@ -873,6 +926,77 @@ func TestARuleThatLostItsServer(t *testing.T) {
 				t.Errorf("changes:\n%s", lines(res.Changes))
 			}
 		})
+	}
+}
+
+// The names are those the file leaves: with the old one it would work here once, and nowhere
+// else.
+func TestAFileThatStillUsesAnOldNameIsRefused(t *testing.T) {
+	p := newProvider(t)
+	full := setupDoc(t, p)
+	withActive := func(ref string) string {
+		return strings.Replace(full, `"active": {"subscription": "Two", "server": "Rome"}`, `"active": `+ref, 1)
+	}
+	noRules := func(doc string) string { // so that only the active server names it
+		head, rest, _ := strings.Cut(doc, `"rules": [`)
+		_, tail, _ := strings.Cut(rest, "\n  ],")
+		return head + `"rules": [],` + tail
+	}
+	const oneSub, homeServer = `{"name": "One", "url": "URL/one-token", "interval": 360},`, `{"name": "Home", "config": HOME}, `
+	fill := strings.NewReplacer("URL", p.URL, "HOME", named("Home", "home.example.com"))
+	for name, tc := range map[string]struct {
+		active, old, new string // the edit, and what is active before it
+		options          []setupOption
+		want             string
+	}{
+		"a renamed subscription": {`{"subscription": "One", "server": "Berlin"}`, `"name": "One"`, `"name": "Uno"`, nil, `no subscription is called "One"`},
+		"a renamed own server":   {`{"server": "Home"}`, `"name": "Home"`, `"name": "House"`, nil, `no server of your own called "Home"`},
+		"a removed subscription": {`{"subscription": "One", "server": "Berlin"}`, fill.Replace(oneSub), ``, []setupOption{prune}, `no subscription is called "One"`},
+		"a removed own server":   {`{"server": "Home"}`, fill.Replace(homeServer), ``, []setupOption{prune}, `no server of your own called "Home"`},
+	} {
+		for by, doc := range map[string]string{"Rule": full, "Active server": noRules(withActive(tc.active))} {
+			t.Run(name+", "+by, func(t *testing.T) {
+				edited := strings.Replace(doc, tc.old, tc.new, 1)
+				if edited == doc {
+					t.Fatal("the file wasn't edited")
+				}
+				s := newTestServer(t)
+				apply(t, s, doc)
+				before := everything(t, s)
+				_, err := tryApply(s, edited, tc.options...)
+				if status.Code(err) != codes.InvalidArgument {
+					t.Fatalf("got %v", err)
+				}
+				contains(t, strings.Join(setupProblems(err), "\n"), "SETUP_INVALID", by, tc.want)
+				same(t, before, everything(t, s))
+			})
+		}
+	}
+}
+
+// A rule may keep naming a server that was gone already, but by the names the file leaves.
+func TestARuleThatLostItsServerInARenamedSubscription(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	apply(t, s, setupDoc(t, p))
+	p.set("/one-token", "Paris")
+	if _, err := s.UpdateSubscription(context.Background(), &pb.UpdateSubscriptionRequest{Id: subscriptions(t, s)[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := export(t, s)
+	renamed := strings.Replace(doc, `"name": "One"`, `"name": "Uno"`, 1)
+	before := everything(t, s)
+	if _, err := tryApply(s, renamed); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a rule with the old name: %v", err)
+	}
+	same(t, before, everything(t, s))
+
+	renamed = strings.Replace(renamed, `"subscription": "One"`, `"subscription": "Uno"`, 1)
+	if got := lines(apply(t, s, renamed).Changes); got != `change subscription One: renamed to "Uno"` {
+		t.Errorf("changes:\n%s", got)
+	}
+	if res := apply(t, s, renamed); len(res.Changes) > 0 {
+		t.Errorf("a second time:\n%s", lines(res.Changes))
 	}
 }
 

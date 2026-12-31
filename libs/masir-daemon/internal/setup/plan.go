@@ -63,10 +63,7 @@ type source struct {
 func Make(in Input) *Plan {
 	p := &planner{Input: in, Plan: &Plan{State: in.Saved.Clone(), Fetch: map[string]string{}},
 		newOwn: map[string]bool{}, touched: map[string]bool{}}
-	p.before = append(p.before, setupfile.Source{ID: subs.LocalID, Own: true, Servers: entries(in.Subs.Own())})
-	for _, s := range in.Subs.Subscriptions() {
-		p.before = append(p.before, setupfile.Source{ID: s.ID, Name: s.Name, Servers: entries(s.Configs)})
-	}
+	p.before = sources(in.Subs)
 	activeBefore, damaged := in.Subs.Active()
 
 	// Servers come first, for rules and the selection to name, and removals of what the file
@@ -80,6 +77,14 @@ func Make(in Input) *Plan {
 	p.planSettings()
 	p.Changes = append(p.Changes, removals...)
 	return p.Plan
+}
+
+func sources(d *subs.Draft) []setupfile.Source {
+	out := []setupfile.Source{{ID: subs.LocalID, Own: true, Servers: entries(d.Own())}}
+	for _, s := range d.Subscriptions() {
+		out = append(out, setupfile.Source{ID: s.ID, Name: s.Name, Servers: entries(s.Configs)})
+	}
+	return out
 }
 
 func entries(configs []subs.Config) []setupfile.Entry {
@@ -334,7 +339,7 @@ func (p *planner) planSettings() {
 			// can't take unmatched traffic before there is one.
 			keep := s.key == "analytics" || (s.key == "routingMode" && def == string(store.FallbackProxy) && !hasActive())
 			if !p.Prune || keep {
-				p.Kept = append(p.Kept, Change{Kind: "setting", Name: s.key, Detail: shown(have)})
+				p.Kept = append(p.Kept, Change{Kind: "setting", Name: s.key, Detail: s.shown(have)})
 				continue
 			}
 			v = def
@@ -349,13 +354,22 @@ func (p *planner) planSettings() {
 		if err := s.set(&p.State.Settings, v); err != nil {
 			p.bad("settings.%s: %s.", s.key, plain(err))
 		}
-		p.change("change", "setting", s.key, shown(have)+" → "+shown(v))
+		detail := s.shown(have) + " → " + s.shown(v)
+		if s.shown(have) == s.shown(v) {
+			detail = "a new address at " + s.shown(v)
+		}
+		p.change("change", "setting", s.key, detail)
 	}
 }
 
-func shown(v string) string {
-	if v == "" {
+// shown is a value for people. The address of a person's own DNS server can name their
+// account, as Redact knows, so only its host is shown.
+func (s setting) shown(v string) string {
+	switch {
+	case v == "":
 		return "(none)"
+	case s.key == "dohDns" && v != setupfile.PublicDNS:
+		return hostOf(v)
 	}
 	return v
 }
@@ -443,6 +457,18 @@ func pick(same []found, ref setupfile.Ref) found {
 	}
 }
 
+// lost reports whether ref means a server that a rule here, or the selection, still has
+// although it was gone before this plan. One that the plan itself renames or removes isn't
+// lost: the file has to stop naming it. ref has to use the names the plan leaves, by which the
+// same file is read the next time.
+func (p *planner) lost(ref setupfile.Ref, subID, serverID, name string) bool {
+	if _, here := setupfile.Describe(p.before, subID, serverID, name); here {
+		return false
+	}
+	now, _ := setupfile.Describe(sources(p.Subs), subID, serverID, name)
+	return now == ref
+}
+
 // missing deals with a server that isn't here. The subscription that should have it is
 // refreshed once; after that the file can't be used. It reports whether to wait for that.
 func (p *planner) missing(what string, f found) bool {
@@ -471,8 +497,6 @@ func (p *planner) planRules() {
 		var was *store.Rule
 		if at := slices.IndexFunc(have, func(h store.Rule) bool { return h.Tag == r.Name }); at >= 0 {
 			was = &have[at]
-		} else {
-			order = append(order, r.Name)
 		}
 		wanted = append(wanted, r.Name)
 		next, changed := p.planRule(r, was)
@@ -553,20 +577,18 @@ func (p *planner) planRule(r *setupfile.Rule, was *store.Rule) (next store.Rule,
 		goes = r.Via.String() + "; " + missingText(r.IfMissing)
 		f := p.find(*r.Via)
 		here := f.why == "" && !f.later
-		described := false
+		lost := false
 		if was != nil && was.Target.Kind == store.TargetConfig {
 			t := was.Target
 			c, ok := p.Subs.Find(t.SubscriptionID, t.ConfigID, t.Name)
 			sameTarget = here && ok && t.SubscriptionID == f.subID && c.ID == f.c.ID
-			ref, _ := setupfile.Describe(p.before, t.SubscriptionID, t.ConfigID, t.Name)
-			described = ref == *r.Via
+			lost = p.lost(*r.Via, t.SubscriptionID, t.ConfigID, t.Name)
 		}
 		switch {
 		case sameTarget:
 		case here:
 			next.Target = store.Target{Kind: store.TargetConfig, SubscriptionID: f.subID, ConfigID: f.c.ID, Name: f.c.Name}
-		case described:
-			// The file means the server this rule is already pinned to, here or gone.
+		case lost: // and the rule stays pinned to it
 			sameTarget = true
 		case f.later || p.missing(fmt.Sprintf("Rule %q", r.Name), f):
 			// Any server will do to check the rest of the rule.
@@ -641,8 +663,8 @@ func (p *planner) planActive(was subs.Active, damaged error) {
 			return
 		}
 		have, _ := setupfile.Describe(p.before, was.SubscriptionID, was.ConfigID, was.Name)
-		if !here && have == ref {
-			return // the server that is already active, and may be gone from its list
+		if !here && p.lost(ref, was.SubscriptionID, was.ConfigID, was.Name) {
+			return // the server that is already active, and is gone from its list
 		}
 		now = have.String() + " → "
 		// Not another one with its name: its subscription may be gone too, and has only an id.
@@ -685,8 +707,8 @@ type ruleMove struct {
 	to   int // the index the rule ends up at
 }
 
-// movesTo says how order becomes want, which holds the same names, with as few moves as it
-// can.
+// movesTo says how order becomes want, with as few moves as it can. want has every name in
+// order. One that only want has is new: it isn't moved, and neither is what it comes before.
 func movesTo(order, want []string) []ruleMove {
 	// The longest run of rules that are already in the right order stays where it is.
 	at := make(map[string]int, len(order))
@@ -695,10 +717,14 @@ func movesTo(order, want []string) []ruleMove {
 	}
 	best, prev := make([]int, len(want)), make([]int, len(want))
 	last := -1
+	isNew := func(i int) bool { _, ok := at[want[i]]; return !ok }
 	for i := range want {
 		best[i], prev[i] = 1, -1
+		if isNew(i) {
+			continue
+		}
 		for j := range i {
-			if at[want[j]] < at[want[i]] && best[j]+1 > best[i] {
+			if !isNew(j) && at[want[j]] < at[want[i]] && best[j]+1 > best[i] {
 				best[i], prev[i] = best[j]+1, j
 			}
 		}
@@ -712,7 +738,7 @@ func movesTo(order, want []string) []ruleMove {
 	}
 	var moves []ruleMove
 	for i, name := range want {
-		if !stays[name] {
+		if !stays[name] && !isNew(i) {
 			moves = append(moves, ruleMove{name, i})
 		}
 	}

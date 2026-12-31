@@ -45,6 +45,30 @@ func TestARequestLivesAsLongAsItsCommand(t *testing.T) {
 	}
 }
 
+// The daemon removes the request it took while the command still runs.
+func TestReleaseLeavesTheNextRequestAlone(t *testing.T) {
+	dir := t.TempDir()
+	a, err := Hold(dir, os.Getuid(), Request{ID: "a", Seconds: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(Path(dir)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := Hold(dir, os.Getuid(), Request{ID: "b", Seconds: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Release()
+	if r, ok := Live(dir); !ok || r.ID != "b" {
+		t.Errorf("Live = %v %v, want b's request", r, ok)
+	}
+	b.Release()
+	if _, err := os.Stat(Path(dir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("b's file is still there: %v", err)
+	}
+}
+
 func TestAKilledCommandLeavesNothingThatCounts(t *testing.T) {
 	dir := t.TempDir()
 	cmd := exec.Command(os.Args[0])

@@ -501,6 +501,8 @@ func TestSSHReplies(t *testing.T) {
 		"unknown, the route has moved":      {nil, other, false},
 		"the session is gone":               {[]tcpProgress{{acked: 100}, gone}, now, false},
 		"the session is gone at once":       {[]tcpProgress{gone}, now, false},
+		"missed once, then acknowledged":    {[]tcpProgress{gone, {acked: 100}, {150, 0}}, other, true},
+		"missed once, never acknowledged":   {[]tcpProgress{gone, {acked: 100}, {100, 50}}, now, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -522,4 +524,15 @@ func TestSSHReplies(t *testing.T) {
 			}
 		})
 	}
+	t.Run("not found until it is too late to tell what is new", func(t *testing.T) {
+		t.Parallel()
+		found := false
+		r := &sshReplies{ssh: session, way: now, visible: true, progress: func(sshSession) (tcpProgress, bool) {
+			return tcpProgress{acked: 100}, found
+		}}
+		r.tunnelUp()
+		if found = true; r.reach() {
+			t.Error("bytes from before the tunnel count")
+		}
+	})
 }

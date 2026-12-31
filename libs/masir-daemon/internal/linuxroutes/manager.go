@@ -145,19 +145,14 @@ func (m *Manager) watch(ctx context.Context, done chan struct{}) {
 		m.mu.Lock()
 		ended := m.ended
 		m.mu.Unlock()
-		lost := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-ended:
-			lost = true
 		case <-changes:
 		case <-t.C:
 		}
 		m.mu.Lock()
-		if lost {
-			m.ended = nil // once is enough
-		}
 		m.repair(ctx)
 		m.mu.Unlock()
 		select {
@@ -171,9 +166,21 @@ func (m *Manager) watch(ctx context.Context, done chan struct{}) {
 // repair puts back what something else removed: a reload of the system's firewall drops
 // the table, and systemd-networkd drops rules that it doesn't know. The caller holds m.mu.
 func (m *Manager) repair(ctx context.Context) {
-	// Only the names: nothing here depends on how nft prints a table.
-	tables, err := m.run(ctx, "", "nft", "list", "tables")
-	if (err != nil || !bytes.Contains(tables, []byte("table "+markTable+"\n"))) && ctx.Err() == nil {
+	// Without its process the table is gone. Without marks there is none to lose.
+	missing := !m.marking
+	select {
+	case <-m.ended:
+		m.ended = nil // once is enough
+		missing = true
+	default:
+	}
+	// Only the names: nothing here depends on how nft prints a table. When nft can't tell,
+	// the table is most likely fine, and adding it again would first remove it, which ends
+	// connections from the network that send something just then.
+	if tables, err := m.run(ctx, "", "nft", "list", "tables"); err == nil {
+		missing = !bytes.Contains(tables, []byte("table "+markTable+"\n"))
+	}
+	if missing && ctx.Err() == nil {
 		was := m.marking
 		if err := m.mark(ctx); err == nil {
 			log.Print("tunnel routes: the firewall table was missing; added it")
@@ -181,7 +188,7 @@ func (m *Manager) repair(ctx context.Context) {
 			log.Printf("tunnel routes: %v", err)
 		}
 	}
-	err = m.sync(ctx)
+	err := m.sync(ctx)
 	if ctx.Err() != nil {
 		return
 	}

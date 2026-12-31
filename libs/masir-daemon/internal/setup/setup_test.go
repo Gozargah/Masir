@@ -71,6 +71,18 @@ func TestFewRulesMove(t *testing.T) {
 	if got := movesTo([]string{"a", "b", "c", "d"}, []string{"b", "c", "d", "a"}); !slices.Equal(got, []ruleMove{{"a", 3}}) {
 		t.Errorf("one rule moved to the end: %v", got)
 	}
+	for want, moves := range map[string][]ruleMove{
+		"xab": nil, "axb": nil, "abx": nil, "xyab": nil, "x": nil,
+		"xba": {{"a", 2}}, "bxya": {{"a", 3}},
+	} {
+		order := []string{"a", "b"}
+		if want == "x" {
+			order = nil
+		}
+		if got := movesTo(order, strings.Split(want, "")); !slices.Equal(got, moves) {
+			t.Errorf("ab → %s with new ones: %v, want %v", want, got, moves)
+		}
+	}
 	for range 200 {
 		order := strings.Split("abcdefgh", "")
 		want := slices.Clone(order)

@@ -82,7 +82,8 @@ func cmdExport(a args) error {
 	if !hide && f.HasSecrets() && noteReader() {
 		fmt.Fprintln(os.Stderr, "note: this holds your subscription addresses and servers, which let anyone use them. `masir export --redact` leaves them out.")
 	}
-	if to != "" && to != "-" {
+	// Nor this, for /dev/stdout and other pipes: as with "-", only a file is saved.
+	if fi, err := os.Stat(to); to != "-" && err == nil && fi.Mode().IsRegular() {
 		ui.Success("Saved your setup to " + ui.Visual(to) + ".")
 	}
 	return nil

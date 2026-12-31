@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/startrequest"
@@ -208,6 +211,44 @@ func TestTheElevatedMasirStartsNoTrialOfItsOwn(t *testing.T) {
 	}
 }
 
+// `ssh host sudo masir daemon restart`: root has no daemon of its own here, and the one it
+// started serves somebody else. That one has to answer for the connection.
+func TestARestartBehindSudoTestsTheConnection(t *testing.T) {
+	for name, c := range map[string]struct {
+		noNet, tun bool
+		calls      string
+		exit       int
+		says       string
+	}{
+		"works":   {tun: true, calls: "start tunnel up reach keep", says: "Confirmed"},
+		"offline": {noNet: true, calls: "start tunnel up reach back", exit: exitRolledBack, says: "The connection doesn't work"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupStart(t, starting{session: session{remote: true, path: fakeReplies{ok: true}}, noNet: c.noNet})
+			stubMachine(t, "4242", "")
+			stubRoot(t, true, "4242")
+			oldEnsure, oldServed := daemonEnsure, servedDaemonAt
+			t.Cleanup(func() { daemonEnsure, servedDaemonAt = oldEnsure, oldServed })
+			cachedClient = nil
+			daemonEnsure = func(bool) error {
+				t.Error("asked for a daemon of root's own")
+				return errNoDaemon
+			}
+			servedDaemonAt = func(sock string) (pb.DaemonServiceClient, bool) {
+				if want := paths.PrivilegedSocketPath(4242); sock != want {
+					t.Errorf("asked the daemon on %s, want %s", sock, want)
+				}
+				return f, true
+			}
+			out, code := runCLI(t, "daemon", "restart")
+			flat := strings.Join(strings.Fields(out), " ")
+			if got := strings.Join(f.calls, " "); code != c.exit || got != c.calls || f.st.TunRunning != c.tun || !strings.Contains(flat, c.says) {
+				t.Errorf("exit %d, calls %q, tunnel %v: %s", code, got, f.st.TunRunning, out)
+			}
+		})
+	}
+}
+
 // Without a service the daemon runs as the person, and can have no tunnel.
 func TestAnUnprivilegedDaemonNeedsNoTrial(t *testing.T) {
 	setupStart(t, starting{session: session{remote: true}})
@@ -310,12 +351,45 @@ func TestADaemonThatBringsTheTunnelUpAnywayIsReported(t *testing.T) {
 	f.st.TunTrialEndsAtMs = 0
 	tr := &connectTrial{seconds: 20, daemon: func() (pb.DaemonServiceClient, bool) { return f, true }}
 	out := printed(t, func() {
-		if err := tr.watch(args{}, true); err != nil {
+		if err := tr.watch(args{}); err != nil {
 			t.Error(err)
 		}
 	})
 	if !strings.Contains(strings.Join(strings.Fields(out), " "), "without a trial") {
 		t.Fatalf("it pretends: %s", out)
+	}
+}
+
+// bootingDaemon accepts calls and doesn't answer them before it is up.
+type bootingDaemon struct {
+	*connectDaemon
+	up time.Time
+}
+
+func (d bootingDaemon) GetStatus(ctx context.Context, r *pb.GetStatusRequest, o ...grpc.CallOption) (*pb.GetStatusResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nil, status.FromContextError(ctx.Err()).Err()
+	case <-time.After(time.Until(d.up)):
+		return d.connectDaemon.GetStatus(ctx, r, o...)
+	}
+}
+
+// Nothing ran before, and the start failed because the daemon took too long to answer. It
+// still comes, and finds the request only while masir waits.
+func TestAFailedStartWaitsForADaemonThatBoots(t *testing.T) {
+	f := setupStart(t, starting{session: session{remote: true, terminal: true}})
+	oldTimeout := statusTimeout
+	t.Cleanup(func() { statusTimeout = oldTimeout })
+	statusTimeout, abandonedStartFor = 50*time.Millisecond, 100*time.Millisecond
+	f.id = "t1"
+	f.st.StartedAtMs, f.st.TunTrialEndsAtMs = 2, time.Now().Add(time.Minute).UnixMilli()
+	f.set(true, true)
+	d := bootingDaemon{f, time.Now().Add(400 * time.Millisecond)}
+	tr := &connectTrial{seconds: 20, id: "t1", daemon: func() (pb.DaemonServiceClient, bool) { return d, true }}
+	tr.abandon(0)
+	if strings.Join(f.calls, " ") != "back" || f.st.TunRunning {
+		t.Fatalf("calls %v, tunnel %v", f.calls, f.st.TunRunning)
 	}
 }
 
