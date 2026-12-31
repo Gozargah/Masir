@@ -8,16 +8,20 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+var namesResolve = localdns.NamesResolve // replaced in tests
 
 type connectionState struct {
 	generation                       uint64
 	resultUntil                      time.Time
 	testing, checked                 bool
 	internetOK, proxyOK, proxyTested bool
+	namesFail                        bool // host names don't resolve inside the tunnel
 	identity                         connectionIdentity
 }
 
@@ -95,6 +99,8 @@ func (a *app) connectionMessage() (string, bool) {
 			return "Disconnected", false
 		}
 		return "Connection not checked", false
+	case s.proxyOK && s.namesFail:
+		return "The proxy works, but host names don't resolve", false
 	case s.internetOK && s.proxyOK:
 		return "Internet & proxy are working", true
 	case s.internetOK && !s.proxyTested:
@@ -120,6 +126,7 @@ func (a *app) testConnection() {
 	identity := a.connectionIdentity()
 	generation := a.connection.generation
 	proxyConfig := localProxyProbe(a.status)
+	tun := a.status.GetTunRunning()
 	a.connection.testing = true
 	a.trackStarConnection()
 	a.async(func() {
@@ -134,6 +141,8 @@ func (a *app) testConnection() {
 		if proxyConfig != "" {
 			proxyOK = probe(proxyConfig)
 		}
+		// The internet probe looks names up outside the tunnel, so it works without these.
+		namesFail := tun && !namesResolve(context.Background())
 		a.postUI(func() {
 			a.connection.testing = false
 			defer a.trackStarConnection()
@@ -141,10 +150,10 @@ func (a *app) testConnection() {
 				return
 			}
 			hold := 3 * time.Second
-			if !internetOK || !proxyOK {
+			if !internetOK || !proxyOK || namesFail {
 				hold = 5 * time.Second
 			}
-			a.connection = connectionState{resultUntil: time.Now().Add(hold), generation: generation, checked: true, internetOK: internetOK, proxyOK: proxyOK, proxyTested: proxyConfig != "", identity: identity}
+			a.connection = connectionState{resultUntil: time.Now().Add(hold), generation: generation, checked: true, internetOK: internetOK, proxyOK: proxyOK, proxyTested: proxyConfig != "", namesFail: namesFail, identity: identity}
 			a.syncTrayMenu()
 		})
 	})
@@ -171,6 +180,9 @@ func localProxyProbe(st *pb.Status) string {
 }
 
 func (a *app) connectionResult() string {
+	if a.connection.proxyOK && a.connection.namesFail {
+		return "Host names don't resolve" // the tooltip says that the proxy works
+	}
 	internet := "Internet failed"
 	if a.connection.internetOK {
 		internet = "Internet OK"

@@ -13,15 +13,97 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Clients reach the internet directly, then through the running proxy when direct
-// fails, as subscriptions do: GitHub is often filtered where masir is used.
+// Clients reach the internet through the running proxy first and directly when that
+// fails, as the app's own updater does: GitHub is often filtered where masir is used,
+// and the proxy is the path the person chose. With no proxy they go directly.
 type Clients struct {
 	Direct    *http.Client
-	Proxy     *http.Client // nil when there's no proxy to try
+	Proxy     *http.Client // nil when no proxy runs
 	UserAgent string
+	// Rest remembers a proxy that failed where the direct path answered, so the requests
+	// of one update don't each wait for it. Nil never rests.
+	Rest *Rest
+}
+
+// proxyRest is how long requests start on the direct path after the proxy failed and
+// the direct path answered.
+const proxyRest = 30 * time.Second
+
+// Rest is shared by the Clients of one proxy. The zero value is ready.
+type Rest struct {
+	mu    sync.Mutex
+	until time.Time
+	proxy uint64 // counts the proxies there have been; see End
+}
+
+// Resting reports whether requests start on the direct path now.
+func (r *Rest) Resting() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Now().Before(r.until)
+}
+
+// Start begins the rest: the proxy failed where the direct path answered.
+func (r *Rest) Start() {
+	if r != nil {
+		r.startFor(r.current())
+	}
+}
+
+// current names the proxy that a request is about to try.
+func (r *Rest) current() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.proxy
+}
+
+// startFor is Start for a request that tried the proxy named. When that proxy has been
+// replaced since, its failure says nothing about the one that runs now.
+func (r *Rest) startFor(proxy uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if proxy == r.proxy {
+		r.until = time.Now().Add(proxyRest)
+	}
+}
+
+// End puts the proxy first again. Its owner calls it when the proxy is another one than the
+// one that failed: a new server, or Xray started again. A request still on its way through
+// the old one can't start the rest again.
+func (r *Rest) End() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.until = time.Time{}
+	r.proxy++
+}
+
+// answeredFor ends the rest because the proxy named answered where the direct path didn't.
+// When it has been replaced since, that says nothing about the one that rests now.
+func (r *Rest) answeredFor(proxy uint64) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if proxy == r.proxy {
+		r.until = time.Time{}
+	}
 }
 
 func (c Clients) userAgent() string {
@@ -31,15 +113,30 @@ func (c Clients) userAgent() string {
 	return c.UserAgent
 }
 
-// do runs fn with the direct client, then with the proxy client if that failed and
-// ctx is still live.
+// do runs fn through the proxy, then directly if that failed and ctx is still live.
+// While the proxy rests the order is the other way round. An HTTP status that isn't
+// success counts as a failure too: GitHub limits its API by address, and many people
+// share a server's.
 func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
-	err := fn(SecureHTTPClient(c.Direct))
-	if err == nil || c.Proxy == nil || ctx.Err() != nil {
+	if c.Proxy == nil {
+		return fn(SecureHTTPClient(c.Direct))
+	}
+	proxy := c.Rest.current()
+	first, second, other := c.Proxy, c.Direct, "directly"
+	if c.Rest.Resting() {
+		first, second, other = c.Direct, c.Proxy, "through the proxy"
+	}
+	err := fn(SecureHTTPClient(first))
+	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	if perr := fn(SecureHTTPClient(c.Proxy)); perr != nil {
-		return fmt.Errorf("%w (through the proxy: %w)", err, perr)
+	if serr := fn(SecureHTTPClient(second)); serr != nil {
+		return fmt.Errorf("%w (%s: %w)", err, other, serr)
+	}
+	if second == c.Direct {
+		c.Rest.startFor(proxy)
+	} else {
+		c.Rest.answeredFor(proxy)
 	}
 	return nil
 }
@@ -105,7 +202,7 @@ func (e *statusError) Error() string { return e.name + ": " + e.status }
 
 // download fetches url into path. A partial file already at path is continued with a
 // Range request, which is how a paused job resumes, including after switching from the
-// direct client to the proxy. progress gets the bytes written each time.
+// proxy to the direct client. progress gets the bytes written each time.
 func download(ctx context.Context, c Clients, url, path string, progress func(n int64)) error {
 	return downloadSized(ctx, c, url, path, progress, nil)
 }

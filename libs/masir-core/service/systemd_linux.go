@@ -51,6 +51,17 @@ func (Systemd) Status() Info {
 func (Systemd) Active() bool  { return succeeds("systemctl", "is-active", "--quiet", systemdUnit) }
 func (Systemd) Enabled() bool { return succeeds("systemctl", "is-enabled", "--quiet", systemdUnit) }
 
+// Ended: between a crash and its restart the unit is "activating".
+func (Systemd) Ended(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState", "--value", systemdUnit).Output()
+	return err == nil && endedState(strings.TrimSpace(string(out)))
+}
+
+// endedState reads systemd's ActiveState; "failed" is a unit that systemd gave up on.
+func endedState(state string) bool { return state == "inactive" || state == "failed" }
+
 // Supervised: systemd puts an invocation id in the environment of every unit it starts.
 func (Systemd) Supervised() bool { return os.Getenv("INVOCATION_ID") != "" }
 

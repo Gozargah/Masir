@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -180,6 +181,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	s.routingGeneration++
 	s.resolved = out.Rules
 	s.running = running{proxy: runs, tun: tun, tunName: tunName}
+	s.updateProxyChangedLocked(active, runs && !wasRunning)
 	if !wasRunning && runs {
 		mode := "proxy"
 		if tun {
@@ -225,6 +227,7 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 		Proxy:                runs,
 		Tun:                  tun,
 		TunName:              tunName,
+		NoIPv6:               compose.NoIPv6(),
 		LogDir:               logDir,
 		Active:               active.Outbound,
 		ActiveProfile:        active.Profile,
@@ -380,9 +383,9 @@ func toStatus(err error) error {
 		return err // already a gRPC status
 	}
 	switch {
-	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, xray.ErrInvalid):
+	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, order.ErrInvalid), errors.Is(err, xray.ErrInvalid):
 		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound), errors.Is(err, order.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, store.ErrExists), errors.Is(err, subs.ErrExists):
 		return status.Error(codes.AlreadyExists, err.Error())

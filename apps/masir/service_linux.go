@@ -71,7 +71,7 @@ func currentLinuxService() (linuxService, error) {
 	case service.OpenRC:
 		return openrcService, nil
 	case nil:
-		return linuxService{}, noService(currentUser())
+		return linuxService{}, noService(callingUser())
 	default:
 		return linuxService{}, fmt.Errorf("masir has no service definition for %s", m.Name())
 	}
@@ -127,8 +127,9 @@ func withLinuxRollbackError(cause, rollbackErr error) error {
 }
 
 // rollback restores the previous definition (or removes the new one), has the manager read
-// it, restores enable/active state, and surfaces every rollback failure.
-func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) error {
+// it, restores enable/active state, and surfaces every rollback failure. back reports
+// whether the service was started again, whatever else failed.
+func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) (back bool, err error) {
 	var errs []error
 	try := func(what string, argv []string) {
 		if err := s.do(argv); err != nil {
@@ -156,9 +157,13 @@ func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linux
 		reload()
 	}
 	if prior.active {
-		try("restart the previous service", s.Restart())
+		if err := s.do(s.Restart()); err != nil {
+			errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
+		} else {
+			back = true
+		}
 	}
-	return errors.Join(errs...)
+	return back, errors.Join(errs...)
 }
 
 // apply replaces the definition when text differs, and reports whether it restarted the
@@ -190,7 +195,12 @@ func (s linuxService) apply(path, text string, retry bool) (restarted bool, err 
 		return false, err
 	}
 	fail := func(cause error) (bool, error) {
-		return false, withLinuxRollbackError(cause, s.rollback(path, old, hadOld, prior, false))
+		back, rb := s.rollback(path, old, hadOld, prior, false)
+		err := withLinuxRollbackError(cause, rb)
+		if back { // even if something else of the rollback failed
+			err = serviceBackError{err}
+		}
+		return false, err
 	}
 	if err := s.do(s.Reload()); err != nil {
 		return fail(err)
@@ -263,7 +273,8 @@ func (s linuxService) install(path, text string) error {
 	}
 	for _, argv := range [][]string{s.Reload(), s.Enable(), s.Restart()} {
 		if err := s.do(argv); err != nil {
-			return withLinuxRollbackError(err, s.rollback(path, old, hadOld, prior, true))
+			_, rb := s.rollback(path, old, hadOld, prior, true)
+			return withLinuxRollbackError(err, rb)
 		}
 	}
 	return nil

@@ -1,0 +1,17 @@
+diff --git a/proxy/tun/bind_socket_windows.go b/proxy/tun/bind_socket_windows.go
+new file mode 100644
+--- /dev/null
++++ b/proxy/tun/bind_socket_windows.go
+@@ -0,0 +1,12 @@
++//go:build windows
++
++package tun
++
++// SetExcludedTunIndex identifies the TUN owned by a separate process, such as
++// the daemon that launched a latency probe. Update then picks the interface that
++// BindSocket uses.
++func (updater *InterfaceUpdater) SetExcludedTunIndex(index int) {
++	updater.Lock()
++	defer updater.Unlock()
++	updater.tunIndex = index
++}

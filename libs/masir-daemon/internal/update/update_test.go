@@ -500,20 +500,6 @@ func TestNewer(t *testing.T) {
 	}
 }
 
-func TestDownloadFallsBackToTheProxy(t *testing.T) {
-	ok := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "data") }))
-	defer ok.Close()
-	broken := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("filtered") })}
-	path := filepath.Join(t.TempDir(), "f")
-	c := Clients{Direct: broken, Proxy: http.DefaultClient}
-	if err := download(context.Background(), c, ok.URL, path, func(int64) {}); err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "data" {
-		t.Errorf("got %q", got)
-	}
-}
-
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -25,6 +25,60 @@ A hidden prompt (`IgnoreUpdate`) is for one version. It stays hidden across chec
 that asks every ten minutes must not bring it back — and clears when a newer release is
 published, or when the daemon restarts.
 
+## The path the app's requests take
+
+MyGo's updater asks for the app feed, the deltas and the archives through the client in
+`apps/masir-gui/update_proxy.go`. In proxy-only mode nothing else would carry them, since
+Masir never changes the system's proxy settings.
+
+- **While the daemon reports its proxy running**, requests go through it: HTTP `CONNECT` to
+  `127.0.0.1` and the port that runs, also when Allow LAN listens on every interface.
+- **Otherwise** they go as MyGo sends them by itself: through the proxy of the environment
+  or the system, or directly. The app never starts the proxy or connects for an update.
+- **When the path in use brings no response, the request is tried once on the other.** This
+  covers a proxy that stopped or started a moment before its status arrived, and an active
+  server that is dead. While the proxy runs, the first path has 15 seconds to bring a
+  response's headers. If the proxy doesn't and the other path answers, requests start there
+  for 30 seconds, or until the proxy restarts, so the redirects of one check don't each
+  wait. A `403` or `429` through the proxy is asked for once more on the other path, because
+  GitHub limits its API by address and many people share a server's.
+- **A download that breaks halfway fails** and offers **Retry**, which starts it over by the
+  same rules, so through the proxy while it runs. A break after the headers doesn't move
+  requests to the other path: it is often a moment's loss, and the direct path may be
+  blocked or throttled. If downloads keep breaking, connect to another server. A delta that
+  breaks falls back to the full archive. The shared update restarts the service only after
+  its download is complete and verified.
+
+The path changes nothing about trust. Requests for a release are HTTPS end to end on both,
+MyGo refuses a redirect to anything else, and an archive or delta that isn't signed with
+the app's key is never installed. No timer drives any of this: the daemon's status stream
+sets the proxy's address, and each request reads it.
+
+A packaged Linux app downloads through the bundled CLI instead (see
+[Linux packages](#linux-packages-debrpm)).
+
+## The path the daemon's requests take
+
+The daemon asks GitHub for the release of Masir and of the geo data, and downloads the
+checksum list, its signature and the archives (`update.Clients`). It follows the same
+order as the app:
+
+- **While its proxy runs**, a request goes through it, and directly when that fails. A
+  status that isn't success counts as a failure, so a `403` or `429` through the proxy is
+  asked for once more directly.
+- **Without a running proxy** it goes directly. The daemon never starts the proxy or
+  connects for an update.
+- **When the proxy fails and the direct path answers**, requests start directly for 30
+  seconds, with the proxy as the backup, so the requests of one update don't each wait for
+  a dead server. Selecting another server, a change of the selected one's settings, or Xray
+  starting again ends that at once: the proxy is another one then. The proxy's connection has 15 seconds for its handshake and 30 for a
+  response's headers.
+- **A download that breaks** is continued on the other path with a `Range` request, from
+  the bytes already on disk.
+
+The Linux package download of the bundled CLI (`desktop fetch-package --proxy`) uses the
+same clients and so the same order.
+
 ## Update channels (Stable / Beta)
 
 Masir supports `stable` (default) and `beta` update channels for application, daemon,
@@ -159,6 +213,47 @@ one shared desktop update, not a guarantee of exactly one HTTP request.
 The app bundle has one writer (MyGo's updater). A daemon or CLI inside `*.app` refuses to
 replace itself and says to update the app.
 
+### Traffic while the service restarts
+
+The restart takes the tunnel down for a moment. So that nothing leaves around it, a second
+process runs meanwhile: `masir daemon hold`. It opens a TUN of its own before the old one
+goes away, with more specific routes, and drops what arrives there. Programs send it again
+a moment later. The daemon starts it when it restarts itself into a new version; an
+elevated `import-desktop`, `sync-unit`, `install-package` or `rollback` starts it before it
+restarts the service.
+
+- A connection that a program opens meanwhile goes on afterwards on Linux. On Windows and
+  macOS its address goes away with the hold, so it fails at once and the program can try
+  again; on macOS the hold refuses it for that (the first 4,096).
+- It ends as soon as the new daemon reports a running tunnel, or that masir or TUN mode is
+  off.
+- After 30 seconds (`hold.Limit`) it ends anyway. A machine on which the hold itself needs
+  more than ten seconds to start gets three times what it needed, at most 90 seconds,
+  because the new daemon is as slow there. **A failed update then has network, but
+  without the tunnel**, and the system's DNS is restored. The same happens at once when
+  the hold's process dies: the system removes its TUN and routes. If it is killed on
+  macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
+  as after a crash (`masir daemon start`). On Linux systemd ends it
+  when the new version crashes, so the network is back sooner there.
+- An update never depends on it. If it can't start within 30 seconds, the daemon logs why
+  and restarts as it did before.
+- On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new
+  one adopts it (`systemdns.Leave`, `Adopt`), because the local network's resolver has a
+  more specific route than the hold. The hold's lock, `/var/run/masir/hold.lock`, tells
+  them. Whoever changes the system's DNS has a second lock, a daemon for as long as its
+  tunnel runs, so the end of a hold can't undo what a daemon that is just starting has set
+  up. On Windows a WFP filter keeps lookups in, only when the service's own binary runs the
+  hold: during an offline desktop import or a rollback they can still reach the local
+  resolver. Those run from a directory that the driver can't be loaded from, so a copy of
+  `wintun.dll` stays in `%ProgramFiles%\masir-hold` until the service is removed.
+- A version from before the hold restores the system's DNS when it starts. After a
+  rollback to one, lookups can reach the local resolver until its tunnel runs; other
+  traffic is still held.
+- What the tunnel doesn't carry anyway isn't held either: the local network and other VPNs.
+- `masir daemon restart`, `enable` and a crash are not updates and hold nothing.
+- The version that is being replaced has to know the hold. The first update to a version
+  with it restarts as before, unless a command in the list above does it.
+
 ### Replacing the desktop app manually
 
 Launching a newer signed desktop app compares its release with the installed daemon
@@ -243,8 +338,9 @@ can't be asked.
 
 1. **Download, as the person.** The bundled CLI's `desktop fetch-package` downloads the
    package, `checksums-desktop.txt` and its `.minisig` into the app's cache
-   (`~/.cache/<App>/updates/<version>`). It tries directly first. It then tries Masir's
-   local proxy, but only when the proxy is already running: the update never starts it.
+   (`~/.cache/<App>/updates/<version>`). It goes through Masir's local proxy first,
+   but only when the proxy is already running: the update never starts it. It tries
+   directly when the proxy fails, and when no proxy runs.
    A paused download resumes, and downloads of other versions are deleted. The CLI
    verifies the signed list and the package before it reports success, and refuses a
    signed package of another version or format than the one asked for.

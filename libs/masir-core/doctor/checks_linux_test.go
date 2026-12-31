@@ -5,13 +5,17 @@ package doctor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 )
 
 // linuxSeams restores the Linux-only seams after the test.
@@ -129,17 +133,46 @@ func TestCheckDefaultRoute(t *testing.T) {
 	// 127.0.0.1 lives on lo on every platform, so it stands in for the tunnel
 	// gateway that the check looks up.
 	env := Env{TunRunning: true, TunGateway: "127.0.0.1/24"}
-	runCommand = func(context.Context, string, ...string) ([]byte, error) {
-		return []byte("default via 192.168.1.1 dev wlo1 proto dhcp metric 600\ndefault via 127.0.0.1 dev lo proto static metric 10\n"), nil
+	through := map[string]string{"1.1.1.1": "lo", "208.67.222.222": "lo"}
+	runCommand = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		to := args[len(args)-1]
+		return fmt.Appendf(nil, "%s dev %s table 7353 src 10.10.20.1 uid 1000 \n    cache \n", to, through[to]), nil
 	}
-	if r := checkDefaultRoute(context.Background(), env); r.State != OK || !strings.Contains(r.Detail, "metric 10") {
+	if r := checkDefaultRoute(context.Background(), env); r.State != OK || r.Summary != "lo" {
 		t.Fatalf("tunnel wins = %+v, want OK", r)
 	}
-	runCommand = func(context.Context, string, ...string) ([]byte, error) {
-		return []byte("default via 192.168.1.1 dev wlo1 proto dhcp metric 10\ndefault via 127.0.0.1 dev lo proto static metric 600\n"), nil
-	}
-	if r := checkDefaultRoute(context.Background(), env); r.State != Warn || !strings.Contains(r.Detail, "wlo1") {
+	through["208.67.222.222"] = "wg0"
+	if r := checkDefaultRoute(context.Background(), env); r.State != Warn || !strings.Contains(r.Detail, "wg0") {
 		t.Fatalf("other interface wins = %+v, want Warn naming it", r)
+	}
+	runCommand = func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("RTNETLINK answers: Network is unreachable"), errors.New("exit status 2")
+	}
+	if r := checkDefaultRoute(context.Background(), env); r.State != Skip {
+		t.Fatalf("no route = %+v, want Skip", r)
+	}
+}
+
+func TestCheckInbound(t *testing.T) {
+	linuxSeams(t)
+	const kernel = "0:\tfrom all lookup local\n32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n"
+	const marked = "32763:\tfrom all fwmark 0x353 lookup main\n32764:\tnot from all fwmark 0x2000/0x2000 lookup main suppress_prefixlength 0\n32765:\tnot from all fwmark 0x2000/0x2000 lookup 7353\n"
+	for name, tc := range map[string]struct {
+		rules string
+		want  State
+		says  string
+	}{
+		"marked":       {marked + kernel, OK, "outside the tunnel"},
+		"without nft":  {"32762:\tfrom 10.200.0.1 lookup main\n" + marked + kernel, Warn, "container ports"},
+		"without them": {kernel, Warn, "missing"},
+	} {
+		runCommand = func(context.Context, string, ...string) ([]byte, error) { return []byte(tc.rules), nil }
+		if r := checkInbound(context.Background(), Env{TunRunning: true}); r.State != tc.want || !strings.Contains(r.Detail, tc.says) {
+			t.Errorf("%s = %+v, want %v", name, r, tc.want)
+		}
+	}
+	if r := checkInbound(context.Background(), Env{}); r.State != Skip {
+		t.Errorf("tunnel off = %+v, want Skip", r)
 	}
 }
 
@@ -238,5 +271,77 @@ func TestCheckIPv6FastFail(t *testing.T) {
 	r = checkIPv6(context.Background(), Env{TunRunning: true})
 	if r.State != OK || r.Summary != "through the tunnel" {
 		t.Fatalf("connected = %+v, want OK through the tunnel", r)
+	}
+}
+
+// The app shows these results to someone who may never open a terminal.
+func TestLinuxAppWording(t *testing.T) {
+	brokenSeams(t)
+	linuxSeams(t)
+	selinuxEnforcing = func() bool { return true }
+	binaryLabelOK = func(string) bool { return false }
+	bin := filepath.Join(t.TempDir(), "masir")
+	if err := os.WriteFile(bin, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	serviceBinary = func() string { return bin }
+	hasIPv6 = func() bool { return true }
+	lookPath = func(string) (string, error) { return "ping", nil }
+	dialIPv6 = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New(rawError) }
+	runCommand = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch {
+		case name == "journalctl":
+			return []byte("avc: denied { read } comm=masir\n"), nil
+		case name == "ip":
+			return []byte("default via 192.0.2.1 dev eth0 metric 100\n"), nil
+		case slices.Contains(args, "1472"): // the full-size ping
+			return []byte(rawError), errors.New("exit status 1")
+		}
+		return nil, nil
+	}
+	env := wordingEnvs(App)[1]
+	env.LastError, env.TunGateway = "", "127.0.0.1/8" // the loopback stands in for the tunnel
+	for range 7 {
+		env.XrayStarts = append(env.XrayStarts, time.Now())
+	}
+	oldLeft := findLeftover
+	t.Cleanup(func() { findLeftover = oldLeft })
+	findLeftover = func(context.Context) leftover.Found { return leftover.Found{DNS: true, Routes: true} }
+	for _, c := range platformChecks() {
+		env := env
+		if c.ID == "leftover" {
+			env.TunRunning = false // or what is there is in use
+		}
+		r := c.Run(context.Background(), env)
+		if r.State != Warn && r.State != Fail {
+			t.Errorf("%s = %+v, want the problem this test sets up", c.ID, r)
+		}
+		checkAppWords(t, c.ID, r)
+	}
+	for _, env := range wordingEnvs(App) {
+		for _, c := range platformChecks() {
+			checkAppWords(t, c.ID, c.Run(context.Background(), env))
+		}
+	}
+}
+
+func TestLeftoversOfAKilledDaemonAreAProblem(t *testing.T) {
+	old := findLeftover
+	t.Cleanup(func() { findLeftover = old })
+	for _, c := range []struct {
+		left leftover.Found
+		tun  bool
+		want State
+	}{
+		{leftover.Found{DNS: true, Routes: true}, false, Fail},
+		{leftover.Found{Routes: true}, false, Warn},
+		{leftover.Found{}, false, OK},
+		{leftover.Found{DNS: true}, true, Skip},
+	} {
+		findLeftover = func(context.Context) leftover.Found { return c.left }
+		got := checkLeftover(context.Background(), Env{TunRunning: c.tun})
+		if got.State != c.want || (c.want == Fail || c.want == Warn) != strings.Contains(got.Fix, "masir disconnect") {
+			t.Errorf("%+v, tunnel %v: %+v", c.left, c.tun, got)
+		}
 	}
 }

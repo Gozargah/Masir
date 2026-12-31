@@ -616,7 +616,7 @@ func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpd
 // awaitDaemon waits for the daemon to come back running version: launchd or systemd starts
 // the service again, and a background daemon restarts itself.
 var (
-	awaitDaemonTimeout = time.Minute
+	awaitDaemonTimeout = 90 * time.Second // on a slow machine 30 of them until traffic is held
 	awaitDaemonPoll    = 500 * time.Millisecond
 	awaitStartedWait   = 10 * time.Second
 	awaitRunningDaemon = runningDaemon
@@ -752,7 +752,7 @@ func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 		return false, nil
 	}
 	if err := replaceSelf(src, self); err != nil {
-		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
+		if errors.Is(err, fs.ErrPermission) && !elevated() { // asking again wouldn't help root
 			return finishSelfWithElevation(job, src, self)
 		}
 		cliDiagnostic("Replace masir", err)
@@ -818,7 +818,7 @@ func syncSelfCommand(src, dst string) string {
 	if runtime.GOOS == "windows" {
 		return fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
 	}
-	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+	return asRootCommand(fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup))
 }
 
 func selfUpdateSnapshot(src string) bool {
@@ -959,7 +959,7 @@ func syncServiceCopy(job *pb.UpdateJob) error {
 		ui.Note(fmt.Sprintf("masir's system service runs its own copy at %s, which only %s can change.\n"+
 			"To update it to %s as well, so the service doesn't start the old version, "+elevationAsk+".",
 			dst, privilegeOwner, job.Version), ui.Yellow("▲ Updating the system service"))
-		if err := elevate("daemon", "sync-service", "--from", src, "--user", currentUser()); err != nil {
+		if err := elevate("daemon", "sync-service", "--from", src, "--user", servedUser("")); err != nil {
 			if !errors.Is(err, errReported) {
 				ui.Warn(fmt.Sprintf("The service still has the old version (%s). `masir daemon enable` updates it.", message(err)))
 			}
@@ -968,7 +968,7 @@ func syncServiceCopy(job *pb.UpdateJob) error {
 		ui.Success("The system service is updated to " + job.Version + ".")
 		return nil
 	}
-	if err := syncService(src, currentUser()); err != nil {
+	if err := syncService(src, servedUser("")); err != nil {
 		return err
 	}
 	ui.Success("The system service is updated to " + job.Version + ".")

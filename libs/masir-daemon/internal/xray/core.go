@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/xtls/xray-core/app/router"
 	"github.com/xtls/xray-core/common/geodata"
@@ -20,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all" // registers all protocols/transports
+	"github.com/xtls/xray-core/proxy/tun"
 )
 
 // Core owns the single Xray instance. Everything else in masird talks to this, never to *core.Instance.
@@ -35,6 +37,8 @@ type Core struct {
 	retireTimer   *time.Timer
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
+	stalled       time.Time          // when connections were last opened afresh for DNS
+	stopWatch     context.CancelFunc // ends watchNetwork for inst
 
 	prepareMu sync.Mutex // taken before mu; one Prepare at a time
 	standby   *standby   // nil while Xray runs
@@ -134,6 +138,29 @@ func (c *Core) Running() bool {
 	return c.inst != nil
 }
 
+// TunName is the interface name of the running TUN, or empty without one. Xray picks the
+// name where the config leaves it out, as it does on Windows.
+func (c *Core) TunName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.inst == nil {
+		return ""
+	}
+	handler, err := c.inst.Inbound.GetHandler(context.Background(), "tun-in")
+	if err != nil {
+		return ""
+	}
+	settings, err := handler.ProxySettings().GetInstance()
+	if err != nil {
+		return ""
+	}
+	config, ok := settings.(*tun.Config)
+	if !ok {
+		return ""
+	}
+	return config.Name
+}
+
 func (c *Core) GetVersion() string {
 	return core.Version()
 }
@@ -144,7 +171,7 @@ const SelectedInboundTag = "masir-selected"
 
 // DNSUpstreamRuleTag names the rule for Masir's DNS over HTTPS requests. Like
 // SelectedInboundTag's, it may not lead to a provider's direct outbound.
-const DNSUpstreamRuleTag = "masir-dns-upstream"
+const DNSUpstreamRuleTag = route.DNSUpstream
 
 // ErrNoSelection means Xray isn't running with a selected server.
 var ErrNoSelection = errors.New("no server is selected and running")
@@ -204,6 +231,18 @@ func (c *Core) Close() error {
 	return c.stopLocked()
 }
 
+// CloseHeld is Close for a daemon whose successor is about to start, while something else
+// keeps traffic from leaving. It leaves the system's DNS to that successor.
+func (c *Core) CloseHeld() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d, ok := c.systemDNS.(interface{ leave() }); ok {
+		d.leave()
+	}
+	c.dropStandby()
+	return c.stopLocked()
+}
+
 // Settle waits for what Close leaves running after it returns. The process must not exit
 // before it.
 func (c *Core) Settle() {
@@ -258,6 +297,9 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 	}
 	steps.Mark(ctx, "build")
 
+	if inst.dns != nil {
+		inst.dns.stalled = func() { c.reconnect(inst, dnsStalled, "DNS stopped answering") }
+	}
 	if err := inst.Start(); err != nil {
 		_ = inst.Close()
 		return err
@@ -274,6 +316,9 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 		c.stopLocked()
 		return err
 	}
+	watch, stop := context.WithCancel(context.Background())
+	c.stalled, c.stopWatch = time.Time{}, stop
+	go c.watchNetwork(watch, inst)
 	return nil
 }
 
@@ -283,6 +328,10 @@ func (c *Core) stopLocked() error {
 		err = c.systemDNS.close()
 	}
 	c.generation++
+	if c.stopWatch != nil {
+		c.stopWatch()
+		c.stopWatch = nil
+	}
 	if c.retireTimer != nil {
 		c.retireTimer.Stop()
 		c.retireTimer = nil

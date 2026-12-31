@@ -169,7 +169,7 @@ func TestStarNeedsHealthyConnection(t *testing.T) {
 	}
 	st := &pb.Status{XrayRunning: true, Settings: &pb.Settings{Power: true}, ActiveConfigId: "id"}
 	good := probeResult{OK: true}
-	for _, c := range []*connectivity{nil, {Proxy: good}, {Internet: good}, {Internet: good, Proxy: good, SubscriptionIssue: "expired"}} {
+	for _, c := range []*connectivity{nil, {Proxy: good}, {Internet: good}, {Internet: good, Proxy: good, SubscriptionIssue: "expired"}, {Internet: good, Proxy: good, NamesFail: true}} {
 		if verifiedForStar(st, c) {
 			t.Fatalf("accepted %v", c)
 		}

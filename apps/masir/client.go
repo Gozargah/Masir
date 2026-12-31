@@ -287,7 +287,7 @@ func explain(msg string) advice {
 		}
 		return advice{text: "Masir can't keep DNS inside the tunnel on this system. Install nftables or turn on systemd-resolved, then connect again."}
 	case strings.Contains(lower, "/etc/resolv.conf still points to it"):
-		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{"sudo systemctl start systemd-resolved"}}
+		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{asRootCommand("systemctl start systemd-resolved")}}
 	case strings.Contains(lower, "set up the dns firewall rule"):
 		return advice{"nftables refused the rule that keeps DNS inside the tunnel. The log says why:", []string{"masir logs"}}
 	case strings.Contains(lower, "address already in use"):
@@ -298,6 +298,8 @@ func explain(msg string) advice {
 		return advice{text: "A port masir needs is taken by another program. Quit the other VPN or proxy, then try again."}
 	case strings.Contains(lower, "operation not permitted") && strings.Contains(lower, "tun"):
 		return advice{"TUN needs the daemon to run as root. Set that up once:", []string{"masir daemon enable"}}
+	case strings.Contains(lower, "configure tunnel routes") || strings.Contains(lower, "failed to start proxy >") && !strings.Contains(lower, "wintun"):
+		return advice{"The daemon's log has what the system answered:", []string{"masir logs"}}
 	case strings.Contains(lower, "wintun.dll"):
 		return advice{"TUN on Windows needs wintun.dll beside masir.exe; the service writes it there from masir.exe when it starts. " +
 			"Reinstall the service, and look at the log if this persists:", []string{"masir daemon enable", "masir logs"}}

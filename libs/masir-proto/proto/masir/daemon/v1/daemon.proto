@@ -42,6 +42,9 @@ service DaemonService {
   rpc RemoveRouting(RemoveRoutingRequest) returns (RemoveRoutingResponse);
   rpc AlterRouting(AlterRoutingRequest) returns (AlterRoutingResponse);
   rpc MoveRouting(MoveRoutingRequest) returns (MoveRoutingResponse);
+  // Changes the order rules are checked in, where the first match wins, and applies it to
+  // what runs. Tags, targets and whether a rule is on stay as they are.
+  rpc MoveRules(MoveRulesRequest) returns (MoveRulesResponse);
   rpc TestRouting(TestRoutingRequest) returns (TestRoutingResponse);
   // CheckRules verifies every enabled rule against the installed geo data, the same
   // check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -66,6 +69,14 @@ service DaemonService {
   rpc AlterSubscription(AlterSubscriptionRequest) returns (AlterSubscriptionResponse);
   rpc RemoveSubscription(RemoveSubscriptionRequest) returns (RemoveSubscriptionResponse);
   rpc UpdateSubscription(UpdateSubscriptionRequest) returns (UpdateSubscriptionResponse);
+  // Changes only the order subscriptions are listed in: ids, the selection and what runs
+  // stay as they are.
+  rpc MoveSubscriptions(MoveSubscriptionsRequest) returns (MoveSubscriptionsResponse);
+  // Changes only the order one subscription lists its servers in: ids, the selection, pinned
+  // rules and what runs stay as they are.
+  rpc MoveConfigs(MoveConfigsRequest) returns (MoveConfigsResponse);
+  // Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+  rpc ResetConfigOrder(ResetConfigOrderRequest) returns (ResetConfigOrderResponse);
   // The user's own servers. They live in one subscription marked local, which has no URL
   // and is never refreshed, so everything that names a server by its subscription and
   // config IDs (selection, rules, latency tests) works on them unchanged.
@@ -383,7 +394,12 @@ message SetRuleEnabledRequest {
 message SetRuleEnabledResponse {}
 
 message ListRoutingRulesRequest {}
-message ListRoutingRulesResponse { repeated RoutingRule rules = 1; }
+message ListRoutingRulesResponse {
+  // In the order they are checked, those that are off among them.
+  repeated RoutingRule rules = 1;
+  // Whether this daemon has MoveRules.
+  bool supports_moving_rules = 2;
+}
 
 // rule_json is an xray field rule without outboundTag/balancerTag; the target picks the outbound.
 message AddRoutingRequest { string rule_json = 1; string rule_tag = 2; bool prepend = 3; string target = 4;
@@ -406,8 +422,16 @@ message AlterRoutingRequest {
 message AlterRoutingResponse {}
 
 // Moves the rule so it ends up at index (0 is first); an index past the end makes it last.
+// MoveRules names a neighbour instead, which doesn't go stale; this stays for older clients.
 message MoveRoutingRequest { string rule_tag = 1; uint32 index = 2; }
 message MoveRoutingResponse {}
+
+// Puts the rules in rule_tags, as a block in the order given, before the one with
+// before_rule_tag, or at the end when it is empty, as MoveSubscriptions does.
+// NOT_FOUND when a tag or before_rule_tag is no longer there, and INVALID_ARGUMENT when
+// rule_tags is empty, repeats a tag or contains before_rule_tag; nothing is moved then.
+message MoveRulesRequest { repeated string rule_tags = 1; string before_rule_tag = 2; }
+message MoveRulesResponse {}
 
 message TestRoutingRequest { string domain = 1; string ip = 2; uint32 port = 3; string network = 4; string inbound_tag = 5; }
 // matched is false when no rule applies and xray falls back to the first outbound.
@@ -416,6 +440,12 @@ message TestRoutingResponse {
   bool matched = 2;
   // A configured user rule won, excluding built-in routes and the default.
   bool matched_user_rule = 3;
+  // The rule that won: the person's rule when matched_user_rule is set, else one Masir adds.
+  // Those start with "masir-", which the person's can't: "masir-default-route" and
+  // "masir-proxy-default-route" are where traffic goes when no rule matches, the others are
+  // built-in routes. Empty when nothing matched, when the rules changed during the test, and
+  // from an older daemon.
+  string rule_tag = 4;
 }
 
 // inbounds and outbounds: custom ones only; the built-ins come from settings.
@@ -469,6 +499,9 @@ message Subscription {
   uint32 skipped_count = 13;           // servers of the last fetch that masir can't use
   repeated SkippedServer skipped = 14; // the first of them
   bool local = 15; // the user's own servers: no url, never refreshed, editable
+  // Whether the user gave a provider's servers an order of their own, which ResetConfigOrder
+  // undoes. Never set for the user's own servers: their list has no other order.
+  bool custom_config_order = 16;
 }
 
 message SkippedServer {
@@ -528,7 +561,42 @@ message ListSubscriptionsResponse {
   // Whether this daemon can import, duplicate and edit the user's own servers, and give
   // a server's share link.
   bool supports_local_configs = 4;
+  // Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
+  // servers among them, in the order the user gave them.
+  bool supports_moving_subscriptions = 5;
+  // Whether this daemon has MoveConfigs and ResetConfigOrder.
+  bool supports_moving_configs = 6;
 }
+
+// Puts the subscriptions in ids, as a block in the order given, before the one with
+// before_id, or at the end when it is empty. The neighbour is named, not a position, because
+// a position goes stale when something is added or removed in between.
+// NOT_FOUND when an id or before_id is no longer there, and INVALID_ARGUMENT when ids is
+// empty, repeats an id or contains before_id; nothing is moved then.
+message MoveSubscriptionsRequest { repeated string ids = 1; string before_id = 2; }
+message MoveSubscriptionsResponse {}
+
+// Puts the servers in config_ids, as a block in the order given, before the one with
+// before_config_id, or at the end when it is empty, as MoveSubscriptions does. All of them
+// are in one subscription: a server can't move to another.
+// NOT_FOUND when the subscription, a config id or before_config_id is no longer there, and
+// INVALID_ARGUMENT when config_ids is empty, repeats an id or contains before_config_id;
+// nothing is moved then.
+//
+// The order of a provider's servers is kept apart from the provider's list. After a refresh
+// the servers that are still there keep their places, and a new one goes after the server it
+// follows in the provider's list, or first if it follows none.
+message MoveConfigsRequest {
+  string subscription_id = 1;
+  repeated string config_ids = 2;
+  string before_config_id = 3;
+}
+message MoveConfigsResponse {}
+
+// NOT_FOUND without that subscription, and INVALID_ARGUMENT for the user's own servers,
+// which have no provider. It succeeds when there is nothing to reset.
+message ResetConfigOrderRequest { string subscription_id = 1; }
+message ResetConfigOrderResponse {}
 
 message GetSubscriptionRequest { string id = 1; }
 message GetSubscriptionResponse {
@@ -562,7 +630,8 @@ message UpdateSubscriptionRequest { string id = 1; }
 message UpdateSubscriptionResponse { Subscription subscription = 1; }
 
 // Streams one result per config as each finishes; results are also saved.
-// Empty config_ids tests every config. Cancel the stream to stop early.
+// Empty config_ids tests every config. Ids the subscription doesn't have get no result;
+// NOT_FOUND if it has none of them. Cancel the stream to stop early.
 message TestSubscriptionLatencyRequest {
   string subscription_id = 1;
   repeated string config_ids = 2;
