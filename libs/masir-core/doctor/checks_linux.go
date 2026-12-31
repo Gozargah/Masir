@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"regexp"
@@ -202,30 +203,45 @@ func checkInbound(ctx context.Context, env Env) Result {
 	if err != nil {
 		return Result{State: Skip, Detail: env.words("The routing rules could not be read with `ip`.", "The system's routes could not be read.")}
 	}
-	has := func(priority int, text string) bool {
-		for line := range strings.Lines(string(out)) {
-			if strings.HasPrefix(line, fmt.Sprintf("%d:", priority)) && strings.Contains(line, text) {
-				return true
-			}
+	marked, byAddress := false, false
+	for line := range strings.Lines(string(out)) {
+		switch {
+		case strings.HasPrefix(line, fmt.Sprintf("%d:", tunroute.PriorityTunnel)):
+			marked = marked || strings.Contains(line, fmt.Sprintf("fwmark %#x", tunroute.ReplyMark))
+		case strings.HasPrefix(line, fmt.Sprintf("%d:", tunroute.PriorityAddress)):
+			byAddress = byAddress || addressRule(line)
 		}
-		return false
 	}
 	switch {
-	case !has(tunroute.PriorityTunnel, fmt.Sprintf("fwmark %#x", tunroute.ReplyMark)):
+	case !marked:
 		return Result{
 			State:  Warn,
 			Detail: "The rules that keep connections from the network out of the tunnel are missing, so SSH and other services of this machine can be unreachable.",
 			Fix: env.words("Reconnect masir (`masir disconnect` then `masir connect`). If that doesn't help, `masir logs --level error` shows why.",
 				"Turn Masir off and on again."),
 		}
-	case has(tunroute.PriorityAddress, "from "):
+	case byAddress:
 		return Result{
 			State:  Warn,
 			Detail: "Replies to connections from the network can't be marked. Services of this machine stay reachable, but published container ports and some UDP services don't.",
-			Fix:    "Install nftables (the `nft` command); " + env.words("masir", "Masir") + " starts to use it within seconds.",
+			// Masir marks replies as soon as nft is there, but adds its DNS rule only when it connects.
+			Fix: "Install nftables (the `nft` command), then " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
 		}
 	}
 	return Result{State: OK, Detail: "Connections from the network to this machine stay outside the tunnel.", Summary: "outside the tunnel"}
+}
+
+// addressRule reports whether a line of `ip rule show` sends what one address of the machine
+// sends to the main table. The priority doesn't tell whose rule it is: Linux gives a rule that
+// is added without one the number before the lowest, which is Masir's own while the tunnel
+// runs. wg-quick adds its rules that way.
+func addressRule(line string) bool {
+	f := strings.Fields(line) // 32762: from 192.0.2.7 lookup main
+	if len(f) != 5 || f[1] != "from" || f[3] != "lookup" || f[4] != "main" {
+		return false
+	}
+	_, err := netip.ParseAddr(f[2])
+	return err == nil
 }
 
 // checkIPv6 verifies how the tunnel handles IPv6 traffic. Masir's TUN refuses
