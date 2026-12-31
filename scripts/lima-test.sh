@@ -272,10 +272,11 @@ run_guest() {
 	return "$bad"
 }
 
-# run_containers tests masir in Docker, with the Dockerfile that docs/containers.md gives.
+# run_containers tests masir in Docker, with the Dockerfile that docs/containers.md gives: the
+# first one there. What follows it are lines to change in it, such as another CMD.
 run_containers() {
 	say "   -- containers"
-	awk '/^```dockerfile$/ {on=1; next} /^```$/ {on=0} on' "$root/docs/containers.md" >"$sub_dir/Dockerfile"
+	awk '/^```dockerfile$/ && !done {on=1; next} /^```$/ && on {on=0; done=1} on' "$root/docs/containers.md" >"$sub_dir/Dockerfile"
 	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$sub_dir/Dockerfile" "lima-$1:/tmp/" </dev/null || return 1
 	guest "$1" docker-setup.sh
 	case $? in
