@@ -187,7 +187,7 @@ that the way back to the client hasn't moved into the tunnel. Where it can't tel
 refuses before changing anything; use `--yes` or `--proxy` there. It also refuses, or asks
 in a terminal, when the installed service is an older version that can't try the tunnel first.
 In tmux or screen, what counts is where the session was started. Becoming root or another user
-with `su`, `sudo su -` or `doas su -` doesn't make a session local.
+with `su`, `sudo`, `sudo su -` or `doas su -` doesn't make a session local.
 
 `masir connect` also tests the connection, and fails when it doesn't work.
 
