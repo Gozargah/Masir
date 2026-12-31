@@ -5,7 +5,8 @@ desktop app. It is tested by hand in a FreeBSD 15.1 arm64 virtual machine; the a
 compiled and vetted, not run.
 
 Install `sudo` first (`pkg install sudo`; FreeBSD doesn't come with it). masir runs as you
-and asks through sudo for the tunnel and the service.
+and asks through sudo for the tunnel and the service. Where you log in as root it needs no
+sudo, and serves root.
 
 ## The service
 

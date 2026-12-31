@@ -12,13 +12,15 @@ import (
 	"time"
 )
 
-// DefinitionPath is the launchd plist, systemd unit or rc.d script; empty where there's no service yet.
+// DefinitionPath is the file that defines the service: the launchd plist, the rc.d script on
+// FreeBSD, or on Linux what the init system that runs reads. Empty where there is no service
+// manager to install into.
 func DefinitionPath() string {
 	switch runtime.GOOS {
 	case "darwin":
 		return "/Library/LaunchDaemons/" + Label + ".plist"
 	case "linux":
-		return "/etc/systemd/system/masird.service"
+		return linuxDefinitionPath()
 	case "freebsd":
 		return "/usr/local/etc/rc.d/" + RCName
 	default:
@@ -94,40 +96,4 @@ func darwinStatus() Info {
 		}
 	}
 	return info
-}
-
-// linuxStatus asks systemd in a single call for ActiveState and UnitFileState.
-func linuxStatus() Info {
-	p := DefinitionPath()
-	if p == "" {
-		return Info{}
-	}
-	if _, err := os.Stat(p); err != nil {
-		return Info{}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), statusQueryTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState", "-p", "UnitFileState", "--value", "masird.service").Output()
-	if err != nil {
-		return Info{Installed: true}
-	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	var activeState, unitState string
-	if len(lines) >= 1 {
-		activeState = strings.TrimSpace(lines[0])
-	}
-	if len(lines) >= 2 {
-		unitState = strings.TrimSpace(lines[1])
-	}
-	running := activeState == "active" || activeState == "reloading"
-	enabled := false
-	switch unitState {
-	case "enabled", "enabled-runtime", "static", "indirect", "generated", "alias":
-		enabled = true
-	}
-	return Info{
-		Installed: true,
-		Running:   running,
-		Enabled:   enabled,
-	}
 }

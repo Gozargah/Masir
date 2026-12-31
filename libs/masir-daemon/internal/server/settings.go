@@ -82,18 +82,14 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 			}
 		},
 		commit: func(st store.State) {
+			if turnOn && s.trial != nil { // the proxy was asked for, and outlives the trial
+				s.trial.idle = false
+				s.trialFromIdle.Store(false)
+			}
 			// Side effects run under the same lock as the saved state transition so
 			// two concurrent requests cannot apply them in the opposite order.
-			if req.Analytics != nil && s.analytics != nil {
-				if *req.Analytics {
-					s.analytics.SetEnabled(true)
-					s.trackLocked(st, "analytics_enabled", map[string]any{"source": "settings"})
-				} else {
-					// Opt-out disables the client before tracking: analytics_disabled
-					// must not be queued through the client being closed.
-					s.analytics.SetEnabled(false)
-					s.trackLocked(st, "analytics_disabled", map[string]any{"source": "settings"})
-				}
+			if req.Analytics != nil {
+				s.setAnalyticsLocked(st, "settings")
 			}
 			if s.subs != nil {
 				s.subs.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
@@ -106,6 +102,21 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 	return &pb.UpdateSettingsResponse{Settings: toPBSettings(out)}, nil
 }
 
+// setAnalyticsLocked follows a changed analytics setting. Expects s.mu held.
+func (s *Server) setAnalyticsLocked(st store.State, source string) {
+	if s.analytics == nil {
+		return
+	}
+	// Opt-out disables the client before tracking: analytics_disabled must not be queued
+	// through the client being closed.
+	s.analytics.SetEnabled(st.Settings.Analytics)
+	event := "analytics_disabled"
+	if st.Settings.Analytics {
+		event = "analytics_enabled"
+	}
+	s.trackLocked(st, event, map[string]any{"source": source})
+}
+
 func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.SetPowerResponse, error) {
 	msg := "masir turned off"
 	if req.On {
@@ -114,10 +125,14 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 	wasIdle := false
 	start := time.Now()
 	ctx, took := steps.With(ctx)
+	var trial *tunTrial // the one this ends, if any
 	err := s.changeWith(ctx, "", func(st *store.State) error {
+		if !req.On {
+			*st = trial.saved(*st) // a tunnel nobody confirmed isn't the next connect's choice
+		}
 		st.Settings.Power = req.On
 		return nil
-	}, changeHooks{
+	}, s.endingTrial(&trial, changeHooks{
 		begin: func() {
 			if req.On {
 				wasIdle = s.idle.Swap(false) // turning masir on ends idle
@@ -135,7 +150,7 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 				"tun": st.Settings.Tun,
 			})
 		},
-	})
+	}))
 	if err != nil {
 		s.trackError("power_changed_failed", err, map[string]any{"on": req.On}, false)
 		return nil, err
@@ -191,24 +206,25 @@ func (s *Server) SetTunEnabled(ctx context.Context, req *pb.SetTunEnabledRequest
 	// and what runs matches, composing and applying the same config again only makes the
 	// person wait.
 	s.mu.Lock()
-	same := s.state.Settings.Tun == req.Enabled && s.lastErr == "" &&
+	same := s.state.Settings.Tun == req.Enabled && s.lastErr == "" && s.trial == nil &&
 		s.xray.Running() == (s.state.Settings.XrayRuns() && !s.idle.Load())
 	s.mu.Unlock()
 	if same {
 		return &pb.SetTunEnabledResponse{}, nil
 	}
 	prevTun := false
+	var trial *tunTrial
 	err := s.changeWith(ctx, fmt.Sprintf("tun enabled: %v", req.Enabled), func(st *store.State) error {
 		st.Settings.Tun = req.Enabled
 		return nil
-	}, changeHooks{
+	}, s.endingTrial(&trial, changeHooks{
 		begin: func() { prevTun = s.state.Settings.Tun },
 		commit: func(st store.State) {
 			if prevTun != req.Enabled {
 				s.trackLocked(st, "tun_changed", map[string]any{"enabled": req.Enabled})
 			}
 		},
-	})
+	}))
 	if err != nil {
 		s.trackError("tun_failed", err, map[string]any{"enabled": req.Enabled}, false)
 		return nil, err

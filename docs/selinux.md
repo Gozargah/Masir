@@ -85,6 +85,11 @@ ps -eZ | grep masir          # expect unconfined_service_t, not init_t
 journalctl _TRANSPORT=audit | grep denied | tail   # expect silence
 ```
 
+A service that serves root needs nothing more. `/root` has its own type
+(`admin_home_t`), but `unconfined_service_t` may write there: on Fedora 44 in
+Enforcing mode the daemon creates `/root/.config/masir`, brings up the tunnel and
+updates without a denial (`scripts/lima/root-test.sh`).
+
 ## If you see it anyway
 
 1. `ps -eZ | grep masir` — is the daemon in `init_t`? Then the binary is not

@@ -27,9 +27,10 @@ import (
 // Where daemons may answer, where one starts, and where its output goes. Tests point
 // them elsewhere.
 var (
-	sockets    = paths.Sockets
-	userSocket = paths.SocketPath
-	configDir  = paths.ConfigDir
+	sockets      = paths.Sockets
+	userSocket   = paths.SocketPath
+	configDir    = paths.ConfigDir
+	rootIsPerson = paths.RootIsPerson
 )
 
 // LiveSocket is where a daemon answers right now: a root daemon's socket if there is
@@ -146,7 +147,7 @@ func Start(ctx context.Context, bin string, idle bool) error {
 	if Alive() {
 		return nil
 	}
-	sock, err := userSocket() // where a daemon starts, if none answers
+	sock, err := startSocket() // where a daemon starts, if none answers
 	if err != nil {
 		return err
 	}
@@ -160,11 +161,7 @@ func Start(ctx context.Context, bin string, idle bool) error {
 		return err
 	}
 	defer logf.Close()
-	args := []string{"daemon", "run"}
-	if idle {
-		args = append(args, "--idle")
-	}
-	cmd := exec.Command(bin, args...)
+	cmd := exec.Command(bin, daemonArgs(idle)...)
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = detached()
 	if err := cmd.Start(); err != nil {
@@ -203,6 +200,27 @@ func Start(ctx context.Context, bin string, idle bool) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// daemonArgs is the command line of the daemon Start runs. A root daemon must be told whom
+// it serves, and this one serves its caller: a client that is root looks for root's socket.
+func daemonArgs(idle bool) []string {
+	args := []string{"daemon", "run"}
+	if rootIsPerson() {
+		args = append(args, "--user", "0")
+	}
+	if idle {
+		args = append(args, "--idle")
+	}
+	return args
+}
+
+// startSocket is where the daemon that Start runs answers.
+func startSocket() (string, error) {
+	if rootIsPerson() {
+		return paths.PrivilegedSocketPath(0), nil
+	}
+	return userSocket()
 }
 
 const (

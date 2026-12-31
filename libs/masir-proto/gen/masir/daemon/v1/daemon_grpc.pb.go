@@ -36,11 +36,14 @@ const (
 	DaemonService_SetPower_FullMethodName                  = "/masir.daemon.v1.DaemonService/SetPower"
 	DaemonService_SetFallback_FullMethodName               = "/masir.daemon.v1.DaemonService/SetFallback"
 	DaemonService_SetTunEnabled_FullMethodName             = "/masir.daemon.v1.DaemonService/SetTunEnabled"
+	DaemonService_StartTunTrial_FullMethodName             = "/masir.daemon.v1.DaemonService/StartTunTrial"
+	DaemonService_EndTunTrial_FullMethodName               = "/masir.daemon.v1.DaemonService/EndTunTrial"
 	DaemonService_ListRoutingRules_FullMethodName          = "/masir.daemon.v1.DaemonService/ListRoutingRules"
 	DaemonService_AddRouting_FullMethodName                = "/masir.daemon.v1.DaemonService/AddRouting"
 	DaemonService_RemoveRouting_FullMethodName             = "/masir.daemon.v1.DaemonService/RemoveRouting"
 	DaemonService_AlterRouting_FullMethodName              = "/masir.daemon.v1.DaemonService/AlterRouting"
 	DaemonService_MoveRouting_FullMethodName               = "/masir.daemon.v1.DaemonService/MoveRouting"
+	DaemonService_MoveRules_FullMethodName                 = "/masir.daemon.v1.DaemonService/MoveRules"
 	DaemonService_TestRouting_FullMethodName               = "/masir.daemon.v1.DaemonService/TestRouting"
 	DaemonService_CheckRules_FullMethodName                = "/masir.daemon.v1.DaemonService/CheckRules"
 	DaemonService_SetRuleEnabled_FullMethodName            = "/masir.daemon.v1.DaemonService/SetRuleEnabled"
@@ -59,6 +62,9 @@ const (
 	DaemonService_AlterSubscription_FullMethodName         = "/masir.daemon.v1.DaemonService/AlterSubscription"
 	DaemonService_RemoveSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/RemoveSubscription"
 	DaemonService_UpdateSubscription_FullMethodName        = "/masir.daemon.v1.DaemonService/UpdateSubscription"
+	DaemonService_MoveSubscriptions_FullMethodName         = "/masir.daemon.v1.DaemonService/MoveSubscriptions"
+	DaemonService_MoveConfigs_FullMethodName               = "/masir.daemon.v1.DaemonService/MoveConfigs"
+	DaemonService_ResetConfigOrder_FullMethodName          = "/masir.daemon.v1.DaemonService/ResetConfigOrder"
 	DaemonService_ImportLocalConfigs_FullMethodName        = "/masir.daemon.v1.DaemonService/ImportLocalConfigs"
 	DaemonService_DuplicateConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/DuplicateConfig"
 	DaemonService_AlterLocalConfig_FullMethodName          = "/masir.daemon.v1.DaemonService/AlterLocalConfig"
@@ -77,6 +83,7 @@ const (
 	DaemonService_StopUpdate_FullMethodName                = "/masir.daemon.v1.DaemonService/StopUpdate"
 	DaemonService_WatchUpdate_FullMethodName               = "/masir.daemon.v1.DaemonService/WatchUpdate"
 	DaemonService_ListGeoCategories_FullMethodName         = "/masir.daemon.v1.DaemonService/ListGeoCategories"
+	DaemonService_ApplySetup_FullMethodName                = "/masir.daemon.v1.DaemonService/ApplySetup"
 )
 
 // DaemonServiceClient is the client API for DaemonService service.
@@ -116,12 +123,20 @@ type DaemonServiceClient interface {
 	SetPower(ctx context.Context, in *SetPowerRequest, opts ...grpc.CallOption) (*SetPowerResponse, error)
 	SetFallback(ctx context.Context, in *SetFallbackRequest, opts ...grpc.CallOption) (*SetFallbackResponse, error)
 	SetTunEnabled(ctx context.Context, in *SetTunEnabledRequest, opts ...grpc.CallOption) (*SetTunEnabledResponse, error)
+	// StartTunTrial turns masir on in TUN mode without saving it, and turns it back to what
+	// it was unless EndTunTrial keeps it in time. It is for a person who may lose their way
+	// to this machine when the tunnel comes up, and so can't be relied on to undo it.
+	StartTunTrial(ctx context.Context, in *StartTunTrialRequest, opts ...grpc.CallOption) (*StartTunTrialResponse, error)
+	EndTunTrial(ctx context.Context, in *EndTunTrialRequest, opts ...grpc.CallOption) (*EndTunTrialResponse, error)
 	// routing
 	ListRoutingRules(ctx context.Context, in *ListRoutingRulesRequest, opts ...grpc.CallOption) (*ListRoutingRulesResponse, error)
 	AddRouting(ctx context.Context, in *AddRoutingRequest, opts ...grpc.CallOption) (*AddRoutingResponse, error)
 	RemoveRouting(ctx context.Context, in *RemoveRoutingRequest, opts ...grpc.CallOption) (*RemoveRoutingResponse, error)
 	AlterRouting(ctx context.Context, in *AlterRoutingRequest, opts ...grpc.CallOption) (*AlterRoutingResponse, error)
 	MoveRouting(ctx context.Context, in *MoveRoutingRequest, opts ...grpc.CallOption) (*MoveRoutingResponse, error)
+	// Changes the order rules are checked in, where the first match wins, and applies it to
+	// what runs. Tags, targets and whether a rule is on stay as they are.
+	MoveRules(ctx context.Context, in *MoveRulesRequest, opts ...grpc.CallOption) (*MoveRulesResponse, error)
 	TestRouting(ctx context.Context, in *TestRoutingRequest, opts ...grpc.CallOption) (*TestRoutingResponse, error)
 	// CheckRules verifies every enabled rule against the installed geo data, the same
 	// check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -146,6 +161,14 @@ type DaemonServiceClient interface {
 	AlterSubscription(ctx context.Context, in *AlterSubscriptionRequest, opts ...grpc.CallOption) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(ctx context.Context, in *RemoveSubscriptionRequest, opts ...grpc.CallOption) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(ctx context.Context, in *UpdateSubscriptionRequest, opts ...grpc.CallOption) (*UpdateSubscriptionResponse, error)
+	// Changes only the order subscriptions are listed in: ids, the selection and what runs
+	// stay as they are.
+	MoveSubscriptions(ctx context.Context, in *MoveSubscriptionsRequest, opts ...grpc.CallOption) (*MoveSubscriptionsResponse, error)
+	// Changes only the order one subscription lists its servers in: ids, the selection, pinned
+	// rules and what runs stay as they are.
+	MoveConfigs(ctx context.Context, in *MoveConfigsRequest, opts ...grpc.CallOption) (*MoveConfigsResponse, error)
+	// Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+	ResetConfigOrder(ctx context.Context, in *ResetConfigOrderRequest, opts ...grpc.CallOption) (*ResetConfigOrderResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -183,6 +206,20 @@ type DaemonServiceClient interface {
 	// ListGeoCategories lists every category in the installed geosite.dat or geoip.dat,
 	// so a UI can offer them all (by search), not just the ones it knows by name.
 	ListGeoCategories(ctx context.Context, in *ListGeoCategoriesRequest, opts ...grpc.CallOption) (*ListGeoCategoriesResponse, error)
+	// ApplySetup makes everything a setup file describes so: subscriptions, servers, custom
+	// inbounds and outbounds, rules, settings and the active server. It is one change. All of
+	// it is checked first, Xray is changed once, and if anything fails what is saved and what
+	// runs stay as they were.
+	//
+	// Errors with an ErrorInfo of the domain "masir":
+	//
+	//	SETUP_INVALID (INVALID_ARGUMENT): the file can't be used here. A BadRequest has a
+	//	  violation for each problem, whose description is for the person who wrote it.
+	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
+	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
+	ApplySetup(ctx context.Context, in *ApplySetupRequest, opts ...grpc.CallOption) (*ApplySetupResponse, error)
 }
 
 type daemonServiceClient struct {
@@ -390,6 +427,26 @@ func (c *daemonServiceClient) SetTunEnabled(ctx context.Context, in *SetTunEnabl
 	return out, nil
 }
 
+func (c *daemonServiceClient) StartTunTrial(ctx context.Context, in *StartTunTrialRequest, opts ...grpc.CallOption) (*StartTunTrialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StartTunTrialResponse)
+	err := c.cc.Invoke(ctx, DaemonService_StartTunTrial_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) EndTunTrial(ctx context.Context, in *EndTunTrialRequest, opts ...grpc.CallOption) (*EndTunTrialResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(EndTunTrialResponse)
+	err := c.cc.Invoke(ctx, DaemonService_EndTunTrial_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) ListRoutingRules(ctx context.Context, in *ListRoutingRulesRequest, opts ...grpc.CallOption) (*ListRoutingRulesResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListRoutingRulesResponse)
@@ -434,6 +491,16 @@ func (c *daemonServiceClient) MoveRouting(ctx context.Context, in *MoveRoutingRe
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(MoveRoutingResponse)
 	err := c.cc.Invoke(ctx, DaemonService_MoveRouting_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) MoveRules(ctx context.Context, in *MoveRulesRequest, opts ...grpc.CallOption) (*MoveRulesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveRulesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveRules_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +681,36 @@ func (c *daemonServiceClient) UpdateSubscription(ctx context.Context, in *Update
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(UpdateSubscriptionResponse)
 	err := c.cc.Invoke(ctx, DaemonService_UpdateSubscription_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) MoveSubscriptions(ctx context.Context, in *MoveSubscriptionsRequest, opts ...grpc.CallOption) (*MoveSubscriptionsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveSubscriptionsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveSubscriptions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) MoveConfigs(ctx context.Context, in *MoveConfigsRequest, opts ...grpc.CallOption) (*MoveConfigsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MoveConfigsResponse)
+	err := c.cc.Invoke(ctx, DaemonService_MoveConfigs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) ResetConfigOrder(ctx context.Context, in *ResetConfigOrderRequest, opts ...grpc.CallOption) (*ResetConfigOrderResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ResetConfigOrderResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ResetConfigOrder_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -821,6 +918,16 @@ func (c *daemonServiceClient) ListGeoCategories(ctx context.Context, in *ListGeo
 	return out, nil
 }
 
+func (c *daemonServiceClient) ApplySetup(ctx context.Context, in *ApplySetupRequest, opts ...grpc.CallOption) (*ApplySetupResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ApplySetupResponse)
+	err := c.cc.Invoke(ctx, DaemonService_ApplySetup_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DaemonServiceServer is the server API for DaemonService service.
 // All implementations must embed UnimplementedDaemonServiceServer
 // for forward compatibility.
@@ -858,12 +965,20 @@ type DaemonServiceServer interface {
 	SetPower(context.Context, *SetPowerRequest) (*SetPowerResponse, error)
 	SetFallback(context.Context, *SetFallbackRequest) (*SetFallbackResponse, error)
 	SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error)
+	// StartTunTrial turns masir on in TUN mode without saving it, and turns it back to what
+	// it was unless EndTunTrial keeps it in time. It is for a person who may lose their way
+	// to this machine when the tunnel comes up, and so can't be relied on to undo it.
+	StartTunTrial(context.Context, *StartTunTrialRequest) (*StartTunTrialResponse, error)
+	EndTunTrial(context.Context, *EndTunTrialRequest) (*EndTunTrialResponse, error)
 	// routing
 	ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error)
 	AddRouting(context.Context, *AddRoutingRequest) (*AddRoutingResponse, error)
 	RemoveRouting(context.Context, *RemoveRoutingRequest) (*RemoveRoutingResponse, error)
 	AlterRouting(context.Context, *AlterRoutingRequest) (*AlterRoutingResponse, error)
 	MoveRouting(context.Context, *MoveRoutingRequest) (*MoveRoutingResponse, error)
+	// Changes the order rules are checked in, where the first match wins, and applies it to
+	// what runs. Tags, targets and whether a rule is on stay as they are.
+	MoveRules(context.Context, *MoveRulesRequest) (*MoveRulesResponse, error)
 	TestRouting(context.Context, *TestRoutingRequest) (*TestRoutingResponse, error)
 	// CheckRules verifies every enabled rule against the installed geo data, the same
 	// check the daemon makes before it starts or restarts Xray. It changes nothing.
@@ -888,6 +1003,14 @@ type DaemonServiceServer interface {
 	AlterSubscription(context.Context, *AlterSubscriptionRequest) (*AlterSubscriptionResponse, error)
 	RemoveSubscription(context.Context, *RemoveSubscriptionRequest) (*RemoveSubscriptionResponse, error)
 	UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error)
+	// Changes only the order subscriptions are listed in: ids, the selection and what runs
+	// stay as they are.
+	MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error)
+	// Changes only the order one subscription lists its servers in: ids, the selection, pinned
+	// rules and what runs stay as they are.
+	MoveConfigs(context.Context, *MoveConfigsRequest) (*MoveConfigsResponse, error)
+	// Lists a provider's servers in the provider's order again, undoing MoveConfigs.
+	ResetConfigOrder(context.Context, *ResetConfigOrderRequest) (*ResetConfigOrderResponse, error)
 	// The user's own servers. They live in one subscription marked local, which has no URL
 	// and is never refreshed, so everything that names a server by its subscription and
 	// config IDs (selection, rules, latency tests) works on them unchanged.
@@ -925,6 +1048,20 @@ type DaemonServiceServer interface {
 	// ListGeoCategories lists every category in the installed geosite.dat or geoip.dat,
 	// so a UI can offer them all (by search), not just the ones it knows by name.
 	ListGeoCategories(context.Context, *ListGeoCategoriesRequest) (*ListGeoCategoriesResponse, error)
+	// ApplySetup makes everything a setup file describes so: subscriptions, servers, custom
+	// inbounds and outbounds, rules, settings and the active server. It is one change. All of
+	// it is checked first, Xray is changed once, and if anything fails what is saved and what
+	// runs stay as they were.
+	//
+	// Errors with an ErrorInfo of the domain "masir":
+	//
+	//	SETUP_INVALID (INVALID_ARGUMENT): the file can't be used here. A BadRequest has a
+	//	  violation for each problem, whose description is for the person who wrote it.
+	//	SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
+	//	  has a violation for each, with its name as the field.
+	//	SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+	//	  runs is as before, and the daemon puts the files back when it starts.
+	ApplySetup(context.Context, *ApplySetupRequest) (*ApplySetupResponse, error)
 	mustEmbedUnimplementedDaemonServiceServer()
 }
 
@@ -986,6 +1123,12 @@ func (UnimplementedDaemonServiceServer) SetFallback(context.Context, *SetFallbac
 func (UnimplementedDaemonServiceServer) SetTunEnabled(context.Context, *SetTunEnabledRequest) (*SetTunEnabledResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetTunEnabled not implemented")
 }
+func (UnimplementedDaemonServiceServer) StartTunTrial(context.Context, *StartTunTrialRequest) (*StartTunTrialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method StartTunTrial not implemented")
+}
+func (UnimplementedDaemonServiceServer) EndTunTrial(context.Context, *EndTunTrialRequest) (*EndTunTrialResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method EndTunTrial not implemented")
+}
 func (UnimplementedDaemonServiceServer) ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListRoutingRules not implemented")
 }
@@ -1000,6 +1143,9 @@ func (UnimplementedDaemonServiceServer) AlterRouting(context.Context, *AlterRout
 }
 func (UnimplementedDaemonServiceServer) MoveRouting(context.Context, *MoveRoutingRequest) (*MoveRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method MoveRouting not implemented")
+}
+func (UnimplementedDaemonServiceServer) MoveRules(context.Context, *MoveRulesRequest) (*MoveRulesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveRules not implemented")
 }
 func (UnimplementedDaemonServiceServer) TestRouting(context.Context, *TestRoutingRequest) (*TestRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TestRouting not implemented")
@@ -1055,6 +1201,15 @@ func (UnimplementedDaemonServiceServer) RemoveSubscription(context.Context, *Rem
 func (UnimplementedDaemonServiceServer) UpdateSubscription(context.Context, *UpdateSubscriptionRequest) (*UpdateSubscriptionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateSubscription not implemented")
 }
+func (UnimplementedDaemonServiceServer) MoveSubscriptions(context.Context, *MoveSubscriptionsRequest) (*MoveSubscriptionsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveSubscriptions not implemented")
+}
+func (UnimplementedDaemonServiceServer) MoveConfigs(context.Context, *MoveConfigsRequest) (*MoveConfigsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method MoveConfigs not implemented")
+}
+func (UnimplementedDaemonServiceServer) ResetConfigOrder(context.Context, *ResetConfigOrderRequest) (*ResetConfigOrderResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ResetConfigOrder not implemented")
+}
 func (UnimplementedDaemonServiceServer) ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportLocalConfigs not implemented")
 }
@@ -1108,6 +1263,9 @@ func (UnimplementedDaemonServiceServer) WatchUpdate(*WatchUpdateRequest, grpc.Se
 }
 func (UnimplementedDaemonServiceServer) ListGeoCategories(context.Context, *ListGeoCategoriesRequest) (*ListGeoCategoriesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListGeoCategories not implemented")
+}
+func (UnimplementedDaemonServiceServer) ApplySetup(context.Context, *ApplySetupRequest) (*ApplySetupResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ApplySetup not implemented")
 }
 func (UnimplementedDaemonServiceServer) mustEmbedUnimplementedDaemonServiceServer() {}
 func (UnimplementedDaemonServiceServer) testEmbeddedByValue()                       {}
@@ -1415,6 +1573,42 @@ func _DaemonService_SetTunEnabled_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_StartTunTrial_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StartTunTrialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).StartTunTrial(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_StartTunTrial_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).StartTunTrial(ctx, req.(*StartTunTrialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_EndTunTrial_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EndTunTrialRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).EndTunTrial(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_EndTunTrial_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).EndTunTrial(ctx, req.(*EndTunTrialRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_ListRoutingRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ListRoutingRulesRequest)
 	if err := dec(in); err != nil {
@@ -1501,6 +1695,24 @@ func _DaemonService_MoveRouting_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).MoveRouting(ctx, req.(*MoveRoutingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_MoveRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveRulesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveRules(ctx, req.(*MoveRulesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1829,6 +2041,60 @@ func _DaemonService_UpdateSubscription_Handler(srv interface{}, ctx context.Cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_MoveSubscriptions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveSubscriptionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveSubscriptions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveSubscriptions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveSubscriptions(ctx, req.(*MoveSubscriptionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_MoveConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MoveConfigsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).MoveConfigs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_MoveConfigs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).MoveConfigs(ctx, req.(*MoveConfigsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_ResetConfigOrder_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ResetConfigOrderRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ResetConfigOrder(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ResetConfigOrder_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ResetConfigOrder(ctx, req.(*ResetConfigOrderRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_ImportLocalConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(ImportLocalConfigsRequest)
 	if err := dec(in); err != nil {
@@ -2128,6 +2394,24 @@ func _DaemonService_ListGeoCategories_Handler(srv interface{}, ctx context.Conte
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_ApplySetup_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ApplySetupRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).ApplySetup(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_ApplySetup_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).ApplySetup(ctx, req.(*ApplySetupRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DaemonService_ServiceDesc is the grpc.ServiceDesc for DaemonService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2192,6 +2476,14 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _DaemonService_SetTunEnabled_Handler,
 		},
 		{
+			MethodName: "StartTunTrial",
+			Handler:    _DaemonService_StartTunTrial_Handler,
+		},
+		{
+			MethodName: "EndTunTrial",
+			Handler:    _DaemonService_EndTunTrial_Handler,
+		},
+		{
 			MethodName: "ListRoutingRules",
 			Handler:    _DaemonService_ListRoutingRules_Handler,
 		},
@@ -2210,6 +2502,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "MoveRouting",
 			Handler:    _DaemonService_MoveRouting_Handler,
+		},
+		{
+			MethodName: "MoveRules",
+			Handler:    _DaemonService_MoveRules_Handler,
 		},
 		{
 			MethodName: "TestRouting",
@@ -2284,6 +2580,18 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _DaemonService_UpdateSubscription_Handler,
 		},
 		{
+			MethodName: "MoveSubscriptions",
+			Handler:    _DaemonService_MoveSubscriptions_Handler,
+		},
+		{
+			MethodName: "MoveConfigs",
+			Handler:    _DaemonService_MoveConfigs_Handler,
+		},
+		{
+			MethodName: "ResetConfigOrder",
+			Handler:    _DaemonService_ResetConfigOrder_Handler,
+		},
+		{
 			MethodName: "ImportLocalConfigs",
 			Handler:    _DaemonService_ImportLocalConfigs_Handler,
 		},
@@ -2342,6 +2650,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListGeoCategories",
 			Handler:    _DaemonService_ListGeoCategories_Handler,
+		},
+		{
+			MethodName: "ApplySetup",
+			Handler:    _DaemonService_ApplySetup_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

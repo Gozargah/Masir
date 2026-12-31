@@ -120,6 +120,8 @@ func errorHint(err error, fallback string) string {
 		return "this computer isn't connected to a network. Connect it, then try again"
 	case strings.Contains(msg, "needs a second routing table"):
 		return "the tunnel needs a second routing table. Add net.fibs=2 to /boot/loader.conf and restart"
+	case strings.Contains(msg, "failed to start proxy >") || strings.Contains(msg, "configure tunnel routes:"):
+		return tunnelHint(msg)
 	case strings.Contains(msg, "address already in use"):
 		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):
@@ -134,6 +136,9 @@ func errorHint(err error, fallback string) string {
 		return "check your internet connection and try again"
 	case strings.Contains(msg, "login items"):
 		return "allow Masir in Login Items"
+	case strings.Contains(msg, "permission denied") && code != codes.Unknown:
+		// The service said so, which has administrator permission if it needs any.
+		return "the system denied Masir permission for something it needs. Run masir logs to see what"
 	case strings.Contains(msg, "permission denied") || strings.Contains(msg, "permission wasn't granted"):
 		return "administrator permission is required"
 	case strings.Contains(msg, "rate limit") || strings.Contains(msg, "429 too many requests"):
@@ -143,6 +148,29 @@ func errorHint(err error, fallback string) string {
 		return "check the details you entered and try again"
 	}
 	return fallback
+}
+
+// tunnelHint says what the system refused of the tunnel. The daemon only tries to start one
+// with administrator rights, so asking for those doesn't help, whatever the system's error is.
+func tunnelHint(msg string) string {
+	reason := ""
+	for _, known := range []string{"permission denied", "operation not permitted", "operation not supported",
+		"address family not supported", "no such device", "no such file or directory", "file exists", "device or resource busy"} {
+		if strings.Contains(msg, known) {
+			reason = " (" + known + ")"
+			break
+		}
+	}
+	what := "to set up the tunnel"
+	switch {
+	case strings.Contains(msg, "interface address fd00:"):
+		what = "to give the tunnel an IPv6 address"
+	case strings.Contains(msg, "interface address"):
+		what = "to give the tunnel its address"
+	case strings.Contains(msg, "route") || strings.Contains(msg, "routing rule"):
+		what = "to route traffic into the tunnel"
+	}
+	return "the system refused " + what + reason + ". Run masir logs to see why"
 }
 
 func verificationFailure(msg string) bool {

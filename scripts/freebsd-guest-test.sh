@@ -126,7 +126,7 @@ inbound() {
 }
 through() { route -n get 1.1.1.1 | awk '/interface:/ {print $2}'; }
 connect() {
-	masir connect >"$work/connect.log"
+	masir connect --yes --no-check >"$work/connect.log" # Lima's own login is a remote session too
 	[ "$(through)" = masir0 ] && ok "connected" || bad "no tunnel: $(head -3 "$work/connect.log" | tr '\n' ' ')"
 }
 clean() { # clean WHEN
@@ -154,7 +154,7 @@ crash() {
 	sleep 4
 }
 round "no firewall" crash "a crash"
-masir connect >/dev/null
+masir connect --yes --no-check >/dev/null
 masir doctor 2>&1 | grep -q 'Inbound connections.*outside the tunnel' && ok "doctor sees it" || bad "doctor doesn't see it"
 masir disconnect >/dev/null
 
@@ -176,7 +176,7 @@ pfctl -qF all
 # A latency test looks its server's name up and connects outside the tunnel. Nobody answers
 # here; the questions are enough. The first one, through the system's resolver, shows that
 # the capture on the tunnel's interface works.
-masir connect >/dev/null
+masir connect --yes --no-check >/dev/null
 masir sub add "'vless://b831381d-6324-4d53-ad4f-8cda48b30811@probe.masir-test.invalid:443?type=tcp#probe'" >/dev/null
 tcpdump -lni masir0 udp port 53 >"$work/tunnel.cap" 2>/dev/null &
 tcpdump -lni "$lan" udp port 53 >"$work/lan.cap" 2>/dev/null &

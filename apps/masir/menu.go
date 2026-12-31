@@ -160,9 +160,17 @@ func daemonMenu(with func(func(args) error) func() error) []menuItem {
 	}
 	switch {
 	case serviceIsInstalled():
-		items = append(items, menuItem{label: "Remove the service", hint: elevationAsk, run: with(daemonDisable)})
+		hint := elevationAsk()
+		if elevated() {
+			hint = ""
+		}
+		items = append(items, menuItem{label: "Remove the service", hint: hint, run: with(daemonDisable)})
 	case serviceIsSupported():
-		items = append(items, menuItem{label: "Install as a service", hint: "starts at boot; no password to connect", run: with(daemonEnable)})
+		hint := "starts at boot; no password to connect"
+		if rootIsPerson() {
+			hint = "starts at boot"
+		}
+		items = append(items, menuItem{label: "Install as a service", hint: hint, run: with(daemonEnable)})
 	}
 	return items
 }

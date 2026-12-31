@@ -104,7 +104,7 @@ func checkSystemResolver(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Fail,
 			Detail: fmt.Sprintf("DNS was handed to masir's tunnel (%s), which isn't running, so no name resolves.", name),
-			Fix:    fmt.Sprintf("A daemon was killed before it could put DNS back. `sudo resolvconf -d %s` does it now, and so does the next `masir connect`.", name),
+			Fix:    fmt.Sprintf("A daemon was killed before it could put DNS back. `resolvconf -d %s`, run as root, does it now, and so does the next `masir connect`.", name),
 		}
 	}
 	if !statusKnown(env) {
@@ -130,7 +130,7 @@ func checkSystemResolver(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Fail,
 			Detail: fmt.Sprintf("A local resolver forwards to the tunnel, but %s doesn't resolve. local_unbound checks DNSSEC signatures, which masir's answers don't carry.", dnsProbeHost),
-			Fix:    "Turn that check off: put `server:` and `module-config: \"iterator\"` in /var/unbound/conf.d/masir.conf, then run `sudo service local_unbound restart`.",
+			Fix:    "Turn that check off: put `server:` and `module-config: \"iterator\"` in /var/unbound/conf.d/masir.conf, then run `service local_unbound restart` as root.",
 		}
 	}
 	return Result{State: OK, Detail: fmt.Sprintf("%s doesn't name the tunnel itself; a local resolver such as local_unbound forwards to it.", resolvConf), Summary: "through a local resolver"}

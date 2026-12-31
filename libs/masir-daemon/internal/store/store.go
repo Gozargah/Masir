@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
@@ -158,6 +159,38 @@ func (s *State) MoveRule(tag string, index int) error {
 	index = min(max(index, 0), len(s.Rules))
 	s.Rules = slices.Insert(s.Rules, index, r)
 	return nil
+}
+
+// MoveRules puts the rules named tags, as a block in that order, before the rule named
+// before, or last when it is empty. It reports whether that changed the order. A rule that
+// is off moves like any other, and keeps its place when others move.
+func (s *State) MoveRules(tags []string, before string) (bool, error) {
+	now := make([]string, len(s.Rules))
+	named := make(map[string]Rule, len(s.Rules))
+	for i, r := range s.Rules {
+		now[i], named[r.Tag] = r.Tag, r
+	}
+	if before == "" && s.ruleIndex("") >= 0 {
+		// Only a file edited by hand can have one. The move may be meant to go before it.
+		return false, fmt.Errorf("move rules: a rule has no name: %w", ErrInvalid)
+	}
+	next, err := order.Move(now, tags, before)
+	if err != nil {
+		return false, fmt.Errorf("move rules: %w", err)
+	}
+	if slices.Equal(next, now) {
+		return false, nil
+	}
+	if len(named) != len(now) {
+		// Only a file edited by hand can have two. Moving by name would lose one of them.
+		return false, fmt.Errorf("move rules: two rules have the same name: %w", ErrInvalid)
+	}
+	rules := make([]Rule, len(next))
+	for i, tag := range next {
+		rules[i] = named[tag]
+	}
+	s.Rules = rules
+	return true, nil
 }
 
 func (s *State) RemoveRule(tag string) error {
@@ -326,6 +359,11 @@ const (
 	outboundsFile = "outbounds.json"
 )
 
+// IsFile reports whether name is one of the files that a State is saved in.
+func IsFile(name string) bool {
+	return name == settingsFile || name == routingFile || name == inboundsFile || name == outboundsFile
+}
+
 // Load reads the state from dir. Missing files mean defaults; missing settings keep their defaults.
 func Load(dir string) (State, error) {
 	st := State{Settings: DefaultSettings()}
@@ -367,12 +405,17 @@ func Load(dir string) (State, error) {
 
 // Save writes every part. Each file is replaced atomically.
 func Save(dir string, st State) error {
-	return saveFiles(dir, st, true, true, true, true)
+	return saveFiles(files(dir, st, true, true, true, true))
 }
 
 // SaveDiff writes only the state files whose contents differ from prev.
 func SaveDiff(dir string, prev, next State) error {
-	return saveFiles(
+	return saveFiles(Diff(dir, prev, next))
+}
+
+// Diff is what SaveDiff writes.
+func Diff(dir string, prev, next State) ([]userfs.File, error) {
+	return files(
 		dir,
 		next,
 		!settingsEqual(prev.Settings, next.Settings),
@@ -382,38 +425,41 @@ func SaveDiff(dir string, prev, next State) error {
 	)
 }
 
-func saveFiles(dir string, st State, writeSettings, writeRules, writeInbounds, writeOutbounds bool) error {
-	type part struct {
+func saveFiles(all []userfs.File, err error) error {
+	for _, f := range all {
+		if err == nil {
+			err = userfs.Write(f.Path, f.Data)
+		}
+	}
+	return err
+}
+
+func files(dir string, st State, settings, rules, inbounds, outbounds bool) ([]userfs.File, error) {
+	saved := st.Rules
+	if saved == nil {
+		saved = []Rule{}
+	}
+	var out []userfs.File
+	for _, f := range []struct {
 		write bool
 		name  string
 		v     any
-	}
-	var rules any
-	if writeRules {
-		r := st.Rules
-		if r == nil {
-			r = []Rule{}
-		}
-		rules = map[string]any{"rules": r}
-	}
-	for _, f := range []part{
-		{writeSettings, settingsFile, st.Settings},
-		{writeRules, routingFile, rules},
-		{writeInbounds, inboundsFile, nonNil(st.Inbounds)},
-		{writeOutbounds, outboundsFile, nonNil(st.Outbounds)},
+	}{
+		{settings, settingsFile, st.Settings},
+		{rules, routingFile, map[string]any{"rules": saved}},
+		{inbounds, inboundsFile, nonNil(st.Inbounds)},
+		{outbounds, outboundsFile, nonNil(st.Outbounds)},
 	} {
 		if !f.write {
 			continue
 		}
 		raw, err := json.MarshalIndent(f.v, "", "  ")
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := userfs.Write(filepath.Join(dir, f.name), raw); err != nil {
-			return err
-		}
+		out = append(out, userfs.File{Path: filepath.Join(dir, f.name), Data: raw})
 	}
-	return nil
+	return out, nil
 }
 
 func settingsEqual(a, b Settings) bool {

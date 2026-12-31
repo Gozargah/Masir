@@ -29,6 +29,9 @@ const backInTheMenu = "BACK IN THE MENU"
 func TestTheMenuEndsTheSpinnerOfACancelledCommand(t *testing.T) {
 	if os.Getenv("MASIR_TEST_MENU") != "" {
 		quitAtTheQuestion(t)
+		remote := remoteSession
+		t.Cleanup(func() { remoteSession = remote })
+		remoteSession = func() bool { return false } // the test may run over SSH
 		old := cachedClient
 		t.Cleanup(func() { cachedClient = old; inRulesPrompt = false })
 		cachedClient = &menuDaemon{rulesDaemon{powerErrs: []error{brokenErr(t)}, problems: []*pb.RuleProblem{iranProblem}}}

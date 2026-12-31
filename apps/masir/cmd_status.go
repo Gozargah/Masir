@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -27,8 +27,12 @@ const directProbeConfig = `{"outbounds":[{"tag":"direct","protocol":"freedom"}]}
 func cmdStatus(a args) error {
 	c, ok := runningDaemon()
 	if !ok {
+		left := findLeftover(appCtx)
 		if a.boolean("json", false) {
-			fmt.Println(`{"daemon":{"running":false}}`)
+			out := map[string]any{"daemon": map[string]any{"running": false}}
+			addLeftover(out, left)
+			b, _ := json.Marshal(out)
+			fmt.Println(string(b))
 			return nil
 		}
 		hint := "start it with `masir daemon start`, or `masir connect`"
@@ -36,6 +40,7 @@ func cmdStatus(a args) error {
 			hint = "the masir service is stopped; start it with `masir daemon start`"
 		}
 		fmt.Printf("\n%s %s\n%s\n\n", ui.Bold("Masir Daemon"), ui.Red("○ Inactive (not running)"), ui.Tree([][2]string{{"", ui.Dim(hint)}}))
+		warnLeftover(left)
 		return nil
 	}
 	st, err := promptStatus(c)
@@ -43,10 +48,15 @@ func cmdStatus(a args) error {
 		return err
 	}
 	check := a.boolean("check", true)
+	var left leftover.Found
+	if !st.TunRunning {
+		left = findLeftover(appCtx)
+	}
 
 	if a.boolean("json", false) {
 		raw, _ := protojson.Marshal(st)
 		out := map[string]any{"status": json.RawMessage(raw)}
+		addLeftover(out, left)
 		if check {
 			out["connectivity"] = measureConnectivity(c, st, nil)
 		}
@@ -55,6 +65,10 @@ func cmdStatus(a args) error {
 		return appCtx.Err()
 	}
 	printStatus(st)
+	if left.Any() {
+		fmt.Println()
+		warnLeftover(left)
+	}
 	if check {
 		conn := showConnectivity(c, st)
 		if verifiedForStar(st, conn) && st.GeoUpdatedAt != "" && !st.LatestRelease.GetAvailable() {
@@ -150,6 +164,10 @@ func printStatus(st *pb.Status) {
 	if !st.TunAvailable && set.GetTun() {
 		rows = append(rows, [2]string{"TUN", ui.Yellow("on, but needs " + privilegeName + ": `masir connect` sets it up")})
 	}
+	if ends := st.TunTrialEndsAtMs; ends != 0 {
+		left := max(time.Until(time.UnixMilli(ends)).Round(time.Second), 0)
+		rows = append(rows, [2]string{"TUN", ui.Yellow(fmt.Sprintf("on trial: it turns off in %s unless the session that connected confirms it", left))})
+	}
 	if st.FellBackRules > 0 {
 		rows = append(rows, [2]string{"Rules", ui.Yellow(fmt.Sprintf("%d rule(s) lost their pinned proxy; see `masir rules list`", st.FellBackRules))})
 	}
@@ -240,7 +258,12 @@ func showConnectivity(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row int, r probeResult)) *connectivity {
 	conn := &connectivity{ProxyName: st.ActiveConfigName}
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		// Its own check: the direct probe looks names up outside the tunnel, so it can work.
+		conn.NamesFail = st.TunRunning && !namesResolve(appCtx)
+	}()
 	go func() {
 		defer wg.Done()
 		conn.SubscriptionIssue = subscriptionIssue(c, st)
@@ -260,18 +283,10 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 		}
 	}()
 	wg.Wait()
-	// Its own check: the direct probe looks names up outside the tunnel, so it can work.
-	conn.NamesFail = st.TunRunning && !namesResolve()
 	return conn
 }
 
-// namesResolve reports whether this system can look up a host name.
-var namesResolve = func() bool {
-	ctx, cancel := context.WithTimeout(appCtx, 2*time.Second)
-	defer cancel()
-	_, err := net.DefaultResolver.LookupHost(ctx, "www.gstatic.com")
-	return err == nil
-}
+var namesResolve = localdns.NamesResolve // replaced in tests
 
 // probeInternet measures the internet without masir's routing. It has to run in the
 // daemon: while TUN is on, a request from the CLI goes back into Xray and follows the
@@ -397,6 +412,21 @@ func (c *connectivity) verdict() {
 	default:
 		fmt.Println(ui.Red("✖") + " No connectivity.")
 	}
+}
+
+// failed reports whether masir, being on, doesn't do what it is on for: the active proxy
+// doesn't respond, host names don't resolve, or nothing answers at all (nil: not even the
+// daemon). Direct internet alone may fail: on a filtered network it does.
+func (c *connectivity) failed() bool {
+	return c == nil || !c.Proxy.OK && c.Proxy.Skipped == "" || !c.Internet.OK && !c.Proxy.OK || c.NamesFail
+}
+
+// advice is what to try about a connection that failed.
+func (c *connectivity) advice() advice {
+	if c == nil || c.Proxy.OK || c.Proxy.Skipped != "" {
+		return advice{"See what is wrong:", []string{"masir doctor"}}
+	}
+	return advice{"Try another server:", []string{"masir use --fastest"}}
 }
 
 func shortErr(err error) string {

@@ -1,6 +1,6 @@
 # Desktop failures and local diagnostics
 
-Baseline review before the implementation. The first two sections describe current behavior. The remaining sections propose the next change. Scope covers desktop actions and the daemon paths that supply their errors. CLI output and analytics are separate interfaces.
+Baseline review before the implementation. The first three sections describe current behavior. The remaining sections propose the next change. Scope covers desktop actions and the daemon paths that supply their errors. CLI output and analytics are separate interfaces.
 
 ## What is recorded today
 
@@ -28,7 +28,20 @@ Baseline review before the implementation. The first two sections describe curre
 2. [SetPower](../libs/masir-daemon/internal/server/settings.go) calls [change and applyLockedWithCollection](../libs/masir-daemon/internal/server/state.go). Possible stages include reading selection, checking rules, composing and validating the profile, probing ports, applying Xray, then saving state. An attended failure returns to the caller. It does not automatically populate Status.LastError or emit a durable daemon error.
 3. [Core.Apply](../libs/masir-daemon/internal/xray/core.go) can join live apply, restart, DNS, shutdown and recovery failures. A successful restart can recover a failed live change. If saving state fails, change attempts to restore the previous state and discards the restoration error. Never promise that a previous connection survived without checking.
 4. Boot, retry and subscription changes use reconcileLocked. It publishes changed failures to the stream and sets Status.LastError. The [main banner](../apps/masir-gui/main_view.go) treats all such failures as connection failures, even when an older profile is still running. A successful apply clears the status. The desktop records changed status text only while observing it.
-5. [Health checks](../apps/masir-gui/connection.go) test internet and proxy reachability separately. A failed probe alone does not prove that Xray failed to start.
+5. [Health checks](../apps/masir-gui/connection.go) test internet and proxy reachability separately, and whether host names resolve while the tunnel runs. A failed probe alone does not prove that Xray failed to start.
+
+## The Troubleshooting page
+
+[Troubleshooting](../apps/masir-gui/troubleshoot_view.go) answers "why isn't traffic flowing" inside the app. It runs the same checks as `masir doctor`, from the shared [doctor package](../libs/masir-core/doctor/doctor.go), and writes its advice for someone who has the app rather than a terminal.
+
+- **Where it opens from.** Settings, Troubleshooting, "Check for Problems". The main page's connection error banner has a link with the same name. The checks start as the page opens.
+- **What it shows.** A verdict, a card for each problem and then each warning with what is wrong and what to do, and a list of every check. Rows fill in as results arrive. The cards wait for the end of the run, so nothing moves while it is being read. "Check Again" starts over.
+- **What it never does.** The checks only read. They don't start a daemon, change power or save a setting. They run off the UI frame in the app's own process and only ask the daemon for its status and recent log, so the page works when the daemon doesn't answer. Leaving the page cancels the run, and late results are dropped.
+- **What advice offers.** An app control first ("Open Settings", or the name of the control to use). A command appears only where the app has no equivalent, with a copy button.
+- **Raw errors stay off the page.** A check keeps what the system or the daemon said in `Result.Cause`. The page shows plain words from the [failure hints](../libs/masir-core/failure) instead. The command line still prints the raw text.
+- **"Copy Report"** puts the whole run on the clipboard as text: versions, OS, each check's result, its cause and its advice. What the checks, the daemon or the system said goes through [diagnostics redaction](../libs/masir-core/diagnostics), which removes links, addresses, credentials, paths, quoted names, and the server names an error holds without quotes. Only what the checks wrote themselves is kept: the commands in the advice, and the few names in `doctor.OwnNames`, such as `routing.json`. Nothing is sent anywhere.
+
+The page reads the current state and the last error. It keeps no history: a failure that has cleared is only in the logs.
 
 ## Proposed presentation and diagnostic map
 
@@ -52,10 +65,11 @@ Each row describes one outcome. Use one primary surface per action. A list badge
 | Verified port conflict | Connection banner. “The proxy port is already in use.” Only name the proxy when identified. | Open port settings | Daemon. Listener kind, port, bind error and handover outcome |
 | Blocking rules or invalid server profile | Connection banner. “Some rules need attention.” or “Masir couldn't use this server.” | Review rules or choose server | Daemon. Rule IDs, validation stage and profile error without raw config |
 | Other interactive start failure | Toast for transient failure. “Couldn't connect. Try again.” Persistent banner if still blocked. | Retry | Daemon. Start stage, mode, previous and resulting runtime state, full cause chain |
-| Boot or background apply failed | Banner. “Masir couldn't connect.” If previous profile verified active, “Couldn't apply changes. Your previous connection is still active.” | Retry or review settings | Daemon. Trigger, failed stage, rollback, retry count and recovery |
+| Boot or background apply failed | Banner, with a "Check for Problems" link to Troubleshooting (implemented). “Masir couldn't connect.” If previous profile verified active, “Couldn't apply changes. Your previous connection is still active.” | Retry or review settings | Daemon. Trigger, failed stage, rollback, retry count and recovery |
 | Disconnect or save failed | Toast. “Couldn't disconnect.” or “Couldn't save this change.” Show actual state after reconciliation. | Retry | Daemon. Stop, persistence and restoration outcomes. GUI logs failures during quit silently |
 | Server selection, routing mode or setting change | Revert pending control. “Couldn't switch servers.” / “Couldn't change mode.” / “Couldn't save this setting.” | Retry | [GUI mutation](../apps/masir-gui/optimistic.go) and daemon. Setting key, apply outcome, no private values |
 | Latency probe or batch failure | Row unavailable for a single failure. Toast only for failed batch. “Couldn't finish testing servers.” | Test again | [Probe owner](../apps/masir-gui/servers.go). Aggregate counts and failed phase, no toast per server |
+| Use the fastest server | Inline, once per search, under the button at the end of the server list. “No server responded” when every test failed. “Couldn't test the servers.” and the reason when none could run. “The fastest server is already selected” when there is nothing to change. “The results are too old now. Try again.” when they expired before the search ended, as after sleep. A toast only when that area is out of sight, or for the shared notice that the daemon is unavailable. Nothing when a server is selected. | Test again | [Search](../apps/masir-gui/fastest.go). First subscription failure; stopping it is not a failure |
 | Rule save, delete, app selection or geo list | Editor inline. “Couldn't save this rule.” / “Couldn't delete this rule.” / “Couldn't open the picker.” / “Couldn't load categories.” | Keep draft, retry or enter path | [Editor](../apps/masir-gui/rule_editor.go), picker or daemon. Operation, validation category and underlying cause |
 | Invalid DNS, port, interval, URL or rule entry | Field-specific guidance before submission. | Correct field | No operational error log for expected typing mistakes. Never log entered values |
 | Manual update check | One toast. “Couldn't check for updates. Try again later.” Preserve successful partial results. | Retry | [Update coordinator](../apps/masir-gui/updates.go). Separate desktop feed and daemon outcomes, attempts and duration |
@@ -72,7 +86,7 @@ Each row describes one outcome. Use one primary surface per action. A list badge
 - Preserve diagnostic depth without retaining secrets. Remove credentials, authorization headers, subscription URLs and tokens, private keys, raw profiles, request and response bodies, and private names. Redact each cause before writing. Escape embedded newlines and control characters. Do not truncate the causal chain to the analytics limit.
 - Keep separate, permission-restricted writers for desktop and daemon. A privileged service must never append to a user-controlled file. Expose authorized daemon history through the existing service boundary. Keep Xray's configured level independent of operation failures.
 - Bound disk use through rotation and retention. Drain queued writes on normal exit. Make queue overflow and disk failures observable through a separate fallback without recursive logging. Keep disk I/O off UI frames. Do not assume the daemon is running to open desktop history.
-- Keep diagnostics in the terminal. Settings offers `masir logs --follow` with Copy and Open in Terminal. Use `--level error` for failures, `--no-follow` for a snapshot and `--json` for structured output.
+- Keep following the log in the terminal. The Troubleshooting page says what is wrong now; the terminal shows what happened. Settings offers `masir logs --follow` with Copy and Open in Terminal. Use `--level error` for failures, `--no-follow` for a snapshot and `--json` for structured output.
 - Prefer structured daemon reasons over matching exception strings. Older daemons receive safe action-specific fallback copy. Keep technical CLI diagnostics available. Review persisted LastError and update job fields for secrets before changing their compatibility contract.
 
 ## Verification before shipping

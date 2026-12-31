@@ -77,10 +77,10 @@ func TestAddressesPutIntoMasirsMessagesAreHidden(t *testing.T) {
 	}
 }
 
-func TestWithoutSudoTheSameCommandIsAdvised(t *testing.T) {
+func TestWithoutSudoAndDoasTheSameCommandIsAdvised(t *testing.T) {
 	for want, argv := range map[string][]string{
 		"masir daemon disable --user 1000":            {"/x/masir", "daemon", "disable", "--user", "1000"},
-		"masir daemon enable --user 1001":             {"/x/masir", "daemon", "enable", "--user", "1001", "--confirmed"},
+		"masir daemon enable --user 1001":             {"/x/masir", "daemon", "enable", "--user", "1001", "--watched", "--confirmed"},
 		"masir daemon restart":                        {"systemctl", "restart", "masird.service"},
 		"masir daemon enable --user " + currentUser(): {"/x/masir", "daemon", "sync-self", "--from", "/tmp/gone"},
 	} {
@@ -105,6 +105,7 @@ func TestStartSentence(t *testing.T) {
 		"a port is 1-65535":       "A port is 1-65535",
 		`ip "1.2": not an IP`:     `IP "1.2": not an IP`,
 		"masir isn't installed":   "masir isn't installed",
+		"doas isn't set up":       "doas isn't set up",
 		"allowLan is on or off":   "allowLan is on or off",
 		"--level is debug":        "--level is debug",
 		"`masir sub` has no such": "`masir sub` has no such",

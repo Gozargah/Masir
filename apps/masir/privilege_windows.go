@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -15,11 +14,21 @@ import (
 
 const privilegeName = "Administrator rights"
 
-const elevationNote = "masir starts its daemon as Administrator for this session; Windows asks for permission."
+func elevationNote(string, bool) string {
+	return "masir starts its daemon as Administrator for this session; Windows asks for permission."
+}
 
 const privilegeOwner = "Administrators"
 
-const elevationAsk = "Windows asks for permission"
+func elevationAsk(...string) string { return "Windows asks for permission" }
+
+// elevationHelp ends a command's help with how it gets the rights.
+func elevationHelp() string {
+	if elevated() {
+		return ""
+	}
+	return "; asks for permission"
+}
 
 const enableTip = "Tip: `masir daemon enable` installs the daemon as a Windows service that starts at boot, so connecting won't ask for permission again."
 
@@ -31,6 +40,22 @@ var elevated = func() bool { return windows.GetCurrentProcessToken().IsElevated(
 // and the daemon answers on one machine-wide pipe. Unix's split between root's sockets
 // and SUDO_UID's has no equivalent here.
 func rootRefusal(string) error { return nil }
+
+// rootIsPerson and behindUser tell Unix's two kinds of root apart; Windows has neither.
+func rootIsPerson() bool { return false }
+
+func behindUser() bool { return false }
+
+func refuseClient(string) error { return nil }
+
+// keepTrustedPath is for Unix, where doas hands root the PATH of the person.
+func keepTrustedPath() {}
+
+// otherUserRefusal and enableRefusal are Unix guards: every daemon here answers on one
+// pipe, which turns other accounts away itself.
+func otherUserRefusal(string) error { return nil }
+
+func enableRefusal(string) error { return nil }
 
 // rootRestartRefusal is the Unix guard; Windows has nothing to guard against.
 func rootRestartRefusal() error { return nil }
@@ -52,13 +77,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 		argv = append(argv, "--idle")
 	}
 	if elevated() {
-		cmd := exec.Command(exe, argv...)
-		cmd.Stdout, cmd.Stderr = log, log
-		cmd.SysProcAttr = detached()
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		return cmd.Process.Release()
+		return startDetached(append([]string{exe}, argv...), log)
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
 	file, _ := windows.UTF16PtrFromString(exe)
@@ -78,7 +97,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 // elevate re-runs masir with args as Administrator: Windows shows its permission
 // prompt. ShellExecute can't wait for the elevated process, so that process writes its
 // outcome to a file (see --elevated-result) and this waits for the file.
-func elevate(args ...string) error {
+var elevate = func(args ...string) error {
 	exe, err := self()
 	if err != nil {
 		return err
@@ -126,9 +145,9 @@ func currentUser() string {
 	return ""
 }
 
-// sudoUser has no equivalent on Windows: UAC elevation keeps the same account, so the
+// callingUser is currentUser on Windows: UAC elevation keeps the same account, so the
 // caller's own SID is already the served one (see identity.Resolve).
-func sudoUser() string { return currentUser() }
+func callingUser() string { return currentUser() }
 
 // asRootExe is unused on Windows: there is no service definition file to rewrite. It
 // exists so the shared update code compiles.

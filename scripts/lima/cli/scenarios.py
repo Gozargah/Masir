@@ -47,7 +47,7 @@ def b01(r):
 @scenario("B02", "basics", "Help of every command, wide and narrow")
 def b02(r):
     cmds = ["connect", "disconnect", "status", "doctor", "use", "mode", "sub", "sub add", "sub update", "sub list",
-            "sub remove", "sub test", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
+            "sub move", "sub reset-order", "sub remove", "sub test", "server move", "rules", "rules add", "rules edit", "rules test", "rules check", "rules disable",
             "settings", "settings set", "logs", "daemon", "daemon enable", "daemon disable", "daemon restart",
             "update", "update geo", "update pause", "get-config", "menu", "licenses", "completion"]
     r.term(width=100, height=80)
@@ -447,6 +447,11 @@ def s14(r):
     r.run("masir server copy 'Working one' --name 'My copy'", want="My copy")
     r.run("masir server rename 'My copy' Renamed", want="Renamed")
     r.run("EDITOR='perl -pi -e s/18081/18082/' masir server edit Renamed", want="Saved")
+    r.run("masir server share renamed | masir server add - --name Piped", want='Added "Piped"')
+    r.run("masir server share renamed > ~/server.txt; masir server add --file ~/server.txt --name Filed --json", want='"name": "Filed"', never="socks://")
+    r.run("masir server edit Filed </dev/null", exit=1, want="--file")
+    r.run("masir server edit Filed --file ~/server.txt", exit=1, want=["can't use this JSON", "as it was"])
+    r.run("masir server remove Piped Filed </dev/null", want=['Removed "Piped"', 'Removed "Filed"'])
     r.run("masir server copy 'Working one' --name 'Working one'", want="Added")
     r.run("masir server rename 'Working one' Twin", want="Renamed")  # mine, not the provider's
     r.run("masir server remove Twin", want="Removed")
@@ -472,6 +477,59 @@ def s15(r):
           ("sleep", 1.5), r.snap("live"), ("key", "C-c"), exit=(0, 130), want="Upload")
     r.run("masir traffic --json | head -1", want='"downloadBytes"')
     r.quiet("masir disconnect")
+
+
+@scenario("S16", "subs", "Reorder subscriptions")
+def s16(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "one", name="b")
+    add(r, "names", name="c")
+
+    def order():
+        return [s["name"] for s in json.loads(r.quiet("masir sub list --json").stdout)["subscriptions"]]
+
+    r.check(order() == ["a", "b", "c"], f"new subscriptions aren't last: {order()}")
+    r.run("masir sub move c first", want="#1 of 3")
+    r.run("masir sub move a before b", want="#2 of 3")
+    r.run("masir sub move c down", want="#2 of 3")
+    r.check(order() == ["a", "c", "b"], f"the order is {order()}")
+    r.run("masir sub update a", want="updated")
+    r.check(order() == ["a", "c", "b"], f"a refresh changed the order to {order()}")
+    r.run("masir sub move c 9", exit=1, want="first, last, up, down")
+    r.run("masir sub move c before nope", exit=1, want="nope")
+    r.run("masir sub move nope last", exit=1, want="nope")
+
+
+@scenario("S17", "subs", "Reorder the servers of a subscription, and go back to the provider's order")
+def s17(r):
+    r.fresh()
+    add(r, "good", name="a")
+    add(r, "dead", name="b")
+    first, second, third = nodes(r)[:3]
+    r.run(f"masir server move {third} first", want="#1 of 3")
+    r.run(f"masir server move {first} down", want="#3 of 3")
+    r.check(nodes(r)[:3] == [third, second, first], f"the order is {nodes(r)[:3]}")
+    r.run(f"masir server move {first} before {second}", want="#2 of 3")
+    r.run("masir sub update a", want="updated")
+    r.check(nodes(r)[:3] == [third, first, second], f"a refresh changed the order to {nodes(r)[:3]}")
+    r.run(f"masir server move {first} 9", exit=1, want="first, last, up, down")
+    r.run(f"masir server move {first} before 'Dead 1'", exit=1, want="its own subscription")
+    r.run("masir server move nope last", exit=1, want="nope")
+    r.run("masir sub reset-order a", want="provider's order again")
+    r.check(nodes(r)[:3] == [first, second, third], f"the reset left {nodes(r)[:3]}")
+    r.run("masir sub reset-order a", want="are in the provider's order")
+
+
+@scenario("S18", "subs", "Connect with a server that doesn't respond")
+def s18(r):
+    r.fresh()
+    r.quiet("masir settings set mixedPort 7899")
+    add(r, "dead", use=True)
+    r.run("masir connect --proxy", exit=30, want=["active proxy doesn't respond", "masir stays on", "masir use --fastest", "masir disconnect"], timeout=60)
+    r.run("masir status --no-check", want="Mixed Proxy")
+    r.run("masir connect --proxy --no-check", want="Connected in proxy mode", never="Connectivity", timeout=40)
+    r.run("masir disconnect", want="Disconnected")
 
 
 # --- rules -------------------------------------------------------------------------------
@@ -551,6 +609,11 @@ def r05(r):
         r.quiet(f"masir rules add --domain {name}.com -o direct --name {name}")
     r.run("masir rules move c first", want="#1 of 3")
     r.run("masir rules move c 2", want="#2 of 3")
+    r.run("masir rules move c down", want="#3 of 3")
+    r.run("masir rules move c up", want="#2 of 3")
+    r.run("masir rules move c before a", want="#1 of 3")
+    r.run("masir rules move c before b", want="#2 of 3")
+    r.run("masir rules move c before nope", exit=1, want="nope")
     order = re.findall(r"^\d\. (\w+)", r.run("masir rules"), re.M)
     r.check(order == ["a", "c", "b", "default"], f"the order is {order}")
     r.run("masir rules move c 9", exit=1, want="1 to 3")
@@ -666,6 +729,79 @@ def v05(r):
     r.run("masir logs --no-follow -n 10")
 
 
+REMOTE = {"SSH_CONNECTION": "192.0.2.7 51000 198.51.100.1 22"}  # an address nobody has
+
+
+@scenario("V10", "service", "Connect from a remote session: no answer, the code, giving up", needs="V02")
+def v10(r):
+    def saved():
+        with open(f"{machine.config_dir(r.home)}/settings.json") as f:
+            return json.load(f)["power"]
+
+    def type_code(t):
+        t.type(re.search(r"Type (\d{3}) to keep", t.screen()).group(1))
+        t.key("Enter")
+
+    code = ("wait", r"Type \d{3} to keep", 30)
+    r.quiet("masir disconnect")
+    r.term(env=REMOTE)
+    # Keys pressed at a screen that seems frozen, then nothing.
+    r.run("masir connect --confirm-within 6", code, r.snap("question"), ("key", "Enter"), ("type", "y"), ("key", "Enter"),
+          ("wait", "press Esc"), r.snap("after y"), exit=31, want=["remote session", "within 6 seconds", "so is masir"], timeout=30)
+    r.run("masir status --no-check", want="masir is off")
+    r.run("masir connect", code, ("key", "Escape"), exit=130, want="The tunnel is off")
+    r.run("masir connect", code, lambda t: r.check(not saved(), "a tunnel nobody confirmed is saved as on"), type_code,
+          want=["Connected in TUN mode", "Confirmed", "Online"], timeout=60)
+    r.check(saved(), "a confirmed tunnel isn't saved")
+    r.run("masir connect", want="Connected in TUN mode", never="to keep the tunnel", timeout=60)  # it is on already
+    r.run("masir disconnect", want="Disconnected")
+    # The terminal closes, which is what a dead SSH session comes to in the end.
+    t = r.term(env=REMOTE)
+    t.start("masir connect --confirm-within 60")
+    t.wait(*code[1:])
+    t.close()
+    time.sleep(4)
+    r.term(env=REMOTE)
+    r.run("masir status --no-check", want="masir is off")
+    out = r.quiet(f"SSH_CONNECTION='{REMOTE['SSH_CONNECTION']}' masir connect")
+    r.check(out.returncode == 31 and "cut this session off" in out.stderr, f"without a terminal: exit {out.returncode}: {out.stderr}")
+    r.check(not saved(), "a tunnel that cut the session off is saved as on")
+    r.run("masir connect --yes", want="Connected in TUN mode", never="to keep the tunnel", timeout=60)
+    r.run("masir disconnect", want="Disconnected")
+
+
+@scenario("V11", "service", "Start the service from a remote session, with a saved tunnel", needs="V02")
+def v11(r):
+    def tunnel_saved():
+        with open(f"{machine.config_dir(r.home)}/settings.json") as f:
+            s = json.load(f)
+        r.check(s["power"], "masir is saved as off")
+        return s["tun"]
+
+    def type_code(t):
+        t.type(re.search(r"Type (\d{3}) to keep", t.screen()).group(1))
+        t.key("Enter")
+
+    code = ("wait", r"Type \d{3} to keep", 40)
+    asks = [("wait", ASKS), ("type", PASSWORD), ("key", "Enter")]
+    for command in ("start", "restart", "enable"):
+        r.term(env=REMOTE)
+        r.quiet("masir connect --yes --no-check && masir daemon stop")
+        r.check(tunnel_saved(), "setup: the tunnel is saved as on")
+        r.run(f"masir daemon {command} --confirm-within 6", *asks, code, r.snap(command), ("key", "Enter"), exit=31,
+              want=["remote session", "within 6 seconds", "The tunnel stays off until"], timeout=60)
+        r.check(not tunnel_saved(), "a tunnel nobody confirmed comes back at the next start")
+        r.run("masir daemon start", want="already running")  # nothing starts, so nothing is asked
+    r.quiet("masir connect --yes --no-check && masir daemon stop")
+    r.run("masir daemon start", code, type_code, want=["The tunnel is on", "Confirmed"], timeout=60)
+    r.check(tunnel_saved(), "a confirmed tunnel isn't saved")
+    r.run("masir daemon restart", want="Service restarted", never="to keep the tunnel", timeout=60)  # it is up already
+    r.quiet("masir daemon stop")
+    r.term()
+    r.run("masir daemon start", *asks, want="service is running", never="to keep the tunnel", timeout=60)  # not remote
+    r.run("masir disconnect", want="Disconnected")
+
+
 @scenario("V06", "service", "Run with sudo by habit", needs="V02")
 def v06(r):
     r.term()
@@ -707,11 +843,58 @@ def v09(r):
                 t.key("Enter")
 
         r.run("masir daemon enable", ("sleep", 1.5), answer, ("sleep", 1), exit=1, timeout=20, want="masir|administrator")
-        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="sudo isn't installed")
+        r.run("PATH=/usr/local/bin masir daemon enable", exit=1, timeout=20, want="neither sudo nor doas is installed")
         r.fresh()
         add(r, "good", use=True)
-        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="sudo isn't installed")
+        r.run("PATH=/usr/local/bin masir connect", exit=1, timeout=20, want="neither sudo nor doas is installed")
     finally:
+        machine.allow_sudo("e2e-service", True)
+
+
+@scenario("V11", "service", "Linux: a system with doas instead of sudo")
+def v11(r):
+    if MAC:
+        return  # it has no doas
+    machine.doas_only("e2e-service", True)
+    try:
+        r.fresh()
+        add(r, "good", use=True)
+        r.run("masir connect", ("wait", ASKS), prompt_visible(r, "connect"), ("type", "wrong"), ("key", "Enter"), exit=1,
+              want="doas didn't accept the password", timeout=20)
+        r.run("masir connect", ("wait", ASKS), *password(), want=["doas asks for your password", "Connected in TUN mode"], timeout=60)
+        r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", ASKS), prompt_visible(r, "daemon enable"),
+              *password(), want="installed as a system service", timeout=60)
+        r.run("masir daemon restart", ("wait", ASKS), prompt_visible(r, "daemon restart"), *password(), want="(?i)service restarted", timeout=40)
+        r.run("masir daemon restart", ("wait", ASKS), ("key", "C-c"), exit=130, timeout=20, want="Cancelled")
+        r.run("masir status --no-check", want="service")
+        r.run("doas masir status", ("wait", ASKS), *password(), exit=1, want="without doas")
+        r.run("doas masir connect", exit=1, want="without doas")  # `persist`: the same shell isn't asked twice
+        r.run("masir daemon disable", ("wait", ASKS), *password(), want="removed", timeout=60)
+    finally:
+        machine.doas_only("e2e-service", False)
+
+
+@scenario("V12", "service", "Linux: sudo refuses the account, and doas allows it")
+def v12(r):
+    if MAC:
+        return
+    machine.allow_sudo("e2e-service", False)
+    machine.doas_rule("e2e-service", "permit persist")
+    try:
+        r.fresh()
+        add(r, "good", use=True)
+        switched = "sudo doesn't allow this account, so masir uses doas."
+        r.run("masir connect", ("wait", r"doas \("), prompt_visible(r, "connect"), *password(),
+              want=["doas asks for your password", switched, "Connected in TUN mode"], never=r"\[sudo", timeout=60)
+        r.run("masir daemon enable", ("wait", "Stop it and install"), ("key", "Enter"), ("wait", r"doas \("), *password(),
+              want=[switched, "installed as a system service"], never=r"\[sudo", timeout=60)
+        r.run("masir daemon restart", ("wait", r"doas \("), *password(), want=[switched, "(?i)service restarted"], never=r"\[sudo", timeout=40)
+        machine.doas_rule("root", "permit")
+        r.run("masir daemon restart", exit=1, want=["Neither sudo nor doas allows this account", "masir daemon restart"], timeout=20)
+        machine.doas_rule("e2e-service", "permit persist")
+        r.run("masir daemon disable", ("wait", r"doas \("), *password(), want="removed", never=r"\[sudo", timeout=60)
+    finally:
+        machine.doas_rule("e2e-service", None)
         machine.allow_sudo("e2e-service", True)
 
 
@@ -782,9 +965,27 @@ def u04(r):
 @scenario("U05", "updates", "Update without the service: a root-owned copy")
 def u05(r):
     r.fresh()
-    r.check(r.quiet("masir connect --proxy && masir daemon stop").returncode == 0, "setup: masir was on when it last ran")
+    r.check(r.quiet("masir connect --proxy --no-check && masir daemon stop").returncode == 0, "setup: masir was on when it last ran")
     r.term()
     r.run("masir update --yes", ("wait", ASKS), r.snap("before the download"), *password(), want="0.99.1 is installed", timeout=60)
     r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
     r.run("masir status --no-check", want="masir is off")  # an update doesn't turn it on
     sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")
+
+
+@scenario("U06", "updates", "Linux: update masir and the service with doas, asked once")
+def u06(r):
+    if MAC:
+        return
+    r.fresh()
+    machine.doas_only("e2e-updates", True, "permit")  # a second question would show
+    try:
+        r.run("masir daemon enable", ("wait", ASKS), *password(), want="installed", timeout=60)
+        r.run("masir update", ("wait", "Install masir"), ("key", "Enter"), ("wait", ASKS, 30), prompt_visible(r, "update"),
+              ("type", PASSWORD), ("key", "Enter"), want="0.99.1", timeout=30)
+        r.show_frames("the steps", "Downloading|Starting|doas")
+        r.run("masir version", want=["masir 0.99.1", "daemon 0.99.1"])
+        r.run("masir daemon rollback", ("wait", ASKS), *password(), want="previous masir version", timeout=60)
+    finally:
+        machine.doas_only("e2e-updates", False)
+        sh("install -m 0755 /opt/e2e/bin/masir-0.99.0 /usr/local/bin/masir")

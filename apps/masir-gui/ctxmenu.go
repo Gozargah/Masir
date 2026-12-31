@@ -197,6 +197,11 @@ func (a *app) serverMenu(p palette, k menuKey) {
 			do()
 		})
 	}
+	item("test-latency", "Test Latency", iconZap, func() {
+		if srv, ok := a.subscriptions.byKey[k.key]; ok {
+			a.testServers(srv)
+		}
+	})
 	favourite, star := "Add to Favourites", iconStar
 	if a.isFavourite(k.key) {
 		favourite, star = "Remove from Favourites", iconStarFilled
@@ -206,11 +211,6 @@ func (a *app) serverMenu(p palette, k menuKey) {
 	a.menuItem(p, "favourite", favourite, star, false).OnClick(func() {
 		a.closeMenu()
 		a.toggleFavourite(k.key)
-	})
-	item("test-latency", "Test Latency", iconZap, func() {
-		if srv, ok := a.subscriptions.byKey[k.key]; ok {
-			a.testServers(srv)
-		}
 	})
 	if !k.local {
 		if k.editable {

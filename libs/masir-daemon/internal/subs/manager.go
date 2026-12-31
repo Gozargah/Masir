@@ -68,6 +68,10 @@ type Subscription struct {
 	Skipped      []Skipped `json:"skipped,omitempty"`
 	SkippedCount int       `json:"skippedCount,omitempty"`
 
+	// Reordered says Configs is in the order the user gave them, not the provider's
+	// (order.go). It is set on what the manager returns; what it saves has the provider's.
+	Reordered bool `json:"-"`
+
 	// revision advances in this process whenever a fetch replaces the configs or the URL
 	// changes, so an out-of-lock fetch cannot overwrite a newer one. A failed refresh or a
 	// new name leaves it alone: neither makes a fetch that is still running out of date.
@@ -232,28 +236,16 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 }
 
 // removeLeftovers deletes what a crash during a save left behind: a hidden copy of a
-// subscription or of the selection, credentials included, that outlives what it was a
-// copy of. What can't be deleted now is tried again at the next start.
+// subscription or of the selection that outlives what it was a copy of.
 func (m *Manager) removeLeftovers() {
-	remove := func(dir string, ours func(target string) bool) {
-		entries, err := userfs.ReadDir(dir)
-		if err != nil {
-			return
-		}
-		for _, e := range entries {
-			if target, ok := userfs.TempTarget(e.Name()); ok && e.Type().IsRegular() && ours(target) {
-				_ = userfs.Remove(filepath.Join(dir, e.Name()))
-			}
-		}
-	}
-	remove(m.dir, func(target string) bool {
+	userfs.RemoveLeftovers(m.dir, func(target string) bool {
 		id, ok := strings.CutSuffix(target, ".json")
 		return ok && validID(id)
 	})
 	// The selection is saved in a folder that other files are saved in too, by writers
 	// that may be at work: only its own copies are this manager's to delete.
 	active := filepath.Base(m.activePath)
-	remove(filepath.Dir(m.activePath), func(target string) bool { return target == active })
+	userfs.RemoveLeftovers(filepath.Dir(m.activePath), func(target string) bool { return target == active })
 }
 
 func (m *Manager) List() ([]Subscription, error) {
@@ -264,14 +256,35 @@ func (m *Manager) List() ([]Subscription, error) {
 // ListWithErrors returns the loadable subscriptions and the IDs of subscription
 // files that could not be loaded. A failed file is omitted from the list but
 // named in failedIDs, so callers do not mistake a load error for a removal.
+// They come in the order the user gave them, new ones last, and so do their servers.
 func (m *Manager) ListWithErrors() ([]Subscription, []string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.listLocked()
+	saved, err := m.readOrder()
+	if err != nil {
+		m.log("warn", err.Error()) // the order is not worth losing the list for
+	}
+	return m.listLocked(saved)
 }
 
-// listLocked is ListWithErrors with m.mu held.
-func (m *Manager) listLocked() ([]Subscription, []string, error) {
+// ListAsProvided is ListWithErrors with each provider's servers in the provider's order.
+func (m *Manager) ListAsProvided() ([]Subscription, []string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.listAsProvided()
+}
+
+func (m *Manager) listAsProvided() ([]Subscription, []string, error) {
+	saved, err := m.readOrder()
+	if err != nil {
+		m.log("warn", err.Error())
+	}
+	saved.Servers = nil
+	return m.listLocked(saved)
+}
+
+// listLocked is ListWithErrors with m.mu held, in the order saved.
+func (m *Manager) listLocked(saved savedOrder) ([]Subscription, []string, error) {
 	entries, err := userfs.ReadDir(m.dir)
 	if err != nil {
 		return nil, nil, err
@@ -291,14 +304,16 @@ func (m *Manager) listLocked() ([]Subscription, []string, error) {
 			failed = append(failed, id)
 			continue
 		}
-		out = append(out, *cloneSub(cs.sub))
+		s := cloneSub(cs.sub)
+		saved.arrange(s)
+		out = append(out, *s)
 	}
 	for id := range m.subCache {
 		if _, ok := seen[id]; !ok {
 			delete(m.subCache, id)
 		}
 	}
-	slices.SortFunc(out, func(a, b Subscription) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	sortSaved(out, saved.Subscriptions)
 	slices.Sort(failed)
 	return out, failed, nil
 }
@@ -308,7 +323,9 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 		return nil, fmt.Errorf("subscription %q: %w", id, ErrNotFound)
 	}
 	if cs, ok := m.getCachedRead(id); ok {
-		return cloneSub(cs.sub), nil
+		m.mu.RLock()
+		defer m.mu.RUnlock()
+		return m.arranged(cs.sub), nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -316,7 +333,7 @@ func (m *Manager) Get(id string) (*Subscription, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cloneSub(cs.sub), nil
+	return m.arranged(cs.sub), nil
 }
 
 func (m *Manager) Config(subID, configID string) (Config, error) {
@@ -437,6 +454,10 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		delete(m.failures, id)
 	}
 	err = m.save(s)
+	if err == nil && newURL != "" {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -444,7 +465,7 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 	if newURL != "" {
 		m.configsChanged(context.WithoutCancel(ctx), s, true)
 	}
-	return s, nil
+	return view, nil
 }
 
 // Remove deletes the subscription. A selected config from it keeps running from its copy.
@@ -456,6 +477,9 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 	err := userfs.Remove(m.path(id))
 	delete(m.subCache, id)
 	delete(m.failures, id)
+	if err == nil {
+		m.forgetOrder(id)
+	}
 	m.mu.Unlock()
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("subscription %q: %w", id, ErrNotFound)
@@ -533,6 +557,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	if s.URL != cur.URL || s.revision != cur.revision {
 		// A concurrent Alter/Update replaced the subscription while this fetch
 		// ran. Never commit stale provider data over the newer definition.
+		s = m.arranged(s)
 		m.mu.Unlock()
 		return s, false, nil
 	}
@@ -548,6 +573,10 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 		changed = !sameServers(had, s.Configs)
 	}
 	err = m.save(s)
+	if err == nil && ferr == nil {
+		m.keepServerOrder(s)
+	}
+	view := m.arranged(s)
 	m.mu.Unlock()
 	if ferr != nil {
 		if err != nil && m.Diagnostic != nil {
@@ -560,7 +589,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	}
 	// The new servers are saved, so what runs must follow even if the caller has just left.
 	m.configsChanged(context.WithoutCancel(ctx), s, notify)
-	return s, changed, nil
+	return view, changed, nil
 }
 
 // sameServers reports whether a and b hold the same servers, as far as what runs can depend
@@ -578,7 +607,7 @@ func sameServers(a, b []Config) bool {
 	return maps.EqualFunc(byName(a), byName(b), slices.Equal[[]server])
 }
 
-// TestLatency probes the subscription's configs (all, or just configIDs) and
+// TestLatency probes the subscription's configs (all, or those of configIDs it has) and
 // saves each result before reporting it. Probes cut short by ctx aren't saved. report is
 // called from another goroutine, one result at a time, and never after TestLatency returns.
 func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []string, probeURL string, currentTunName func() string, report func(configID string, l Latency)) error {
@@ -596,11 +625,13 @@ func (m *Manager) TestLatency(ctx context.Context, subID string, configIDs []str
 		}
 		configs = make([]Config, 0, len(configIDs))
 		for _, id := range configIDs {
-			idx, ok := byID[id]
-			if !ok {
-				return fmt.Errorf("config %q: %w", id, ErrNotFound)
+			// One can be gone since the caller read the list. The rest are still worth testing.
+			if idx, ok := byID[id]; ok {
+				configs = append(configs, s.Configs[idx])
 			}
-			configs = append(configs, s.Configs[idx])
+		}
+		if len(configs) == 0 {
+			return fmt.Errorf("config %q: %w", configIDs[0], ErrNotFound)
 		}
 	}
 
@@ -1349,7 +1380,7 @@ func (m *Manager) checkUniqueURL(u, exceptID string) error {
 }
 
 func (m *Manager) checkUniqueURLLocked(u, exceptID string) error {
-	all, _, err := m.listLocked()
+	all, _, err := m.listLocked(savedOrder{}) // the order makes no difference
 	if err != nil {
 		return err
 	}
@@ -1432,8 +1463,27 @@ func (m *Manager) load(id string) (*Subscription, error) {
 
 // save expects m.mu to be held.
 func (m *Manager) save(s *Subscription) error {
+	persisted, raw, err := encode(s)
+	if err != nil {
+		return err
+	}
+	p := m.path(s.ID)
+	_, statErr := os.Stat(p)
+	if err := userfs.Write(p, raw); err != nil {
+		delete(m.subCache, s.ID)
+		return err
+	}
+	m.saved(s, persisted)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		m.keepOrder() // a new one
+	}
+	return nil
+}
+
+// encode is s as its file holds it.
+func encode(s *Subscription) (persisted Subscription, raw []byte, err error) {
 	// Project into references without mutating the caller or duplicating shared bytes.
-	persisted := *s
+	persisted = *s
 	persisted.Configs = slices.Clone(s.Configs)
 	persisted.Sources = make(map[string]json.RawMessage)
 	for i := range persisted.Configs {
@@ -1447,35 +1497,32 @@ func (m *Manager) save(s *Subscription) error {
 		persisted.Sources[c.SourceRef] = c.SourceJSON
 		c.SourceJSON = nil
 	}
-	raw, err := json.MarshalIndent(&persisted, "", "  ")
+	raw, err = json.MarshalIndent(&persisted, "", "  ")
+	return persisted, raw, err
+}
+
+// saved caches s, whose file was just written as persisted. Expects m.mu to be held.
+func (m *Manager) saved(s *Subscription, persisted Subscription) {
+	fi, err := os.Stat(m.path(s.ID))
 	if err != nil {
-		return err
-	}
-	p := m.path(s.ID)
-	if err := userfs.Write(p, raw); err != nil {
 		delete(m.subCache, s.ID)
-		return err
+		return
 	}
-	if fi, err := os.Stat(p); err == nil {
-		cached := *s
-		cached.Sources = persisted.Sources
-		cached.Configs = slices.Clone(s.Configs)
-		for i := range cached.Configs {
-			c := &cached.Configs[i]
-			if c.SourceRef == "" {
-				c.SourceRef = persisted.Configs[i].SourceRef
-			}
-			if c.SourceRef != "" {
-				if src, ok := cached.Sources[c.SourceRef]; ok {
-					c.SourceJSON = src
-				}
+	cached := *s
+	cached.Sources = persisted.Sources
+	cached.Configs = slices.Clone(s.Configs)
+	for i := range cached.Configs {
+		c := &cached.Configs[i]
+		if c.SourceRef == "" {
+			c.SourceRef = persisted.Configs[i].SourceRef
+		}
+		if c.SourceRef != "" {
+			if src, ok := cached.Sources[c.SourceRef]; ok {
+				c.SourceJSON = src
 			}
 		}
-		m.subCache[s.ID] = newCachedSub(fi, &cached)
-	} else {
-		delete(m.subCache, s.ID)
 	}
-	return nil
+	m.subCache[s.ID] = newCachedSub(fi, &cached)
 }
 
 func (m *Manager) readActive() (Active, error) {

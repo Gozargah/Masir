@@ -24,7 +24,7 @@ func daemonLogPath() string {
 		case "darwin", "freebsd":
 			return "/var/log/masird.log"
 		case "linux":
-			return "the system journal (`journalctl -u masird.service`)"
+			return service.Output()
 		case "windows":
 			if dir := os.Getenv("ProgramData"); dir != "" {
 				return filepath.Join(dir, "masir", "masir.log")

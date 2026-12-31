@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -265,10 +266,15 @@ func showError(err error) {
 
 var portRe = regexp.MustCompile(`:(\d{2,5}): bind: address already in use`)
 
+var lookPath = exec.LookPath
+
 // explain turns errors that come from the system into what to do about them.
 func explain(msg string) advice {
 	lower := strings.ToLower(msg)
 	switch {
+	case containedFn() && strings.Contains(lower, "failed to start proxy") &&
+		(strings.Contains(lower, "operation not permitted") || strings.Contains(lower, "no such file or directory")):
+		return containerTunAdvice // the capability or the device is missing
 	case strings.Contains(lower, "failed to add system route") && strings.Contains(lower, "file exists"):
 		return advice{"Another VPN or TUN app already routes your traffic. Quit it, then run:", []string{"masir connect"}}
 	case strings.Contains(lower, "local dns") && (strings.Contains(lower, "address already in use") || strings.Contains(lower, "only one usage of each socket address")):
@@ -276,9 +282,12 @@ func explain(msg string) advice {
 	case strings.Contains(lower, "local dns") && strings.Contains(lower, "permission denied"):
 		return advice{"The daemon isn't allowed to use port 53 for its local DNS. Install the service again to give it that permission:", []string{"masir daemon enable"}}
 	case strings.Contains(lower, "needs systemd-resolved or nftables"):
+		if _, err := lookPath("apk"); err == nil { // Alpine has no systemd-resolved to turn on
+			return advice{"Masir can't keep DNS inside the tunnel on this system. Install nftables as root, then connect again:", []string{"apk add nftables"}}
+		}
 		return advice{text: "Masir can't keep DNS inside the tunnel on this system. Install nftables or turn on systemd-resolved, then connect again."}
 	case strings.Contains(lower, "/etc/resolv.conf still points to it"):
-		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{"sudo systemctl start systemd-resolved"}}
+		return advice{"systemd-resolved is stopped, but this system still uses it for DNS. Start it, then connect again:", []string{asRootCommand("systemctl start systemd-resolved")}}
 	case strings.Contains(lower, "set up the dns firewall rule"):
 		return advice{"nftables refused the rule that keeps DNS inside the tunnel. The log says why:", []string{"masir logs"}}
 	case strings.Contains(lower, "resolvconf did not apply"):
@@ -286,7 +295,7 @@ func explain(msg string) advice {
 	case strings.Contains(lower, "default route not found"):
 		return advice{text: "This computer has no default route, so there is no way out for the tunnel. Connect it to a network, then try again."}
 	case strings.Contains(lower, "needs a second routing table"):
-		return advice{"The tunnel needs a second routing table. Add it, then restart the computer:", []string{"sudo sysrc -f /boot/loader.conf net.fibs=2"}}
+		return advice{"The tunnel needs a second routing table. Add it, then restart the computer:", []string{asRootCommand("sysrc -f /boot/loader.conf net.fibs=2")}}
 	case strings.Contains(lower, "address already in use"):
 		if m := portRe.FindStringSubmatch(msg); m != nil {
 			return advice{fmt.Sprintf("Port %s is taken by another program. Quit it, or move masir to another port, for example:", m[1]),
@@ -295,6 +304,8 @@ func explain(msg string) advice {
 		return advice{text: "A port masir needs is taken by another program. Quit the other VPN or proxy, then try again."}
 	case strings.Contains(lower, "operation not permitted") && strings.Contains(lower, "tun"):
 		return advice{"TUN needs the daemon to run as root. Set that up once:", []string{"masir daemon enable"}}
+	case strings.Contains(lower, "configure tunnel routes") || strings.Contains(lower, "failed to start proxy >") && !strings.Contains(lower, "wintun"):
+		return advice{"The daemon's log has what the system answered:", []string{"masir logs"}}
 	case strings.Contains(lower, "wintun.dll"):
 		return advice{"TUN on Windows needs wintun.dll beside masir.exe; the service writes it there from masir.exe when it starts. " +
 			"Reinstall the service, and look at the log if this persists:", []string{"masir daemon enable", "masir logs"}}
@@ -325,6 +336,8 @@ func explain(msg string) advice {
 		return advice{"Nothing accepted the connection. Check the address and port, or switch proxy:", []string{"masir use"}}
 	case strings.Contains(lower, "i/o timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "timed out"):
 		return advice{"The request timed out. Check your connection, or try another proxy:", []string{"masir use --fastest"}}
+	case strings.Contains(lower, "which masir doesn't allow"): // it says what to change
+		return advice{}
 	case strings.Contains(lower, "certificate") || strings.Contains(lower, "tls handshake"):
 		return advice{text: "TLS failed. The network may be filtered, or the server's certificate is wrong."}
 	case strings.Contains(lower, "401") || strings.Contains(lower, "403") || strings.Contains(lower, "404") || strings.Contains(lower, "429"):

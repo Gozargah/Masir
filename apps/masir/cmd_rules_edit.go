@@ -8,6 +8,9 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -543,11 +546,40 @@ func originalInsertionIndex(current []*pb.RoutingRule, tag string, before []*pb.
 	return origPos, true
 }
 
-// moveRule moves tag relative to its current neighbours. If another writer changes
-// the order between the list and the move, it recomputes the position and retries
-// rather than applying the stale absolute index.
+// errRulesChanged is a move next to a rule that is gone.
+var errRulesChanged = errors.New("the rules changed while editing; try again")
+
+// errRulePlaceUnknown is a move by position that was made, next to a rule that is gone.
+var errRulePlaceUnknown = errors.New("the rules changed during the move; check where the rule is now")
+
+// moveRule moves tag next to the neighbour intent names. The daemon refuses, and moves
+// nothing, when either is gone.
 func moveRule(tag string, intent ruleMoveIntent) error {
+	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.MoveRulesResponse, error) {
+		return c.MoveRules(ctx, &pb.MoveRulesRequest{RuleTags: []string{tag}, BeforeRuleTag: intent.before})
+	})
+	switch status.Code(err) {
+	case codes.Unimplemented:
+		return moveRuleByPosition(tag, intent)
+	case codes.NotFound:
+		current, err := listRules()
+		if err != nil {
+			return err
+		}
+		if rulePosition(current, tag) < 0 {
+			return fmt.Errorf("rule %q no longer exists", tag)
+		}
+		return errRulesChanged
+	}
+	return err
+}
+
+// moveRuleByPosition is moveRule beside an older daemon, which only takes a position. If
+// another writer changes the order between the list and the move, it recomputes the position
+// and retries rather than applying the stale one.
+func moveRuleByPosition(tag string, intent ruleMoveIntent) error {
 	const attempts = 3
+	changed := errRulesChanged
 	for attempt := 0; attempt < attempts; attempt++ {
 		current, err := listRules()
 		if err != nil {
@@ -558,18 +590,19 @@ func moveRule(tag string, intent ruleMoveIntent) error {
 		}
 		idx, ok := moveInsertion(current, tag, intent)
 		if !ok {
-			return errors.New("the rules changed while editing; try again")
+			return changed
 		}
 		if ok, missing := moveSatisfied(current, tag, intent); ok {
 			return nil
 		} else if missing {
-			return errors.New("the rules changed while editing; try again")
+			return changed
 		}
 		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.MoveRoutingResponse, error) {
 			return c.MoveRouting(ctx, &pb.MoveRoutingRequest{RuleTag: tag, Index: uint32(idx)})
 		}); err != nil {
 			return err
 		}
+		changed = errRulePlaceUnknown
 		after, err := listRules()
 		if err != nil {
 			return err
@@ -577,7 +610,7 @@ func moveRule(tag string, intent ruleMoveIntent) error {
 		if ok, missing := moveSatisfied(after, tag, intent); ok {
 			return nil
 		} else if missing {
-			return errors.New("the rules changed while editing; try again")
+			return changed
 		}
 	}
 	return errors.New("the rules kept changing; try again")

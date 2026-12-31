@@ -217,6 +217,11 @@ func TestServerWithoutLatencyHasNoBadgeButCanBeTested(t *testing.T) {
 	srv := a.subscriptions.byKey[serverKey{"s1", "c2"}]
 	a.showMenu(ruleMenu{configKey: srv.key, config: srv.cfg, x: 40, y: 40})
 	tt.Frame()
+	test, hasTest := tt.Find("Test Latency")
+	star, hasStar := tt.Find("Add to Favourites")
+	if !hasTest || !hasStar || test.Y >= star.Y {
+		t.Fatal("Test Latency should appear above Add to Favourites")
+	}
 	if err := tt.Click("Test Latency"); err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +229,15 @@ func TestServerWithoutLatencyHasNoBadgeButCanBeTested(t *testing.T) {
 	if len(d.requests) != 1 || len(d.requests[0].ConfigIds) != 1 || d.requests[0].ConfigIds[0] != "c2" {
 		t.Fatalf("the menu tested %v, want only c2", d.requests)
 	}
-	if _, ok := tt.Find("Test latency"); !ok || a.menu.open {
+	badge, ok := tt.Find("Test latency")
+	if !ok || a.menu.open {
 		t.Fatal("the badge did not come back, or the menu stayed open")
+	}
+	row, ok := tt.Find("Use " + srv.cfg.Name)
+	if !ok {
+		t.Fatal("missing tested server row")
+	}
+	if inset := row.X + row.W - (badge.X + badge.W); inset < 8 {
+		t.Errorf("latency badge has only %.1f points of clearance at the scrollbar", inset)
 	}
 }

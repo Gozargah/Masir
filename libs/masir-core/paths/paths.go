@@ -21,7 +21,17 @@ func ConfigDir() (string, error) {
 // ConfigDirNoCreate is ConfigDir for readers: it resolves where the
 // configuration lives without creating the directory, so a diagnostic command
 // never leaves an empty one behind.
+//
+// Root's own directory comes from the passwd entry, as the daemon serving root finds it:
+// `su` without a login shell leaves $HOME at the account it was run from.
 func ConfigDirNoCreate() (string, error) {
+	if RootIsPerson() {
+		home, err := rootHome()
+		if err != nil {
+			return "", err
+		}
+		return ConfigDirOf(home), nil
+	}
 	// macOS and Windows keep os.UserConfigDir. Linux/Unix resolve the same
 	// env-independent path as ConfigDirOf so the user's CLI and a root daemon
 	// serving that user cannot choose different trees.

@@ -198,3 +198,28 @@ func freePort(t *testing.T) int {
 	release()
 	return port
 }
+
+func TestBusyNewLeavesHeldPortsAlone(t *testing.T) {
+	held, release := busyPort(t) // as Xray holds it
+	defer release()
+	taken, release2 := busyPort(t)
+	defer release2()
+	var running store.State
+	running.Settings.ProxyPort = held
+	next := running
+	next.Settings.AllowLAN = true
+	if err := BusyNew(running, next); err != nil {
+		t.Errorf("the port Xray has already: %v", err)
+	}
+	next.Inbounds = []store.Item{inbound("clash", held)}
+	if err := BusyNew(running, next); err == nil {
+		t.Error("two listeners want one port")
+	}
+	next.Inbounds = []store.Item{inbound("new", taken)}
+	if err := BusyNew(running, next); err == nil {
+		t.Error("a taken port passed")
+	}
+	if err := BusyNew(store.State{}, running); err == nil {
+		t.Error("nothing runs, so the port isn't its own")
+	}
+}

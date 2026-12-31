@@ -12,6 +12,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -28,6 +29,18 @@ type changeHooks struct {
 	begin  func()            // under s.mu before the change is validated
 	abort  func()            // under s.mu when the change did not commit
 	commit func(store.State) // under s.mu once the new state is saved and installed
+	// save replaces how the new state is saved, for a change that is more than the state.
+	// It saves all of it or nothing. What it gets is without a trial (see tunTrial.saved).
+	save func(prev, next store.State) error
+}
+
+// saveDiff saves what differs between prev and next. A setup that could neither be saved
+// whole nor undone comes first: its journal would put older files over these at the next start.
+func (s *Server) saveDiff(prev, next store.State) error {
+	if err := userfs.RecoverTogether(filepath.Join(s.dir, setupJournal)); err != nil {
+		return err
+	}
+	return store.SaveDiff(s.dir, prev, next)
 }
 
 // change edits a copy of the state, applies it, and saves it only once it runs.
@@ -39,6 +52,7 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	saved := s.trial.saved(s.state)
 	if hooks.begin != nil {
 		hooks.begin()
 	}
@@ -67,7 +81,11 @@ func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.Stat
 	if err := s.applyLocked(ctx, next, true); err != nil {
 		return err
 	}
-	if err := store.SaveDiff(s.dir, s.state, next); err != nil {
+	save := hooks.save
+	if save == nil {
+		save = s.saveDiff
+	}
+	if err := save(saved, s.trial.saved(next)); err != nil {
 		// Restore pre-transaction settings such as idle before rolling the runtime
 		// back. Otherwise rollback applies the old state with idle still cleared and
 		// can leave Xray running while the abort hook marks the daemon idle again.
@@ -123,7 +141,7 @@ func (s *Server) applyLocked(ctx context.Context, st store.State, attended bool)
 
 // Selection changes collect before switching the active config.
 func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, attended, collect bool) error {
-	active, err := s.subs.Active()
+	active, err := s.activeServer()
 	if err != nil {
 		return status.Error(codes.Internal, "read selection: "+err.Error())
 	}
@@ -180,6 +198,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	s.routingGeneration++
 	s.resolved = out.Rules
 	s.running = running{proxy: runs, tun: tun, tunName: tunName}
+	s.updateProxyChangedLocked(active, runs && !wasRunning)
 	if !wasRunning && runs {
 		mode := "proxy"
 		if tun {
@@ -205,7 +224,7 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	// xray.json is output: what runs (or would), for people to read. Never read back.
 	if raw, err := p.Marshal(); err == nil {
 		s.config = raw
-		if err := userfs.WriteOutput(filepath.Join(s.dir, "xray.json"), raw); err != nil {
+		if err := userfs.WriteOutput(filepath.Join(s.dir, renderedConfig), raw); err != nil {
 			s.Log("warn", "write xray.json: "+err.Error())
 		}
 	}
@@ -225,6 +244,7 @@ func (s *Server) composeLocked(st store.State, active subs.Active, skip map[stri
 		Proxy:                runs,
 		Tun:                  tun,
 		TunName:              tunName,
+		NoIPv6:               compose.NoIPv6(),
 		LogDir:               logDir,
 		Active:               active.Outbound,
 		ActiveProfile:        active.Profile,
@@ -371,7 +391,19 @@ func (s *Server) subscriptionsRefreshed(ctx context.Context) {
 	s.refreshSubscriptionCounts()
 }
 
+// activeServer and resolveTarget read the servers as they are, or as the setup that is being
+// applied leaves them. Both expect s.mu held.
+func (s *Server) activeServer() (subs.Active, error) {
+	if s.draft != nil {
+		return s.draft.Active()
+	}
+	return s.subs.Active()
+}
+
 func (s *Server) resolveTarget(t store.Target) (subs.Config, bool) {
+	if s.draft != nil {
+		return s.draft.Find(t.SubscriptionID, t.ConfigID, t.Name)
+	}
 	return s.subs.Find(t.SubscriptionID, t.ConfigID, t.Name)
 }
 
@@ -380,9 +412,9 @@ func toStatus(err error) error {
 		return err // already a gRPC status
 	}
 	switch {
-	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, xray.ErrInvalid):
+	case errors.Is(err, store.ErrInvalid), errors.Is(err, subs.ErrInvalid), errors.Is(err, order.ErrInvalid), errors.Is(err, xray.ErrInvalid):
 		return status.Error(codes.InvalidArgument, err.Error())
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, subs.ErrNotFound), errors.Is(err, order.ErrNotFound):
 		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, store.ErrExists), errors.Is(err, subs.ErrExists):
 		return status.Error(codes.AlreadyExists, err.Error())

@@ -111,6 +111,10 @@ func cmdUpdate(a args) error {
 	if a.boolean("check", false) {
 		return nil
 	}
+	if containedFn() {
+		return advised("This masir is part of a container image, which an update from inside doesn't change.",
+			"Build the image with the new release, or pull a newer one, then create the container again.")
+	}
 	if rel.Available && !a.boolean("yes", false) {
 		if !ui.Interactive() {
 			return fail("pass --yes to install %s without a terminal", rel.LatestVersion)
@@ -268,6 +272,9 @@ func ensureCanUpdate(target pb.UpdateTarget, retry string) error {
 		return nil
 	}
 	why := fmt.Sprintf("masir is installed in %s, which belongs to %s.", dirs[i], privilegeOwner)
+	if containedFn() {
+		return advised(why, "In a container, update the image instead.")
+	}
 	if !interactiveFn() && !canElevateSilentlyFn() {
 		return advised(why, "Update from a terminal, where masir can ask for permission:", retry)
 	}
@@ -745,7 +752,7 @@ func installSelf(src, self string, job *pb.UpdateJob) (bool, error) {
 		return false, nil
 	}
 	if err := replaceSelf(src, self); err != nil {
-		if os.IsPermission(err) || errors.Is(err, fs.ErrPermission) {
+		if errors.Is(err, fs.ErrPermission) && !elevated() { // asking again wouldn't help root
 			return finishSelfWithElevation(job, src, self)
 		}
 		cliDiagnostic("Replace masir", err)
@@ -776,18 +783,43 @@ func finishSelfWithElevation(job *pb.UpdateJob, src, self string) (bool, error) 
 		selfUpdateHint(job, src, self)
 		return true, nil
 	}
+	argv := updateSelfArgs(job, src, self)
 	ui.Note(fmt.Sprintf("The daemon is updated to %s, but your copy of masir at %s is owned by %s.\n"+
-		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk),
+		"masir can finish the update for you; %s.", job.Version, self, privilegeOwner, elevationAsk(thisMasir(argv)...)),
 		ui.Yellow("▲ One more step"))
-	if err := elevate(syncSelfArgs(src, self, selfUpdateSnapshot(src))...); err == nil {
+	err := elevate(argv...)
+	switch {
+	case err == nil:
 		trackSelfUpdate("sudo", true, job, nil)
 		ui.Success("masir " + job.Version + " is installed.")
 		return false, nil
-	} else if cancelled(err) {
+	case cancelled(err):
 		return false, err
+	case !errors.Is(err, errReported): // or sudo, or what was run, said why
+		why, _ := describe(err)
+		ui.Error(why)
 	}
 	selfUpdateHint(job, src, self)
 	return true, nil
+}
+
+// updateSelfArgs are the arguments of that step. It brings the service up to date too if that
+// needs root as well: doas may ask for the password every time.
+func updateSelfArgs(job *pb.UpdateJob, src, self string) []string {
+	argv := syncSelfArgs(src, self, selfUpdateSnapshot(src))
+	if serviceNeedsRoot(job) {
+		argv = append(argv, "--service-user", servedUser(""))
+	}
+	return argv
+}
+
+// serviceNeedsRoot reports whether syncServiceBinary would still ask for root after job.
+func serviceNeedsRoot(job *pb.UpdateJob) bool {
+	if elevated() || job.StagedDir == "" || !serviceIsInstalled() {
+		return false
+	}
+	_, stale := staleServiceCopy(job)
+	return stale || serviceUnitIsStale(servedUser(""))
 }
 
 // selfUpdateHint leaves one copyable command when masir can't finish by itself.
@@ -811,7 +843,7 @@ func syncSelfCommand(src, dst string) string {
 	if runtime.GOOS == "windows" {
 		return fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
 	}
-	return fmt.Sprintf("sudo %s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup)
+	return asRootCommand(fmt.Sprintf("%s daemon sync-self --from %s --to %s%s", quoteArg(dst), quoteArg(src), quoteArg(dst), cleanup))
 }
 
 func selfUpdateSnapshot(src string) bool {
@@ -925,7 +957,7 @@ func syncServiceBinary(job *pb.UpdateJob) error {
 	err := syncServiceCopy(job)
 	if rerr := reconcileServiceUnitFn(); rerr != nil {
 		why := "."
-		if !errors.Is(rerr, errReported) { // sudo, or what it ran, said why
+		if !errors.Is(rerr, errReported) { // sudo, or what was run, said why
 			why = ": " + message(rerr)
 		}
 		ui.Warn("The service definition wasn't updated" + why)
@@ -934,25 +966,35 @@ func syncServiceBinary(job *pb.UpdateJob) error {
 	return err
 }
 
-// syncServiceCopy is the binary half: the service's own copy of masir.
-func syncServiceCopy(job *pb.UpdateJob) error {
+// staleServiceCopy is the new masir that job staged, and whether the service's own copy is
+// still another one.
+func staleServiceCopy(job *pb.UpdateJob) (src string, stale bool) {
 	dst := serviceBinaryPath()
 	if _, err := os.Stat(dst); err != nil {
-		return nil
+		return "", false
 	}
 	name := "masir"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	src := filepath.Join(job.StagedDir, name)
-	if same, _ := sameContent(src, dst); same && service.BinaryReady(dst) {
+	src = filepath.Join(job.StagedDir, name)
+	same, _ := sameContent(src, dst)
+	return src, !same || !service.BinaryReady(dst)
+}
+
+// syncServiceCopy is the binary half: the service's own copy of masir.
+func syncServiceCopy(job *pb.UpdateJob) error {
+	dst := serviceBinaryPath()
+	src, stale := staleServiceCopy(job)
+	if !stale {
 		return nil
 	}
 	if !elevated() {
+		argv := []string{"daemon", "sync-service", "--from", src, "--user", servedUser("")}
 		ui.Note(fmt.Sprintf("masir's system service runs its own copy at %s, which only %s can change.\n"+
-			"To update it to %s as well, so the service doesn't start the old version, "+elevationAsk+".",
+			"To update it to %s as well, so the service doesn't start the old version, "+elevationAsk(thisMasir(argv)...)+".",
 			dst, privilegeOwner, job.Version), ui.Yellow("▲ Updating the system service"))
-		if err := elevate("daemon", "sync-service", "--from", src, "--user", currentUser()); err != nil {
+		if err := elevate(argv...); err != nil {
 			if !errors.Is(err, errReported) {
 				ui.Warn(fmt.Sprintf("The service still has the old version (%s). `masir daemon enable` updates it.", message(err)))
 			}
@@ -961,7 +1003,7 @@ func syncServiceCopy(job *pb.UpdateJob) error {
 		ui.Success("The system service is updated to " + job.Version + ".")
 		return nil
 	}
-	if err := syncService(src, currentUser()); err != nil {
+	if err := syncService(src, servedUser("")); err != nil {
 		return err
 	}
 	ui.Success("The system service is updated to " + job.Version + ".")
@@ -1025,6 +1067,12 @@ func daemonSyncSelf(a args) error {
 	if err := replaceSelf(src, dst); err != nil {
 		cliDiagnostic("Replace masir", err)
 		return fail("replace %s: %s", dst, friendlyFileError(err, dst))
+	}
+	if user := a.str("service-user"); user != "" {
+		if err := syncService(src, user); err != nil { // the masir that asked looks again, and says what is left
+			cliDiagnostic("Update the service's masir", err)
+			ui.Warn("The system service wasn't updated with it: " + message(err))
+		}
 	}
 	if snapshotRoot != nil {
 		if err := snapshotRoot.Remove(filepath.Base(src)); err != nil {

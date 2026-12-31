@@ -16,10 +16,16 @@ import (
 // checkLocalConfig refuses a server that could never be applied. Saved, it would fail
 // only once selected or pinned, and then block every other change with its error.
 func (s *Server) checkLocalConfig(c subs.Config) error {
+	return CheckLocalConfig(c, s.id.Privileged)
+}
+
+// CheckLocalConfig is that check without a daemon. privileged refuses what only a root
+// daemon must: a server that names files on this machine.
+func CheckLocalConfig(c subs.Config, privileged bool) error {
 	state := store.State{Settings: store.DefaultSettings()}
 	state.Settings.Fallback = store.FallbackProxy
 	out, err := compose.Build(compose.Input{State: state, Active: c.Outbound, ActiveProfile: c.Profile})
-	if err == nil && s.id.Privileged {
+	if err == nil && privileged {
 		err = xray.CheckNoLocalFiles(out.Config)
 	}
 	if err == nil {
