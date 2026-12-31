@@ -141,7 +141,8 @@ func TestUpdateHoldsTrafficNative(t *testing.T) {
 	run(masir, "sub", "add", subscription.URL, "--name", "native")
 	run(masir, "use", "native")
 	run(masir, "mode", "direct")
-	run(masir, "connect")
+	// The server is made up, so the connection can't work, and connect would exit with 30.
+	run(masir, "connect", "--no-check")
 
 	conn, daemon, err := client.Dial()
 	if err != nil {
