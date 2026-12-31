@@ -508,7 +508,7 @@ func (a *app) serverListRow(p palette, s server, action string, selected, pinned
 		rowID = "favourite:" + s.key.sub + "/" + s.key.cfg
 	}
 	row := ui.ButtonBase().Key(serverItemKey(serverListItem{srv: s, inFavourites: inFavourites})).Label(action).Disabled(disabled).
-		Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(2)), style.Radius(tw(2)), style.MinHeight(38), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
+		Style(style.Padding(tw(1.5), tw(3), tw(1.5), tw(2)), style.Radius(tw(2)), style.MinHeight(38), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 	bg := style.Color{}
 	switch {
 	case selected && pinned:
