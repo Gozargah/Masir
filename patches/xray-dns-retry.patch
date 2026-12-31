@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..ac700b8
 --- /dev/null
 +++ b/app/dns/doh_connections.go
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,223 @@
 +package dns
 +
 +import (
@@ -31,8 +31,9 @@ index 0000000..ac700b8
 +// dohConnection is an HTTP client of its own, which HTTP/2 gives one connection.
 +type dohConnection struct {
 +	http.Client
-+	opened  time.Time
-+	waiting atomic.Int64 // since when lookups wait without any answer; 0 if none do
++	opened   time.Time
++	waiting  atomic.Int64 // since when lookups wait without any answer; 0 if none do
++	answered atomic.Bool
 +}
 +
 +func (c *dohConnection) silent() bool {
@@ -45,6 +46,9 @@ index 0000000..ac700b8
 +
 +	mu   sync.Mutex
 +	list [2]*dohConnection // new lookups use the first
++	// The latest connection to answer for the first time, and what closes when the next does.
++	proven *dohConnection
++	proof  chan struct{}
 +}
 +
 +func (c *dohConnections) open() *dohConnection {
@@ -102,6 +106,42 @@ index 0000000..ac700b8
 +
 +func (c *dohConnections) reset() { c.remove(func(*dohConnection) bool { return true }) }
 +
++// prove tells the lookups that still wait about a connection's first answer.
++func (c *dohConnections) prove(conn *dohConnection) {
++	if conn.answered.Swap(true) {
++		return
++	}
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.proven = conn
++	if c.proof != nil {
++		close(c.proof)
++		c.proof = nil
++	}
++}
++
++func (c *dohConnections) nextProof() <-chan struct{} {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	if c.proof == nil {
++		c.proof = make(chan struct{})
++	}
++	return c.proof
++}
++
++// instead returns the connection that just answered if used can't be relied on: it was
++// replaced, or is silent. A name that only takes long stays where it is.
++func (c *dohConnections) instead(used *dohConnection) *dohConnection {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	since := used.waiting.Load()
++	silent := since != 0 && time.Since(time.Unix(0, since)) > dohSilence
++	if c.proven == used || !silent && (c.list[0] == used || c.list[1] == used) {
++		return nil
++	}
++	return c.proven
++}
++
 +// release closes a connection that was replaced, once nothing uses it.
 +func (c *dohConnections) release(conn *dohConnection) {
 +	c.mu.Lock()
@@ -125,7 +165,7 @@ index 0000000..ac700b8
 +		answer []byte
 +		err    error
 +	}
-+	replies := make(chan reply, 1+len(dohRetryAt))
++	replies := make(chan reply, 2+len(dohRetryAt))
 +	ask := func(conn *dohConnection) {
 +		conn.waiting.CompareAndSwap(0, time.Now().UnixNano())
 +		go func() {
@@ -135,6 +175,7 @@ index 0000000..ac700b8
 +			answer, err := s.ask(ctx, conn, b)
 +			if err == nil {
 +				conn.waiting.Store(0)
++				s.connections.prove(conn)
 +			} else if ctx.Err() == nil {
 +				s.connections.remove(func(c *dohConnection) bool { return c == conn })
 +			}
@@ -146,6 +187,7 @@ index 0000000..ac700b8
 +	began := time.Now()
 +	timer := time.NewTimer(dohRetryAt[0])
 +	defer timer.Stop()
++	proof := s.connections.nextProof()
 +	conn := s.connections.first()
 +	ask(conn)
 +	for asked, failed := 1, 0; ; {
@@ -164,6 +206,14 @@ index 0000000..ac700b8
 +			}
 +			errors.LogInfoInner(ctx, r.err, s.Name(), " failed; asking again")
 +			conn = s.connections.first()
++		case <-proof:
++			proof = s.connections.nextProof()
++			better := s.connections.instead(conn)
++			if better == nil {
++				continue
++			}
++			// Once: an answer over this connection may take as long as it needs.
++			proof, conn = nil, better
 +		case <-timer.C:
 +			if asked > len(dohRetryAt) {
 +				continue

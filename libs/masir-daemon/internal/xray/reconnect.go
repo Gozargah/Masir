@@ -12,6 +12,7 @@ import (
 	"time"
 
 	proxyman "github.com/xtls/xray-core/app/proxyman/outbound"
+	"github.com/xtls/xray-core/app/stats"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -21,15 +22,12 @@ import (
 // lookup fails, though a new connection would work.
 //
 // So Masir opens new ones when they can't be trusted: an address of this machine is gone, the
-// machine slept, or DNS went silent. All three look the same on every system, so nothing here
-// is written per platform.
+// machine slept, or DNS went silent. Then it keeps asking DNS until it answers, see recover.go.
+// All of this looks the same on every system, so nothing here is written per platform.
 const (
 	networkCheck = 2 * time.Second
 	// A check this late means the machine slept, not that it was busy.
 	sleptAfter = 15 * time.Second
-	// When DNS stays silent, the line is overloaded or there is no network. Reconnecting
-	// more often helps neither.
-	stallRetry = time.Minute
 )
 
 // HoldAddress is that of the TUN which holds traffic while an update restarts the daemon, on
@@ -47,8 +45,14 @@ const (
 	dnsStalled
 )
 
-// watchNetwork runs until ctx ends, which it does when inst stops.
-func (c *Core) watchNetwork(ctx context.Context, inst *instance) {
+// networkChange is what watchNetwork saw. A new address alone breaks nothing: connections stay
+// on the network they were opened on.
+type networkChange struct {
+	broke string // why connections can't be trusted any more; empty for a new address alone
+}
+
+// watchNetwork reports changes until ctx ends.
+func (c *Core) watchNetwork(ctx context.Context, inst *instance, changes chan<- networkChange) {
 	ticker := time.NewTicker(networkCheck)
 	defer ticker.Stop()
 	known, _ := c.networkAddrs(inst)
@@ -63,16 +67,25 @@ func (c *Core) watchNetwork(ctx context.Context, inst *instance) {
 		now := wallClock()
 		slept := now.Sub(last) > sleptAfter
 		last = now
-		lost := ok && lostAddr(known, addrs)
+		lost, gained := ok && lostAddr(known, addrs), ok && lostAddr(addrs, known)
 		if ok {
 			known = addrs
 		}
+		var change networkChange
 		switch {
 		case slept:
-			c.reconnect(inst, networkChanged, "the computer slept")
+			change.broke = "the computer slept"
 		case lost:
-			c.reconnect(inst, networkChanged, "the network changed")
+			change.broke = "the network changed"
+		case !gained:
+			continue
 		}
+		select {
+		case changes <- change:
+		case <-ctx.Done():
+			return
+		}
+		last = wallClock() // a wait for the receiver isn't sleep
 	}
 }
 
@@ -135,35 +148,37 @@ func tunnelPrefixes(inbounds []item) []netip.Prefix {
 	return prefixes
 }
 
-// lostAddr reports whether an address is gone. A new one alone breaks nothing: connections
-// stay on the network they were opened on.
+// lostAddr reports whether an address is gone.
 func lostAddr(before, now []netip.Addr) bool {
 	return slices.ContainsFunc(before, func(a netip.Addr) bool { return !slices.Contains(now, a) })
 }
 
 // reconnect makes new connections start afresh. Those already open keep the outbound they
-// use until they end, so one that still works isn't cut.
-func (c *Core) reconnect(inst *instance, cause reconnectCause, why string) {
+// use until they end, so one that still works isn't cut. tries is nil for a single reconnect.
+// It returns the counters of what the servers send.
+func (c *Core) reconnect(inst *instance, cause reconnectCause, tries *replacedOutbounds) (received byteCounters) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.inst != inst {
-		return
+		return nil
 	}
-	if cause == dnsStalled {
-		if !c.stalled.IsZero() && time.Since(c.stalled) < stallRetry {
-			return
-		}
-		c.stalled = time.Now()
-	}
-	log.Printf("xray: %s; opening new connections", why)
 	for _, o := range c.cur.outbounds {
-		if err := inst.renewOutbound(o, cause); err != nil {
+		protocol, err := sharedProtocol(o)
+		if err == nil && protocol == "" {
+			continue
+		}
+		if err == nil && (protocol != "wireguard" || cause != dnsStalled) { // that shakes hands again by itself
+			err = inst.renewOutbound(o, protocol, tries)
+		}
+		if err != nil {
 			log.Printf("xray: outbound %s keeps its connections: %v", o.Tag, err)
 		}
+		received = append(received, inst.received(o.Tag))
 	}
 	if err := c.renewDNS(); err != nil {
 		log.Printf("xray: DNS keeps its connection: %v", err)
 	}
+	return received
 }
 
 func (c *Core) renewDNS() (err error) {
@@ -179,25 +194,26 @@ func (c *Core) renewDNS() (err error) {
 	return nil
 }
 
-// renewOutbound replaces an outbound by one like it that has no connections yet. The new one
-// is ready before the old one leaves, so a failure changes nothing.
-func (i *instance) renewOutbound(o item, cause reconnectCause) (err error) {
-	defer recoverXray(&err)
+// sharedProtocol is an outbound's protocol, or empty if it has no connections to share.
+func sharedProtocol(o item) (string, error) {
 	var kind struct {
 		Protocol string `json:"protocol"`
 	}
 	if err := json.Unmarshal(o.JSON, &kind); err != nil {
-		return err
+		return "", err
 	}
-	protocol := strings.ToLower(kind.Protocol)
-	switch protocol {
+	switch protocol := strings.ToLower(kind.Protocol); protocol {
 	case "freedom", "direct", "blackhole", "block", "dns", "loopback":
-		return nil // they share no connections
-	case "wireguard":
-		if cause == dnsStalled {
-			return nil // it shakes hands again by itself
-		}
+		return "", nil
+	default:
+		return protocol, nil
 	}
+}
+
+// renewOutbound replaces an outbound by one like it that has no connections yet. The new one
+// is ready before the old one leaves, so a failure changes nothing.
+func (i *instance) renewOutbound(o item, protocol string, tries *replacedOutbounds) (err error) {
+	defer recoverXray(&err)
 	old := i.Outbound.GetHandler(o.Tag)
 	if old == nil {
 		return nil
@@ -219,5 +235,11 @@ func (i *instance) renewOutbound(o item, cause reconnectCause) (err error) {
 		// Two tunnels with one key would take the server's session from each other.
 		_ = old.Close()
 	}
+	tries.add(o.Tag, next, i.received(o.Tag))
 	return nil
+}
+
+// received counts what came back through an outbound, whichever handler it had.
+func (i *instance) received(tag string) stats.Counter {
+	return i.Stats.GetCounter("outbound>>>" + tag + ">>>traffic>>>downlink")
 }

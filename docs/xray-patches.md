@@ -96,7 +96,8 @@ it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the curr
 `patches/xray-dns-retry.patch` keeps lookups working on a slow or lossy line. Stock Xray asks
 once, over one shared connection, so a single silent connection fails every lookup. With the
 patch a lookup asks again over a second connection after 1.5 and 5 seconds, and the first
-answer counts. An expired address, where the server's settings allow it, is used only when no
+answer counts. A connection's first answer also makes the lookups that wait on a silent or
+replaced one ask over it at once. An expired address, where the server's settings allow it, is used only when no
 new answer comes within a second. `ResetConnections` lets the daemon open new connections
 after sleep or a network change without emptying the cache. Without the patch the daemon
 replaces the whole DNS client instead.
