@@ -95,6 +95,13 @@ func tunPrefix(name string) string {
 }
 
 func (m *Manager) unblockOutside() error {
+	if m.blocked {
+		// Masir added it, so there is no need to look first. If nft couldn't say, the rule
+		// would stay and send lookups to a resolver that closes next.
+		if err := m.deleteTable(); !errors.Is(err, exec.ErrNotFound) {
+			return err
+		}
+	}
 	ctx := context.Background()
 	if out, err := m.run(ctx, "nft", "list table "+firewallTable); err != nil {
 		// Usually it isn't there, or there is no nft. Don't keep masir on for anything else.

@@ -50,8 +50,9 @@ func Look(ctx context.Context) Found {
 func traces(ctx context.Context) Found {
 	var f Found
 	for _, family := range []string{"-4", "-6"} {
-		rules := ipRules(ctx, family)
-		f.Routes = f.Routes || strings.Contains(rules, fmt.Sprintf("lookup %d", tunroute.Table))
+		// With spaces around it, so that another table's longer number doesn't match.
+		rules := strings.Join(strings.Fields(ipRules(ctx, family)), " ") + " "
+		f.Routes = f.Routes || strings.Contains(rules, fmt.Sprintf(" lookup %d ", tunroute.Table))
 	}
 	if _, err := os.Stat(filepath.Join(runDir, DNSNote)); err == nil {
 		f.DNS = redirected(ctx) // a reload of the firewall may have removed the table since

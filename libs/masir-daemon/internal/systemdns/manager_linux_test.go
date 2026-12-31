@@ -386,6 +386,33 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	}
 }
 
+// The resolver closes after Stop, so a rule that stayed would end every lookup.
+func TestStopRemovesTheRuleWhenNftCantListIt(t *testing.T) {
+	const list, remove = "nft list table inet masir_dns", "nft delete table inet masir_dns"
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	start := func() {
+		t.Helper()
+		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil || !f.blocked {
+			t.Fatalf("start: %v, rule %v", err, f.blocked)
+		}
+	}
+	start()
+	f.setErr(list, errors.New("exit status 1"))
+	if err := m.Stop(); err != nil || f.blocked {
+		t.Fatalf("Stop = %v, rule %v", err, f.blocked)
+	}
+
+	// Somebody uninstalled nft meanwhile. That can't keep masir on.
+	start()
+	missing := &exec.Error{Name: "nft", Err: exec.ErrNotFound}
+	f.setErr(list, missing)
+	f.setErr(remove, missing)
+	if err := m.Stop(); err != nil {
+		t.Fatalf("Stop without nft = %v", err)
+	}
+}
+
 // withoutResolved is a system where resolvectl fails and programs ask nameserver.
 func withoutResolved(t *testing.T, nameserver string) (*Manager, *fakeResolvectl) {
 	t.Helper()

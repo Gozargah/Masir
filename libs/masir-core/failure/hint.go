@@ -120,10 +120,10 @@ func errorHint(err error, fallback string) string {
 		return "this computer isn't connected to a network. Connect it, then try again"
 	case strings.Contains(msg, "needs a second routing table"):
 		return "the tunnel needs a second routing table. Add net.fibs=2 to /boot/loader.conf and restart"
+	case strings.Contains(msg, "address already in use") || strings.Contains(msg, "only one usage of each socket address"):
+		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "failed to start proxy >") || strings.Contains(msg, "configure tunnel routes:"):
 		return tunnelHint(msg)
-	case strings.Contains(msg, "address already in use"):
-		return "that port is busy. Choose another port"
 	case strings.Contains(msg, "no space left"):
 		return "free up some disk space and try again"
 	case verificationFailure(msg):

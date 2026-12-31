@@ -59,10 +59,10 @@ index 0000000..e15f388
 +}
 diff --git a/proxy/tun/replies.go b/proxy/tun/replies.go
 new file mode 100644
-index 0000000..2babdf5
+index 0000000..294bb46
 --- /dev/null
 +++ b/proxy/tun/replies.go
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,256 @@
 +package tun
 +
 +import (
@@ -159,6 +159,11 @@ index 0000000..2babdf5
 +
 +// received takes note of a packet that came from the network. b may be cut after the UDP header
 +func (r *replies) received(b []byte) {
++	if len(b) == 0 || b[0]>>4 == 4 && int(b[0]&0xf)*4 > len(b) {
++		// anybody on the link can claim a header that is longer than the packet, and parsePacket
++		// expects the whole one in b
++		return
++	}
 +	p, ok := parsePacket(b, 1<<16)
 +	if !ok || p.proto != protoUDP || p.fragment && p.offset != 0 || len(p.payload) < udpHeaderSize {
 +		return
@@ -853,10 +858,10 @@ index 0000000..89b0c7c
 +}
 diff --git a/proxy/tun/replies_test.go b/proxy/tun/replies_test.go
 new file mode 100644
-index 0000000..8c5571d
+index 0000000..73444e6
 --- /dev/null
 +++ b/proxy/tun/replies_test.go
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,245 @@
 +package tun
 +
 +import (
@@ -979,6 +984,32 @@ index 0000000..8c5571d
 +	binary.BigEndian.PutUint16(b[2:], 1400)
 +	r.received(b)
 +	expect(t, r, "answering a large packet", udpFrom(here, 53, outside, 5001), true)
++}
++
++// Anybody on the network can send these, and a panic here ends the process.
++func TestReceivedPacketsThatAreCutShort(t *testing.T) {
++	r := testReplies()
++	b := make([]byte, 46) // what the smallest Ethernet frame carries
++	copy(b, udpFrom(outside, 5000, here, 53))
++	b[0] = 0x4f // a header of 60 bytes
++	binary.BigEndian.PutUint16(b[2:], 60)
++	r.received(b)
++	for _, whole := range [][]byte{
++		udpFrom(outside, 5000, here, 53),
++		udpFrom(outside6, 5000, here6, 53),
++		ipFrom(protoFragment, outside6, here6, make([]byte, 16)),
++		ipFrom(0, outside6, here6, []byte{protoUDP, 255, 0, 0, 0, 0, 0, 0}),
++	} {
++		for first := range 256 {
++			for n := range len(whole) + 1 {
++				b := slices.Clone(whole[:n])
++				if n > 0 {
++					b[0] = byte(first)
++				}
++				r.received(b)
++			}
++		}
++	}
 +}
 +
 +func TestRepliesICMP(t *testing.T) {

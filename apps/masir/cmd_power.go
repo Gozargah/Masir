@@ -157,6 +157,11 @@ func connectionOf(st *pb.Status) *connectivity {
 	if err != nil {
 		return nil
 	}
+	return connectionThrough(c, st)
+}
+
+// connectionThrough is connectionOf for a daemon that isn't necessarily the caller's own.
+func connectionThrough(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 	conn := showConnectivity(c, st)
 	fmt.Println()
 	return conn

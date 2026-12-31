@@ -73,10 +73,18 @@ func Hold(dir string, uid int, r Request) (*Held, error) {
 	return h, nil
 }
 
-// Release ends the request.
+// Release ends the request. The daemon removes a request it has taken, and then another
+// command can have its own in the same place: that one stays.
 func (h *Held) Release() {
-	_ = h.f.Close() // first: Windows removes no open file
-	_ = os.Remove(Path(h.dir))
+	path := Path(h.dir)
+	held, err := h.f.Stat()
+	there, lerr := os.Lstat(path)
+	// Before the lock goes: until then no other command replaces the file. os.Root opened
+	// it so that Windows removes it all the same.
+	if err == nil && lerr == nil && os.SameFile(held, there) {
+		_ = os.Remove(path)
+	}
+	_ = h.f.Close()
 }
 
 // Live is the request in dir, if the command that made it still runs.

@@ -116,35 +116,38 @@ func keepTrustedPath() {
 	}
 	var dirs []string
 	for _, dir := range append(filepath.SplitList(os.Getenv("PATH")), "/usr/sbin", "/usr/bin", "/sbin", "/bin") {
-		if !slices.Contains(dirs, dir) && rootControls(dir) {
-			dirs = append(dirs, dir)
+		// Never the name of a symlink: its owner could point it elsewhere later.
+		if real, ok := rootControls(dir); ok && !slices.Contains(dirs, real) {
+			dirs = append(dirs, real)
 		}
 	}
 	_ = os.Setenv("PATH", strings.Join(dirs, string(filepath.ListSeparator)))
 }
 
-// rootControls reports whether only root can change what dir holds, or put another in its place.
-var rootControls = func(dir string) bool {
+// rootControls returns the directory that dir is once symlinks are followed, and whether only
+// root can change what that holds, or put another in its place. It says nothing about dir itself.
+var rootControls = func(dir string) (real string, ok bool) {
 	if !filepath.IsAbs(dir) {
-		return false
+		return "", false
 	}
-	dir, err := filepath.EvalSymlinks(dir)
+	real, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return false
+		return "", false
 	}
+	dir = real
 	for leaf := true; ; leaf, dir = false, filepath.Dir(dir) {
 		fi, err := os.Stat(dir)
 		if err != nil {
-			return false
+			return "", false
 		}
 		st, ok := fi.Sys().(*syscall.Stat_t)
 		// In a sticky directory above it, others can add names but not replace this one.
 		shared := fi.Mode().Perm()&0o022 != 0 && (leaf || fi.Mode()&os.ModeSticky == 0)
 		if !ok || st.Uid != 0 || shared {
-			return false
+			return "", false
 		}
 		if dir == filepath.Dir(dir) {
-			return true
+			return real, true
 		}
 	}
 }
