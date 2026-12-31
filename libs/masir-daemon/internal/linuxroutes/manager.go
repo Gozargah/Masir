@@ -51,7 +51,7 @@ type Manager struct {
 	ended    <-chan struct{}
 	marking  bool      // replies are marked; without nft, rules for the own addresses stand in
 	tables   []string  // what marks them
-	refused  time.Time // when nft last refused every form of the table
+	refused  time.Time // when nft last refused to add the table
 	validate bool      // Masir turned on src_valid_mark, this process or one that was killed
 	lastErr  string
 	cancel   context.CancelFunc
@@ -229,7 +229,11 @@ func (m *Manager) mark(ctx context.Context) error {
 		release, ended, err = m.addTables(ctx, rules)
 	}
 	m.noteProblem(err)
+	m.refused = time.Time{}
 	if err != nil {
+		if ctx.Err() == nil && !errors.Is(err, exec.ErrNotFound) {
+			m.refused = time.Now()
+		}
 		return fmt.Errorf("can't mark replies to connections from the network: %w", err)
 	}
 	m.release, m.ended = release, ended
@@ -262,10 +266,9 @@ func (m *Manager) addTables(ctx context.Context, rules string) (release func(), 
 		if i > 0 {
 			log.Printf("tunnel routes: this kernel has no inet firewall tables; using %s", strings.Join(tables, " and "))
 		}
-		m.tables, m.refused = tables, time.Time{}
+		m.tables = tables
 		return release, ended, nil
 	}
-	m.refused = time.Now()
 	return nil, nil, err
 }
 
@@ -278,7 +281,13 @@ func (m *Manager) noteProblem(err error) {
 	file := filepath.Join(m.notes, leftover.ReplyMarkNote)
 	if err == nil || errors.Is(err, exec.ErrNotFound) {
 		_ = os.Remove(file)
-	} else if err := os.WriteFile(file, []byte(strings.TrimPrefix(err.Error(), "exit status 1: ")+"\n"), 0o644); err != nil {
+		return
+	}
+	err = os.WriteFile(file, []byte(strings.TrimPrefix(err.Error(), "exit status 1: ")+"\n"), 0o644)
+	if err == nil {
+		err = os.Chmod(file, 0o644) // whatever the umask: doctor runs as an ordinary account
+	}
+	if err != nil {
 		log.Printf("tunnel routes: %v", err)
 	}
 }

@@ -424,6 +424,32 @@ func TestTheMarksTakeTheBestFormThatTheKernelHas(t *testing.T) {
 	}
 }
 
+// A kernel without nftables refuses to list and to remove as well.
+func TestAnNftThatRefusesEverythingIsAskedOnceAMinute(t *testing.T) {
+	m, f := newFake(t)
+	m.notes = t.TempDir()
+	f.failList, f.lacks = true, []string{"table "}
+	start(t, m)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.marking || time.Since(m.refused) > refusedWait {
+		t.Fatalf("marking %v, refused %v", m.marking, m.refused)
+	}
+	last := m.refused
+	m.repair(context.Background())
+	if m.refused != last {
+		t.Error("tried again at once")
+	}
+	m.refused = time.Now().Add(-refusedWait)
+	m.repair(context.Background())
+	if time.Since(m.refused) > refusedWait/2 {
+		t.Error("not tried again after the wait")
+	}
+	if _, err := os.Stat(filepath.Join(m.notes, leftover.ReplyMarkNote)); err != nil {
+		t.Error("doctor can't tell why:", err)
+	}
+}
+
 func TestEveryFormOfTheTableIsKeptAndRemoved(t *testing.T) {
 	m, f := newFake(t)
 	f.lacks = []string{"table inet"}

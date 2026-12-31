@@ -175,7 +175,9 @@ func (m *Manager) install(ctx context.Context, resolver, skip string) (firewallF
 	load := func(f firewallForm) (refused bool, err error) {
 		ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 		defer cancel()
-		out, err := m.run(ctx, f.rules(resolver, skip), "nft", "-f", "-")
+		// Tables of another form go in the same step, or nobody would know about them anymore.
+		old := slices.DeleteFunc(slices.Clone(m.tables), func(t string) bool { return slices.Contains(f.tables(), t) })
+		out, err := m.run(ctx, removal(old)+f.rules(resolver, skip), "nft", "-f", "-")
 		if err == nil {
 			return false, nil
 		}
@@ -243,6 +245,16 @@ func (m *Manager) presentTables(ctx context.Context) ([]string, error) {
 	return present, nil
 }
 
+// removal is what nft reads to remove tables. Adding one first makes that succeed when it
+// isn't there.
+func removal(tables []string) string {
+	var b strings.Builder
+	for _, t := range tables {
+		fmt.Fprintf(&b, "add table %[1]s\ndelete table %[1]s\n", t)
+	}
+	return b.String()
+}
+
 // removeTables succeeds only when the tables that Masir added are certainly gone. It also
 // removes those of an earlier daemon, which may have used another form.
 func (m *Manager) removeTables() error {
@@ -263,12 +275,7 @@ func (m *Manager) removeTables() error {
 		}
 	}
 	if len(tables) > 0 {
-		var remove strings.Builder
-		for _, t := range tables {
-			// Adding it first makes the removal succeed when it isn't there.
-			fmt.Fprintf(&remove, "add table %[1]s\ndelete table %[1]s\n", t)
-		}
-		if out, err := m.run(ctx, remove.String(), "nft", "-f", "-"); err != nil {
+		if out, err := m.run(ctx, removal(tables), "nft", "-f", "-"); err != nil {
 			return fmt.Errorf("remove the DNS firewall rule: %w: %s", err, NftProblem(out))
 		}
 	}

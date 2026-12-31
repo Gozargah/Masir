@@ -222,9 +222,11 @@ func checkInbound(ctx context.Context, env Env) Result {
 		const effect = "Services of this machine stay reachable, but published container ports and some UDP services don't."
 		if problem := markProblem(); problem != "" {
 			return Result{
-				State:  Warn,
-				Detail: "nftables refused the rules that mark replies to connections from the network: " + problem + ". " + effect,
-				Fix:    "This system's kernel probably lacks a part of nftables that they need. With a kernel that has it, " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
+				State: Warn,
+				Detail: env.words("nftables refused the rules that mark replies to connections from the network: "+problem+". ",
+					"This system's firewall refused the rules that mark replies to connections from the network. ") + effect,
+				Cause: problem,
+				Fix:   "This system's kernel probably lacks a part of nftables that they need. With a kernel that has it, " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
 			}
 		}
 		return Result{

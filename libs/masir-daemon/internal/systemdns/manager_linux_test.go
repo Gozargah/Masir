@@ -900,6 +900,23 @@ func TestEveryTableOfTheFirewallRuleIsKeptAndRemoved(t *testing.T) {
 			t.Fatal("the removed table did not come back")
 		}
 	}
+	// Another form takes over, with only one of the two tables gone. nft can't list what is
+	// left when the tunnel stops, so nothing of the old form may stay.
+	f.mu.Lock()
+	f.lacks = nil
+	delete(f.tables, "ip6 masir_dns")
+	f.mu.Unlock()
+	switched := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_, inet := f.tables["inet masir_dns"]
+		return inet
+	}
+	for deadline := time.Now().Add(2 * time.Second); !switched(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the rule did not come back in the better form")
+		}
+	}
 	f.setErr(nftList, errors.New("exit status 1"))
 	if err := m.Stop(); err != nil || f.table() {
 		t.Fatalf("Stop = %v, left %v", err, f.tables)

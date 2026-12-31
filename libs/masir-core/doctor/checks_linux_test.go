@@ -192,6 +192,11 @@ func TestCheckInbound(t *testing.T) {
 		if r.State != Warn || strings.Contains(r.Fix, "Install nftables") != (note == "") || !strings.Contains(r.Detail, note) {
 			t.Errorf("with the note %q = %+v", note, r)
 		}
+		// The app shows the error apart from the text.
+		r = checkInbound(context.Background(), Env{TunRunning: true, Client: App})
+		if r.State != Warn || r.Cause != note || note != "" && strings.Contains(r.Detail, note) || strings.Contains(r.Fix, "Install nftables") != (note == "") {
+			t.Errorf("in the app, with the note %q = %+v", note, r)
+		}
 	}
 	if r := checkInbound(context.Background(), Env{}); r.State != Skip {
 		t.Errorf("tunnel off = %+v, want Skip", r)
