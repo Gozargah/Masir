@@ -92,6 +92,10 @@ func sbin(name string) string {
 	return name
 }
 
+// SystemCommand is where the system command name is, such as ip, which some distributions keep
+// out of an ordinary account's PATH.
+func SystemCommand(name string) string { return sbin(name) }
+
 func linuxDefinitionPath() string {
 	if m := Current(); m != nil {
 		return m.DefinitionPath()

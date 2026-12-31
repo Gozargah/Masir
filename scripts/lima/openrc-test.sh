@@ -10,6 +10,12 @@
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
 
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
+
 pass=0
 fail=0
 ok() {
@@ -191,7 +197,7 @@ node=$(as_user "masir sub list --nodes" 2>/dev/null | awk '{for (i=2; i<=NF; i++
 	bad "the test subscription did not parse: $(tail -1 /tmp/sub.log)"
 	finish
 }
-as_user "masir use '$node'; masir disconnect" >/dev/null 2>&1
+as_user "masir use '$node'; masir mode proxy; masir disconnect" >/dev/null 2>&1 # the mode: whatever the last test left
 
 lan=$(ip -4 route show default | awk '/ via / {print $3; exit}')
 # Ask the network's resolver for example.com's AAAA record, which Xray answers without the

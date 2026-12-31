@@ -235,6 +235,9 @@ def main():
             if i in wanted:
                 print(f"{i}  {g:9} {title}" + (f"  (after {NEEDS[i]})" if NEEDS[i] else ""))
         return 0
+    # It makes accounts and replaces the masir service. On macOS cli-test-macos.sh looks first.
+    if not (os.path.isdir("/mnt/lima-cidata") if sys.platform == "linux" else "E2E_SUBS" in os.environ):
+        sys.exit("the scenarios only run in a Lima guest, or through cli-test-macos.sh")
     os.makedirs(a.out, exist_ok=True)
     results, lock = [], threading.Lock()
     groups = list(dict.fromkeys(g for i, g, _, _ in SCENARIOS if i in wanted))

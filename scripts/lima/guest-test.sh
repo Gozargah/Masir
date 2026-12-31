@@ -8,12 +8,13 @@
 #
 # Every check prints PASS, FAIL or SKIP; the exit status is non-zero if anything failed.
 set -u
-began=$(date '+%F %T') # the guest is reused, and so is its journal
 
-[ -x /tmp/masir ] || {
-	echo "FAIL: /tmp/masir is missing"
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
 	exit 2
 }
+began=$(date '+%F %T') # the guest is reused, and so is its journal
 
 pass=0
 fail=0
@@ -427,6 +428,7 @@ if [ -n "${SUB_URL:-}" ]; then
 	else
 		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1 ||
 			bad "masir use failed: $(tail -1 /tmp/use.log)"
+		su - "$u" -c "/usr/local/bin/masir mode proxy" >/dev/null 2>&1 # whatever the last test left
 		su - "$u" -c "/usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if ip -br link 2>/dev/null | grep -qE '^(tun|utun)'; then
 			ok "TUN is up after masir connect --yes"
@@ -699,15 +701,15 @@ if [ -n "${SUB_URL:-}" ]; then
 		# /etc/resolv.conf still names the stopped service.
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 		systemctl mask --runtime --now systemd-resolved >/dev/null 2>&1
-		mkdir -p /run/masir-test
-		echo 'nameserver 127.0.0.53' >/run/masir-test/resolv.conf
-		mount --bind /run/masir-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
+		mkdir -p /run/masir-guest-test
+		echo 'nameserver 127.0.0.53' >/run/masir-guest-test/resolv.conf
+		mount --bind /run/masir-guest-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
 		systemctl restart masird && sleep 3
 		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		! ip -br link | grep -qE '^(tun|utun)' && grep -q 'start systemd-resolved' /tmp/connect.log &&
 			ok "masir refuses while DNS points at a stopped systemd-resolved" ||
 			bad "with DNS at a stopped systemd-resolved: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
-		echo "nameserver $lan" >/run/masir-test/resolv.conf
+		echo "nameserver $lan" >/run/masir-guest-test/resolv.conf
 		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if nft --version >/dev/null 2>&1; then
 			answered=""
@@ -726,7 +728,7 @@ if [ -n "${SUB_URL:-}" ]; then
 		fi
 		su - "$u" -c "/usr/local/bin/masir disconnect" >/dev/null 2>&1
 		umount "$(readlink -f /etc/resolv.conf)"
-		rm -rf /run/masir-test
+		rm -rf /run/masir-guest-test
 		systemctl unmask --runtime systemd-resolved >/dev/null 2>&1
 		systemctl start systemd-resolved
 		check_inbound

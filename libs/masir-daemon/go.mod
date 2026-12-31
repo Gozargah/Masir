@@ -14,6 +14,7 @@ require (
 	github.com/xtls/libxray v1.261222.0
 	github.com/xtls/xray-core v1.260327.1-0.20261222153708-cb0b20ee851d
 	golang.org/x/mod v0.44.0
+	golang.org/x/net v0.65.0
 	golang.org/x/sys v0.51.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261221170044-6871568f69e5
 	google.golang.org/grpc v1.86.0
@@ -61,7 +62,6 @@ require (
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261222204925-9fdfd382df7f // indirect
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 	golang.zx2c4.com/wintun v0.0.0-20230126152724-0fa3db229ce2 // indirect

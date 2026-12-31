@@ -105,7 +105,10 @@ func (m *Manager) unblockOutside() error {
 	ctx := context.Background()
 	if out, err := m.run(ctx, "nft", "list table "+firewallTable); err != nil {
 		// Usually it isn't there, or there is no nft. Don't keep masir on for anything else.
-		if !errors.Is(err, exec.ErrNotFound) && !strings.Contains(string(out), "No such file") {
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil // without a rule there is no note either; with one, it may still be there
+		}
+		if !strings.Contains(string(out), "No such file") {
 			log.Printf("system DNS: can't check for the DNS firewall rule: %v: %s", err, strings.TrimSpace(string(out)))
 			return nil
 		}

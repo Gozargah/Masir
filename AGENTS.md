@@ -32,19 +32,30 @@ make lima-cli-test                                 # the CLI in a real terminal,
 
 - `make gui-local` builds only `go env GOOS`/`GOARCH`. Use it constantly.
 - `make lima-test` boots Ubuntu, Arch, Fedora (SELinux) and Alpine (OpenRC) guests with Lima
-  and checks the Linux service, its capabilities, the sandbox, the TUN and the takeover guard
   (`scripts/lima-test.sh`, `docs/lima.md`). It needs `limactl` and, for the Arch guest on
-  Apple Silicon, QEMU; it is not part of `make test`. Run it when a change touches
-  `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
-- `make lima-test` also runs `scripts/lima/root-test.sh`: masir used by a server's root,
-  without sudo. Run it when a change touches `rootRefusal`, `servedUser` or whom a daemon
-  serves. `scripts/lima/trial-test.sh` follows it: the tunnel's trial for root over a real SSH
-  connection, for changes to `masir connect`, `remote.go` or the trial.
-  `scripts/lima/doas-test.sh` is masir with `doas` instead of sudo, on Ubuntu and Alpine: for
-  changes to `elevator.go`, `asRootDo`, `elevatedFrom` or what masir says about root.
+  Apple Silicon, QEMU; it is not part of `make test`. What to run it for, by its scripts in
+  `scripts/lima`:
+  - `guest-test.sh`, or `openrc-test.sh` on Alpine: the Linux services, the daemon's
+    privileges, TUN, routes, DNS, updates, SELinux.
+  - `root-test.sh`: `rootRefusal`, `servedUser`, or whom a daemon serves.
+  - `setup-test.sh`: `masir export` and `apply` against the service.
+  - `leftover-test.sh`: `libs/masir-core/leftover`, `service.Ended`, or what stays after a crash.
+  - `trial-test.sh`: `masir connect`, `daemonStarter`, `remote.go` or the trial, over a real
+    SSH connection.
+  - `doas-test.sh`, on Ubuntu and Alpine: `elevator.go`, `asRootDo`, `elevatedFrom`, or what
+    masir says about root.
+  - `container-test.sh`, with `--containers`: masir in Docker.
 - FreeBSD (`apps/masir`, `libs/masir-core`, `libs/masir-daemon`; no desktop app) has no `make`
   target: vet with `GOOS=freebsd go vet ./...` in those modules, and try service, tunnel and DNS
   changes in a VM (`docs/freebsd.md`, `scripts/freebsd-guest-test.sh`).
+- Tests with a build tag for Linux or FreeBSD don't run on a Mac, and vet doesn't run them
+  either: cross-compile the package's tests (`GOOS=linux go test -c`) and run them in a guest.
+- **A script for a guest refuses any other machine first**, before it changes anything, and the
+  host copies the file there and runs that: guest code passed through a shell on the host runs
+  on the host after one wrong quote. `scripts/test-guest-guards.sh`, part of `make test`,
+  checks the first line of each. Nothing in it waits without a limit: `typed.py` is the one
+  helper that types in a terminal, and a command that outlives its limit is a failure with its
+  last screen, never a retry.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -129,7 +140,7 @@ subscriptions while smoke-testing unless that is the change under test.
   whatever else fails, and saved as off (`goBackTo`): the next start has nobody to ask. The CLI
   asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
   a frozen terminal still arrive. With nobody to ask, `sshReplies` judges the session itself,
-  or else `wayBack`: the way its replies take, which on Linux isn't the way of a
+  or else `wayBack`: the way its replies take, which on Linux and FreeBSD isn't the way of a
   new connection to the client. Whether a session is remote can't be read from the
   environment alone: sudo, doas and `su -` clear it, so `sshAbove`, the one place that decides it, asks
   the processes above. Keep both RPCs separate from `SetPower`: an older daemon must refuse a
@@ -139,10 +150,10 @@ subscriptions while smoke-testing unless that is the change under test.
   (`libs/masir-core/startrequest`) locked while it runs; `Boot` begins the trial only while
   that lock is held. Never decide by the file, its age or an argument in a service
   definition: those outlive the command, and a boot would then lose its tunnel. It works the
-  same under every service manager, so keep it out of the systemd, OpenRC, launchd and Windows
-  code. The request goes to the directory of whom the daemon serves (`servedDir`), so
-  `definedUser` must be able to read the uid from every kind of service definition. What a
-  command refuses, it refuses before it announces a trial.
+  same under every service manager, so keep it out of their code. The request goes to the
+  directory of whom the daemon serves (`servedDir`), so `definedUser` must be able to read the
+  uid from every kind of service definition. What a command refuses, it refuses before it
+  announces a trial.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps
@@ -176,12 +187,11 @@ subscriptions while smoke-testing unless that is the change under test.
   (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
   ends after `hold.Limit` whatever the new version does, a tunnel on trial isn't held, a
   failed hold never stops an update, and it is its own process with nothing left behind when
-  it dies. Don't replace it
-  with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
+  it dies. Don't replace it with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
   system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
   `docs/updates.md`.
-- **On Unix the CLI is a client of the person's own daemon, and `sudo masir` is not the
-  person.** Nor is `doas masir`. Sockets and config are keyed by uid. Three cases:
+- **On Unix the CLI is a client of the person's own daemon, and `sudo masir` or `doas masir` is
+  not the person.** Sockets and config are keyed by uid. Three cases:
   - *A regular account's command through sudo or doas* (euid 0, `elevatedFrom` is regular) is
     refused (`rootRefusal`), except the daemon, its update helpers and service management
     (`mayRunAsRoot`): the client would be root, with root's socket and settings, while the
@@ -209,14 +219,17 @@ subscriptions while smoke-testing unless that is the change under test.
   named; don't ask sudo for help texts, as it reports unknown accounts to the administrator. `DOAS_USER` is a name, may
   name nobody here, and an old doas may not set it: `elevatedFrom` then asks the process above,
   and what stays unknown is refused, never taken for root's own session. doas has no `-b`, `-S`
-  or `-v`, so the session daemon detaches itself (`daemon run --detach`), nothing is asked ahead
-  of time, and without a terminal it gets `-n`. `persist` belongs to the process that ran doas,
-  so each masir command can ask: keep an operation to one elevated call (`daemon sync-self
-  --service-user`). It clears the environment and keeps the person's `PATH`: pass everything as
-  arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr are the only
+  or `-v`, so the session daemon detaches itself, nothing is asked ahead of time, and without
+  a terminal it gets `-n`. Where it asks through PAM, as on FreeBSD, the command's stdout is
+  its stderr: never count on stdout reaching what masir gave doas (`daemon run --detach LOG`).
+  `persist` belongs to the process that ran doas, so each masir command can ask: keep an
+  operation to one elevated call (`daemon sync-self --service-user`). It clears the environment
+  and keeps the person's `PATH`, as a sudo without a `secure_path` does (Alpine, macOS): pass
+  everything as arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr, after its prompt if that is there too, are the only
   way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
-  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
-  only for wordings it knows, and it is no reason to use doas.
+  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's lines, but
+  only for wordings it knows, and it is no reason to use doas. sudo may lecture an account first,
+  in any words, so without a terminal nothing on stderr is passed on before the command ended.
 - **One list of exit codes.** `exit_code.go` has them all and README's table says what they
   mean: a number means the same whichever command returns it. Add new ones to both.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the
@@ -225,13 +238,16 @@ subscriptions while smoke-testing unless that is the change under test.
   seconds of silence that blames an untouched log made a working daemon look broken.
 - **The Linux service goes through `service.Manager`.** systemd and OpenRC implement it
   (`libs/masir-core/service`), and `Current()` picks the one that runs; nothing else names an
-  init system's commands. The OpenRC script keeps the unit's five capabilities, but its
-  `supervise-daemon` restarts a clean exit too: a daemon that a client stops signals its
-  supervisor (`StopSelf`) before it exits. Don't have it run `rc-service stop` instead, which
-  races a restart and leaves a supervisor that nothing can stop. In a container without an
+  init system's commands. The OpenRC script keeps the unit's five capabilities. In a container without an
   init system (`service.Contained`) the CLI never updates masir, and never replaces or takes
   over from a daemon that is what the container runs (`FirstProcess`). Everything here holds
   for a service that serves root too, the usual case on Alpine and in a container. See `docs/containers.md`.
+- **Two supervisors restart a clean exit too**, where systemd and launchd leave it alone:
+  OpenRC's `supervise-daemon` and FreeBSD's `daemon -r`. An exit that was asked for has to tell
+  them, or the daemon comes back: `service.StopSelf` before the exit on OpenRC,
+  `service.EndSupervision` after it on FreeBSD. A new way to stop the daemon needs both. Don't
+  have it run the service manager's stop instead, which races a restart and can leave a
+  supervisor that nothing can stop.
 - **The Linux unit is sandboxed.** `ProtectSystem=full` makes `/usr` read-only, so the unit
   lists the service's install directory in `ReadWritePaths`: an update replaces the service
   binary and the geo data there. `CapabilityBoundingSet` is exactly `CAP_CHOWN
@@ -247,30 +263,33 @@ subscriptions while smoke-testing unless that is the change under test.
   own binary and restarts the service only when the file changed (the CLI and the app call
   it after a daemon update). A change to the unit must keep that path working, or existing
   installs never see it.
-- **On Linux the daemon owns the tunnel's routes, not Xray.** Default routes live in table
-  7353, behind policy rules right before main's (`internal/linuxroutes`,
-  `docs/linux-tun-routing.md`); never put one in the main table, where it takes the replies
-  of SSH and published ports with it. `inet masir_tun` marks replies with one bit
-  (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
-  routes and remove them after: Xray resets a connection it doesn't know. That is also why
-  a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
-  stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
-  measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
-  address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
-  session across every change.
-- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
-  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
-  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
-  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
-  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
-- **FreeBSD's supervisor restarts every exit.** `daemon -r` can't tell a clean exit from a
-  crash, so an exit that was asked for goes through `service.EndSupervision`; a new way to stop
-  the daemon must too, or it comes back. The tunnel's own sockets use FIB 1 (`EscapeFIB`): a
-  socket the daemon opens outside Xray while the tunnel runs needs it as well, as the latency
-  probes do. Replies to connections from outside leave through it too, sent by the TUN's reader
-  (`patches/xray-tun-freebsd-replies.patch`); never with firewall rules, which belong to the
-  administrator. A process that outlives an update asks `paths.Executable`, not `os.Executable`:
-  FreeBSD can't answer that once the file was replaced.
+- **What others open to this machine stays outside the tunnel**, or its SSH server is lost to
+  everybody the moment it connects. macOS and Windows get by with Xray's routes; the other two
+  need code of ours, and never rules in the administrator's firewall.
+  - *Linux:* the daemon owns the tunnel's routes, not Xray. Default routes live in table 7353,
+    behind policy rules right before main's (`internal/linuxroutes`,
+    `docs/linux-tun-routing.md`); never put one in the main table, where it takes the replies
+    of SSH and published ports with it. `inet masir_tun` marks replies with one bit
+    (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
+    routes and remove them after: Xray resets a connection it doesn't know. That is also why
+    a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
+    stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
+    measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
+    address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
+    session across every change.
+  - *FreeBSD:* the TUN's reader recognizes replies and sends them out through FIB 1
+    (`EscapeFIB`, `patches/xray-tun-freebsd-replies.patch`). The tunnel's own sockets use that
+    table as well, and so must any socket the daemon opens outside Xray while the tunnel runs, as
+    the latency probes do. See `docs/freebsd.md`.
+- **A process that outlives an update asks `paths.Executable`**, not `os.Executable`: FreeBSD
+  can't answer that once the file was replaced.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9`,
+  Linux's `masir_dns` table, or FreeBSD's entry in resolvconf, keeps lookups from leaking, and
+  breaks them until a privileged daemon starts. `masir disconnect` removes it, through
+  `masir daemon cleanup`, and `masir connect` says so before a tunnel comes up over it. A new
+  state that outlives the daemon belongs in `libs/masir-core/leftover`, a new process that uses
+  the tunnel's state in its `InUse`, and a new service manager needs an `Ended` that says no
+  while it is about to start the daemon again. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

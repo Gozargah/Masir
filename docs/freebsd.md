@@ -4,9 +4,9 @@ masir runs on FreeBSD as a command line and a daemon, on amd64 and arm64. There 
 desktop app. It is tested by hand in a FreeBSD 15.1 arm64 virtual machine; the amd64 build is
 compiled and vetted, not run.
 
-Install `sudo` first (`pkg install sudo`; FreeBSD doesn't come with it). masir runs as you
-and asks through sudo for the tunnel and the service. Where you log in as root it needs no
-sudo, and serves root.
+Install `sudo` or `doas` first (`pkg install doas`; FreeBSD comes with neither). masir runs as
+you and asks through that for the tunnel and the service. Where you log in as root it needs
+neither, and serves root.
 
 ## The service
 
@@ -71,8 +71,14 @@ listener, as Linux and macOS have.
   redirected. [Linux](linux-tun-dns.md) catches that with nftables; here, as on
   [macOS](macos-tun-dns.md), it leaves in plain text.
 - After a crash the resolver points to a tunnel that is gone, so nothing resolves, until the
-  service has started the daemon again. If the daemon can't start, `sudo resolvconf -d masir0`
-  puts DNS back. `masir doctor` recognizes this state without a daemon.
+  service has started the daemon again. Where none starts, `masir status` and `masir doctor` say
+  so, and `masir disconnect` puts DNS back, as on [Linux](linux-tun-dns.md#what-a-killed-daemon-left).
+  By hand it is `resolvconf -d masir0`, as root. That is all a killed daemon leaves that matters:
+  the kernel takes `masir0` and its routes away with the process, and masir never changes pf.
+  Its routes in FIB 1 stay, which nothing else uses. They would mislead a later tunnel on another
+  interface, as routers have the same link-local address in every network, so the repair and
+  every new tunnel remove them. While the
+  service's `daemon(8)` lives, or a tunnel is up, nothing counts as left over.
 
 ### Connections from outside
 
@@ -171,4 +177,16 @@ sh scripts/with-xray.sh sh -c 'cd apps/masir &&
 limactl copy /tmp/masir build/geo/geoip.dat build/geo/geosite.dat \
   scripts/freebsd-guest-test.sh fbsd-test:/tmp/
 limactl shell fbsd-test sudo sh /tmp/freebsd-guest-test.sh
+limactl shell fbsd-test sudo env AS=root sh /tmp/freebsd-guest-test.sh
 ```
+
+The second run is for a machine whose person is root. Both also put the tunnel on trial over SSH
+from the client: `masir connect` and the daemon's `start`, `restart` and `enable`, confirmed,
+not confirmed, without a terminal, and with pf rules that make the tunnel cut the session off.
+
+`scripts/freebsd-doas-test.sh`, copied and run the same way, is masir for an account that has
+`doas` and can't run `sudo`: with `nopass`, with a password typed in a terminal, and without a
+terminal. Then sudo refuses that account, or allows it with a password, and masir falls back to
+`doas` or says what to do. The last part is an account that has never used sudo, whose lecture comes
+before the words that masir looks for. It installs the `doas` package. Each script stops after 15
+minutes.

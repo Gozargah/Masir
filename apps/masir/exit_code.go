@@ -13,8 +13,8 @@ const (
 )
 
 // Exit codes for scripts. A number means the same whichever command returns it. This is the
-// whole list beside 0, 1, 130 (the person quit) and those of `masir doctor`; README has the
-// same table, and codedReason names them for --json.
+// whole list beside 0, 1, 130 (the person quit) and those of `masir doctor`. README has the
+// only table of them, which a test compares with this file, and codedReason names them for --json.
 const (
 	exitNoConnectivity = 30 // masir is on, and the connection doesn't work
 	exitRolledBack     = 31 // the tunnel was turned off again (see connectTrial)

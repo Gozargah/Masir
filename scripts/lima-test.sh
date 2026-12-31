@@ -21,7 +21,6 @@ if [ -z "${MASIR_XRAY_SOURCE:-}" ]; then
  exec sh "$root/scripts/with-xray.sh" bash "$root/scripts/lima-test.sh" "$@"
 fi
 conf="$root/scripts/lima/distros.conf"
-guest_script="$root/scripts/lima/guest-test.sh"
 port=${MASIR_LIMA_PORT:-8793}
 prefix=${MASIR_LIMA_PREFIX:-masir-test-}
 geo=0
@@ -36,7 +35,7 @@ failed=""
 skipped=""
 
 usage() {
-	sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+	sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
 	exit "${1:-0}"
 }
 
@@ -79,18 +78,52 @@ esac
 sub_dir=$(mktemp -d "${TMPDIR:-/tmp}/masir-lima.XXXXXX") || die "mktemp failed"
 sub_url=""
 server_pid=""
+watchdog=""
 cleanup() {
-	[ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null
+	[ -z "$server_pid$watchdog" ] || kill $server_pid $watchdog 2>/dev/null
 	rm -rf "$sub_dir"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+# Nothing here may wait without end. Each script in a guest has a limit (see guest), and so has
+# all of it, which stops what runs then, with everything it started.
+stop_tree() {
+	for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+	kill "$1" 2>/dev/null
+}
+main=$$
+(
+	end=$(($(date +%s) + ${MASIR_LIMA_LIMIT:-7200}))
+	self=$(exec sh -c 'echo $PPID') # $BASHPID isn't in the bash of macOS
+	while kill -0 "$main" 2>/dev/null; do
+		if [ "$(date +%s)" -ge "$end" ]; then
+			echo "lima-test: stopped, it took longer than ${MASIR_LIMA_LIMIT:-7200} seconds" >&2
+			for child in $(pgrep -P "$main"); do [ "$child" = "$self" ] || stop_tree "$child"; done
+			kill "$main"
+			exit
+		fi
+		sleep 2
+	done
+) &
+watchdog=$!
 
 if command -v python3 >/dev/null 2>&1; then
 	cat >"$sub_dir/sub" <<'EOF'
 vless://b831381d-6324-4d53-ad4f-8cda48b30811@www.example.com:443?encryption=none&security=tls&sni=www.example.com&type=tcp#lima-test
 EOF
-	(cd "$sub_dir" && exec python3 -m http.server "$port" --bind 0.0.0.0 >/dev/null 2>&1) &
+	# It ends with this script, however that ends: it is open to the network.
+	(cd "$sub_dir" && exec python3 -c '
+import http.server, os, sys, threading, time
+def follow(parent):
+    while os.getppid() == parent: time.sleep(1)
+    os._exit(0)
+threading.Thread(target=follow, args=(os.getppid(),), daemon=True).start()
+http.server.ThreadingHTTPServer(("0.0.0.0", int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()
+' "$port" >/dev/null 2>&1) &
 	server_pid=$!
+	sleep 1
+	kill -0 "$server_pid" 2>/dev/null || die "port $port is taken; MASIR_LIMA_PORT picks another"
 	sub_url="http://host.lima.internal:$port/sub"
 else
 	say "note: no python3 on the host, so the TUN step will be skipped in every guest"
@@ -154,14 +187,29 @@ ensure_vm() {
 	wait_ready "$vm"
 }
 
-# guest vm script [ENV=value…] runs a script as root in the guest.
+# guest vm script [NAME=value…] runs a script of scripts/lima as root in the guest: a copy of
+# the file, never its text through a shell here, where a slip would run it on this machine.
 guest() {
 	vm=$1
 	script=$2
 	shift 2
 	shell=bash
-	[ "$(head -1 "$script")" = '#!/bin/sh' ] && shell=sh
-	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "lima-$vm" "sudo env $* $shell -s" <"$script"
+	[ "$(head -1 "$root/scripts/lima/$script")" = '#!/bin/sh' ] && shell=sh
+	scp -q -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes "$root/scripts/lima/$script" "lima-$vm:/tmp/$script" </dev/null || return 1
+	vars=""
+	[ $# = 0 ] || vars=$(printf '%q ' "$@")
+	# Two to four times what each takes.
+	case $script in
+	guest-test.sh | trial-test.sh | doas-test.sh) limit=1200 ;;
+	*) limit=600 ;;
+	esac
+	# bash runs its trap only once the command it waits for has ended, which can take that command's
+	# own limit of 60 seconds. Killed before that, a script leaves the guest as it was in the middle.
+	ssh -F "$HOME/.lima/$vm/ssh.config" -o BatchMode=yes -o ServerAliveInterval=15 "lima-$vm" \
+		"sudo env $vars timeout -k 90 $limit $shell /tmp/$script" </dev/null
+	ended=$?
+	case $ended in 124 | 137 | 143) say "   FAIL  $script was stopped after $limit seconds" ;; esac
+	return "$ended"
 }
 
 # reboot waits for another boot id: SSH still answers for a moment after the command.
@@ -184,7 +232,7 @@ reboot_guest() {
 # put_masir copies what every script starts from; a reboot can empty /tmp. scp, not limactl
 # copy: the latter drives the guest's rsync, which some older images ship broken.
 put_masir() {
-	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "lima-$1:/tmp/" </dev/null
+	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "$root/scripts/lima/typed.py" "lima-$1:/tmp/" </dev/null
 }
 
 run_guest() {
@@ -198,29 +246,28 @@ run_guest() {
 	put_masir "$vm" || return 1
 	bad=0
 	if [ "$flags" = openrc ]; then
-		script="$root/scripts/lima/openrc-test.sh"
 		for as in user root; do
 			say "   -- for $as"
-			guest "$vm" "$script" "AS=$as" "SUB_URL='$sub_url'" || bad=1
+			guest "$vm" openrc-test.sh "AS=$as" "SUB_URL=$sub_url" || bad=1
 			say "   -- after a reboot"
-			reboot_guest "$vm" && guest "$vm" "$script" "AS=$as" PHASE=boot || bad=1
+			reboot_guest "$vm" && guest "$vm" openrc-test.sh "AS=$as" PHASE=boot || bad=1
 			say "   -- masir daemon disable"
-			guest "$vm" "$script" "AS=$as" PHASE=remove || bad=1
+			guest "$vm" openrc-test.sh "AS=$as" PHASE=remove || bad=1
 		done
 	else
-		guest "$vm" "$guest_script" "SUB_URL='$sub_url'" "GEO='$geo'" "MASIR_LIMA_DISTRO='$vm'" || bad=1
-		if [ -n "$sub_url" ]; then
-			say "   -- what a killed daemon leaves"
-			run_leftover "$vm" || bad=1
-		fi
-		say "   -- masir for root"
-		run_root "$vm" || bad=1
-		say "   -- the tunnel's trial"
-		run_trial "$vm" || bad=1
+		guest "$vm" guest-test.sh "SUB_URL=$sub_url" "GEO=$geo" "MASIR_LIMA_DISTRO=$vm" || bad=1
+		guest "$vm" root-test.sh "SUB_URL=$sub_url" "GEO=$geo" || bad=1
 	fi
+	say "   -- what a killed daemon leaves"
+	for as in user root; do
+		guest "$vm" leftover-test.sh "AS=$as" || bad=1
+	done
+	for as in user root; do
+		guest "$vm" setup-test.sh "AS=$as" || bad=1
+	done
+	guest "$vm" trial-test.sh || bad=1
 	say "   -- doas instead of sudo"
-	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/doas-test.sh" "lima-$vm:/tmp/" </dev/null &&
-		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo timeout -k 90 600 sh /tmp/doas-test.sh" </dev/null || bad=1
+	guest "$vm" doas-test.sh || bad=1
 	[ "$containers" = 0 ] || run_containers "$vm" || bad=1
 	return "$bad"
 }
@@ -228,64 +275,23 @@ run_guest() {
 # run_containers tests masir in Docker, with the Dockerfile that docs/containers.md gives: the
 # first one there. What follows it are lines to change in it, such as another CMD.
 run_containers() {
-	cfg="$HOME/.lima/$1/ssh.config"
 	say "   -- containers"
 	awk '/^```dockerfile$/ && !done {on=1; next} /^```$/ && on {on=0; done=1} on' "$root/docs/containers.md" >"$sub_dir/Dockerfile"
-	cat >"$sub_dir/docker.sh" <<'EOF'
-#!/bin/sh
-if command -v apk >/dev/null; then
-	apk add -q docker tcpdump curl && { rc-service -q docker status || rc-service -q docker start; }
-elif command -v apt-get >/dev/null; then
-	apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker.io tcpdump curl
-else
-	exit 3
-fi >/tmp/docker-install.log 2>&1 || { tail -3 /tmp/docker-install.log; exit 1; }
-i=0
-until docker info >/dev/null 2>&1; do
-	i=$((i + 1))
-	[ "$i" -lt 30 ] || { echo "Docker didn't start"; exit 1; }
-	sleep 1
-done
-rm -rf /tmp/ctx && mkdir /tmp/ctx && install -m 0755 /tmp/masir /tmp/ctx/ && cp /tmp/geoip.dat /tmp/geosite.dat /tmp/Dockerfile /tmp/ctx/
-EOF
-	scp -q -F "$cfg" -o BatchMode=yes "$bin" "$geo_dir/geoip.dat" "$geo_dir/geosite.dat" "$sub_dir/Dockerfile" "lima-$1:/tmp/" </dev/null || return 1
-	guest "$1" "$sub_dir/docker.sh"
+	scp -q -F "$HOME/.lima/$1/ssh.config" -o BatchMode=yes "$sub_dir/Dockerfile" "lima-$1:/tmp/" </dev/null || return 1
+	guest "$1" docker-setup.sh
 	case $? in
-	0) guest "$1" "$root/scripts/lima/container-test.sh" ;;
+	0) guest "$1" container-test.sh ;;
 	3) say "   SKIP  no Docker for this distribution here" ;;
 	*) say "   FAIL  Docker isn't available in the guest" && return 1 ;;
 	esac
-}
-
-# run_leftover kills daemons in the guest that run_guest has set up.
-run_leftover() {
-	cfg="$HOME/.lima/$1/ssh.config"
-	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/leftover-test.sh" "lima-$1:/tmp/" </dev/null || return 1
-	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/leftover-test.sh"
-}
-
-# run_root is masir for a machine whose person is root. It removes the service of run_guest.
-run_root() {
-	cfg="$HOME/.lima/$1/ssh.config"
-	# From a file, not stdin: it starts itself again where sudo can't run.
-	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$1:/tmp/" </dev/null || return 1
-	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh"
-}
-
-# run_trial is the tunnel's trial for root over SSH, with a service of its own.
-run_trial() {
-	cfg="$HOME/.lima/$1/ssh.config"
-	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/trial-test.sh" "lima-$1:/tmp/" </dev/null || return 1
-	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/trial-test.sh"
 }
 
 # run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and
 # back again, because the next run uses the same guest.
 run_guest_without_ipv6() {
 	vm=$1
-	cfg="$HOME/.lima/$vm/ssh.config"
 	ipv6_boot() {
-		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo bash -s $1" <"$root/scripts/lima/ipv6-boot.sh" || return 1
+		guest "$vm" ipv6-boot.sh "IPV6=$1" || return 1
 		# A guest that takes too long to shut down can't be started again until it is stopped.
 		limactl stop "$vm" </dev/null >/dev/null 2>&1 || limactl stop -f "$vm" </dev/null >/dev/null 2>&1
 		limactl start --tty=false "$vm" </dev/null >/dev/null 2>&1 && wait_ready "$vm"
@@ -294,7 +300,7 @@ run_guest_without_ipv6() {
 		say "   SKIP  this guest can't be booted with ipv6.disable=1"
 		return 0
 	fi
-	put_masir "$vm" && guest "$vm" "$guest_script" "SUB_URL='$sub_url'" ONLY=no-ipv6 "MASIR_LIMA_DISTRO='$vm'"
+	put_masir "$vm" && guest "$vm" guest-test.sh "SUB_URL=$sub_url" ONLY=no-ipv6 "MASIR_LIMA_DISTRO=$vm"
 	result=$?
 	ipv6_boot on || say "   note: $vm still boots without IPv6; --recreate replaces it"
 	return "$result"

@@ -377,17 +377,7 @@ can't be asked.
 Then the app deletes its download, follows the service restart and relaunches. Without a
 service, the app restarts its bundled daemon as an app update does.
 
-Exit codes the app reads from `masir desktop …` (`apps/masir/exit_code.go`):
-
-| Code | Meaning |
-|---|---|
-| 10 | the package isn't the signed release |
-| 11 | another installer holds the package manager's lock, or another Masir update is installing |
-| 12 | the package manager refused the package |
-| 13 | the app is installed, the service didn't take the new version |
-| 14 | the package isn't newer than what is installed |
-| 16 | the app is installed and the service unit still needs reconciliation |
-| 20 | the release host couldn't be reached |
+The app reads the exit status of `masir desktop …`; the README has [every one](../README.md#exit-status).
 
 What the control shows:
 

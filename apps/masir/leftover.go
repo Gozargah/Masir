@@ -29,12 +29,8 @@ func daemonCleanup(args) error {
 // removeLeftover says what a killed daemon broke and repairs it, as root.
 func removeLeftover(left leftover.Found) error {
 	ui.Warn(left.Problem())
-	done := "Removed what the killed masir left."
-	if left.DNS {
-		done += " Name lookups use the network's own DNS again."
-	}
 	cleanup := []string{"daemon", "cleanup"}
-	return elevatedStep(thisMasir(cleanup), "Removing it", "Couldn't remove it", done, func() error {
+	return elevatedStep(thisMasir(cleanup), "Removing it", "Couldn't remove it", removedLeftover(left), func() error {
 		if err := elevate(cleanup...); err != nil {
 			return err
 		}
@@ -43,6 +39,30 @@ func removeLeftover(left leftover.Found) error {
 		}
 		return nil
 	})
+}
+
+func removedLeftover(left leftover.Found) string {
+	done := "Removed what the killed masir left."
+	if left.DNS {
+		done += " Name lookups use the network's own DNS again."
+	}
+	return done
+}
+
+// repairedBeforeConnect is for a connect that found something left. A daemon with the rights
+// for the tunnel repairs it when it starts; a tunnel, and most of all one on trial, must not
+// come up over what is still there. In proxy mode nothing asks for root, so it says how.
+func repairedBeforeConnect(tun bool) error {
+	left := findLeftover(appCtx)
+	switch {
+	case !left.Any():
+		ui.Info("masir removed that.")
+	case tun:
+		return removeLeftover(left)
+	default:
+		ui.Info(leftover.Fix)
+	}
+	return nil
 }
 
 func warnLeftover(left leftover.Found) {

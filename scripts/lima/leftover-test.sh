@@ -1,11 +1,45 @@
 #!/bin/bash
-[ "$(uname -s)" = Linux ] && [ -d /mnt/lima-cidata ] && [ "$(id -u)" = 0 ] || { echo "this runs as root inside a Lima guest only" >&2; exit 2; }
 # What a daemon that was killed leaves in the network: masir has to name it, to remove it on
-# disconnect, and to leave it alone while a daemon or an update uses it. It needs guest-test.sh
-# to have run before, for the service and its subscription.
+# disconnect, and to leave it alone while a daemon, a service or an update uses it. With
+# systemd or OpenRC. For the regular user it needs guest-test.sh or openrc-test.sh to have run
+# before, for the subscription.
 #
-#   sudo bash leftover-test.sh          # SHOW=1 also prints what masir says
+#   sudo bash leftover-test.sh            # SHOW=1 also prints what masir says
+#   sudo AS=root bash leftover-test.sh    # only a daemon of root's own, where root is the person
 set -u
+
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
+	exit 2
+}
+
+# Alpine's bash is busybox's, and the tunnel needs nft.
+if [ -z "${BASH_VERSION:-}" ] || { command -v apk && ! command -v nft; } >/dev/null; then
+	apk --wait 60 add -q bash python3 iproute2 coreutils nftables || exit 2
+	exec /bin/bash "$0"
+fi
+# Two tests at once would fight over the service, the port and the tools they hide. A lock whose
+# test is gone counts for nothing.
+lock=/run/masir-test
+mkdir "$lock" 2>/dev/null || ! kill -0 "$(cat "$lock/pid" 2>/dev/null)" 2>/dev/null || {
+	echo "FAIL: another masir test runs in this guest (pid $(cat "$lock/pid"))"
+	exit 3
+}
+echo $$ >"$lock/pid"
+# restore puts back what this changes in the guest, as far as it has. A sudo that still asked for
+# a password would keep every later script out, as the runner comes in through it. No output:
+# after a run that was cut short nobody may be there to read it.
+hash="" filter="" slowed=""
+restore() {
+	rm -f /etc/sudoers.d/zz-masir-test
+	[ -z "$hash" ] || echo "$u:$hash" | chpasswd -e
+	[ -z "$filter" ] || echo "$filter" >/proc/sys/net/ipv4/conf/all/rp_filter
+	[ -z "$slowed" ] || svc_as_before
+} >/dev/null 2>&1
+trap 'trap "" HUP INT TERM PIPE; restore; rm -rf "$lock"' EXIT
+trap 'exit 143' HUP INT TERM # what `timeout` sends, so that a run that was cut short cleans up too
+
 pass=0
 fail=0
 ok() { printf '   PASS  %s\n' "$*"; pass=$((pass + 1)); }
@@ -14,22 +48,32 @@ check() { local what=$1; shift; if "$@"; then ok "$what"; else bad "$what: $(pri
 
 u=$(awk -F: '$3>=500 && $3<65534 && $6 ~ /^\/home\// {print $1; exit}' /etc/passwd)
 uid=$(id -u "$u")
+home=$(awk -F: -v u="$u" '$1==u {print $6}' /etc/passwd)
+[ "${AS:-}" != root ] || u=root uid=0 home=/root
+echo "   what a killed daemon leaves, for $u"
 masir=/usr/local/bin/masir
+install -m 0755 /tmp/masir "$masir"
+install -m 0644 /tmp/geoip.dat /tmp/geosite.dat /usr/local/bin/
 out=""
+all_said=""
 code=0
 # as says what the person's masir prints without a terminal. An own session keeps it from
 # finding one.
 as() {
-	out=$(setsid su - "$u" -c "$masir $*" </dev/null 2>&1)
+	if [ "$u" = root ]; then # a root login: no trace of sudo
+		out=$(setsid env -i HOME=/root PATH="$PATH" TERM=dumb timeout 60 "$masir" "$@" </dev/null 2>&1)
+	else
+		out=$(setsid timeout 60 su - "$u" -c "$masir $*" </dev/null 2>&1)
+	fi
 	code=$?
+	all_said="$all_said
+$out"
 	show "masir $*" "without a terminal"
 }
 # typed is the same in a terminal, where the person types a password.
 typed() {
-	local terminal="script -qec '$masir $1' /dev/null"
-	command -v script >/dev/null || terminal="python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' $masir $1"
-	out=$( (sleep 4; printf 'masir-test\n'; sleep 6) | su - "$u" -c "$terminal" 2>&1 | tr -d '\r')
-	code=0
+	out=$(python3 /tmp/typed.py masir-test no "$u" $masir $1 2>&1)
+	code=$?
 	show "masir $1" "in a terminal"
 }
 show() {
@@ -38,7 +82,7 @@ show() {
 	printf '%s\n' "$out" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g; s/^/      | /' | head -"${LINES_MAX:-24}"
 }
 cleanup() {
-	out=$($masir daemon cleanup 2>&1)
+	out=$(timeout 60 $masir daemon cleanup 2>&1)
 	code=$?
 	show "sudo masir daemon cleanup" root
 }
@@ -52,7 +96,7 @@ rules() { ip rule | grep -q 'lookup 7353'; }
 gone() { ! table && ! rules && [ -z "$(ip -6 rule 2>/dev/null | grep 7353)" ] && [ ! -e /run/masir/dns-rule ]; }
 there() { table && rules; }
 tunnel() { ip -br link | grep -q '^utun'; }
-lookups() { timeout 8 getent ahosts www.example.com >/dev/null; }
+lookups() { timeout 8 python3 -c 'import socket; socket.getaddrinfo("www.example.com", 80)' 2>/dev/null; }
 broken() { ! lookups; }
 soon() { local i; for i in $(seq 40); do "$@" && return 0; sleep 0.25; done; return 1; }
 password() { # yes: sudo asks for one
@@ -64,17 +108,75 @@ password() { # yes: sudo asks for one
 kill_session() { pkill -KILL -f "$masir daemon run --user"; sleep 0.5; pkill -KILL -f "$masir daemon run"; sleep 0.5; }
 connect() { as connect --yes; soon tunnel && soon table || bad "masir connect brought no tunnel: $(printf '%s' "$out" | tail -4)"; }
 finish() {
-	password no
-	usermod -p "$hash" "$u"
+	restore
 	printf '   %d passed, %d failed\n' "$pass" "$fail"
 	[ "$fail" = 0 ]
 	exit
 }
 
-hash=$(getent shadow "$u" | cut -d: -f2)
-echo "$u:masir-test" | chpasswd
+# The service, whichever init system has it.
+if [ -d /run/systemd/system ]; then
+	svc_crash() { systemctl kill -s KILL masird; }
+	svc_stop() { systemctl stop masird; }
+	svc_start() { systemctl start masird; }
+	svc_comes_back() { [ "$(systemctl show -p SubState --value masird)" = auto-restart ]; }
+	# Long enough to look at it between a crash and the restart.
+	svc_slow() {
+		mkdir -p /etc/systemd/system/masird.service.d
+		printf '[Service]\nRestartSec=6\n' >/etc/systemd/system/masird.service.d/masir-test.conf
+		systemctl daemon-reload && systemctl restart masird
+	}
+	svc_as_before() { rm -rf /etc/systemd/system/masird.service.d && systemctl daemon-reload; }
+	systemctl reset-failed masird 2>/dev/null
+else
+	supervisor() { cat /run/masird.pid; }
+	svc_crash() { pkill -KILL -P "$(supervisor)"; }
+	svc_stop() { rc-service -q masird stop; }
+	svc_start() { rc-service -q masird start; }
+	svc_comes_back() { rc-service -q masird status && ! pgrep -P "$(supervisor)" >/dev/null; }
+	svc_slow() { sed -i 's/^respawn_delay=1$/respawn_delay=6/' /etc/init.d/masird && rc-service -q masird restart; }
+	# Nobody starts the daemon again once its supervisor is killed as well.
+	svc_give_up() { kill -KILL "$(supervisor)" && pkill -KILL -f "[m]asir daemon run --user"; }
+	svc_as_before() { sed -i 's/^respawn_delay=6$/respawn_delay=1/' /etc/init.d/masird; }
+fi
+
+if [ "$u" = root ]; then
+	$masir daemon disable >/dev/null 2>&1
+	pkill -f "[m]asir daemon run"
+	rm -rf /root/.config/masir # an earlier script's server carries no traffic, and lookups go through it
+	as mode direct
+	connect
+	kill_session
+	check "a killed daemon leaves its rules" there
+	check "and lookups fail" broken
+	all_said=""
+	as status --no-check
+	check "status says so" has "names don't resolve"
+	as disconnect
+	check "disconnect repairs it" has "Name lookups use the network's own DNS again."
+	check "everything is gone" gone
+	check "lookups work" lookups
+	connect
+	kill_session
+	as daemon cleanup
+	check "masir daemon cleanup does the same" gone
+	connect
+	kill_session
+	as connect --yes --no-check
+	check "connect says what it found" has "names don't resolve"
+	check "and that it is repaired" has "masir removed that."
+	check "lookups work in the new tunnel" soon lookups
+	as disconnect
+	out=$(printf '%s' "$all_said" | grep -iE 'sudo|doas|password|permission|normal user')
+	check "root reads nothing about sudo, doas or a password" test -z "$out"
+	as daemon stop
+	rm -rf /root/.config/masir
+	finish
+fi
+
+hash=$(awk -F: -v u="$u" '$1==u {print $2}' /etc/shadow)
+echo "$u:masir-test" | chpasswd 2>/dev/null
 password no
-systemctl reset-failed masird 2>/dev/null
 valid=/proc/sys/net/ipv4/conf/all/src_valid_mark
 echo 0 >$valid
 filter=$(cat /proc/sys/net/ipv4/conf/all/rp_filter)
@@ -113,6 +215,7 @@ password yes
 as disconnect
 check "disconnect without a way to root says so" has "names don't resolve"
 check "and why, in masir's own words" has "sudo can ask for your password only in a terminal"
+check "without promising a prompt" hasnt "asks for your password"
 check "it doesn't claim to be done" hasnt "Disconnected"
 check "it fails" exits 1
 check "it removes nothing" there
@@ -153,19 +256,41 @@ check "without the table, status names only the routing rules" has "routing rule
 as disconnect
 check "and disconnect removes them" gone
 
+echo "   a daemon that is killed while its tunnel is on trial"
+settings="$home/.config/masir/settings.json"
+saved_on() { grep -Eq '"power": *true' "$settings" && grep -Eq '"tun": *true' "$settings"; }
+as disconnect
+LIMIT=50 python3 /tmp/typed.py "" no "$u" $masir connect --no-check --confirm-within 30 >/tmp/trial.out 2>&1 &
+client=$!
+soon tunnel && soon table || bad "no tunnel on trial: $(tail -3 /tmp/trial.out)"
+sleep 1
+kill_session
+wait $client
+code=$?
+out=$(cat /tmp/trial.out)
+check "the client doesn't take that for a success (exit $code)" test "$code" -gt 0 -a "$code" != 124
+check "nothing says that the tunnel is on" test "$(saved_on && echo on)" = ""
+as status --no-check
+check "status names what is left" has "names don't resolve"
+out=$(python3 /tmp/typed.py "" yes "$u" $masir connect --no-check 2>&1)
+code=$?
+check "the next trial says what it found first" has "names don't resolve"
+check "and that it is repaired" has "masir removed that."
+check "and then works" exits 0
+check "lookups work in it" lookups
+as disconnect
+check "nothing is left of either" gone
+
 echo "   a service, which starts again by itself"
 kill_session
 $masir daemon enable --user "$uid" >/tmp/enable.log 2>&1 || bad "daemon enable: $(tail -1 /tmp/enable.log)"
-# Long enough to look at it between the crash and the restart.
-mkdir -p /etc/systemd/system/masird.service.d
-printf '[Service]\nRestartSec=6\n' >/etc/systemd/system/masird.service.d/masir-test.conf
-systemctl daemon-reload
-systemctl restart masird
+slowed=yes
+svc_slow
 sleep 2
 connect
-systemctl kill -s KILL masird
+svc_crash
 sleep 1
-check "the service waits for its restart" test "$(systemctl show -p SubState --value masird)" = auto-restart
+check "the service waits for its restart" svc_comes_back
 as status --no-check
 check "status names nothing left meanwhile" hasnt "was killed"
 as disconnect
@@ -183,8 +308,8 @@ as disconnect
 check "disconnect of the service leaves nothing" gone
 
 connect
-systemctl kill -s KILL masird
-systemctl stop masird
+svc_crash
+svc_stop
 check "a service that is stopped after a crash leaves its rules" there
 check "lookups fail" broken
 as status
@@ -193,28 +318,37 @@ as disconnect
 check "disconnect repairs it without starting the service" has "The masir service is stopped, so masir is off."
 check "nothing is left" gone
 check "lookups work without the service" lookups
-systemctl start masird
+svc_start
 sleep 3
+
+if command -v svc_give_up >/dev/null; then
+	connect
+	svc_give_up
+	sleep 1
+	check "a service whose supervisor is killed too leaves its rules" there
+	as disconnect
+	check "disconnect repairs that as well" gone
+	svc_stop
+	svc_start
+	sleep 3
+fi
 
 echo "   an update that holds traffic"
 connect
 setsid $masir daemon hold --user "$uid" >/tmp/hold.out 2>&1 &
 soon grep -q holding /tmp/hold.out || bad "no hold: $(tail -1 /tmp/hold.out)"
-systemctl kill -s KILL masird
-systemctl stop masird
+svc_crash
+svc_stop
 as status --no-check
 check "status names nothing left during a hold" hasnt "was killed"
 cleanup
 check "a cleanup refuses during a hold" has "an update holds traffic"
 check "nothing was removed during a hold" there
-systemctl start masird
+svc_start
 check "the next daemon takes it over" soon tunnel
 sleep 2
 check "lookups work after the hold" lookups
 as disconnect
 check "nothing is left after the update" gone
 
-rm -rf /etc/systemd/system/masird.service.d
-systemctl daemon-reload
-echo "$filter" >/proc/sys/net/ipv4/conf/all/rp_filter
 finish

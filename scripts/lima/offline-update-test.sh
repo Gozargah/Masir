@@ -4,6 +4,12 @@
 # Neither binary is suitable for production. The helper runs in an isolated network
 # namespace; the system service remains under the guest's normal supervisor.
 set -euo pipefail
+
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ -x /tmp/old-masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs in a Lima guest that has /tmp/old-masir"
+	exit 2
+}
 rm -rf /tmp/components-tampered /tmp/components-bad-signature
 uid=$(id -u)
 config="${XDG_CONFIG_HOME:-$HOME/.config}/masir"

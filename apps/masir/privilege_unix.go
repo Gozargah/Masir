@@ -32,10 +32,14 @@ const privilegeOwner = "root"
 // elevationAsk finishes "To do X, ..." with how masir gets the rights, to run argv if that is
 // known.
 func elevationAsk(argv ...string) string {
-	if tool := elevator(argv...); tool != "" {
-		return tool + " asks for your password"
+	tool := elevator(argv...)
+	switch {
+	case tool == "":
+		return "it needs root"
+	case !canAskPassword(): // it may still allow it: by a rule, or with a dialog of its own
+		return tool + " has to allow it"
 	}
-	return "it needs root"
+	return tool + " asks for your password"
 }
 
 // elevationHelp ends a command's help with how it gets the rights. Every command builds the
@@ -208,14 +212,15 @@ func sessionDaemon(user string, idle bool) ([]string, error) {
 	return argv, err
 }
 
-// writtenSince is what the file holds after the first offset bytes, up to 4 KB of it.
+// writtenSince is what the file holds after the first offset bytes, up to 64 KB of it:
+// sudo's lecture can be a file of any length.
 func writtenSince(path string, offset int64) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 4096))
+	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 64<<10))
 	return string(b)
 }
 
@@ -236,7 +241,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 		return startDetached(argv, log)
 	}
 	if chooseElevator(argv...) == "doas" {
-		return runDoas(append(argv, "--detach"), log)
+		return runDoas(append(argv, "--detach", log.Name()), os.Stdout)
 	}
 	cmd := sudoCommand(argv, "-b")
 	cmd.Stdin = os.Stdin // the password prompt itself goes to the terminal
@@ -247,7 +252,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 		said := writtenSince(log.Name(), before)
 		if sudoRefused(err, said) {
 			chooseElevator()
-			return runDoas(append(argv, "--detach"), log)
+			return runDoas(append(argv, "--detach", log.Name()), os.Stdout)
 		}
 		if failure := sudoAsksInVain(said, argv); failure != nil {
 			return failure

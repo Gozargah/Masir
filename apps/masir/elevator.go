@@ -134,6 +134,18 @@ var sudoRefusal = regexp.MustCompile(`(?m)^(sudo: )?(Sorry, user .+ (may not run
 var sudoNoTerminal = regexp.MustCompile(`(?im)^sudo: (a terminal is required|a password is required|` +
 	`interactive authentication is required|no tty present and no askpass program specified)`)
 
+// sudosLastLines is sudo's own lines at the end of said. When it can't ask for the password it
+// ends with them, whatever came before, such as its lecture; after a command that ran, the
+// command has the last word.
+func sudosLastLines(said string) string {
+	lines := strings.SplitAfter(strings.TrimRight(said, "\n"), "\n")
+	first := len(lines)
+	for first > 0 && strings.HasPrefix(lines[first-1], "sudo: ") {
+		first--
+	}
+	return strings.Join(lines[first:], "")
+}
+
 // sudoAsksInVain is the failure when sudo, which said said, couldn't ask for the password to run
 // argv, and nil when something else went wrong.
 func sudoAsksInVain(said string, argv []string) error {
@@ -253,9 +265,9 @@ func interrupted(exit *exec.ExitError) bool {
 	return ok && status.Signaled() && status.Signal() == syscall.SIGINT
 }
 
-// toolWords passes on what the command run by sudo or doas writes to stderr, and keeps what the
-// tool itself says: lines that start with its name. Both exit with 1, and only these words
-// tell a refusal from a command that failed.
+// toolWords passes on what the command run by doas writes to stderr, and keeps what doas itself
+// says: lines that start with its name. Both exit with 1, and only these words tell a refusal
+// from a command that failed.
 type toolWords struct {
 	prefix  string // "doas: "
 	command io.Writer
@@ -265,14 +277,21 @@ type toolWords struct {
 
 func (w *toolWords) own() bool { return !w.passing && strings.HasPrefix(w.held.String(), w.prefix) }
 
+// toolPrompt is the question for the password and the end of its line. Where doas asks through
+// PAM, as on FreeBSD, both go to stderr, ahead of what it says about the answer.
+var toolPrompt = regexp.MustCompile(`(?i)^(\s*|[^\n]*password[^\n]*:\s*)$`)
+
 func (w *toolWords) Write(p []byte) (int, error) {
 	if w.passing {
 		return w.command.Write(p)
 	}
 	w.held.Write(p)
+	if toolPrompt.MatchString(w.held.String()) {
+		return len(p), w.release()
+	}
 	for line := range strings.Lines(w.held.String()) {
-		// It can arrive in pieces, so a beginning of the prefix waits for the rest.
-		if !strings.HasPrefix(line, w.prefix) && !strings.HasPrefix(w.prefix, line) {
+		// It can arrive in pieces, so a beginning of the prefix or the prompt waits for the rest.
+		if !strings.HasPrefix(line, w.prefix) && !strings.HasPrefix(w.prefix, line) && !strings.HasPrefix("password:", strings.ToLower(line)) {
 			w.passing = true
 			if err := w.release(); err != nil {
 				return 0, err

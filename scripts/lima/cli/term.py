@@ -52,7 +52,7 @@ class Term:
 
     def tmux(self, *args, check=True):
         r = subprocess.run([*as_user(self.user, self.base), TMUX, "-u", "-L", "e2e", *args],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, timeout=20)
         if check and r.returncode:
             raise RuntimeError(f"tmux {args[:3]}: {r.stderr.strip()}")
         return r.stdout

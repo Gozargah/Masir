@@ -88,7 +88,7 @@ If you are on a headless server or prefer using the command line only:
 
    Make sure `~/.local/bin` is in your `PATH` (e.g. `export PATH="$HOME/.local/bin:$PATH"` in your `~/.zshrc` or `~/.bashrc`).
 
-   On FreeBSD, take `masir-cli-freebsd-<version>-<arch>.tar.gz` and install `sudo` first (`pkg install sudo`): Masir uses it for the tunnel and the service, unless you log in as root.
+   On FreeBSD, take `masir-cli-freebsd-<version>-<arch>.tar.gz` and install `sudo` or `doas` first (`pkg install doas`): Masir uses it for the tunnel and the service, unless you log in as root.
 
    On Windows, extract the zip into a folder such as `%LOCALAPPDATA%\masir` and add that folder to your `PATH`.
 
@@ -195,12 +195,21 @@ with `su`, `sudo`, `sudo su -` or `doas su -` doesn't make a session local.
 
 ### Exit status
 
-A number means the same whichever command returns it.
+A number means the same whichever command returns it. 10 to 20 come only from `masir desktop …`,
+which the desktop app runs to update a packaged Linux app.
 
 | Exit status | Meaning |
 |---|---|
 | 0 | It worked. For `masir connect`, the connection does too (unless `--no-check` skipped the test) |
 | 1 | It failed. The message says why, and what is left running, if anything |
+| 10 | The package isn't the signed release |
+| 11 | Another installer holds the package manager's lock, or another Masir update is installing |
+| 12 | The package manager refused the package |
+| 13 | The app is installed, and the service didn't take the new version |
+| 14 | The package isn't newer than what is installed |
+| 15 | The administrator dismissed the password dialog |
+| 16 | The app is installed, and the service's definition still has to be brought up to date |
+| 20 | The release host couldn't be reached |
 | 30 | Connected, but the server doesn't respond, names don't resolve, or nothing answers. Masir stays on |
 | 31 | The tunnel was turned off again: nobody confirmed it, it cut the session off, or the connection didn't work |
 | 40 | `masir apply`: the file can't be applied here. Nothing was changed; correct the file |

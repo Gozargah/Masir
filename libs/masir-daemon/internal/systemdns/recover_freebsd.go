@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,8 +47,8 @@ func EnsureEscapeFIB(ctx context.Context) error {
 var tunNameRe = regexp.MustCompile(`^masir\d+$`)
 
 // removeStale removes what a daemon that was killed left behind: the TUN interface, its
-// entry in resolvconf(8), without which no name resolves, and the default route in the
-// escape table, which may name a router that isn't there any more. What a running process
+// entry in resolvconf(8), without which no name resolves, and the routes in the escape table,
+// which may name a router or an interface that isn't there any more. What a running process
 // uses stays. With keepDNS so do all entries in resolvconf(8).
 func removeStale(ctx context.Context, keepDNS bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -89,15 +91,97 @@ func removeStale(ctx context.Context, keepDNS bool) error {
 		}
 	}
 	if len(stale) > 0 && len(live) == 0 {
-		for _, family := range []string{"-inet", "-inet6"} {
-			// There may be no such route; Xray adds what it needs.
-			_, _ = command(ctx, "setfib", strconv.Itoa(EscapeFIB), "route", "-qn", "delete", family, "default")
-		}
+		clearEscapeFIB(ctx)
 	}
 	if len(stale) > 0 {
 		log.Printf("removed what an earlier daemon left behind: %s", strings.Join(stale, ", "))
 	}
 	return errors.Join(errs...)
+}
+
+// clearEscapeFIB empties the escape table of what a killed daemon's Xray wrote there: a default
+// route, and the network of its gateway. Such a network misleads the next tunnel when that uses
+// another interface: routers have the same link-local address in every network, so its default
+// route would lead to the old one. Only for when no tunnel is up.
+func clearEscapeFIB(ctx context.Context) {
+	for _, family := range []string{"-inet", "-inet6"} {
+		// There may be no such route; Xray adds what it needs.
+		_, _ = command(ctx, "setfib", strconv.Itoa(EscapeFIB), "route", "-qn", "delete", family, "default")
+	}
+	table, err := command(ctx, "setfib", strconv.Itoa(EscapeFIB), "netstat", "-rn")
+	if err != nil {
+		return
+	}
+	for _, r := range writtenNetworks(table) {
+		if i, err := net.InterfaceByName(r.iface); err == nil {
+			err = deleteNetwork(EscapeFIB, r.prefix, i.Index)
+			if err != nil {
+				log.Printf("remove the route to %s from the second routing table: %v", r.prefix, err)
+			}
+		}
+	}
+}
+
+type network struct {
+	prefix netip.Prefix // without a zone, as Xray writes it
+	iface  string
+}
+
+// writtenNetworks finds in what `netstat -rn` prints the networks on an interface that a
+// program added: static, and not by way of a gateway. The kernel's own aren't static.
+func writtenNetworks(table string) []network {
+	var found []network
+	for line := range strings.Lines(table) {
+		f := strings.Fields(line)
+		if len(f) < 4 || !strings.Contains(f[2], "S") || strings.ContainsAny(f[2], "GH") {
+			continue
+		}
+		address, bits, ok := strings.Cut(f[0], "/")
+		address, _, _ = strings.Cut(address, "%")
+		if prefix, err := netip.ParsePrefix(address + "/" + bits); ok && err == nil {
+			found = append(found, network{prefix.Masked(), f[3]})
+		}
+	}
+	return found
+}
+
+// deleteNetwork removes a route through the routing socket: route(8) can't name a link-local
+// network that was added without its zone.
+func deleteNetwork(fib int, prefix netip.Prefix, index int) error {
+	mask := net.CIDRMask(prefix.Bits(), prefix.Addr().BitLen())
+	message := route.RouteMessage{Version: unix.RTM_VERSION, Type: unix.RTM_DELETE, Flags: unix.RTF_STATIC, Index: index, Seq: 1}
+	link := &route.LinkAddr{Index: index}
+	if prefix.Addr().Is4() {
+		message.Addrs = []route.Addr{unix.RTAX_DST: &route.Inet4Addr{IP: prefix.Addr().As4()},
+			unix.RTAX_NETMASK: &route.Inet4Addr{IP: [4]byte(mask)}, unix.RTAX_GATEWAY: link}
+	} else {
+		message.Addrs = []route.Addr{unix.RTAX_DST: &route.Inet6Addr{IP: prefix.Addr().As16()},
+			unix.RTAX_NETMASK: &route.Inet6Addr{IP: [16]byte(mask)}, unix.RTAX_GATEWAY: link}
+	}
+	request, err := message.Marshal()
+	if err != nil {
+		return err
+	}
+	fd, err := unix.Socket(unix.AF_ROUTE, unix.SOCK_RAW, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	if err := unix.SetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_SETFIB, fib); err != nil {
+		return err
+	}
+	if _, err = unix.Write(fd, request); errors.Is(err, unix.ESRCH) {
+		return nil // gone already
+	}
+	return err
+}
+
+// tunnelsUp reports whether any daemon has a tunnel, or holds traffic in one.
+func tunnelsUp() bool {
+	ifs, err := net.Interfaces()
+	return err != nil || slices.ContainsFunc(ifs, func(i net.Interface) bool {
+		return tunNameRe.MatchString(i.Name) && i.Flags&net.FlagUp != 0
+	})
 }
 
 func command(ctx context.Context, name string, args ...string) (string, error) {

@@ -136,13 +136,16 @@ func (a *app) testConnection() {
 			r, err := a.d.TestLatency(ctx, &pb.TestLatencyRequest{XrayConfigJson: config})
 			return err == nil && r != nil && r.GetError() == ""
 		}
+		// The internet probe looks names up outside the tunnel, so it works without these. Asked
+		// beside the probes, since a name that doesn't resolve takes seconds to say so.
+		names := make(chan bool, 1)
+		go func() { names <- tun && !namesResolve(context.Background()) }()
 		internetOK := probe(`{"outbounds":[{"protocol":"freedom"}]}`)
 		proxyOK := false
 		if proxyConfig != "" {
 			proxyOK = probe(proxyConfig)
 		}
-		// The internet probe looks names up outside the tunnel, so it works without these.
-		namesFail := tun && !namesResolve(context.Background())
+		namesFail := <-names
 		a.postUI(func() {
 			a.connection.testing = false
 			defer a.trackStarConnection()

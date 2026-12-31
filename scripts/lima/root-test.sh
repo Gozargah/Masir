@@ -8,10 +8,12 @@
 # It removes the masir service and root's masir settings from the guest.
 set -u
 
-[ -x /tmp/masir ] || {
-	echo "FAIL: /tmp/masir is missing"
+# Never on somebody's own machine.
+[ "$(uname -s)" = Linux ] && [ "$(id -u)" = 0 ] && [ -x /tmp/masir ] && [ -d /mnt/lima-cidata ] || {
+	echo "FAIL: this only runs as root in a Lima guest that has /tmp/masir"
 	exit 2
 }
+
 u=$(awk -F: '$3>=500 && $3<65534 && $6 ~ /^\/home\// {print $1; exit}' /etc/passwd)
 [ -n "$u" ] || {
 	echo "FAIL: no regular user with a home under /home"

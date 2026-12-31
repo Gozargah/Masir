@@ -81,10 +81,6 @@ The guests with systemd run `scripts/lima/guest-test.sh` as root:
   in the guest, and is a `SKIP` without them.
 - A latency measurement leaves by the network interface and not by the tunnel, also for a
   config that sets a socket mark of its own.
-- After a `kill -9`, `scripts/lima/leftover-test.sh` runs next: `status`, `doctor` and
-  `disconnect` name the DNS rule that is left, `disconnect` removes it with and without a
-  terminal, and nothing is removed while a daemon, a restarting service or an update's hold
-  uses it. The script gives the guest's user a password for that, and takes it back.
 - masir works without IPv6: with the `disable_ipv6` sysctl, and after a boot with
   `ipv6.disable=1`, for which `scripts/lima-test.sh` restarts the guest and runs this part
   and the inbound checks again. It is skipped where `scripts/lima/ipv6-boot.sh` doesn't know
@@ -101,13 +97,33 @@ removes it. It also checks both guards: a root shell is refused where the servic
 regular user, and the regular user where it serves root. It never uses the host, so
 `bash root-test.sh` works in any guest with `/tmp/masir` and the two geo files.
 
-Last comes `scripts/lima/trial-test.sh`: root over a real SSH connection, from a network
-namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
-without a terminal, by itself. A session from the internet stays outside the tunnel. A routing rule of the
-test's own makes a tunnel that cuts the session off all the same: that one goes away, and so
-does one that nobody confirms; root can log in again after each. It covers `su -` and `sudo su -`, which clear sshd's variables, and
-an update's restart in the middle of a trial. The other scripts connect with `--yes`, because
-they run over SSH too.
+Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
+OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
+so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
+is then rebooted, where the service and the tunnel must come back, and the service removed.
+All of that runs twice: for the regular user, and for a root login that the service serves.
+
+Every guest then runs three scripts for both kinds of person, the regular user and a root login:
+
+- `scripts/lima/leftover-test.sh`: after a `kill -9`, `status`, `doctor`, `connect` and
+  `disconnect` name what is left, `disconnect` removes it with and without a terminal, and
+  nothing is removed while a daemon, a restarting service or an update's hold uses it. One daemon
+  is killed while its tunnel is on trial. Root never reads about sudo or a password. The script
+  gives the guest's user a password, and takes it back.
+- `scripts/lima/setup-test.sh`: `masir export` and `masir apply` against the service. A setup is
+  applied, and applying it or its export again changes nothing. A file that can't be right, a
+  subscription that can't be downloaded, a taken port and files that can't be saved each end
+  with their exit code and leave the files and the running proxy as they were. `sudo masir
+  apply` is refused for the regular user, with the whole command to run instead.
+- `scripts/lima/trial-test.sh`: the tunnel's trial over a real SSH connection, from a network
+  namespace in the guest. A tunnel that leaves the session alone can be kept, with a code or,
+  without a terminal, by itself. A session from the internet stays outside the tunnel. A routing rule of the
+  test's own makes a tunnel that cuts the session off all the same: that one goes away, and so
+  does one that nobody confirms; the account can log in again after each. It does this for `masir connect`,
+  also from `su -` and `sudo su -`, which clear sshd's variables, and for `masir daemon start`,
+  `restart` and `enable` with a saved tunnel. An update's restart in the middle of a trial has to
+  leave the tunnel off, and a setup isn't applied during one. It takes about a quarter of an
+  hour. The other scripts connect with `--yes`, because they run over SSH too.
 
 Ubuntu and Alpine then run `scripts/lima/doas-test.sh`: masir for an account that has `doas`
 and can't run `sudo`. Lima needs `sudo`, so it stays, and only the group of Lima's account may
@@ -123,17 +139,16 @@ Ubuntu repeats that with classic sudo after its own sudo-rs. `ONLY=persist` pick
 packaged for `apk` or `apt` it is a `SKIP`. A step that doesn't end is killed after a minute and
 fails with what was on its screen; when the same step does so twice, the run stops.
 
-Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
-OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
-so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest
-is then rebooted, where the service and the tunnel must come back, and the service removed.
-All of that runs twice: for the regular user, and for a root login that the service serves.
-
 `--containers` installs Docker on Ubuntu and Alpine and runs `scripts/lima/container-test.sh`
 with the Dockerfile from [containers.md](containers.md): proxy mode without privileges, TUN
 mode with the documented options, DNS leaks, app rules, a clean `docker stop`, and the same for
 an image whose user is root. Alpine's
 strict `rp_filter` makes it the harder host.
+
+The leftover, trial, doas, setup and container tests take a lock, `/run/masir-test`, so two of
+them can't run in one guest at once. Every script has a limit in the guest, a command on a terminal has one of a minute, and the
+whole run stops after two hours (`MASIR_LIMA_LIMIT`, in seconds). The second command that hangs
+ends its script.
 
 ## Adding a distro
 

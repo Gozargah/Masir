@@ -86,6 +86,20 @@ func TestDisconnectRepairsWhatAKilledDaemonBroke(t *testing.T) {
 	}
 }
 
+// Without a daemon, disconnect starts one, and root's own repairs this as it starts.
+func TestDisconnectNamesWhatTheNewDaemonRepaired(t *testing.T) {
+	asked := leftBehind(t, leftover.Found{}, false, true, nil)
+	looked := 0
+	findLeftover = func(context.Context) leftover.Found {
+		looked++
+		return leftover.Found{DNS: looked == 1}
+	}
+	out, code := disconnect(t)
+	if code != 0 || *asked != 0 || strings.Count(out, "names don't resolve") != 1 || !strings.Contains(out, "Name lookups use the network's own DNS again.") || !strings.Contains(out, disconnected) {
+		t.Errorf("exit %d, asked %d times:\n%s", code, *asked, out)
+	}
+}
+
 func TestDisconnectWithoutRootSaysHowToRepair(t *testing.T) {
 	broken := leftover.Found{DNS: true}
 	refused := needsTerminal("sudo", "let sudoers allow it with `NOPASSWD`", thisMasir([]string{"daemon", "cleanup"}))
@@ -116,6 +130,52 @@ func TestDisconnectCleansUpAfterAStoppedService(t *testing.T) {
 	}
 	if out, code = disconnect(t); code != 1 || *asked != 1 || !strings.Contains(out, "The service isn't running") {
 		t.Errorf("with nothing left: exit %d, asked %d times:\n%s", code, *asked, out)
+	}
+}
+
+// A tunnel doesn't come up over what a killed daemon left, on trial or not, and nobody has to
+// guess why names didn't resolve.
+func TestConnectAfterAKilledDaemon(t *testing.T) {
+	broken := leftover.Found{DNS: true, Routes: true}
+	for name, c := range map[string]struct {
+		argv     []string
+		s        session
+		repaired bool // by the daemon that connect started
+		refused  bool // root isn't granted
+		asked    int
+		tun      bool
+		code     int
+		says     string
+	}{
+		"the new daemon repaired it":     {nil, session{}, true, false, 0, true, 0, "masir removed that."},
+		"on trial too":                   {nil, session{remote: true, path: fakeReplies{ok: true}}, true, false, 0, true, 0, "masir removed that."},
+		"a daemon that was there didn't": {nil, session{}, false, false, 1, true, 0, "Removed what the killed masir left."},
+		"nobody can remove it":           {nil, session{remote: true, path: fakeReplies{ok: true}}, false, true, 1, false, 1, "Couldn't remove it"},
+		"proxy mode says how":            {[]string{"--proxy"}, session{}, false, false, 0, false, 0, leftover.Fix},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupConnect(t, c.s)
+			looked, asked := 0, 0
+			oldFind, oldElevate := findLeftover, elevate
+			t.Cleanup(func() { findLeftover, elevate = oldFind, oldElevate })
+			findLeftover = func(context.Context) leftover.Found {
+				if looked++; looked > 1 && (c.repaired || asked > 0 && !c.refused) {
+					return leftover.Found{}
+				}
+				return broken
+			}
+			elevate = func(...string) error {
+				asked++
+				if c.refused {
+					return errReported
+				}
+				return nil
+			}
+			out, code := connect(t, c.argv...)
+			if code != c.code || asked != c.asked || f.st.TunRunning != c.tun || !strings.Contains(out, "names don't resolve") || !strings.Contains(out, c.says) {
+				t.Errorf("exit %d, asked %d times, tunnel %v:\n%s", code, asked, f.st.TunRunning, out)
+			}
+		})
 	}
 }
 
