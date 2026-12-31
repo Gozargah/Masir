@@ -100,17 +100,37 @@ regular check notices within ten seconds.
 ## Lifecycle
 
 Everything goes away on disconnect and when the daemon stops. After a crash the rules stay,
-but the tunnel's table is empty without its interface, so traffic is direct; the next start
+but the tunnel's table is empty without its interface, so traffic is direct. The next start
 or `masir disconnect` removes them ([how it tells them from a running
 tunnel's](linux-tun-dns.md#what-a-killed-daemon-left)), and turns `src_valid_mark` off again if
-Masir turned it on. To remove them by hand (and the firewall table, which is gone already where
-the daemon could keep it to itself):
+Masir turned it on.
+
+`sudo masir daemon cleanup` does only that, and removes the DNS table too. Use it as long as
+Masir is installed. Without Masir, these commands do the same. Other programs can have rules
+with these numbers, so each command names the whole rule:
 
 ```sh
-sudo ip rule del pref 32765; sudo ip rule del pref 32764; sudo ip rule del pref 32763
-sudo ip -6 rule del pref 32765; sudo ip -6 rule del pref 32764; sudo ip -6 rule del pref 32763
+for f in -4 -6; do
+  # the tunnel's rule, and the one for Tailscale
+  while sudo ip $f rule del lookup 7353 2>/dev/null; do :; done
+  sudo ip $f rule del pref 32764 not fwmark 0x2000/0x2000 lookup main suppress_prefixlength 0
+  sudo ip $f rule del pref 32763 fwmark 0x353 lookup main
+  # the other one for Tailscale; only there if Tailscale ran
+  sudo ip $f rule del fwmark 0x80000/0xff2000 lookup main suppress_prefixlength 0
+  ip $f rule show pref 32762
+done
 sudo nft delete table inet masir_tun
+sudo nft delete table inet masir_dns
 ```
+
+"No such file or directory" means that this one wasn't there. The firewall table
+`inet masir_tun` is gone already where the daemon could keep it to itself.
+
+- What the loop shows at 32762 is from a time [without `nft`](#without-nft). Remove each rule
+  of the form `from <one address> lookup main`, with `-6` for IPv6:
+  `sudo ip rule del pref 32762 from <address> lookup main`. Any other rule there isn't Masir's.
+- If the file `/run/masir/src-valid-mark` exists, Masir turned that setting on. Turn it off
+  with `sudo sysctl net.ipv4.conf.all.src_valid_mark=0`, then delete the file.
 
 A reload of the system's firewall removes the tables of others. A reply that leaves before
 the table is back would end its connection, so the table belongs to a process, `nft -i`,
@@ -133,7 +153,8 @@ addresses as its source to the main table:
 - A program that picks the address of the physical interface itself goes past the tunnel.
 
 The daemon logs this, `masir connect` and `masir doctor` warn, and once `nft` is installed
-the daemon uses it within seconds.
+the daemon marks replies within seconds. The [DNS table](linux-tun-dns.md) comes only with the
+next connect, so reconnect after installing it.
 
 ## Limits
 

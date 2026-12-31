@@ -23,6 +23,7 @@ type fakeSystem struct {
 	defaults map[bool]string
 	table    string // what nft holds of Masir's
 	noNft    bool
+	failList bool // nft can't list the tables just now
 	holder   chan struct{}
 	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
@@ -101,6 +102,8 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 	switch {
 	case f.noNft:
 		return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
+	case args[0] == "list" && f.failList:
+		return []byte("netlink: Error: cache initialization failed"), errors.New("exit status 1")
 	case args[0] == "list" && f.table == "":
 		return []byte("table inet masir_dns\n"), nil
 	case args[0] == "list":
@@ -242,6 +245,41 @@ func TestTheTableComesBackWhenItsProcessDies(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("not repaired")
 		}
+	}
+}
+
+// Adding the table again starts with removing it. When nft can't say whether it is there,
+// that would only end connections.
+func TestAFailedListLeavesTheTableAlone(t *testing.T) {
+	m, f := newFake(t)
+	f.owned = true
+	start(t, m)
+	repair := func() string {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		f.mu.Lock()
+		f.log = nil
+		f.mu.Unlock()
+		m.repair(context.Background())
+		return f.steps()
+	}
+	f.mu.Lock()
+	f.failList = true
+	f.mu.Unlock()
+	if steps := repair(); steps != "" {
+		t.Fatalf("repaired what isn't missing:\n%s", steps)
+	}
+
+	// The process that has the table is known to be gone, whatever nft says.
+	f.mu.Lock()
+	f.table = ""
+	close(f.holder)
+	f.mu.Unlock()
+	repair() // unless the watcher did it first
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.table == "" {
+		t.Fatal("the table didn't come back")
 	}
 }
 
@@ -394,11 +432,17 @@ func TestCommandLine(t *testing.T) {
 
 func TestForeignMarks(t *testing.T) {
 	exact := rule{priority: 100, mark: 1, mask: 0xffffffff, table: 100}
+	wgQuick := rule{priority: 32761, mark: 0xca6c, mask: 0xffffffff, not: true, table: 51820}
 	have := append(wantedRules(false, nil, nil), exact, exact,
 		rule{priority: 5210, mark: tailscaleMark, mask: tailscaleMask, table: mainTable},
-		rule{priority: 32761, mark: 0xca6c, mask: 0xffffffff, not: true, table: 51820})
-	if got := foreignMarks(have); len(got) != 1 || got[0] != exact {
+		wgQuick)
+	got := foreignMarks(have)
+	if !slices.Equal(got, []rule{exact, wgQuick}) {
 		t.Fatalf("foreign = %v", got)
+	}
+	// WireGuard's own packets keep their mark: with another bit they would go into wg0.
+	if n := strings.Count(markRules("utun10", ports{}, got, false), "meta mark and 0xffffffff == 0xca6c accept\n"); n != 2 {
+		t.Fatalf("WireGuard's mark is left alone in %d chains, want 2", n)
 	}
 }
 

@@ -58,6 +58,12 @@ func TestWhatAKilledDaemonLeftIsFound(t *testing.T) {
 	if got := look(); got.Any() {
 		t.Errorf("nothing was left, found %+v", got)
 	}
+	ipRules = func(context.Context, string) string {
+		return "100:\tfrom 192.0.2.7 lookup 73530\n32766:\tfrom all lookup main\n"
+	}
+	if got := look(); got.Any() {
+		t.Errorf("another program's table was taken for Masir's: %+v", got)
+	}
 }
 
 // Another firewall that refuses lookups isn't Masir's.
