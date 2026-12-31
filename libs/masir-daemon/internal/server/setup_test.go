@@ -876,6 +876,77 @@ func TestARuleThatLostItsServer(t *testing.T) {
 	}
 }
 
+// The names are those the file leaves: with the old one it would work here once, and nowhere
+// else.
+func TestAFileThatStillUsesAnOldNameIsRefused(t *testing.T) {
+	p := newProvider(t)
+	full := setupDoc(t, p)
+	withActive := func(ref string) string {
+		return strings.Replace(full, `"active": {"subscription": "Two", "server": "Rome"}`, `"active": `+ref, 1)
+	}
+	noRules := func(doc string) string { // so that only the active server names it
+		head, rest, _ := strings.Cut(doc, `"rules": [`)
+		_, tail, _ := strings.Cut(rest, "\n  ],")
+		return head + `"rules": [],` + tail
+	}
+	const oneSub, homeServer = `{"name": "One", "url": "URL/one-token", "interval": 360},`, `{"name": "Home", "config": HOME}, `
+	fill := strings.NewReplacer("URL", p.URL, "HOME", named("Home", "home.example.com"))
+	for name, tc := range map[string]struct {
+		active, old, new string // the edit, and what is active before it
+		options          []setupOption
+		want             string
+	}{
+		"a renamed subscription": {`{"subscription": "One", "server": "Berlin"}`, `"name": "One"`, `"name": "Uno"`, nil, `no subscription is called "One"`},
+		"a renamed own server":   {`{"server": "Home"}`, `"name": "Home"`, `"name": "House"`, nil, `no server of your own called "Home"`},
+		"a removed subscription": {`{"subscription": "One", "server": "Berlin"}`, fill.Replace(oneSub), ``, []setupOption{prune}, `no subscription is called "One"`},
+		"a removed own server":   {`{"server": "Home"}`, fill.Replace(homeServer), ``, []setupOption{prune}, `no server of your own called "Home"`},
+	} {
+		for by, doc := range map[string]string{"Rule": full, "Active server": noRules(withActive(tc.active))} {
+			t.Run(name+", "+by, func(t *testing.T) {
+				edited := strings.Replace(doc, tc.old, tc.new, 1)
+				if edited == doc {
+					t.Fatal("the file wasn't edited")
+				}
+				s := newTestServer(t)
+				apply(t, s, doc)
+				before := everything(t, s)
+				_, err := tryApply(s, edited, tc.options...)
+				if status.Code(err) != codes.InvalidArgument {
+					t.Fatalf("got %v", err)
+				}
+				contains(t, strings.Join(setupProblems(err), "\n"), "SETUP_INVALID", by, tc.want)
+				same(t, before, everything(t, s))
+			})
+		}
+	}
+}
+
+// A rule may keep naming a server that was gone already, but by the names the file leaves.
+func TestARuleThatLostItsServerInARenamedSubscription(t *testing.T) {
+	p := newProvider(t)
+	s := newTestServer(t)
+	apply(t, s, setupDoc(t, p))
+	p.set("/one-token", "Paris")
+	if _, err := s.UpdateSubscription(context.Background(), &pb.UpdateSubscriptionRequest{Id: subscriptions(t, s)[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	doc, _ := export(t, s)
+	renamed := strings.Replace(doc, `"name": "One"`, `"name": "Uno"`, 1)
+	before := everything(t, s)
+	if _, err := tryApply(s, renamed); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("a rule with the old name: %v", err)
+	}
+	same(t, before, everything(t, s))
+
+	renamed = strings.Replace(renamed, `"subscription": "One"`, `"subscription": "Uno"`, 1)
+	if got := lines(apply(t, s, renamed).Changes); got != `change subscription One: renamed to "Uno"` {
+		t.Errorf("changes:\n%s", got)
+	}
+	if res := apply(t, s, renamed); len(res.Changes) > 0 {
+		t.Errorf("a second time:\n%s", lines(res.Changes))
+	}
+}
+
 func TestASelectionThatCantBeRead(t *testing.T) {
 	p := newProvider(t)
 	doc := setupDoc(t, p)

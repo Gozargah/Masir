@@ -111,6 +111,9 @@ needs no network.
 - **A server that isn't there.** When a rule or `active` names a server that its subscription
   doesn't have, masir refreshes that subscription once, since the provider may have added it.
   If the server still isn't there, the file can't be applied, and nothing is changed.
+- **A new name goes everywhere.** When you rename a subscription or a server in the file, or
+  take one out and use `--prune`, change the rules and `active` that name it too. A file that
+  still uses the old name can't be applied, here or on another machine.
 
 While a tunnel that was turned on from a remote session [waits to be confirmed](../README.md#on-a-server),
 masir doesn't apply a file: another server or other rules would change what the person is
