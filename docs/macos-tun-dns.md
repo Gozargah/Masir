@@ -68,6 +68,8 @@ as "name not resolved", so a lookup tries hard before it fails
 - Without an answer after 1.5 seconds, and again after 5, it also asks over a second
   connection, which then stays ready. The first answer counts, and a silent connection is
   replaced.
+- When a new connection brings its first answer, the lookups that still wait on a silent one
+  ask over it at once.
 - An address that expired within the last day is used when no new answer comes within a
   second. A new answer always wins, also one that says the name is gone.
 - It fails after eight seconds, where Xray's default is four.
@@ -84,16 +86,33 @@ so that new connections start afresh, when:
 - an address of this computer is gone (checked every two seconds; the tunnel's own
   addresses don't count, and neither does a new address);
 - the computer slept, which shows as a check that comes more than 15 seconds late;
-- lookups for two different names wait four seconds while the DNS server sends nothing at
-  all. This covers what the first two miss, such as a router that restarted, or a system
-  that keeps an address while its network is down. It happens at most once a minute: on an
-  overloaded line, or without a network, reconnecting more often doesn't help.
+- DNS is silent: a lookup waits 2.5 seconds while the DNS server sends nothing at all, and a
+  question of Masir's own gets nothing within another 1.5. The second question tells a dead
+  connection from a name that has trouble of its own. This covers what the first two miss,
+  such as a router that restarted, or a system that keeps an address while its network is down.
+
+Then `internal/xray/recover.go` doesn't rest until DNS answers. A server can't announce that it
+is back, so there is always a question on its way to it:
+
+- Every four seconds without an answer it opens new connections and asks again. A server that
+  refuses at once is asked every second. If the DNS server sends anything, the line is only
+  slow, and the connections stay.
+- After two minutes, or without a network address, it asks every 12 seconds, and sooner when a
+  server sends something again.
+- A new address is tried at once.
+- Only a real answer ends it. Its question asks for a random name under `.invalid`, which
+  exists nowhere, so no cache can answer it.
+
+Connections that got stuck on a dead server can take minutes to end. While it tries, Masir
+closes an outbound of its own after two more tries if the server sent nothing meanwhile. The
+outbound from before is left alone, since its connections may only be paused.
 
 What DNS already found stays in its cache. Connections already open keep the outbound they
 use until they end, so one that still works isn't cut. WireGuard is the exception: two
 tunnels with one key would take the server's session from each other, so the old one
 closes at once. It is replaced only after a network change or sleep. Lookups still never
-fall back to plain or direct DNS. The daemon's log says `opening new connections` and why.
+fall back to plain or direct DNS. The daemon's log says `opening new connections`, why, and
+which servers sent nothing back, then `DNS answers again after` how long.
 
 ## Scope and limitations
 

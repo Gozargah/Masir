@@ -1,9 +1,12 @@
 package xray
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -12,11 +15,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	mdns "github.com/miekg/dns"
 	dns "github.com/xtls/xray-core/app/dns/types"
 	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol/tls/cert"
 	"github.com/xtls/xray-core/core"
 )
 
@@ -24,7 +29,8 @@ import (
 // closing, as they do when the network under them changes; new ones work.
 type link struct {
 	addr string
-	down atomic.Bool // new connections are as silent
+	down atomic.Bool  // new connections are as silent
+	slow atomic.Int64 // how long each part takes to arrive, as time.Duration
 
 	mu    sync.Mutex
 	conns []*atomic.Bool
@@ -54,28 +60,38 @@ func newLink(t *testing.T, server string) *link {
 			p.mu.Lock()
 			p.conns = append(p.conns, dead)
 			p.mu.Unlock()
-			go carry(out, in, dead)
-			go carry(in, out, dead)
+			go p.carry(out, in, dead)
+			go p.carry(in, out, dead)
 		}
 	}()
 	return p
 }
 
-func carry(to, from net.Conn, dead *atomic.Bool) {
+func (l *link) carry(to, from net.Conn, dead *atomic.Bool) {
+	type part struct {
+		data []byte
+		due  time.Time
+	}
+	parts := make(chan part, 1024)
+	go func() {
+		for p := range parts {
+			time.Sleep(time.Until(p.due))
+			if !dead.Load() {
+				_, _ = to.Write(p.data)
+			}
+		}
+		if !dead.Load() {
+			to.Close()
+		}
+	}()
+	defer close(parts)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := from.Read(buf)
-		if dead.Load() {
-			if err != nil {
-				return
-			}
-			continue
-		}
-		if n > 0 {
-			_, _ = to.Write(buf[:n])
+		if n > 0 && !dead.Load() {
+			parts <- part{bytes.Clone(buf[:n]), time.Now().Add(time.Duration(l.slow.Load()))}
 		}
 		if err != nil {
-			to.Close()
 			return
 		}
 	}
@@ -244,7 +260,7 @@ func TestReconnectingKeepsWhatDNSFound(t *testing.T) {
 	}
 	p.down.Store(true)
 	p.die()
-	c.reconnect(c.inst, networkChanged, "a test")
+	c.reconnect(c.inst, networkChanged, nil)
 	began := time.Now()
 	if err := lookup(c.inst.dns, "known.test"); err != nil || time.Since(began) > 500*time.Millisecond {
 		t.Fatalf("a known name needed the network: %v after %s", err, time.Since(began))
@@ -276,6 +292,7 @@ func TestDNSRecoversFromADeadConnection(t *testing.T) {
 }
 
 func TestANameThatDoesntAnswerKeepsTheConnection(t *testing.T) {
+	logged := captureLog(t)
 	p := newLink(t, dohServer(t))
 	c := startCore(t, dohProfile(t, p.addr))
 	d := c.inst.dns
@@ -299,51 +316,102 @@ func TestANameThatDoesntAnswerKeepsTheConnection(t *testing.T) {
 	}
 	wg.Wait()
 	time.Sleep(200 * time.Millisecond)
-	c.mu.RLock()
-	stalled := c.stalled
-	c.mu.RUnlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.current.DNS != client || !stalled.IsZero() {
+	if d.current.DNS != client || strings.Contains(logged(), "opening new connections") {
 		t.Fatal("slow names made a DNS server that works look silent")
 	}
 }
 
-func TestSilentLookupsCountOnlyWithinOneSilence(t *testing.T) {
-	stalls := make(chan struct{}, 10)
-	d := &liveDNS{heard: new(atomic.Int64), stalled: func() { stalls <- struct{}{} }}
-	long := time.Now().Add(-4 * time.Second)
+// captureLog returns what the daemon logs until the test ends.
+func captureLog(t *testing.T) (logged func() string) {
+	t.Helper()
+	var mu sync.Mutex
+	var out strings.Builder
+	log.SetOutput(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.Write(p)
+	}))
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return out.String()
+	}
+}
 
-	d.checkStall("a", long)
-	d.checkStall("a", long) // the same name again
-	for _, qtype := range []uint16{mdns.TypeTXT, mdns.TypeMX} {
-		query, err := new(mdns.Msg).SetQuestion("A.", qtype).Pack()
-		if err != nil {
-			t.Fatal(err)
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestALookupReportsOnlySilence(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		d := newLiveDNS(nil, new(atomic.Int64))
+		reported := func() bool {
+			synctest.Wait()
+			select {
+			case <-d.stalls:
+				return true
+			default:
+				return false
+			}
 		}
-		d.checkStall(questionName(query), long) // and in a whole message
-	}
-	d.checkStall(questionName([]byte("short")), long)
-	d.heard.Store(time.Now().UnixNano())
-	d.checkStall("b", long) // something was heard meanwhile
-	select {
-	case <-stalls:
-		t.Fatal("reported a stall")
-	default:
-	}
-	d.heard.Store(0)
-	d.checkStall("b", long)
-	select {
-	case <-stalls:
-	case <-time.After(time.Second):
-		t.Fatal("missed a stall")
-	}
+		stop := d.watch()
+		time.Sleep(stallAfter - time.Millisecond)
+		stop()
+		time.Sleep(time.Second)
+		if reported() {
+			t.Error("reported a lookup that ended in time")
+		}
+		d.watch()
+		time.Sleep(time.Second)
+		d.heard.Store(time.Now().UnixNano())
+		time.Sleep(stallAfter)
+		if reported() {
+			t.Error("reported a stall though the server sent something")
+		}
+		for range 5 {
+			d.watch()
+		}
+		time.Sleep(stallAfter)
+		if !reported() {
+			t.Error("missed a stall")
+		}
+		if reported() {
+			t.Error("reported one silence twice")
+		}
+	})
 }
 
 // sharedProxy starts a proxy server and a core that reaches it through the link. gRPC, like
 // XHTTP and QUIC, carries every connection over a shared one. dial opens a connection to an
 // echo server through the proxy.
 func sharedProxy(t *testing.T) (l *link, dial func() net.Conn, d *liveDNS) {
+	t.Helper()
+	const grpc = `{"network":"grpc","grpcSettings":{"serviceName":"s"}}`
+	return proxyOver(t, grpc, grpc)
+}
+
+// xhttpProxy is sharedProxy over XHTTP on HTTP/2, which some providers set up to share one
+// connection too. Unlike gRPC, it keeps a silent one for a minute.
+func xhttpProxy(t *testing.T) (l *link, dial func() net.Conn, d *liveDNS) {
+	t.Helper()
+	pair, hash := cert.MustGenerate(nil, cert.CommonName("proxy.test"), cert.DNSNames("proxy.test"))
+	certPEM, keyPEM := pair.ToPEM()
+	stream := func(tls map[string]any) string {
+		return string(marshal(map[string]any{"network": "xhttp", "xhttpSettings": map[string]any{"path": "/x", "xmux": map[string]any{"maxConcurrency": "16-32"}},
+			"security": "tls", "tlsSettings": tls}))
+	}
+	return proxyOver(t,
+		stream(map[string]any{"alpn": []string{"h2"}, "certificates": []any{map[string]any{
+			"certificate": strings.Split(strings.TrimSpace(string(certPEM)), "\n"),
+			"key":         strings.Split(strings.TrimSpace(string(keyPEM)), "\n"),
+		}}}),
+		stream(map[string]any{"alpn": []string{"h2"}, "serverName": "proxy.test", "pinnedPeerCertSha256": hex.EncodeToString(hash[:])}))
+}
+
+func proxyOver(t *testing.T, serverStream, clientStream string) (l *link, dial func() net.Conn, d *liveDNS) {
 	t.Helper()
 	const id = "4f3a4a0e-7c5b-4c39-9f2e-0d6f7f0f7a11"
 	echo, err := net.Listen("tcp", "127.0.0.1:0")
@@ -363,13 +431,13 @@ func sharedProxy(t *testing.T) (l *link, dial func() net.Conn, d *liveDNS) {
 	port := mustFreePort(t)
 	startCore(t, profile(t, fmt.Sprintf(`{"tag":"in","listen":"127.0.0.1","port":%d,"protocol":"vless",
 		"settings":{"clients":[{"id":%q}],"decryption":"none"},
-		"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"s"}}}`, port, id),
+		"streamSettings":%s}`, port, id, serverStream),
 		`{"tag":"direct","protocol":"freedom","settings":{"finalRules":[{"action":"allow"}]}}`, ""))
 	l = newLink(t, fmt.Sprintf("127.0.0.1:%d", port))
 	host, linkPort, _ := net.SplitHostPort(l.addr)
 	client, err := ParseProfile(fmt.Appendf(nil, `{"inbounds":[],"outbounds":[{"tag":"proxy","protocol":"vless","settings":{"vnext":[{"address":%q,"port":%s,
-		"users":[{"id":%q,"encryption":"none"}]}]},"streamSettings":{"network":"grpc","grpcSettings":{"serviceName":"s"}}}],"routing":{"rules":[]},
-		"dns":{"servers":[{"address":"h2c://%s/dns-query","timeoutMs":8000}]}}`, host, linkPort, id, dohServer(t)))
+		"users":[{"id":%q,"encryption":"none"}]}]},"streamSettings":%s}],"routing":{"rules":[]},
+		"dns":{"servers":[{"address":"h2c://%s/dns-query","timeoutMs":8000}]}}`, host, linkPort, id, clientStream, dohServer(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +542,7 @@ func BenchmarkReconnect(b *testing.B) {
 	}
 	defer c.Close()
 	for b.Loop() {
-		c.reconnect(c.inst, networkChanged, "benchmark")
+		c.reconnect(c.inst, networkChanged, nil)
 	}
 }
 
