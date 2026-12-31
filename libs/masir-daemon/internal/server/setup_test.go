@@ -400,6 +400,33 @@ func TestWhatTheFileDoesntHave(t *testing.T) {
 	}
 }
 
+// A new rule pushes the others down, and that isn't a move of theirs.
+func TestAddingARuleFirstIsOneChange(t *testing.T) {
+	s := newTestServer(t)
+	doc := func(names ...string) string {
+		var rules []string
+		for _, n := range names {
+			rules = append(rules, fmt.Sprintf(`{"name":%q,"match":{"domain":["%s.example"]},"target":"block"}`, n, n))
+		}
+		return `{"version":1,"rules":[` + strings.Join(rules, ",") + `]}`
+	}
+	apply(t, s, doc("a", "b"))
+	for _, tc := range []struct {
+		doc, want, order string
+	}{
+		{doc("new", "a", "b"), "add rule new: goes to block", "new a b"},
+		{doc("last"), "add rule last: goes to block", "last new a b"}, // the others stay after it
+		{doc("last", "x", "a", "new", "b"), "add rule x: goes to block\nchange rule new: moved to position 4", "last x a new b"},
+	} {
+		if got := lines(apply(t, s, tc.doc).Changes); got != tc.want {
+			t.Errorf("changes:\n%s\nwant:\n%s", got, tc.want)
+		}
+		if got := ruleOrder(t, s); got != tc.order {
+			t.Errorf("rules in order: %s, want %s", got, tc.order)
+		}
+	}
+}
+
 func TestAFileThatCantBeAppliedChangesNothing(t *testing.T) {
 	rule := func(r string) string { return `{"version":1,"rules":[` + r + `]}` }
 	s := newTestServer(t)

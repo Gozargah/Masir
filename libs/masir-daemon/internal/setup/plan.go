@@ -497,8 +497,6 @@ func (p *planner) planRules() {
 		var was *store.Rule
 		if at := slices.IndexFunc(have, func(h store.Rule) bool { return h.Tag == r.Name }); at >= 0 {
 			was = &have[at]
-		} else {
-			order = append(order, r.Name)
 		}
 		wanted = append(wanted, r.Name)
 		next, changed := p.planRule(r, was)
@@ -709,8 +707,8 @@ type ruleMove struct {
 	to   int // the index the rule ends up at
 }
 
-// movesTo says how order becomes want, which holds the same names, with as few moves as it
-// can.
+// movesTo says how order becomes want, with as few moves as it can. want has every name in
+// order. One that only want has is new: it isn't moved, and neither is what it comes before.
 func movesTo(order, want []string) []ruleMove {
 	// The longest run of rules that are already in the right order stays where it is.
 	at := make(map[string]int, len(order))
@@ -719,10 +717,14 @@ func movesTo(order, want []string) []ruleMove {
 	}
 	best, prev := make([]int, len(want)), make([]int, len(want))
 	last := -1
+	isNew := func(i int) bool { _, ok := at[want[i]]; return !ok }
 	for i := range want {
 		best[i], prev[i] = 1, -1
+		if isNew(i) {
+			continue
+		}
 		for j := range i {
-			if at[want[j]] < at[want[i]] && best[j]+1 > best[i] {
+			if !isNew(j) && at[want[j]] < at[want[i]] && best[j]+1 > best[i] {
 				best[i], prev[i] = best[j]+1, j
 			}
 		}
@@ -736,7 +738,7 @@ func movesTo(order, want []string) []ruleMove {
 	}
 	var moves []ruleMove
 	for i, name := range want {
-		if !stays[name] {
+		if !stays[name] && !isNew(i) {
 			moves = append(moves, ruleMove{name, i})
 		}
 	}
