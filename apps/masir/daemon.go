@@ -71,18 +71,22 @@ var (
 	ensureInstalledDirectory = geopack.EnsureInstalledDirectory
 )
 
-func daemonStart(args) error {
+func daemonStart(a args) error {
 	if serviceIsInstalled() { // the service is the supervisor; start it, not a second daemon
 		if serviceAliveFn() { // starting is restarting, which would drop every connection
 			return awaitRunningService()
 		}
-		return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon start", privileged: true}.run(a, func() error {
+			return elevatedStep("Starting the masir service", "Couldn't start the service", "The masir service is running.", restartServiceAndWait)
+		})
 	}
 	if daemonAliveFn() {
 		ui.Info("The masir daemon is already running.")
 		return nil
 	}
-	return startSessionDaemon("Daemon started in the background.")
+	return daemonStarter{command: "masir daemon start", privileged: elevated()}.run(a, func() error {
+		return startSessionDaemon("Daemon started in the background.")
+	})
 }
 
 // awaitRunningService says that the service runs once its daemon answers: one that is still
@@ -267,9 +271,11 @@ func daemonStop(args) error {
 	return nil
 }
 
-func daemonRestart(args) error {
+func daemonRestart(a args) error {
 	if serviceIsInstalled() {
-		return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		return daemonStarter{command: "masir daemon restart", privileged: true}.run(a, func() error {
+			return elevatedStep("Restarting the masir service", "Couldn't restart the service", "Service restarted.", restartServiceAndWait)
+		})
 	}
 	// Without a service this starts a session daemon, as a client command does, so the
 	// same accounts are turned away (see rootRefusal).
@@ -279,11 +285,15 @@ func daemonRestart(args) error {
 	if err := otherUserRefusal("masir daemon restart"); err != nil {
 		return err
 	}
+	if firstProcessFn() && daemonAliveFn() {
+		return advised("The daemon is what this container runs, so stopping it ends the container.", "Restart the container instead:", "docker restart <container>")
+	}
+	return daemonStarter{command: "masir daemon restart", privileged: elevated()}.run(a, restartSessionDaemon)
+}
+
+func restartSessionDaemon() error {
 	done := "Daemon started in the background."
 	if c, ok := runningDaemon(); ok {
-		if firstProcessFn() {
-			return advised("The daemon is what this container runs, so stopping it ends the container.", "Restart the container instead:", "docker restart <container>")
-		}
 		done = "Daemon restarted."
 		ctx, cancel := rpc()
 		_, err := c.Shutdown(ctx, &pb.ShutdownRequest{})
@@ -306,7 +316,12 @@ func daemonEnable(a args) error {
 		}
 		user = currentUser()
 	}
-	return enableService(user, a.boolean("confirmed", false))
+	if err := cantEnable(user); err != nil { // before anybody reads about a trial
+		return err
+	}
+	return daemonStarter{command: "masir daemon enable", user: user, privileged: true, installs: true}.run(a, func() error {
+		return enableService(user, a.boolean("confirmed", false) || a.boolean("yes", false))
+	})
 }
 
 // daemonLabel relabels the system service's copy of masir for SELinux and restarts
@@ -694,6 +709,14 @@ func ensureDaemon(idle bool) error {
 	return client.Start(appCtx, bin, idle)
 }
 
+// cantEnable is why no service can be installed for user, or nil.
+func cantEnable(user string) error {
+	if !serviceIsSupported() { // before whom masir serves: nothing here can run a service
+		return noService(user)
+	}
+	return enableRefusal(user)
+}
+
 // enableService installs the daemon as a privileged service serving user (a uid, or a
 // SID on Windows). Run as the user, it re-runs itself with privileges: sudo asks for
 // the password, or Windows for permission.
@@ -701,10 +724,7 @@ func enableService(user string, confirmed bool) error {
 	if user == "" {
 		user = installUser()
 	}
-	if !serviceIsSupported() { // before whom masir serves: nothing here can run a service
-		return noService(user)
-	}
-	if err := enableRefusal(user); err != nil {
+	if err := cantEnable(user); err != nil {
 		return err
 	}
 	src, err := self()
@@ -721,7 +741,7 @@ func enableService(user string, confirmed bool) error {
 		if err != nil {
 			return err
 		}
-		argv := []string{"daemon", "enable", "--user", user}
+		argv := []string{"daemon", "enable", "--user", user, "--watched"}
 		if confirmed || approved {
 			argv = append(argv, "--confirmed")
 		}
@@ -875,7 +895,11 @@ const tunNeedsPrivilege = "TUN mode routes all system traffic, which needs " + p
 // one running isn't, it starts the daemon as root (Administrator on Windows) for this
 // session, which takes over from the background daemon. It installs nothing: `masir
 // daemon enable` is the user's choice, offered once it worked.
-func ensurePrivileged(why string) error {
+func ensurePrivileged(why string) error { return ensurePrivilegedFor(why, false) }
+
+// ensurePrivilegedFor is ensurePrivileged; with trial, the daemon it starts doesn't bring up
+// a tunnel that is saved as on, which would come before the trial of it.
+func ensurePrivilegedFor(why string, trial bool) error {
 	st, err := currentStatus()
 	if err != nil {
 		return err
@@ -902,7 +926,7 @@ func ensurePrivileged(why string) error {
 	// It goes on as the daemon it replaces: one that was started for this command, with
 	// masir off, mustn't come back with whatever was on when masir last ran. A daemon that is
 	// on and couldn't start Xray is not off.
-	off := !st.GetSettings().GetPower() && !st.XrayRunning
+	off := !st.GetSettings().GetPower() && !st.XrayRunning || trial && st.GetSettings().GetTun()
 	err = startElevatedDaemonFn(currentUser(), off, logf)
 	logf.Close()
 	if err != nil {
@@ -1183,7 +1207,7 @@ func asRootByHand(argv []string) string {
 	switch argv[2] {
 	case "enable", "disable", "rollback", "label", "sync-unit", "cleanup":
 		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
-			return a == "--confirmed" // masir's own note that it already asked
+			return a == "--confirmed" || a == "--watched" // masir's own notes to itself
 		}), " ")
 	}
 	return ""
@@ -1297,14 +1321,18 @@ func daemonHold(a args) error {
 	return masird.RunHold(appCtx, serviceSocket(a.str("user")), os.Stdout)
 }
 
+var startHold = masird.HoldTraffic // replaceable in tests
+
 // holdTraffic starts that in the background, for work with root rights that is about to
 // restart the service for an update. Call the result if the service didn't start again.
+// The tunnel is the installed service's, so its definition says whom to ask about it, before
+// whoever runs the update: root can serve itself on a machine that a user's app updates.
 func holdTraffic(user string) (release func()) {
 	exe, err := self()
 	if err != nil {
 		return func() {}
 	}
-	return masird.HoldTraffic(exe, user)
+	return startHold(exe, cmp.Or(definedUser(serviceDefinitionPathFn()), user))
 }
 
 func syncServiceUnitWith(user string, apply func(string, string) error) error {

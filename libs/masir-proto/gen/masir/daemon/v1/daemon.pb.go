@@ -421,8 +421,11 @@ type Status struct {
 	OutboundTraffic []*OutboundTraffic `protobuf:"bytes,30,rep,name=outbound_traffic,json=outboundTraffic,proto3" json:"outbound_traffic,omitempty"`
 	// This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
 	LogReplayMarker bool `protobuf:"varint,31,opt,name=log_replay_marker,json=logReplayMarker,proto3" json:"log_replay_marker,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// When the tunnel turns off by itself (see StartTunTrial); 0 when it isn't on trial.
+	// Until then settings.power and settings.tun say what runs, not what is saved.
+	TunTrialEndsAtMs int64 `protobuf:"varint,32,opt,name=tun_trial_ends_at_ms,json=tunTrialEndsAtMs,proto3" json:"tun_trial_ends_at_ms,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Status) Reset() {
@@ -670,6 +673,13 @@ func (x *Status) GetLogReplayMarker() bool {
 		return x.LogReplayMarker
 	}
 	return false
+}
+
+func (x *Status) GetTunTrialEndsAtMs() int64 {
+	if x != nil {
+		return x.TunTrialEndsAtMs
+	}
+	return 0
 }
 
 type GetStatusRequest struct {
@@ -2016,6 +2026,186 @@ func (*SetTunEnabledResponse) Descriptor() ([]byte, []int) {
 	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{26}
 }
 
+// Fails like SetTunEnabled when the daemon isn't root. A trial that starts during another
+// replaces it, and goes back to what was there before the first. SetPower and SetTunEnabled
+// end a trial too: they are the person's choice, and are saved.
+type StartTunTrialRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Seconds       uint32                 `protobuf:"varint,1,opt,name=seconds,proto3" json:"seconds,omitempty"` // 5 to 600, counted from when the tunnel is up
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartTunTrialRequest) Reset() {
+	*x = StartTunTrialRequest{}
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartTunTrialRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartTunTrialRequest) ProtoMessage() {}
+
+func (x *StartTunTrialRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartTunTrialRequest.ProtoReflect.Descriptor instead.
+func (*StartTunTrialRequest) Descriptor() ([]byte, []int) {
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *StartTunTrialRequest) GetSeconds() uint32 {
+	if x != nil {
+		return x.Seconds
+	}
+	return 0
+}
+
+type StartTunTrialResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TrialId       string                 `protobuf:"bytes,1,opt,name=trial_id,json=trialId,proto3" json:"trial_id,omitempty"` // empty when the tunnel was on and saved already: nothing is on trial
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StartTunTrialResponse) Reset() {
+	*x = StartTunTrialResponse{}
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StartTunTrialResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StartTunTrialResponse) ProtoMessage() {}
+
+func (x *StartTunTrialResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StartTunTrialResponse.ProtoReflect.Descriptor instead.
+func (*StartTunTrialResponse) Descriptor() ([]byte, []int) {
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *StartTunTrialResponse) GetTrialId() string {
+	if x != nil {
+		return x.TrialId
+	}
+	return ""
+}
+
+// Fails with FAILED_PRECONDITION and reason "TRIAL_OVER" when that trial has ended.
+type EndTunTrialRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	TrialId       string                 `protobuf:"bytes,1,opt,name=trial_id,json=trialId,proto3" json:"trial_id,omitempty"`
+	Keep          bool                   `protobuf:"varint,2,opt,name=keep,proto3" json:"keep,omitempty"` // save it; false goes back at once
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndTunTrialRequest) Reset() {
+	*x = EndTunTrialRequest{}
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndTunTrialRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndTunTrialRequest) ProtoMessage() {}
+
+func (x *EndTunTrialRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndTunTrialRequest.ProtoReflect.Descriptor instead.
+func (*EndTunTrialRequest) Descriptor() ([]byte, []int) {
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *EndTunTrialRequest) GetTrialId() string {
+	if x != nil {
+		return x.TrialId
+	}
+	return ""
+}
+
+func (x *EndTunTrialRequest) GetKeep() bool {
+	if x != nil {
+		return x.Keep
+	}
+	return false
+}
+
+type EndTunTrialResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EndTunTrialResponse) Reset() {
+	*x = EndTunTrialResponse{}
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndTunTrialResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndTunTrialResponse) ProtoMessage() {}
+
+func (x *EndTunTrialResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndTunTrialResponse.ProtoReflect.Descriptor instead.
+func (*EndTunTrialResponse) Descriptor() ([]byte, []int) {
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{30}
+}
+
 type StreamLogsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Follow        bool                   `protobuf:"varint,1,opt,name=follow,proto3" json:"follow,omitempty"`                                 // send history, then keep streaming
@@ -2028,7 +2218,7 @@ type StreamLogsRequest struct {
 
 func (x *StreamLogsRequest) Reset() {
 	*x = StreamLogsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[27]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2040,7 +2230,7 @@ func (x *StreamLogsRequest) String() string {
 func (*StreamLogsRequest) ProtoMessage() {}
 
 func (x *StreamLogsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[27]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2053,7 +2243,7 @@ func (x *StreamLogsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLogsRequest.ProtoReflect.Descriptor instead.
 func (*StreamLogsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{27}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *StreamLogsRequest) GetFollow() bool {
@@ -2094,7 +2284,7 @@ type StreamLogsResponse struct {
 
 func (x *StreamLogsResponse) Reset() {
 	*x = StreamLogsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[28]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2106,7 +2296,7 @@ func (x *StreamLogsResponse) String() string {
 func (*StreamLogsResponse) ProtoMessage() {}
 
 func (x *StreamLogsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[28]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2119,7 +2309,7 @@ func (x *StreamLogsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamLogsResponse.ProtoReflect.Descriptor instead.
 func (*StreamLogsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{28}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *StreamLogsResponse) GetEntry() *LogEntry {
@@ -2149,7 +2339,7 @@ type CaptureEventRequest struct {
 
 func (x *CaptureEventRequest) Reset() {
 	*x = CaptureEventRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[29]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2161,7 +2351,7 @@ func (x *CaptureEventRequest) String() string {
 func (*CaptureEventRequest) ProtoMessage() {}
 
 func (x *CaptureEventRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[29]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2174,7 +2364,7 @@ func (x *CaptureEventRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureEventRequest.ProtoReflect.Descriptor instead.
 func (*CaptureEventRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{29}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *CaptureEventRequest) GetEvent() string {
@@ -2206,7 +2396,7 @@ type CaptureEventResponse struct {
 
 func (x *CaptureEventResponse) Reset() {
 	*x = CaptureEventResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[30]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2218,7 +2408,7 @@ func (x *CaptureEventResponse) String() string {
 func (*CaptureEventResponse) ProtoMessage() {}
 
 func (x *CaptureEventResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[30]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2231,7 +2421,7 @@ func (x *CaptureEventResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CaptureEventResponse.ProtoReflect.Descriptor instead.
 func (*CaptureEventResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{30}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{34}
 }
 
 type LogEntry struct {
@@ -2245,7 +2435,7 @@ type LogEntry struct {
 
 func (x *LogEntry) Reset() {
 	*x = LogEntry{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[31]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2257,7 +2447,7 @@ func (x *LogEntry) String() string {
 func (*LogEntry) ProtoMessage() {}
 
 func (x *LogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[31]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2270,7 +2460,7 @@ func (x *LogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogEntry.ProtoReflect.Descriptor instead.
 func (*LogEntry) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{31}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *LogEntry) GetTimestampMs() int64 {
@@ -2302,7 +2492,7 @@ type GetXrayVersionRequest struct {
 
 func (x *GetXrayVersionRequest) Reset() {
 	*x = GetXrayVersionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[32]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2314,7 +2504,7 @@ func (x *GetXrayVersionRequest) String() string {
 func (*GetXrayVersionRequest) ProtoMessage() {}
 
 func (x *GetXrayVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[32]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2327,7 +2517,7 @@ func (x *GetXrayVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXrayVersionRequest.ProtoReflect.Descriptor instead.
 func (*GetXrayVersionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{32}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{36}
 }
 
 type GetXrayVersionResponse struct {
@@ -2339,7 +2529,7 @@ type GetXrayVersionResponse struct {
 
 func (x *GetXrayVersionResponse) Reset() {
 	*x = GetXrayVersionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[33]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2351,7 +2541,7 @@ func (x *GetXrayVersionResponse) String() string {
 func (*GetXrayVersionResponse) ProtoMessage() {}
 
 func (x *GetXrayVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[33]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2364,7 +2554,7 @@ func (x *GetXrayVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXrayVersionResponse.ProtoReflect.Descriptor instead.
 func (*GetXrayVersionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{33}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *GetXrayVersionResponse) GetVersion() string {
@@ -2382,7 +2572,7 @@ type GetXrayConfigRequest struct {
 
 func (x *GetXrayConfigRequest) Reset() {
 	*x = GetXrayConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[34]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2394,7 +2584,7 @@ func (x *GetXrayConfigRequest) String() string {
 func (*GetXrayConfigRequest) ProtoMessage() {}
 
 func (x *GetXrayConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[34]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2407,7 +2597,7 @@ func (x *GetXrayConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXrayConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetXrayConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{34}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{38}
 }
 
 type GetXrayConfigResponse struct {
@@ -2419,7 +2609,7 @@ type GetXrayConfigResponse struct {
 
 func (x *GetXrayConfigResponse) Reset() {
 	*x = GetXrayConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[35]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2431,7 +2621,7 @@ func (x *GetXrayConfigResponse) String() string {
 func (*GetXrayConfigResponse) ProtoMessage() {}
 
 func (x *GetXrayConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[35]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2444,7 +2634,7 @@ func (x *GetXrayConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetXrayConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetXrayConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{35}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *GetXrayConfigResponse) GetJson() string {
@@ -2465,7 +2655,7 @@ type TestLatencyRequest struct {
 
 func (x *TestLatencyRequest) Reset() {
 	*x = TestLatencyRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[36]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2477,7 +2667,7 @@ func (x *TestLatencyRequest) String() string {
 func (*TestLatencyRequest) ProtoMessage() {}
 
 func (x *TestLatencyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[36]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2490,7 +2680,7 @@ func (x *TestLatencyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestLatencyRequest.ProtoReflect.Descriptor instead.
 func (*TestLatencyRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{36}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *TestLatencyRequest) GetXrayConfigJson() string {
@@ -2524,7 +2714,7 @@ type TestLatencyResponse struct {
 
 func (x *TestLatencyResponse) Reset() {
 	*x = TestLatencyResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[37]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2536,7 +2726,7 @@ func (x *TestLatencyResponse) String() string {
 func (*TestLatencyResponse) ProtoMessage() {}
 
 func (x *TestLatencyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[37]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2549,7 +2739,7 @@ func (x *TestLatencyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestLatencyResponse.ProtoReflect.Descriptor instead.
 func (*TestLatencyResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{37}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *TestLatencyResponse) GetLatencyMs() int64 {
@@ -2575,7 +2765,7 @@ type CancelLatencyTestRequest struct {
 
 func (x *CancelLatencyTestRequest) Reset() {
 	*x = CancelLatencyTestRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[38]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2587,7 +2777,7 @@ func (x *CancelLatencyTestRequest) String() string {
 func (*CancelLatencyTestRequest) ProtoMessage() {}
 
 func (x *CancelLatencyTestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[38]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2600,7 +2790,7 @@ func (x *CancelLatencyTestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelLatencyTestRequest.ProtoReflect.Descriptor instead.
 func (*CancelLatencyTestRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{38}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *CancelLatencyTestRequest) GetTestId() string {
@@ -2618,7 +2808,7 @@ type CancelLatencyTestResponse struct {
 
 func (x *CancelLatencyTestResponse) Reset() {
 	*x = CancelLatencyTestResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[39]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2630,7 +2820,7 @@ func (x *CancelLatencyTestResponse) String() string {
 func (*CancelLatencyTestResponse) ProtoMessage() {}
 
 func (x *CancelLatencyTestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[39]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2643,7 +2833,7 @@ func (x *CancelLatencyTestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelLatencyTestResponse.ProtoReflect.Descriptor instead.
 func (*CancelLatencyTestResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{39}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{43}
 }
 
 type RoutingRule struct {
@@ -2663,7 +2853,7 @@ type RoutingRule struct {
 
 func (x *RoutingRule) Reset() {
 	*x = RoutingRule{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[40]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2675,7 +2865,7 @@ func (x *RoutingRule) String() string {
 func (*RoutingRule) ProtoMessage() {}
 
 func (x *RoutingRule) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[40]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2688,7 +2878,7 @@ func (x *RoutingRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RoutingRule.ProtoReflect.Descriptor instead.
 func (*RoutingRule) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{40}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *RoutingRule) GetRuleTag() string {
@@ -2767,7 +2957,7 @@ type RuleProblem struct {
 
 func (x *RuleProblem) Reset() {
 	*x = RuleProblem{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[41]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2779,7 +2969,7 @@ func (x *RuleProblem) String() string {
 func (*RuleProblem) ProtoMessage() {}
 
 func (x *RuleProblem) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[41]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2792,7 +2982,7 @@ func (x *RuleProblem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RuleProblem.ProtoReflect.Descriptor instead.
 func (*RuleProblem) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{41}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *RuleProblem) GetRuleTag() string {
@@ -2831,7 +3021,7 @@ type CheckRulesRequest struct {
 
 func (x *CheckRulesRequest) Reset() {
 	*x = CheckRulesRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[42]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2843,7 +3033,7 @@ func (x *CheckRulesRequest) String() string {
 func (*CheckRulesRequest) ProtoMessage() {}
 
 func (x *CheckRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[42]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2856,7 +3046,7 @@ func (x *CheckRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRulesRequest.ProtoReflect.Descriptor instead.
 func (*CheckRulesRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{42}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{46}
 }
 
 type CheckRulesResponse struct {
@@ -2872,7 +3062,7 @@ type CheckRulesResponse struct {
 
 func (x *CheckRulesResponse) Reset() {
 	*x = CheckRulesResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[43]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2884,7 +3074,7 @@ func (x *CheckRulesResponse) String() string {
 func (*CheckRulesResponse) ProtoMessage() {}
 
 func (x *CheckRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[43]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2897,7 +3087,7 @@ func (x *CheckRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckRulesResponse.ProtoReflect.Descriptor instead.
 func (*CheckRulesResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{43}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *CheckRulesResponse) GetProblems() []*RuleProblem {
@@ -2927,7 +3117,7 @@ type SetRuleEnabledRequest struct {
 
 func (x *SetRuleEnabledRequest) Reset() {
 	*x = SetRuleEnabledRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[44]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2939,7 +3129,7 @@ func (x *SetRuleEnabledRequest) String() string {
 func (*SetRuleEnabledRequest) ProtoMessage() {}
 
 func (x *SetRuleEnabledRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[44]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2952,7 +3142,7 @@ func (x *SetRuleEnabledRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRuleEnabledRequest.ProtoReflect.Descriptor instead.
 func (*SetRuleEnabledRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{44}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *SetRuleEnabledRequest) GetRuleTags() []string {
@@ -2984,7 +3174,7 @@ type SetRuleEnabledResponse struct {
 
 func (x *SetRuleEnabledResponse) Reset() {
 	*x = SetRuleEnabledResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[45]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2996,7 +3186,7 @@ func (x *SetRuleEnabledResponse) String() string {
 func (*SetRuleEnabledResponse) ProtoMessage() {}
 
 func (x *SetRuleEnabledResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[45]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3009,7 +3199,7 @@ func (x *SetRuleEnabledResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetRuleEnabledResponse.ProtoReflect.Descriptor instead.
 func (*SetRuleEnabledResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{45}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{49}
 }
 
 type ListRoutingRulesRequest struct {
@@ -3020,7 +3210,7 @@ type ListRoutingRulesRequest struct {
 
 func (x *ListRoutingRulesRequest) Reset() {
 	*x = ListRoutingRulesRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[46]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3032,7 +3222,7 @@ func (x *ListRoutingRulesRequest) String() string {
 func (*ListRoutingRulesRequest) ProtoMessage() {}
 
 func (x *ListRoutingRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[46]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3045,7 +3235,7 @@ func (x *ListRoutingRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutingRulesRequest.ProtoReflect.Descriptor instead.
 func (*ListRoutingRulesRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{46}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{50}
 }
 
 type ListRoutingRulesResponse struct {
@@ -3060,7 +3250,7 @@ type ListRoutingRulesResponse struct {
 
 func (x *ListRoutingRulesResponse) Reset() {
 	*x = ListRoutingRulesResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[47]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3072,7 +3262,7 @@ func (x *ListRoutingRulesResponse) String() string {
 func (*ListRoutingRulesResponse) ProtoMessage() {}
 
 func (x *ListRoutingRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[47]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3085,7 +3275,7 @@ func (x *ListRoutingRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRoutingRulesResponse.ProtoReflect.Descriptor instead.
 func (*ListRoutingRulesResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{47}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *ListRoutingRulesResponse) GetRules() []*RoutingRule {
@@ -3116,7 +3306,7 @@ type AddRoutingRequest struct {
 
 func (x *AddRoutingRequest) Reset() {
 	*x = AddRoutingRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[48]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3128,7 +3318,7 @@ func (x *AddRoutingRequest) String() string {
 func (*AddRoutingRequest) ProtoMessage() {}
 
 func (x *AddRoutingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[48]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3141,7 +3331,7 @@ func (x *AddRoutingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddRoutingRequest.ProtoReflect.Descriptor instead.
 func (*AddRoutingRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{48}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *AddRoutingRequest) GetRuleJson() string {
@@ -3187,7 +3377,7 @@ type AddRoutingResponse struct {
 
 func (x *AddRoutingResponse) Reset() {
 	*x = AddRoutingResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[49]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3199,7 +3389,7 @@ func (x *AddRoutingResponse) String() string {
 func (*AddRoutingResponse) ProtoMessage() {}
 
 func (x *AddRoutingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[49]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3212,7 +3402,7 @@ func (x *AddRoutingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddRoutingResponse.ProtoReflect.Descriptor instead.
 func (*AddRoutingResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{49}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{53}
 }
 
 type RemoveRoutingRequest struct {
@@ -3224,7 +3414,7 @@ type RemoveRoutingRequest struct {
 
 func (x *RemoveRoutingRequest) Reset() {
 	*x = RemoveRoutingRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[50]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3236,7 +3426,7 @@ func (x *RemoveRoutingRequest) String() string {
 func (*RemoveRoutingRequest) ProtoMessage() {}
 
 func (x *RemoveRoutingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[50]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3249,7 +3439,7 @@ func (x *RemoveRoutingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRoutingRequest.ProtoReflect.Descriptor instead.
 func (*RemoveRoutingRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{50}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *RemoveRoutingRequest) GetRuleTag() string {
@@ -3267,7 +3457,7 @@ type RemoveRoutingResponse struct {
 
 func (x *RemoveRoutingResponse) Reset() {
 	*x = RemoveRoutingResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[51]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3279,7 +3469,7 @@ func (x *RemoveRoutingResponse) String() string {
 func (*RemoveRoutingResponse) ProtoMessage() {}
 
 func (x *RemoveRoutingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[51]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3292,7 +3482,7 @@ func (x *RemoveRoutingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveRoutingResponse.ProtoReflect.Descriptor instead.
 func (*RemoveRoutingResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{51}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{55}
 }
 
 // Unset fields are left alone; the rule keeps its position.
@@ -3310,7 +3500,7 @@ type AlterRoutingRequest struct {
 
 func (x *AlterRoutingRequest) Reset() {
 	*x = AlterRoutingRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[52]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3322,7 +3512,7 @@ func (x *AlterRoutingRequest) String() string {
 func (*AlterRoutingRequest) ProtoMessage() {}
 
 func (x *AlterRoutingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[52]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3335,7 +3525,7 @@ func (x *AlterRoutingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterRoutingRequest.ProtoReflect.Descriptor instead.
 func (*AlterRoutingRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{52}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *AlterRoutingRequest) GetRuleTag() string {
@@ -3381,7 +3571,7 @@ type AlterRoutingResponse struct {
 
 func (x *AlterRoutingResponse) Reset() {
 	*x = AlterRoutingResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[53]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3393,7 +3583,7 @@ func (x *AlterRoutingResponse) String() string {
 func (*AlterRoutingResponse) ProtoMessage() {}
 
 func (x *AlterRoutingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[53]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3406,7 +3596,7 @@ func (x *AlterRoutingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterRoutingResponse.ProtoReflect.Descriptor instead.
 func (*AlterRoutingResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{53}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{57}
 }
 
 // Moves the rule so it ends up at index (0 is first); an index past the end makes it last.
@@ -3421,7 +3611,7 @@ type MoveRoutingRequest struct {
 
 func (x *MoveRoutingRequest) Reset() {
 	*x = MoveRoutingRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[54]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3433,7 +3623,7 @@ func (x *MoveRoutingRequest) String() string {
 func (*MoveRoutingRequest) ProtoMessage() {}
 
 func (x *MoveRoutingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[54]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3446,7 +3636,7 @@ func (x *MoveRoutingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveRoutingRequest.ProtoReflect.Descriptor instead.
 func (*MoveRoutingRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{54}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *MoveRoutingRequest) GetRuleTag() string {
@@ -3471,7 +3661,7 @@ type MoveRoutingResponse struct {
 
 func (x *MoveRoutingResponse) Reset() {
 	*x = MoveRoutingResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[55]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3483,7 +3673,7 @@ func (x *MoveRoutingResponse) String() string {
 func (*MoveRoutingResponse) ProtoMessage() {}
 
 func (x *MoveRoutingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[55]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3496,7 +3686,7 @@ func (x *MoveRoutingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveRoutingResponse.ProtoReflect.Descriptor instead.
 func (*MoveRoutingResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{55}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{59}
 }
 
 // Puts the rules in rule_tags, as a block in the order given, before the one with
@@ -3513,7 +3703,7 @@ type MoveRulesRequest struct {
 
 func (x *MoveRulesRequest) Reset() {
 	*x = MoveRulesRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[56]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3525,7 +3715,7 @@ func (x *MoveRulesRequest) String() string {
 func (*MoveRulesRequest) ProtoMessage() {}
 
 func (x *MoveRulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[56]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3538,7 +3728,7 @@ func (x *MoveRulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveRulesRequest.ProtoReflect.Descriptor instead.
 func (*MoveRulesRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{56}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *MoveRulesRequest) GetRuleTags() []string {
@@ -3563,7 +3753,7 @@ type MoveRulesResponse struct {
 
 func (x *MoveRulesResponse) Reset() {
 	*x = MoveRulesResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[57]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3575,7 +3765,7 @@ func (x *MoveRulesResponse) String() string {
 func (*MoveRulesResponse) ProtoMessage() {}
 
 func (x *MoveRulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[57]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3588,7 +3778,7 @@ func (x *MoveRulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveRulesResponse.ProtoReflect.Descriptor instead.
 func (*MoveRulesResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{57}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{61}
 }
 
 type TestRoutingRequest struct {
@@ -3604,7 +3794,7 @@ type TestRoutingRequest struct {
 
 func (x *TestRoutingRequest) Reset() {
 	*x = TestRoutingRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[58]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3616,7 +3806,7 @@ func (x *TestRoutingRequest) String() string {
 func (*TestRoutingRequest) ProtoMessage() {}
 
 func (x *TestRoutingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[58]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3629,7 +3819,7 @@ func (x *TestRoutingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestRoutingRequest.ProtoReflect.Descriptor instead.
 func (*TestRoutingRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{58}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *TestRoutingRequest) GetDomain() string {
@@ -3686,7 +3876,7 @@ type TestRoutingResponse struct {
 
 func (x *TestRoutingResponse) Reset() {
 	*x = TestRoutingResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[59]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3698,7 +3888,7 @@ func (x *TestRoutingResponse) String() string {
 func (*TestRoutingResponse) ProtoMessage() {}
 
 func (x *TestRoutingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[59]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3711,7 +3901,7 @@ func (x *TestRoutingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestRoutingResponse.ProtoReflect.Descriptor instead.
 func (*TestRoutingResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{59}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *TestRoutingResponse) GetOutboundTag() string {
@@ -3752,7 +3942,7 @@ type TaggedConfig struct {
 
 func (x *TaggedConfig) Reset() {
 	*x = TaggedConfig{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[60]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3764,7 +3954,7 @@ func (x *TaggedConfig) String() string {
 func (*TaggedConfig) ProtoMessage() {}
 
 func (x *TaggedConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[60]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3777,7 +3967,7 @@ func (x *TaggedConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaggedConfig.ProtoReflect.Descriptor instead.
 func (*TaggedConfig) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{60}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *TaggedConfig) GetTag() string {
@@ -3802,7 +3992,7 @@ type ListInboundsRequest struct {
 
 func (x *ListInboundsRequest) Reset() {
 	*x = ListInboundsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[61]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3814,7 +4004,7 @@ func (x *ListInboundsRequest) String() string {
 func (*ListInboundsRequest) ProtoMessage() {}
 
 func (x *ListInboundsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[61]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3827,7 +4017,7 @@ func (x *ListInboundsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListInboundsRequest.ProtoReflect.Descriptor instead.
 func (*ListInboundsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{61}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{65}
 }
 
 type ListInboundsResponse struct {
@@ -3839,7 +4029,7 @@ type ListInboundsResponse struct {
 
 func (x *ListInboundsResponse) Reset() {
 	*x = ListInboundsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[62]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3851,7 +4041,7 @@ func (x *ListInboundsResponse) String() string {
 func (*ListInboundsResponse) ProtoMessage() {}
 
 func (x *ListInboundsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[62]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3864,7 +4054,7 @@ func (x *ListInboundsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListInboundsResponse.ProtoReflect.Descriptor instead.
 func (*ListInboundsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{62}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *ListInboundsResponse) GetInbounds() []*TaggedConfig {
@@ -3882,7 +4072,7 @@ type ListOutboundsRequest struct {
 
 func (x *ListOutboundsRequest) Reset() {
 	*x = ListOutboundsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[63]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3894,7 +4084,7 @@ func (x *ListOutboundsRequest) String() string {
 func (*ListOutboundsRequest) ProtoMessage() {}
 
 func (x *ListOutboundsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[63]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3907,7 +4097,7 @@ func (x *ListOutboundsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOutboundsRequest.ProtoReflect.Descriptor instead.
 func (*ListOutboundsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{63}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{67}
 }
 
 type ListOutboundsResponse struct {
@@ -3919,7 +4109,7 @@ type ListOutboundsResponse struct {
 
 func (x *ListOutboundsResponse) Reset() {
 	*x = ListOutboundsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[64]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3931,7 +4121,7 @@ func (x *ListOutboundsResponse) String() string {
 func (*ListOutboundsResponse) ProtoMessage() {}
 
 func (x *ListOutboundsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[64]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3944,7 +4134,7 @@ func (x *ListOutboundsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOutboundsResponse.ProtoReflect.Descriptor instead.
 func (*ListOutboundsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{64}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ListOutboundsResponse) GetOutbounds() []*TaggedConfig {
@@ -3965,7 +4155,7 @@ type AddInboundRequest struct {
 
 func (x *AddInboundRequest) Reset() {
 	*x = AddInboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[65]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3977,7 +4167,7 @@ func (x *AddInboundRequest) String() string {
 func (*AddInboundRequest) ProtoMessage() {}
 
 func (x *AddInboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[65]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3990,7 +4180,7 @@ func (x *AddInboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddInboundRequest.ProtoReflect.Descriptor instead.
 func (*AddInboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{65}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *AddInboundRequest) GetTag() string {
@@ -4015,7 +4205,7 @@ type AddInboundResponse struct {
 
 func (x *AddInboundResponse) Reset() {
 	*x = AddInboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[66]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4027,7 +4217,7 @@ func (x *AddInboundResponse) String() string {
 func (*AddInboundResponse) ProtoMessage() {}
 
 func (x *AddInboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[66]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4040,7 +4230,7 @@ func (x *AddInboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddInboundResponse.ProtoReflect.Descriptor instead.
 func (*AddInboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{66}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{70}
 }
 
 type RemoveInboundRequest struct {
@@ -4052,7 +4242,7 @@ type RemoveInboundRequest struct {
 
 func (x *RemoveInboundRequest) Reset() {
 	*x = RemoveInboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[67]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4064,7 +4254,7 @@ func (x *RemoveInboundRequest) String() string {
 func (*RemoveInboundRequest) ProtoMessage() {}
 
 func (x *RemoveInboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[67]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4077,7 +4267,7 @@ func (x *RemoveInboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveInboundRequest.ProtoReflect.Descriptor instead.
 func (*RemoveInboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{67}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *RemoveInboundRequest) GetTag() string {
@@ -4095,7 +4285,7 @@ type RemoveInboundResponse struct {
 
 func (x *RemoveInboundResponse) Reset() {
 	*x = RemoveInboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[68]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4107,7 +4297,7 @@ func (x *RemoveInboundResponse) String() string {
 func (*RemoveInboundResponse) ProtoMessage() {}
 
 func (x *RemoveInboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[68]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4120,7 +4310,7 @@ func (x *RemoveInboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveInboundResponse.ProtoReflect.Descriptor instead.
 func (*RemoveInboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{68}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{72}
 }
 
 type AlterInboundRequest struct {
@@ -4133,7 +4323,7 @@ type AlterInboundRequest struct {
 
 func (x *AlterInboundRequest) Reset() {
 	*x = AlterInboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[69]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4145,7 +4335,7 @@ func (x *AlterInboundRequest) String() string {
 func (*AlterInboundRequest) ProtoMessage() {}
 
 func (x *AlterInboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[69]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4158,7 +4348,7 @@ func (x *AlterInboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterInboundRequest.ProtoReflect.Descriptor instead.
 func (*AlterInboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{69}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *AlterInboundRequest) GetTag() string {
@@ -4183,7 +4373,7 @@ type AlterInboundResponse struct {
 
 func (x *AlterInboundResponse) Reset() {
 	*x = AlterInboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[70]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4195,7 +4385,7 @@ func (x *AlterInboundResponse) String() string {
 func (*AlterInboundResponse) ProtoMessage() {}
 
 func (x *AlterInboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[70]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4208,7 +4398,7 @@ func (x *AlterInboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterInboundResponse.ProtoReflect.Descriptor instead.
 func (*AlterInboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{70}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{74}
 }
 
 // outbounds
@@ -4222,7 +4412,7 @@ type AddOutboundRequest struct {
 
 func (x *AddOutboundRequest) Reset() {
 	*x = AddOutboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[71]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4234,7 +4424,7 @@ func (x *AddOutboundRequest) String() string {
 func (*AddOutboundRequest) ProtoMessage() {}
 
 func (x *AddOutboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[71]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4247,7 +4437,7 @@ func (x *AddOutboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddOutboundRequest.ProtoReflect.Descriptor instead.
 func (*AddOutboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{71}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *AddOutboundRequest) GetTag() string {
@@ -4272,7 +4462,7 @@ type AddOutboundResponse struct {
 
 func (x *AddOutboundResponse) Reset() {
 	*x = AddOutboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[72]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4284,7 +4474,7 @@ func (x *AddOutboundResponse) String() string {
 func (*AddOutboundResponse) ProtoMessage() {}
 
 func (x *AddOutboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[72]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4297,7 +4487,7 @@ func (x *AddOutboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddOutboundResponse.ProtoReflect.Descriptor instead.
 func (*AddOutboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{72}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{76}
 }
 
 type RemoveOutboundRequest struct {
@@ -4309,7 +4499,7 @@ type RemoveOutboundRequest struct {
 
 func (x *RemoveOutboundRequest) Reset() {
 	*x = RemoveOutboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[73]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4321,7 +4511,7 @@ func (x *RemoveOutboundRequest) String() string {
 func (*RemoveOutboundRequest) ProtoMessage() {}
 
 func (x *RemoveOutboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[73]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4334,7 +4524,7 @@ func (x *RemoveOutboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveOutboundRequest.ProtoReflect.Descriptor instead.
 func (*RemoveOutboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{73}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *RemoveOutboundRequest) GetTag() string {
@@ -4352,7 +4542,7 @@ type RemoveOutboundResponse struct {
 
 func (x *RemoveOutboundResponse) Reset() {
 	*x = RemoveOutboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[74]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4364,7 +4554,7 @@ func (x *RemoveOutboundResponse) String() string {
 func (*RemoveOutboundResponse) ProtoMessage() {}
 
 func (x *RemoveOutboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[74]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4377,7 +4567,7 @@ func (x *RemoveOutboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveOutboundResponse.ProtoReflect.Descriptor instead.
 func (*RemoveOutboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{74}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{78}
 }
 
 type AlterOutboundRequest struct {
@@ -4390,7 +4580,7 @@ type AlterOutboundRequest struct {
 
 func (x *AlterOutboundRequest) Reset() {
 	*x = AlterOutboundRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[75]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4402,7 +4592,7 @@ func (x *AlterOutboundRequest) String() string {
 func (*AlterOutboundRequest) ProtoMessage() {}
 
 func (x *AlterOutboundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[75]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4415,7 +4605,7 @@ func (x *AlterOutboundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterOutboundRequest.ProtoReflect.Descriptor instead.
 func (*AlterOutboundRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{75}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *AlterOutboundRequest) GetTag() string {
@@ -4440,7 +4630,7 @@ type AlterOutboundResponse struct {
 
 func (x *AlterOutboundResponse) Reset() {
 	*x = AlterOutboundResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[76]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4452,7 +4642,7 @@ func (x *AlterOutboundResponse) String() string {
 func (*AlterOutboundResponse) ProtoMessage() {}
 
 func (x *AlterOutboundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[76]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4465,7 +4655,7 @@ func (x *AlterOutboundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterOutboundResponse.ProtoReflect.Descriptor instead.
 func (*AlterOutboundResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{76}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{80}
 }
 
 type Subscription struct {
@@ -4494,7 +4684,7 @@ type Subscription struct {
 
 func (x *Subscription) Reset() {
 	*x = Subscription{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[77]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4506,7 +4696,7 @@ func (x *Subscription) String() string {
 func (*Subscription) ProtoMessage() {}
 
 func (x *Subscription) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[77]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4519,7 +4709,7 @@ func (x *Subscription) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscription.ProtoReflect.Descriptor instead.
 func (*Subscription) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{77}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *Subscription) GetId() string {
@@ -4645,7 +4835,7 @@ type SkippedServer struct {
 
 func (x *SkippedServer) Reset() {
 	*x = SkippedServer{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[78]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4657,7 +4847,7 @@ func (x *SkippedServer) String() string {
 func (*SkippedServer) ProtoMessage() {}
 
 func (x *SkippedServer) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[78]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4670,7 +4860,7 @@ func (x *SkippedServer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SkippedServer.ProtoReflect.Descriptor instead.
 func (*SkippedServer) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{78}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *SkippedServer) GetName() string {
@@ -4707,7 +4897,7 @@ type Usage struct {
 
 func (x *Usage) Reset() {
 	*x = Usage{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[79]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4719,7 +4909,7 @@ func (x *Usage) String() string {
 func (*Usage) ProtoMessage() {}
 
 func (x *Usage) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[79]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4732,7 +4922,7 @@ func (x *Usage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Usage.ProtoReflect.Descriptor instead.
 func (*Usage) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{79}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *Usage) GetUploadBytes() int64 {
@@ -4791,7 +4981,7 @@ type SubscriptionConfig struct {
 
 func (x *SubscriptionConfig) Reset() {
 	*x = SubscriptionConfig{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[80]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4803,7 +4993,7 @@ func (x *SubscriptionConfig) String() string {
 func (*SubscriptionConfig) ProtoMessage() {}
 
 func (x *SubscriptionConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[80]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4816,7 +5006,7 @@ func (x *SubscriptionConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionConfig.ProtoReflect.Descriptor instead.
 func (*SubscriptionConfig) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{80}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *SubscriptionConfig) GetId() string {
@@ -4935,7 +5125,7 @@ type LatencyResult struct {
 
 func (x *LatencyResult) Reset() {
 	*x = LatencyResult{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[81]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4947,7 +5137,7 @@ func (x *LatencyResult) String() string {
 func (*LatencyResult) ProtoMessage() {}
 
 func (x *LatencyResult) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[81]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4960,7 +5150,7 @@ func (x *LatencyResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LatencyResult.ProtoReflect.Descriptor instead.
 func (*LatencyResult) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{81}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *LatencyResult) GetLatencyMs() int64 {
@@ -4993,7 +5183,7 @@ type ListSubscriptionsRequest struct {
 
 func (x *ListSubscriptionsRequest) Reset() {
 	*x = ListSubscriptionsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[82]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5005,7 +5195,7 @@ func (x *ListSubscriptionsRequest) String() string {
 func (*ListSubscriptionsRequest) ProtoMessage() {}
 
 func (x *ListSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[82]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5018,7 +5208,7 @@ func (x *ListSubscriptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*ListSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{82}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *ListSubscriptionsRequest) GetIncludeConfigs() bool {
@@ -5051,7 +5241,7 @@ type ListSubscriptionsResponse struct {
 
 func (x *ListSubscriptionsResponse) Reset() {
 	*x = ListSubscriptionsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[83]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5063,7 +5253,7 @@ func (x *ListSubscriptionsResponse) String() string {
 func (*ListSubscriptionsResponse) ProtoMessage() {}
 
 func (x *ListSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[83]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5076,7 +5266,7 @@ func (x *ListSubscriptionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*ListSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{83}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *ListSubscriptionsResponse) GetSubscriptions() []*Subscription {
@@ -5136,7 +5326,7 @@ type MoveSubscriptionsRequest struct {
 
 func (x *MoveSubscriptionsRequest) Reset() {
 	*x = MoveSubscriptionsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[84]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5148,7 +5338,7 @@ func (x *MoveSubscriptionsRequest) String() string {
 func (*MoveSubscriptionsRequest) ProtoMessage() {}
 
 func (x *MoveSubscriptionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[84]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5161,7 +5351,7 @@ func (x *MoveSubscriptionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveSubscriptionsRequest.ProtoReflect.Descriptor instead.
 func (*MoveSubscriptionsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{84}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *MoveSubscriptionsRequest) GetIds() []string {
@@ -5186,7 +5376,7 @@ type MoveSubscriptionsResponse struct {
 
 func (x *MoveSubscriptionsResponse) Reset() {
 	*x = MoveSubscriptionsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[85]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5198,7 +5388,7 @@ func (x *MoveSubscriptionsResponse) String() string {
 func (*MoveSubscriptionsResponse) ProtoMessage() {}
 
 func (x *MoveSubscriptionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[85]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5211,7 +5401,7 @@ func (x *MoveSubscriptionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveSubscriptionsResponse.ProtoReflect.Descriptor instead.
 func (*MoveSubscriptionsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{85}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{89}
 }
 
 // Puts the servers in config_ids, as a block in the order given, before the one with
@@ -5235,7 +5425,7 @@ type MoveConfigsRequest struct {
 
 func (x *MoveConfigsRequest) Reset() {
 	*x = MoveConfigsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[86]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5247,7 +5437,7 @@ func (x *MoveConfigsRequest) String() string {
 func (*MoveConfigsRequest) ProtoMessage() {}
 
 func (x *MoveConfigsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[86]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5260,7 +5450,7 @@ func (x *MoveConfigsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveConfigsRequest.ProtoReflect.Descriptor instead.
 func (*MoveConfigsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{86}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *MoveConfigsRequest) GetSubscriptionId() string {
@@ -5292,7 +5482,7 @@ type MoveConfigsResponse struct {
 
 func (x *MoveConfigsResponse) Reset() {
 	*x = MoveConfigsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[87]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5304,7 +5494,7 @@ func (x *MoveConfigsResponse) String() string {
 func (*MoveConfigsResponse) ProtoMessage() {}
 
 func (x *MoveConfigsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[87]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5317,7 +5507,7 @@ func (x *MoveConfigsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MoveConfigsResponse.ProtoReflect.Descriptor instead.
 func (*MoveConfigsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{87}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{91}
 }
 
 // NOT_FOUND without that subscription, and INVALID_ARGUMENT for the user's own servers,
@@ -5331,7 +5521,7 @@ type ResetConfigOrderRequest struct {
 
 func (x *ResetConfigOrderRequest) Reset() {
 	*x = ResetConfigOrderRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[88]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5343,7 +5533,7 @@ func (x *ResetConfigOrderRequest) String() string {
 func (*ResetConfigOrderRequest) ProtoMessage() {}
 
 func (x *ResetConfigOrderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[88]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5356,7 +5546,7 @@ func (x *ResetConfigOrderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetConfigOrderRequest.ProtoReflect.Descriptor instead.
 func (*ResetConfigOrderRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{88}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *ResetConfigOrderRequest) GetSubscriptionId() string {
@@ -5374,7 +5564,7 @@ type ResetConfigOrderResponse struct {
 
 func (x *ResetConfigOrderResponse) Reset() {
 	*x = ResetConfigOrderResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[89]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5386,7 +5576,7 @@ func (x *ResetConfigOrderResponse) String() string {
 func (*ResetConfigOrderResponse) ProtoMessage() {}
 
 func (x *ResetConfigOrderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[89]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5399,7 +5589,7 @@ func (x *ResetConfigOrderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetConfigOrderResponse.ProtoReflect.Descriptor instead.
 func (*ResetConfigOrderResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{89}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{93}
 }
 
 type GetSubscriptionRequest struct {
@@ -5411,7 +5601,7 @@ type GetSubscriptionRequest struct {
 
 func (x *GetSubscriptionRequest) Reset() {
 	*x = GetSubscriptionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[90]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5423,7 +5613,7 @@ func (x *GetSubscriptionRequest) String() string {
 func (*GetSubscriptionRequest) ProtoMessage() {}
 
 func (x *GetSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[90]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5436,7 +5626,7 @@ func (x *GetSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*GetSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{90}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *GetSubscriptionRequest) GetId() string {
@@ -5456,7 +5646,7 @@ type GetSubscriptionResponse struct {
 
 func (x *GetSubscriptionResponse) Reset() {
 	*x = GetSubscriptionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[91]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5468,7 +5658,7 @@ func (x *GetSubscriptionResponse) String() string {
 func (*GetSubscriptionResponse) ProtoMessage() {}
 
 func (x *GetSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[91]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5481,7 +5671,7 @@ func (x *GetSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*GetSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{91}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *GetSubscriptionResponse) GetSubscription() *Subscription {
@@ -5511,7 +5701,7 @@ type AddSubscriptionRequest struct {
 
 func (x *AddSubscriptionRequest) Reset() {
 	*x = AddSubscriptionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[92]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5523,7 +5713,7 @@ func (x *AddSubscriptionRequest) String() string {
 func (*AddSubscriptionRequest) ProtoMessage() {}
 
 func (x *AddSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[92]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5536,7 +5726,7 @@ func (x *AddSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*AddSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{92}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *AddSubscriptionRequest) GetUrl() string {
@@ -5569,7 +5759,7 @@ type AddSubscriptionResponse struct {
 
 func (x *AddSubscriptionResponse) Reset() {
 	*x = AddSubscriptionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[93]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5581,7 +5771,7 @@ func (x *AddSubscriptionResponse) String() string {
 func (*AddSubscriptionResponse) ProtoMessage() {}
 
 func (x *AddSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[93]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5594,7 +5784,7 @@ func (x *AddSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AddSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*AddSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{93}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *AddSubscriptionResponse) GetSubscription() *Subscription {
@@ -5617,7 +5807,7 @@ type AlterSubscriptionRequest struct {
 
 func (x *AlterSubscriptionRequest) Reset() {
 	*x = AlterSubscriptionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[94]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5629,7 +5819,7 @@ func (x *AlterSubscriptionRequest) String() string {
 func (*AlterSubscriptionRequest) ProtoMessage() {}
 
 func (x *AlterSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[94]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5642,7 +5832,7 @@ func (x *AlterSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*AlterSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{94}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *AlterSubscriptionRequest) GetId() string {
@@ -5682,7 +5872,7 @@ type AlterSubscriptionResponse struct {
 
 func (x *AlterSubscriptionResponse) Reset() {
 	*x = AlterSubscriptionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[95]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5694,7 +5884,7 @@ func (x *AlterSubscriptionResponse) String() string {
 func (*AlterSubscriptionResponse) ProtoMessage() {}
 
 func (x *AlterSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[95]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5707,7 +5897,7 @@ func (x *AlterSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*AlterSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{95}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *AlterSubscriptionResponse) GetSubscription() *Subscription {
@@ -5726,7 +5916,7 @@ type RemoveSubscriptionRequest struct {
 
 func (x *RemoveSubscriptionRequest) Reset() {
 	*x = RemoveSubscriptionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[96]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5738,7 +5928,7 @@ func (x *RemoveSubscriptionRequest) String() string {
 func (*RemoveSubscriptionRequest) ProtoMessage() {}
 
 func (x *RemoveSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[96]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5751,7 +5941,7 @@ func (x *RemoveSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*RemoveSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{96}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *RemoveSubscriptionRequest) GetId() string {
@@ -5769,7 +5959,7 @@ type RemoveSubscriptionResponse struct {
 
 func (x *RemoveSubscriptionResponse) Reset() {
 	*x = RemoveSubscriptionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[97]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5781,7 +5971,7 @@ func (x *RemoveSubscriptionResponse) String() string {
 func (*RemoveSubscriptionResponse) ProtoMessage() {}
 
 func (x *RemoveSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[97]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5794,7 +5984,7 @@ func (x *RemoveSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*RemoveSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{97}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{101}
 }
 
 // Re-fetches now. On failure the old configs are kept and last_error is set.
@@ -5807,7 +5997,7 @@ type UpdateSubscriptionRequest struct {
 
 func (x *UpdateSubscriptionRequest) Reset() {
 	*x = UpdateSubscriptionRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[98]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5819,7 +6009,7 @@ func (x *UpdateSubscriptionRequest) String() string {
 func (*UpdateSubscriptionRequest) ProtoMessage() {}
 
 func (x *UpdateSubscriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[98]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5832,7 +6022,7 @@ func (x *UpdateSubscriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSubscriptionRequest.ProtoReflect.Descriptor instead.
 func (*UpdateSubscriptionRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{98}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *UpdateSubscriptionRequest) GetId() string {
@@ -5851,7 +6041,7 @@ type UpdateSubscriptionResponse struct {
 
 func (x *UpdateSubscriptionResponse) Reset() {
 	*x = UpdateSubscriptionResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[99]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5863,7 +6053,7 @@ func (x *UpdateSubscriptionResponse) String() string {
 func (*UpdateSubscriptionResponse) ProtoMessage() {}
 
 func (x *UpdateSubscriptionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[99]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5876,7 +6066,7 @@ func (x *UpdateSubscriptionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateSubscriptionResponse.ProtoReflect.Descriptor instead.
 func (*UpdateSubscriptionResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{99}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *UpdateSubscriptionResponse) GetSubscription() *Subscription {
@@ -5900,7 +6090,7 @@ type TestSubscriptionLatencyRequest struct {
 
 func (x *TestSubscriptionLatencyRequest) Reset() {
 	*x = TestSubscriptionLatencyRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[100]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5912,7 +6102,7 @@ func (x *TestSubscriptionLatencyRequest) String() string {
 func (*TestSubscriptionLatencyRequest) ProtoMessage() {}
 
 func (x *TestSubscriptionLatencyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[100]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5925,7 +6115,7 @@ func (x *TestSubscriptionLatencyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestSubscriptionLatencyRequest.ProtoReflect.Descriptor instead.
 func (*TestSubscriptionLatencyRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{100}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *TestSubscriptionLatencyRequest) GetSubscriptionId() string {
@@ -5959,7 +6149,7 @@ type TestSubscriptionLatencyResponse struct {
 
 func (x *TestSubscriptionLatencyResponse) Reset() {
 	*x = TestSubscriptionLatencyResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[101]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5971,7 +6161,7 @@ func (x *TestSubscriptionLatencyResponse) String() string {
 func (*TestSubscriptionLatencyResponse) ProtoMessage() {}
 
 func (x *TestSubscriptionLatencyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[101]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5984,7 +6174,7 @@ func (x *TestSubscriptionLatencyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TestSubscriptionLatencyResponse.ProtoReflect.Descriptor instead.
 func (*TestSubscriptionLatencyResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{101}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *TestSubscriptionLatencyResponse) GetConfigId() string {
@@ -6016,7 +6206,7 @@ type SelectConfigRequest struct {
 
 func (x *SelectConfigRequest) Reset() {
 	*x = SelectConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[102]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6028,7 +6218,7 @@ func (x *SelectConfigRequest) String() string {
 func (*SelectConfigRequest) ProtoMessage() {}
 
 func (x *SelectConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[102]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6041,7 +6231,7 @@ func (x *SelectConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SelectConfigRequest.ProtoReflect.Descriptor instead.
 func (*SelectConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{102}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *SelectConfigRequest) GetSubscriptionId() string {
@@ -6073,7 +6263,7 @@ type SelectConfigResponse struct {
 
 func (x *SelectConfigResponse) Reset() {
 	*x = SelectConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[103]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6085,7 +6275,7 @@ func (x *SelectConfigResponse) String() string {
 func (*SelectConfigResponse) ProtoMessage() {}
 
 func (x *SelectConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[103]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6098,7 +6288,7 @@ func (x *SelectConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SelectConfigResponse.ProtoReflect.Descriptor instead.
 func (*SelectConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{103}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{107}
 }
 
 type GetActiveConfigRequest struct {
@@ -6109,7 +6299,7 @@ type GetActiveConfigRequest struct {
 
 func (x *GetActiveConfigRequest) Reset() {
 	*x = GetActiveConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[104]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6121,7 +6311,7 @@ func (x *GetActiveConfigRequest) String() string {
 func (*GetActiveConfigRequest) ProtoMessage() {}
 
 func (x *GetActiveConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[104]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6134,7 +6324,7 @@ func (x *GetActiveConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetActiveConfigRequest.ProtoReflect.Descriptor instead.
 func (*GetActiveConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{104}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{108}
 }
 
 // Empty ids mean nothing was selected from a subscription. config is unset
@@ -6150,7 +6340,7 @@ type GetActiveConfigResponse struct {
 
 func (x *GetActiveConfigResponse) Reset() {
 	*x = GetActiveConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[105]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6162,7 +6352,7 @@ func (x *GetActiveConfigResponse) String() string {
 func (*GetActiveConfigResponse) ProtoMessage() {}
 
 func (x *GetActiveConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[105]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6175,7 +6365,7 @@ func (x *GetActiveConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetActiveConfigResponse.ProtoReflect.Descriptor instead.
 func (*GetActiveConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{105}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *GetActiveConfigResponse) GetSubscriptionId() string {
@@ -6218,7 +6408,7 @@ type ReleaseInfo struct {
 
 func (x *ReleaseInfo) Reset() {
 	*x = ReleaseInfo{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[106]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6230,7 +6420,7 @@ func (x *ReleaseInfo) String() string {
 func (*ReleaseInfo) ProtoMessage() {}
 
 func (x *ReleaseInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[106]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6243,7 +6433,7 @@ func (x *ReleaseInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReleaseInfo.ProtoReflect.Descriptor instead.
 func (*ReleaseInfo) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{106}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *ReleaseInfo) GetCurrentVersion() string {
@@ -6333,7 +6523,7 @@ type UpdateJob struct {
 
 func (x *UpdateJob) Reset() {
 	*x = UpdateJob{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[107]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6345,7 +6535,7 @@ func (x *UpdateJob) String() string {
 func (*UpdateJob) ProtoMessage() {}
 
 func (x *UpdateJob) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[107]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6358,7 +6548,7 @@ func (x *UpdateJob) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateJob.ProtoReflect.Descriptor instead.
 func (*UpdateJob) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{107}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *UpdateJob) GetTarget() UpdateTarget {
@@ -6456,7 +6646,7 @@ type CheckUpdateRequest struct {
 
 func (x *CheckUpdateRequest) Reset() {
 	*x = CheckUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[108]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6468,7 +6658,7 @@ func (x *CheckUpdateRequest) String() string {
 func (*CheckUpdateRequest) ProtoMessage() {}
 
 func (x *CheckUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[108]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6481,7 +6671,7 @@ func (x *CheckUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckUpdateRequest.ProtoReflect.Descriptor instead.
 func (*CheckUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{108}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *CheckUpdateRequest) GetForce() bool {
@@ -6514,7 +6704,7 @@ type CheckUpdateResponse struct {
 
 func (x *CheckUpdateResponse) Reset() {
 	*x = CheckUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[109]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6526,7 +6716,7 @@ func (x *CheckUpdateResponse) String() string {
 func (*CheckUpdateResponse) ProtoMessage() {}
 
 func (x *CheckUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[109]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6539,7 +6729,7 @@ func (x *CheckUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckUpdateResponse.ProtoReflect.Descriptor instead.
 func (*CheckUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{109}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *CheckUpdateResponse) GetRelease() *ReleaseInfo {
@@ -6559,7 +6749,7 @@ type IgnoreUpdateRequest struct {
 
 func (x *IgnoreUpdateRequest) Reset() {
 	*x = IgnoreUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[110]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6571,7 +6761,7 @@ func (x *IgnoreUpdateRequest) String() string {
 func (*IgnoreUpdateRequest) ProtoMessage() {}
 
 func (x *IgnoreUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[110]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6584,7 +6774,7 @@ func (x *IgnoreUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IgnoreUpdateRequest.ProtoReflect.Descriptor instead.
 func (*IgnoreUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{110}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *IgnoreUpdateRequest) GetVersion() string {
@@ -6610,7 +6800,7 @@ type IgnoreUpdateResponse struct {
 
 func (x *IgnoreUpdateResponse) Reset() {
 	*x = IgnoreUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[111]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6622,7 +6812,7 @@ func (x *IgnoreUpdateResponse) String() string {
 func (*IgnoreUpdateResponse) ProtoMessage() {}
 
 func (x *IgnoreUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[111]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6635,7 +6825,7 @@ func (x *IgnoreUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IgnoreUpdateResponse.ProtoReflect.Descriptor instead.
 func (*IgnoreUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{111}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *IgnoreUpdateResponse) GetRelease() *ReleaseInfo {
@@ -6667,7 +6857,7 @@ type StartUpdateRequest struct {
 
 func (x *StartUpdateRequest) Reset() {
 	*x = StartUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[112]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6679,7 +6869,7 @@ func (x *StartUpdateRequest) String() string {
 func (*StartUpdateRequest) ProtoMessage() {}
 
 func (x *StartUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[112]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6692,7 +6882,7 @@ func (x *StartUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartUpdateRequest.ProtoReflect.Descriptor instead.
 func (*StartUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{112}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *StartUpdateRequest) GetTarget() UpdateTarget {
@@ -6753,7 +6943,7 @@ type StartUpdateResponse struct {
 
 func (x *StartUpdateResponse) Reset() {
 	*x = StartUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[113]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6765,7 +6955,7 @@ func (x *StartUpdateResponse) String() string {
 func (*StartUpdateResponse) ProtoMessage() {}
 
 func (x *StartUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[113]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6778,7 +6968,7 @@ func (x *StartUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StartUpdateResponse.ProtoReflect.Descriptor instead.
 func (*StartUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{113}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *StartUpdateResponse) GetJob() *UpdateJob {
@@ -6797,7 +6987,7 @@ type PauseUpdateRequest struct {
 
 func (x *PauseUpdateRequest) Reset() {
 	*x = PauseUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[114]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6809,7 +6999,7 @@ func (x *PauseUpdateRequest) String() string {
 func (*PauseUpdateRequest) ProtoMessage() {}
 
 func (x *PauseUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[114]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6822,7 +7012,7 @@ func (x *PauseUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseUpdateRequest.ProtoReflect.Descriptor instead.
 func (*PauseUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{114}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *PauseUpdateRequest) GetTarget() UpdateTarget {
@@ -6841,7 +7031,7 @@ type PauseUpdateResponse struct {
 
 func (x *PauseUpdateResponse) Reset() {
 	*x = PauseUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[115]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6853,7 +7043,7 @@ func (x *PauseUpdateResponse) String() string {
 func (*PauseUpdateResponse) ProtoMessage() {}
 
 func (x *PauseUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[115]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6866,7 +7056,7 @@ func (x *PauseUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PauseUpdateResponse.ProtoReflect.Descriptor instead.
 func (*PauseUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{115}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *PauseUpdateResponse) GetJob() *UpdateJob {
@@ -6885,7 +7075,7 @@ type ResumeUpdateRequest struct {
 
 func (x *ResumeUpdateRequest) Reset() {
 	*x = ResumeUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[116]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6897,7 +7087,7 @@ func (x *ResumeUpdateRequest) String() string {
 func (*ResumeUpdateRequest) ProtoMessage() {}
 
 func (x *ResumeUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[116]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6910,7 +7100,7 @@ func (x *ResumeUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeUpdateRequest.ProtoReflect.Descriptor instead.
 func (*ResumeUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{116}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *ResumeUpdateRequest) GetTarget() UpdateTarget {
@@ -6929,7 +7119,7 @@ type ResumeUpdateResponse struct {
 
 func (x *ResumeUpdateResponse) Reset() {
 	*x = ResumeUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[117]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6941,7 +7131,7 @@ func (x *ResumeUpdateResponse) String() string {
 func (*ResumeUpdateResponse) ProtoMessage() {}
 
 func (x *ResumeUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[117]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6954,7 +7144,7 @@ func (x *ResumeUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResumeUpdateResponse.ProtoReflect.Descriptor instead.
 func (*ResumeUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{117}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *ResumeUpdateResponse) GetJob() *UpdateJob {
@@ -6973,7 +7163,7 @@ type StopUpdateRequest struct {
 
 func (x *StopUpdateRequest) Reset() {
 	*x = StopUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[118]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6985,7 +7175,7 @@ func (x *StopUpdateRequest) String() string {
 func (*StopUpdateRequest) ProtoMessage() {}
 
 func (x *StopUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[118]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6998,7 +7188,7 @@ func (x *StopUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopUpdateRequest.ProtoReflect.Descriptor instead.
 func (*StopUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{118}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *StopUpdateRequest) GetTarget() UpdateTarget {
@@ -7017,7 +7207,7 @@ type StopUpdateResponse struct {
 
 func (x *StopUpdateResponse) Reset() {
 	*x = StopUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[119]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7029,7 +7219,7 @@ func (x *StopUpdateResponse) String() string {
 func (*StopUpdateResponse) ProtoMessage() {}
 
 func (x *StopUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[119]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7042,7 +7232,7 @@ func (x *StopUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StopUpdateResponse.ProtoReflect.Descriptor instead.
 func (*StopUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{119}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *StopUpdateResponse) GetJob() *UpdateJob {
@@ -7061,7 +7251,7 @@ type WatchUpdateRequest struct {
 
 func (x *WatchUpdateRequest) Reset() {
 	*x = WatchUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[120]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7073,7 +7263,7 @@ func (x *WatchUpdateRequest) String() string {
 func (*WatchUpdateRequest) ProtoMessage() {}
 
 func (x *WatchUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[120]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7086,7 +7276,7 @@ func (x *WatchUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchUpdateRequest.ProtoReflect.Descriptor instead.
 func (*WatchUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{120}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *WatchUpdateRequest) GetTarget() UpdateTarget {
@@ -7105,7 +7295,7 @@ type WatchUpdateResponse struct {
 
 func (x *WatchUpdateResponse) Reset() {
 	*x = WatchUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[121]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7117,7 +7307,7 @@ func (x *WatchUpdateResponse) String() string {
 func (*WatchUpdateResponse) ProtoMessage() {}
 
 func (x *WatchUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[121]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7130,7 +7320,7 @@ func (x *WatchUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchUpdateResponse.ProtoReflect.Descriptor instead.
 func (*WatchUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{121}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *WatchUpdateResponse) GetJob() *UpdateJob {
@@ -7150,7 +7340,7 @@ type GeoCategory struct {
 
 func (x *GeoCategory) Reset() {
 	*x = GeoCategory{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[122]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7162,7 +7352,7 @@ func (x *GeoCategory) String() string {
 func (*GeoCategory) ProtoMessage() {}
 
 func (x *GeoCategory) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[122]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7175,7 +7365,7 @@ func (x *GeoCategory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeoCategory.ProtoReflect.Descriptor instead.
 func (*GeoCategory) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{122}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *GeoCategory) GetCode() string {
@@ -7201,7 +7391,7 @@ type ListGeoCategoriesRequest struct {
 
 func (x *ListGeoCategoriesRequest) Reset() {
 	*x = ListGeoCategoriesRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[123]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7213,7 +7403,7 @@ func (x *ListGeoCategoriesRequest) String() string {
 func (*ListGeoCategoriesRequest) ProtoMessage() {}
 
 func (x *ListGeoCategoriesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[123]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7226,7 +7416,7 @@ func (x *ListGeoCategoriesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGeoCategoriesRequest.ProtoReflect.Descriptor instead.
 func (*ListGeoCategoriesRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{123}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *ListGeoCategoriesRequest) GetKind() GeoKind {
@@ -7245,7 +7435,7 @@ type ListGeoCategoriesResponse struct {
 
 func (x *ListGeoCategoriesResponse) Reset() {
 	*x = ListGeoCategoriesResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[124]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7257,7 +7447,7 @@ func (x *ListGeoCategoriesResponse) String() string {
 func (*ListGeoCategoriesResponse) ProtoMessage() {}
 
 func (x *ListGeoCategoriesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[124]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7270,7 +7460,7 @@ func (x *ListGeoCategoriesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGeoCategoriesResponse.ProtoReflect.Descriptor instead.
 func (*ListGeoCategoriesResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{124}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *ListGeoCategoriesResponse) GetCategories() []*GeoCategory {
@@ -7295,7 +7485,7 @@ type ImportDesktopUpdateRequest struct {
 
 func (x *ImportDesktopUpdateRequest) Reset() {
 	*x = ImportDesktopUpdateRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[125]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7307,7 +7497,7 @@ func (x *ImportDesktopUpdateRequest) String() string {
 func (*ImportDesktopUpdateRequest) ProtoMessage() {}
 
 func (x *ImportDesktopUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[125]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7320,7 +7510,7 @@ func (x *ImportDesktopUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportDesktopUpdateRequest.ProtoReflect.Descriptor instead.
 func (*ImportDesktopUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{125}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{129}
 }
 
 func (x *ImportDesktopUpdateRequest) GetManifestBytes() []byte {
@@ -7360,7 +7550,7 @@ type ImportDesktopUpdateResponse struct {
 
 func (x *ImportDesktopUpdateResponse) Reset() {
 	*x = ImportDesktopUpdateResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[126]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7372,7 +7562,7 @@ func (x *ImportDesktopUpdateResponse) String() string {
 func (*ImportDesktopUpdateResponse) ProtoMessage() {}
 
 func (x *ImportDesktopUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[126]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7385,7 +7575,7 @@ func (x *ImportDesktopUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportDesktopUpdateResponse.ProtoReflect.Descriptor instead.
 func (*ImportDesktopUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{126}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *ImportDesktopUpdateResponse) GetVersion() string {
@@ -7406,7 +7596,7 @@ type GetSubscriptionConfigJSONRequest struct {
 
 func (x *GetSubscriptionConfigJSONRequest) Reset() {
 	*x = GetSubscriptionConfigJSONRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[127]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7418,7 +7608,7 @@ func (x *GetSubscriptionConfigJSONRequest) String() string {
 func (*GetSubscriptionConfigJSONRequest) ProtoMessage() {}
 
 func (x *GetSubscriptionConfigJSONRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[127]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7431,7 +7621,7 @@ func (x *GetSubscriptionConfigJSONRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSubscriptionConfigJSONRequest.ProtoReflect.Descriptor instead.
 func (*GetSubscriptionConfigJSONRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{127}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *GetSubscriptionConfigJSONRequest) GetSubscriptionId() string {
@@ -7457,7 +7647,7 @@ type GetSubscriptionConfigJSONResponse struct {
 
 func (x *GetSubscriptionConfigJSONResponse) Reset() {
 	*x = GetSubscriptionConfigJSONResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[128]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7469,7 +7659,7 @@ func (x *GetSubscriptionConfigJSONResponse) String() string {
 func (*GetSubscriptionConfigJSONResponse) ProtoMessage() {}
 
 func (x *GetSubscriptionConfigJSONResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[128]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7482,7 +7672,7 @@ func (x *GetSubscriptionConfigJSONResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use GetSubscriptionConfigJSONResponse.ProtoReflect.Descriptor instead.
 func (*GetSubscriptionConfigJSONResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{128}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *GetSubscriptionConfigJSONResponse) GetJson() string {
@@ -7505,7 +7695,7 @@ type ImportLocalConfigsRequest struct {
 
 func (x *ImportLocalConfigsRequest) Reset() {
 	*x = ImportLocalConfigsRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[129]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7517,7 +7707,7 @@ func (x *ImportLocalConfigsRequest) String() string {
 func (*ImportLocalConfigsRequest) ProtoMessage() {}
 
 func (x *ImportLocalConfigsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[129]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7530,7 +7720,7 @@ func (x *ImportLocalConfigsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportLocalConfigsRequest.ProtoReflect.Descriptor instead.
 func (*ImportLocalConfigsRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{129}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *ImportLocalConfigsRequest) GetText() string {
@@ -7558,7 +7748,7 @@ type ImportLocalConfigsResponse struct {
 
 func (x *ImportLocalConfigsResponse) Reset() {
 	*x = ImportLocalConfigsResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[130]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7570,7 +7760,7 @@ func (x *ImportLocalConfigsResponse) String() string {
 func (*ImportLocalConfigsResponse) ProtoMessage() {}
 
 func (x *ImportLocalConfigsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[130]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7583,7 +7773,7 @@ func (x *ImportLocalConfigsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportLocalConfigsResponse.ProtoReflect.Descriptor instead.
 func (*ImportLocalConfigsResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{130}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *ImportLocalConfigsResponse) GetSubscriptionId() string {
@@ -7620,7 +7810,7 @@ type DuplicateConfigRequest struct {
 
 func (x *DuplicateConfigRequest) Reset() {
 	*x = DuplicateConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[131]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7632,7 +7822,7 @@ func (x *DuplicateConfigRequest) String() string {
 func (*DuplicateConfigRequest) ProtoMessage() {}
 
 func (x *DuplicateConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[131]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7645,7 +7835,7 @@ func (x *DuplicateConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DuplicateConfigRequest.ProtoReflect.Descriptor instead.
 func (*DuplicateConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{131}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *DuplicateConfigRequest) GetSubscriptionId() string {
@@ -7679,7 +7869,7 @@ type DuplicateConfigResponse struct {
 
 func (x *DuplicateConfigResponse) Reset() {
 	*x = DuplicateConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[132]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7691,7 +7881,7 @@ func (x *DuplicateConfigResponse) String() string {
 func (*DuplicateConfigResponse) ProtoMessage() {}
 
 func (x *DuplicateConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[132]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7704,7 +7894,7 @@ func (x *DuplicateConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DuplicateConfigResponse.ProtoReflect.Descriptor instead.
 func (*DuplicateConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{132}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *DuplicateConfigResponse) GetSubscriptionId() string {
@@ -7737,7 +7927,7 @@ type AlterLocalConfigRequest struct {
 
 func (x *AlterLocalConfigRequest) Reset() {
 	*x = AlterLocalConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[133]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7749,7 +7939,7 @@ func (x *AlterLocalConfigRequest) String() string {
 func (*AlterLocalConfigRequest) ProtoMessage() {}
 
 func (x *AlterLocalConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[133]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7762,7 +7952,7 @@ func (x *AlterLocalConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterLocalConfigRequest.ProtoReflect.Descriptor instead.
 func (*AlterLocalConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{133}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *AlterLocalConfigRequest) GetConfigId() string {
@@ -7802,7 +7992,7 @@ type AlterLocalConfigResponse struct {
 
 func (x *AlterLocalConfigResponse) Reset() {
 	*x = AlterLocalConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[134]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7814,7 +8004,7 @@ func (x *AlterLocalConfigResponse) String() string {
 func (*AlterLocalConfigResponse) ProtoMessage() {}
 
 func (x *AlterLocalConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[134]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7827,7 +8017,7 @@ func (x *AlterLocalConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlterLocalConfigResponse.ProtoReflect.Descriptor instead.
 func (*AlterLocalConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{134}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *AlterLocalConfigResponse) GetConfig() *SubscriptionConfig {
@@ -7847,7 +8037,7 @@ type GetConfigShareLinkRequest struct {
 
 func (x *GetConfigShareLinkRequest) Reset() {
 	*x = GetConfigShareLinkRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[135]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7859,7 +8049,7 @@ func (x *GetConfigShareLinkRequest) String() string {
 func (*GetConfigShareLinkRequest) ProtoMessage() {}
 
 func (x *GetConfigShareLinkRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[135]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7872,7 +8062,7 @@ func (x *GetConfigShareLinkRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigShareLinkRequest.ProtoReflect.Descriptor instead.
 func (*GetConfigShareLinkRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{135}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *GetConfigShareLinkRequest) GetSubscriptionId() string {
@@ -7899,7 +8089,7 @@ type GetConfigShareLinkResponse struct {
 
 func (x *GetConfigShareLinkResponse) Reset() {
 	*x = GetConfigShareLinkResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[136]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7911,7 +8101,7 @@ func (x *GetConfigShareLinkResponse) String() string {
 func (*GetConfigShareLinkResponse) ProtoMessage() {}
 
 func (x *GetConfigShareLinkResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[136]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7924,7 +8114,7 @@ func (x *GetConfigShareLinkResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetConfigShareLinkResponse.ProtoReflect.Descriptor instead.
 func (*GetConfigShareLinkResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{136}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *GetConfigShareLinkResponse) GetLink() string {
@@ -7943,7 +8133,7 @@ type GetSiteIconRequest struct {
 
 func (x *GetSiteIconRequest) Reset() {
 	*x = GetSiteIconRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[137]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7955,7 +8145,7 @@ func (x *GetSiteIconRequest) String() string {
 func (*GetSiteIconRequest) ProtoMessage() {}
 
 func (x *GetSiteIconRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[137]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7968,7 +8158,7 @@ func (x *GetSiteIconRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSiteIconRequest.ProtoReflect.Descriptor instead.
 func (*GetSiteIconRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{137}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *GetSiteIconRequest) GetSite() string {
@@ -7987,7 +8177,7 @@ type GetSiteIconResponse struct {
 
 func (x *GetSiteIconResponse) Reset() {
 	*x = GetSiteIconResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[138]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7999,7 +8189,7 @@ func (x *GetSiteIconResponse) String() string {
 func (*GetSiteIconResponse) ProtoMessage() {}
 
 func (x *GetSiteIconResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[138]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8012,7 +8202,7 @@ func (x *GetSiteIconResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSiteIconResponse.ProtoReflect.Descriptor instead.
 func (*GetSiteIconResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{138}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *GetSiteIconResponse) GetImage() []byte {
@@ -8032,7 +8222,7 @@ type RemoveLocalConfigRequest struct {
 
 func (x *RemoveLocalConfigRequest) Reset() {
 	*x = RemoveLocalConfigRequest{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[139]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8044,7 +8234,7 @@ func (x *RemoveLocalConfigRequest) String() string {
 func (*RemoveLocalConfigRequest) ProtoMessage() {}
 
 func (x *RemoveLocalConfigRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[139]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8057,7 +8247,7 @@ func (x *RemoveLocalConfigRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveLocalConfigRequest.ProtoReflect.Descriptor instead.
 func (*RemoveLocalConfigRequest) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{139}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *RemoveLocalConfigRequest) GetConfigId() string {
@@ -8075,7 +8265,7 @@ type RemoveLocalConfigResponse struct {
 
 func (x *RemoveLocalConfigResponse) Reset() {
 	*x = RemoveLocalConfigResponse{}
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[140]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8087,7 +8277,7 @@ func (x *RemoveLocalConfigResponse) String() string {
 func (*RemoveLocalConfigResponse) ProtoMessage() {}
 
 func (x *RemoveLocalConfigResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[140]
+	mi := &file_masir_daemon_v1_daemon_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8100,14 +8290,15 @@ func (x *RemoveLocalConfigResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RemoveLocalConfigResponse.ProtoReflect.Descriptor instead.
 func (*RemoveLocalConfigResponse) Descriptor() ([]byte, []int) {
-	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{140}
+	return file_masir_daemon_v1_daemon_proto_rawDescGZIP(), []int{144}
 }
 
 var File_masir_daemon_v1_daemon_proto protoreflect.FileDescriptor
 
 const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\n" +
-	"\x1cmasir/daemon/v1/daemon.proto\x12\x0fmasir.daemon.v1\"\xfd\t\n" +
+	"\x1cmasir/daemon/v1/daemon.proto\x12\x0fmasir.daemon.v1\"\xad\n" +
+	"\n" +
 	"\x06Status\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\tR\aversion\x12!\n" +
 	"\fxray_version\x18\x02 \x01(\tR\vxrayVersion\x12%\n" +
@@ -8146,7 +8337,8 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x0fservice_enabled\x18\x1c \x01(\bR\x0eserviceEnabled\x12\x18\n" +
 	"\abundled\x18\x1d \x01(\bR\abundled\x12K\n" +
 	"\x10outbound_traffic\x18\x1e \x03(\v2 .masir.daemon.v1.OutboundTrafficR\x0foutboundTraffic\x12*\n" +
-	"\x11log_replay_marker\x18\x1f \x01(\bR\x0flogReplayMarker\"\x12\n" +
+	"\x11log_replay_marker\x18\x1f \x01(\bR\x0flogReplayMarker\x12.\n" +
+	"\x14tun_trial_ends_at_ms\x18  \x01(\x03R\x10tunTrialEndsAtMs\"\x12\n" +
 	"\x10GetStatusRequest\"D\n" +
 	"\x11GetStatusResponse\x12/\n" +
 	"\x06status\x18\x01 \x01(\v2\x17.masir.daemon.v1.StatusR\x06status\"\x14\n" +
@@ -8246,7 +8438,15 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x13SetFallbackResponse\"0\n" +
 	"\x14SetTunEnabledRequest\x12\x18\n" +
 	"\aenabled\x18\x01 \x01(\bR\aenabled\"\x17\n" +
-	"\x15SetTunEnabledResponse\"\x83\x01\n" +
+	"\x15SetTunEnabledResponse\"0\n" +
+	"\x14StartTunTrialRequest\x12\x18\n" +
+	"\aseconds\x18\x01 \x01(\rR\aseconds\"2\n" +
+	"\x15StartTunTrialResponse\x12\x19\n" +
+	"\btrial_id\x18\x01 \x01(\tR\atrialId\"C\n" +
+	"\x12EndTunTrialRequest\x12\x19\n" +
+	"\btrial_id\x18\x01 \x01(\tR\atrialId\x12\x12\n" +
+	"\x04keep\x18\x02 \x01(\bR\x04keep\"\x15\n" +
+	"\x13EndTunTrialResponse\"\x83\x01\n" +
 	"\x11StreamLogsRequest\x12\x16\n" +
 	"\x06follow\x18\x01 \x01(\bR\x06follow\x12\x14\n" +
 	"\x05lines\x18\x02 \x01(\rR\x05lines\x12\x1b\n" +
@@ -8658,7 +8858,7 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\aGeoKind\x12\x18\n" +
 	"\x14GEO_KIND_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rGEO_KIND_SITE\x10\x01\x12\x0f\n" +
-	"\vGEO_KIND_IP\x10\x022\xa7/\n" +
+	"\vGEO_KIND_IP\x10\x022\xe10\n" +
 	"\rDaemonService\x12a\n" +
 	"\x0eGetXrayVersion\x12&.masir.daemon.v1.GetXrayVersionRequest\x1a'.masir.daemon.v1.GetXrayVersionResponse\x12^\n" +
 	"\rGetXrayConfig\x12%.masir.daemon.v1.GetXrayConfigRequest\x1a&.masir.daemon.v1.GetXrayConfigResponse\x12R\n" +
@@ -8677,7 +8877,9 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x0eUpdateSettings\x12&.masir.daemon.v1.UpdateSettingsRequest\x1a'.masir.daemon.v1.UpdateSettingsResponse\x12O\n" +
 	"\bSetPower\x12 .masir.daemon.v1.SetPowerRequest\x1a!.masir.daemon.v1.SetPowerResponse\x12X\n" +
 	"\vSetFallback\x12#.masir.daemon.v1.SetFallbackRequest\x1a$.masir.daemon.v1.SetFallbackResponse\x12^\n" +
-	"\rSetTunEnabled\x12%.masir.daemon.v1.SetTunEnabledRequest\x1a&.masir.daemon.v1.SetTunEnabledResponse\x12g\n" +
+	"\rSetTunEnabled\x12%.masir.daemon.v1.SetTunEnabledRequest\x1a&.masir.daemon.v1.SetTunEnabledResponse\x12^\n" +
+	"\rStartTunTrial\x12%.masir.daemon.v1.StartTunTrialRequest\x1a&.masir.daemon.v1.StartTunTrialResponse\x12X\n" +
+	"\vEndTunTrial\x12#.masir.daemon.v1.EndTunTrialRequest\x1a$.masir.daemon.v1.EndTunTrialResponse\x12g\n" +
 	"\x10ListRoutingRules\x12(.masir.daemon.v1.ListRoutingRulesRequest\x1a).masir.daemon.v1.ListRoutingRulesResponse\x12U\n" +
 	"\n" +
 	"AddRouting\x12\".masir.daemon.v1.AddRoutingRequest\x1a#.masir.daemon.v1.AddRoutingResponse\x12^\n" +
@@ -8742,7 +8944,7 @@ func file_masir_daemon_v1_daemon_proto_rawDescGZIP() []byte {
 }
 
 var file_masir_daemon_v1_daemon_proto_enumTypes = make([]protoimpl.EnumInfo, 6)
-var file_masir_daemon_v1_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 141)
+var file_masir_daemon_v1_daemon_proto_msgTypes = make([]protoimpl.MessageInfo, 145)
 var file_masir_daemon_v1_daemon_proto_goTypes = []any{
 	(Fallback)(0),                             // 0: masir.daemon.v1.Fallback
 	(MissingServer)(0),                        // 1: masir.daemon.v1.MissingServer
@@ -8777,125 +8979,129 @@ var file_masir_daemon_v1_daemon_proto_goTypes = []any{
 	(*SetFallbackResponse)(nil),               // 30: masir.daemon.v1.SetFallbackResponse
 	(*SetTunEnabledRequest)(nil),              // 31: masir.daemon.v1.SetTunEnabledRequest
 	(*SetTunEnabledResponse)(nil),             // 32: masir.daemon.v1.SetTunEnabledResponse
-	(*StreamLogsRequest)(nil),                 // 33: masir.daemon.v1.StreamLogsRequest
-	(*StreamLogsResponse)(nil),                // 34: masir.daemon.v1.StreamLogsResponse
-	(*CaptureEventRequest)(nil),               // 35: masir.daemon.v1.CaptureEventRequest
-	(*CaptureEventResponse)(nil),              // 36: masir.daemon.v1.CaptureEventResponse
-	(*LogEntry)(nil),                          // 37: masir.daemon.v1.LogEntry
-	(*GetXrayVersionRequest)(nil),             // 38: masir.daemon.v1.GetXrayVersionRequest
-	(*GetXrayVersionResponse)(nil),            // 39: masir.daemon.v1.GetXrayVersionResponse
-	(*GetXrayConfigRequest)(nil),              // 40: masir.daemon.v1.GetXrayConfigRequest
-	(*GetXrayConfigResponse)(nil),             // 41: masir.daemon.v1.GetXrayConfigResponse
-	(*TestLatencyRequest)(nil),                // 42: masir.daemon.v1.TestLatencyRequest
-	(*TestLatencyResponse)(nil),               // 43: masir.daemon.v1.TestLatencyResponse
-	(*CancelLatencyTestRequest)(nil),          // 44: masir.daemon.v1.CancelLatencyTestRequest
-	(*CancelLatencyTestResponse)(nil),         // 45: masir.daemon.v1.CancelLatencyTestResponse
-	(*RoutingRule)(nil),                       // 46: masir.daemon.v1.RoutingRule
-	(*RuleProblem)(nil),                       // 47: masir.daemon.v1.RuleProblem
-	(*CheckRulesRequest)(nil),                 // 48: masir.daemon.v1.CheckRulesRequest
-	(*CheckRulesResponse)(nil),                // 49: masir.daemon.v1.CheckRulesResponse
-	(*SetRuleEnabledRequest)(nil),             // 50: masir.daemon.v1.SetRuleEnabledRequest
-	(*SetRuleEnabledResponse)(nil),            // 51: masir.daemon.v1.SetRuleEnabledResponse
-	(*ListRoutingRulesRequest)(nil),           // 52: masir.daemon.v1.ListRoutingRulesRequest
-	(*ListRoutingRulesResponse)(nil),          // 53: masir.daemon.v1.ListRoutingRulesResponse
-	(*AddRoutingRequest)(nil),                 // 54: masir.daemon.v1.AddRoutingRequest
-	(*AddRoutingResponse)(nil),                // 55: masir.daemon.v1.AddRoutingResponse
-	(*RemoveRoutingRequest)(nil),              // 56: masir.daemon.v1.RemoveRoutingRequest
-	(*RemoveRoutingResponse)(nil),             // 57: masir.daemon.v1.RemoveRoutingResponse
-	(*AlterRoutingRequest)(nil),               // 58: masir.daemon.v1.AlterRoutingRequest
-	(*AlterRoutingResponse)(nil),              // 59: masir.daemon.v1.AlterRoutingResponse
-	(*MoveRoutingRequest)(nil),                // 60: masir.daemon.v1.MoveRoutingRequest
-	(*MoveRoutingResponse)(nil),               // 61: masir.daemon.v1.MoveRoutingResponse
-	(*MoveRulesRequest)(nil),                  // 62: masir.daemon.v1.MoveRulesRequest
-	(*MoveRulesResponse)(nil),                 // 63: masir.daemon.v1.MoveRulesResponse
-	(*TestRoutingRequest)(nil),                // 64: masir.daemon.v1.TestRoutingRequest
-	(*TestRoutingResponse)(nil),               // 65: masir.daemon.v1.TestRoutingResponse
-	(*TaggedConfig)(nil),                      // 66: masir.daemon.v1.TaggedConfig
-	(*ListInboundsRequest)(nil),               // 67: masir.daemon.v1.ListInboundsRequest
-	(*ListInboundsResponse)(nil),              // 68: masir.daemon.v1.ListInboundsResponse
-	(*ListOutboundsRequest)(nil),              // 69: masir.daemon.v1.ListOutboundsRequest
-	(*ListOutboundsResponse)(nil),             // 70: masir.daemon.v1.ListOutboundsResponse
-	(*AddInboundRequest)(nil),                 // 71: masir.daemon.v1.AddInboundRequest
-	(*AddInboundResponse)(nil),                // 72: masir.daemon.v1.AddInboundResponse
-	(*RemoveInboundRequest)(nil),              // 73: masir.daemon.v1.RemoveInboundRequest
-	(*RemoveInboundResponse)(nil),             // 74: masir.daemon.v1.RemoveInboundResponse
-	(*AlterInboundRequest)(nil),               // 75: masir.daemon.v1.AlterInboundRequest
-	(*AlterInboundResponse)(nil),              // 76: masir.daemon.v1.AlterInboundResponse
-	(*AddOutboundRequest)(nil),                // 77: masir.daemon.v1.AddOutboundRequest
-	(*AddOutboundResponse)(nil),               // 78: masir.daemon.v1.AddOutboundResponse
-	(*RemoveOutboundRequest)(nil),             // 79: masir.daemon.v1.RemoveOutboundRequest
-	(*RemoveOutboundResponse)(nil),            // 80: masir.daemon.v1.RemoveOutboundResponse
-	(*AlterOutboundRequest)(nil),              // 81: masir.daemon.v1.AlterOutboundRequest
-	(*AlterOutboundResponse)(nil),             // 82: masir.daemon.v1.AlterOutboundResponse
-	(*Subscription)(nil),                      // 83: masir.daemon.v1.Subscription
-	(*SkippedServer)(nil),                     // 84: masir.daemon.v1.SkippedServer
-	(*Usage)(nil),                             // 85: masir.daemon.v1.Usage
-	(*SubscriptionConfig)(nil),                // 86: masir.daemon.v1.SubscriptionConfig
-	(*LatencyResult)(nil),                     // 87: masir.daemon.v1.LatencyResult
-	(*ListSubscriptionsRequest)(nil),          // 88: masir.daemon.v1.ListSubscriptionsRequest
-	(*ListSubscriptionsResponse)(nil),         // 89: masir.daemon.v1.ListSubscriptionsResponse
-	(*MoveSubscriptionsRequest)(nil),          // 90: masir.daemon.v1.MoveSubscriptionsRequest
-	(*MoveSubscriptionsResponse)(nil),         // 91: masir.daemon.v1.MoveSubscriptionsResponse
-	(*MoveConfigsRequest)(nil),                // 92: masir.daemon.v1.MoveConfigsRequest
-	(*MoveConfigsResponse)(nil),               // 93: masir.daemon.v1.MoveConfigsResponse
-	(*ResetConfigOrderRequest)(nil),           // 94: masir.daemon.v1.ResetConfigOrderRequest
-	(*ResetConfigOrderResponse)(nil),          // 95: masir.daemon.v1.ResetConfigOrderResponse
-	(*GetSubscriptionRequest)(nil),            // 96: masir.daemon.v1.GetSubscriptionRequest
-	(*GetSubscriptionResponse)(nil),           // 97: masir.daemon.v1.GetSubscriptionResponse
-	(*AddSubscriptionRequest)(nil),            // 98: masir.daemon.v1.AddSubscriptionRequest
-	(*AddSubscriptionResponse)(nil),           // 99: masir.daemon.v1.AddSubscriptionResponse
-	(*AlterSubscriptionRequest)(nil),          // 100: masir.daemon.v1.AlterSubscriptionRequest
-	(*AlterSubscriptionResponse)(nil),         // 101: masir.daemon.v1.AlterSubscriptionResponse
-	(*RemoveSubscriptionRequest)(nil),         // 102: masir.daemon.v1.RemoveSubscriptionRequest
-	(*RemoveSubscriptionResponse)(nil),        // 103: masir.daemon.v1.RemoveSubscriptionResponse
-	(*UpdateSubscriptionRequest)(nil),         // 104: masir.daemon.v1.UpdateSubscriptionRequest
-	(*UpdateSubscriptionResponse)(nil),        // 105: masir.daemon.v1.UpdateSubscriptionResponse
-	(*TestSubscriptionLatencyRequest)(nil),    // 106: masir.daemon.v1.TestSubscriptionLatencyRequest
-	(*TestSubscriptionLatencyResponse)(nil),   // 107: masir.daemon.v1.TestSubscriptionLatencyResponse
-	(*SelectConfigRequest)(nil),               // 108: masir.daemon.v1.SelectConfigRequest
-	(*SelectConfigResponse)(nil),              // 109: masir.daemon.v1.SelectConfigResponse
-	(*GetActiveConfigRequest)(nil),            // 110: masir.daemon.v1.GetActiveConfigRequest
-	(*GetActiveConfigResponse)(nil),           // 111: masir.daemon.v1.GetActiveConfigResponse
-	(*ReleaseInfo)(nil),                       // 112: masir.daemon.v1.ReleaseInfo
-	(*UpdateJob)(nil),                         // 113: masir.daemon.v1.UpdateJob
-	(*CheckUpdateRequest)(nil),                // 114: masir.daemon.v1.CheckUpdateRequest
-	(*CheckUpdateResponse)(nil),               // 115: masir.daemon.v1.CheckUpdateResponse
-	(*IgnoreUpdateRequest)(nil),               // 116: masir.daemon.v1.IgnoreUpdateRequest
-	(*IgnoreUpdateResponse)(nil),              // 117: masir.daemon.v1.IgnoreUpdateResponse
-	(*StartUpdateRequest)(nil),                // 118: masir.daemon.v1.StartUpdateRequest
-	(*StartUpdateResponse)(nil),               // 119: masir.daemon.v1.StartUpdateResponse
-	(*PauseUpdateRequest)(nil),                // 120: masir.daemon.v1.PauseUpdateRequest
-	(*PauseUpdateResponse)(nil),               // 121: masir.daemon.v1.PauseUpdateResponse
-	(*ResumeUpdateRequest)(nil),               // 122: masir.daemon.v1.ResumeUpdateRequest
-	(*ResumeUpdateResponse)(nil),              // 123: masir.daemon.v1.ResumeUpdateResponse
-	(*StopUpdateRequest)(nil),                 // 124: masir.daemon.v1.StopUpdateRequest
-	(*StopUpdateResponse)(nil),                // 125: masir.daemon.v1.StopUpdateResponse
-	(*WatchUpdateRequest)(nil),                // 126: masir.daemon.v1.WatchUpdateRequest
-	(*WatchUpdateResponse)(nil),               // 127: masir.daemon.v1.WatchUpdateResponse
-	(*GeoCategory)(nil),                       // 128: masir.daemon.v1.GeoCategory
-	(*ListGeoCategoriesRequest)(nil),          // 129: masir.daemon.v1.ListGeoCategoriesRequest
-	(*ListGeoCategoriesResponse)(nil),         // 130: masir.daemon.v1.ListGeoCategoriesResponse
-	(*ImportDesktopUpdateRequest)(nil),        // 131: masir.daemon.v1.ImportDesktopUpdateRequest
-	(*ImportDesktopUpdateResponse)(nil),       // 132: masir.daemon.v1.ImportDesktopUpdateResponse
-	(*GetSubscriptionConfigJSONRequest)(nil),  // 133: masir.daemon.v1.GetSubscriptionConfigJSONRequest
-	(*GetSubscriptionConfigJSONResponse)(nil), // 134: masir.daemon.v1.GetSubscriptionConfigJSONResponse
-	(*ImportLocalConfigsRequest)(nil),         // 135: masir.daemon.v1.ImportLocalConfigsRequest
-	(*ImportLocalConfigsResponse)(nil),        // 136: masir.daemon.v1.ImportLocalConfigsResponse
-	(*DuplicateConfigRequest)(nil),            // 137: masir.daemon.v1.DuplicateConfigRequest
-	(*DuplicateConfigResponse)(nil),           // 138: masir.daemon.v1.DuplicateConfigResponse
-	(*AlterLocalConfigRequest)(nil),           // 139: masir.daemon.v1.AlterLocalConfigRequest
-	(*AlterLocalConfigResponse)(nil),          // 140: masir.daemon.v1.AlterLocalConfigResponse
-	(*GetConfigShareLinkRequest)(nil),         // 141: masir.daemon.v1.GetConfigShareLinkRequest
-	(*GetConfigShareLinkResponse)(nil),        // 142: masir.daemon.v1.GetConfigShareLinkResponse
-	(*GetSiteIconRequest)(nil),                // 143: masir.daemon.v1.GetSiteIconRequest
-	(*GetSiteIconResponse)(nil),               // 144: masir.daemon.v1.GetSiteIconResponse
-	(*RemoveLocalConfigRequest)(nil),          // 145: masir.daemon.v1.RemoveLocalConfigRequest
-	(*RemoveLocalConfigResponse)(nil),         // 146: masir.daemon.v1.RemoveLocalConfigResponse
+	(*StartTunTrialRequest)(nil),              // 33: masir.daemon.v1.StartTunTrialRequest
+	(*StartTunTrialResponse)(nil),             // 34: masir.daemon.v1.StartTunTrialResponse
+	(*EndTunTrialRequest)(nil),                // 35: masir.daemon.v1.EndTunTrialRequest
+	(*EndTunTrialResponse)(nil),               // 36: masir.daemon.v1.EndTunTrialResponse
+	(*StreamLogsRequest)(nil),                 // 37: masir.daemon.v1.StreamLogsRequest
+	(*StreamLogsResponse)(nil),                // 38: masir.daemon.v1.StreamLogsResponse
+	(*CaptureEventRequest)(nil),               // 39: masir.daemon.v1.CaptureEventRequest
+	(*CaptureEventResponse)(nil),              // 40: masir.daemon.v1.CaptureEventResponse
+	(*LogEntry)(nil),                          // 41: masir.daemon.v1.LogEntry
+	(*GetXrayVersionRequest)(nil),             // 42: masir.daemon.v1.GetXrayVersionRequest
+	(*GetXrayVersionResponse)(nil),            // 43: masir.daemon.v1.GetXrayVersionResponse
+	(*GetXrayConfigRequest)(nil),              // 44: masir.daemon.v1.GetXrayConfigRequest
+	(*GetXrayConfigResponse)(nil),             // 45: masir.daemon.v1.GetXrayConfigResponse
+	(*TestLatencyRequest)(nil),                // 46: masir.daemon.v1.TestLatencyRequest
+	(*TestLatencyResponse)(nil),               // 47: masir.daemon.v1.TestLatencyResponse
+	(*CancelLatencyTestRequest)(nil),          // 48: masir.daemon.v1.CancelLatencyTestRequest
+	(*CancelLatencyTestResponse)(nil),         // 49: masir.daemon.v1.CancelLatencyTestResponse
+	(*RoutingRule)(nil),                       // 50: masir.daemon.v1.RoutingRule
+	(*RuleProblem)(nil),                       // 51: masir.daemon.v1.RuleProblem
+	(*CheckRulesRequest)(nil),                 // 52: masir.daemon.v1.CheckRulesRequest
+	(*CheckRulesResponse)(nil),                // 53: masir.daemon.v1.CheckRulesResponse
+	(*SetRuleEnabledRequest)(nil),             // 54: masir.daemon.v1.SetRuleEnabledRequest
+	(*SetRuleEnabledResponse)(nil),            // 55: masir.daemon.v1.SetRuleEnabledResponse
+	(*ListRoutingRulesRequest)(nil),           // 56: masir.daemon.v1.ListRoutingRulesRequest
+	(*ListRoutingRulesResponse)(nil),          // 57: masir.daemon.v1.ListRoutingRulesResponse
+	(*AddRoutingRequest)(nil),                 // 58: masir.daemon.v1.AddRoutingRequest
+	(*AddRoutingResponse)(nil),                // 59: masir.daemon.v1.AddRoutingResponse
+	(*RemoveRoutingRequest)(nil),              // 60: masir.daemon.v1.RemoveRoutingRequest
+	(*RemoveRoutingResponse)(nil),             // 61: masir.daemon.v1.RemoveRoutingResponse
+	(*AlterRoutingRequest)(nil),               // 62: masir.daemon.v1.AlterRoutingRequest
+	(*AlterRoutingResponse)(nil),              // 63: masir.daemon.v1.AlterRoutingResponse
+	(*MoveRoutingRequest)(nil),                // 64: masir.daemon.v1.MoveRoutingRequest
+	(*MoveRoutingResponse)(nil),               // 65: masir.daemon.v1.MoveRoutingResponse
+	(*MoveRulesRequest)(nil),                  // 66: masir.daemon.v1.MoveRulesRequest
+	(*MoveRulesResponse)(nil),                 // 67: masir.daemon.v1.MoveRulesResponse
+	(*TestRoutingRequest)(nil),                // 68: masir.daemon.v1.TestRoutingRequest
+	(*TestRoutingResponse)(nil),               // 69: masir.daemon.v1.TestRoutingResponse
+	(*TaggedConfig)(nil),                      // 70: masir.daemon.v1.TaggedConfig
+	(*ListInboundsRequest)(nil),               // 71: masir.daemon.v1.ListInboundsRequest
+	(*ListInboundsResponse)(nil),              // 72: masir.daemon.v1.ListInboundsResponse
+	(*ListOutboundsRequest)(nil),              // 73: masir.daemon.v1.ListOutboundsRequest
+	(*ListOutboundsResponse)(nil),             // 74: masir.daemon.v1.ListOutboundsResponse
+	(*AddInboundRequest)(nil),                 // 75: masir.daemon.v1.AddInboundRequest
+	(*AddInboundResponse)(nil),                // 76: masir.daemon.v1.AddInboundResponse
+	(*RemoveInboundRequest)(nil),              // 77: masir.daemon.v1.RemoveInboundRequest
+	(*RemoveInboundResponse)(nil),             // 78: masir.daemon.v1.RemoveInboundResponse
+	(*AlterInboundRequest)(nil),               // 79: masir.daemon.v1.AlterInboundRequest
+	(*AlterInboundResponse)(nil),              // 80: masir.daemon.v1.AlterInboundResponse
+	(*AddOutboundRequest)(nil),                // 81: masir.daemon.v1.AddOutboundRequest
+	(*AddOutboundResponse)(nil),               // 82: masir.daemon.v1.AddOutboundResponse
+	(*RemoveOutboundRequest)(nil),             // 83: masir.daemon.v1.RemoveOutboundRequest
+	(*RemoveOutboundResponse)(nil),            // 84: masir.daemon.v1.RemoveOutboundResponse
+	(*AlterOutboundRequest)(nil),              // 85: masir.daemon.v1.AlterOutboundRequest
+	(*AlterOutboundResponse)(nil),             // 86: masir.daemon.v1.AlterOutboundResponse
+	(*Subscription)(nil),                      // 87: masir.daemon.v1.Subscription
+	(*SkippedServer)(nil),                     // 88: masir.daemon.v1.SkippedServer
+	(*Usage)(nil),                             // 89: masir.daemon.v1.Usage
+	(*SubscriptionConfig)(nil),                // 90: masir.daemon.v1.SubscriptionConfig
+	(*LatencyResult)(nil),                     // 91: masir.daemon.v1.LatencyResult
+	(*ListSubscriptionsRequest)(nil),          // 92: masir.daemon.v1.ListSubscriptionsRequest
+	(*ListSubscriptionsResponse)(nil),         // 93: masir.daemon.v1.ListSubscriptionsResponse
+	(*MoveSubscriptionsRequest)(nil),          // 94: masir.daemon.v1.MoveSubscriptionsRequest
+	(*MoveSubscriptionsResponse)(nil),         // 95: masir.daemon.v1.MoveSubscriptionsResponse
+	(*MoveConfigsRequest)(nil),                // 96: masir.daemon.v1.MoveConfigsRequest
+	(*MoveConfigsResponse)(nil),               // 97: masir.daemon.v1.MoveConfigsResponse
+	(*ResetConfigOrderRequest)(nil),           // 98: masir.daemon.v1.ResetConfigOrderRequest
+	(*ResetConfigOrderResponse)(nil),          // 99: masir.daemon.v1.ResetConfigOrderResponse
+	(*GetSubscriptionRequest)(nil),            // 100: masir.daemon.v1.GetSubscriptionRequest
+	(*GetSubscriptionResponse)(nil),           // 101: masir.daemon.v1.GetSubscriptionResponse
+	(*AddSubscriptionRequest)(nil),            // 102: masir.daemon.v1.AddSubscriptionRequest
+	(*AddSubscriptionResponse)(nil),           // 103: masir.daemon.v1.AddSubscriptionResponse
+	(*AlterSubscriptionRequest)(nil),          // 104: masir.daemon.v1.AlterSubscriptionRequest
+	(*AlterSubscriptionResponse)(nil),         // 105: masir.daemon.v1.AlterSubscriptionResponse
+	(*RemoveSubscriptionRequest)(nil),         // 106: masir.daemon.v1.RemoveSubscriptionRequest
+	(*RemoveSubscriptionResponse)(nil),        // 107: masir.daemon.v1.RemoveSubscriptionResponse
+	(*UpdateSubscriptionRequest)(nil),         // 108: masir.daemon.v1.UpdateSubscriptionRequest
+	(*UpdateSubscriptionResponse)(nil),        // 109: masir.daemon.v1.UpdateSubscriptionResponse
+	(*TestSubscriptionLatencyRequest)(nil),    // 110: masir.daemon.v1.TestSubscriptionLatencyRequest
+	(*TestSubscriptionLatencyResponse)(nil),   // 111: masir.daemon.v1.TestSubscriptionLatencyResponse
+	(*SelectConfigRequest)(nil),               // 112: masir.daemon.v1.SelectConfigRequest
+	(*SelectConfigResponse)(nil),              // 113: masir.daemon.v1.SelectConfigResponse
+	(*GetActiveConfigRequest)(nil),            // 114: masir.daemon.v1.GetActiveConfigRequest
+	(*GetActiveConfigResponse)(nil),           // 115: masir.daemon.v1.GetActiveConfigResponse
+	(*ReleaseInfo)(nil),                       // 116: masir.daemon.v1.ReleaseInfo
+	(*UpdateJob)(nil),                         // 117: masir.daemon.v1.UpdateJob
+	(*CheckUpdateRequest)(nil),                // 118: masir.daemon.v1.CheckUpdateRequest
+	(*CheckUpdateResponse)(nil),               // 119: masir.daemon.v1.CheckUpdateResponse
+	(*IgnoreUpdateRequest)(nil),               // 120: masir.daemon.v1.IgnoreUpdateRequest
+	(*IgnoreUpdateResponse)(nil),              // 121: masir.daemon.v1.IgnoreUpdateResponse
+	(*StartUpdateRequest)(nil),                // 122: masir.daemon.v1.StartUpdateRequest
+	(*StartUpdateResponse)(nil),               // 123: masir.daemon.v1.StartUpdateResponse
+	(*PauseUpdateRequest)(nil),                // 124: masir.daemon.v1.PauseUpdateRequest
+	(*PauseUpdateResponse)(nil),               // 125: masir.daemon.v1.PauseUpdateResponse
+	(*ResumeUpdateRequest)(nil),               // 126: masir.daemon.v1.ResumeUpdateRequest
+	(*ResumeUpdateResponse)(nil),              // 127: masir.daemon.v1.ResumeUpdateResponse
+	(*StopUpdateRequest)(nil),                 // 128: masir.daemon.v1.StopUpdateRequest
+	(*StopUpdateResponse)(nil),                // 129: masir.daemon.v1.StopUpdateResponse
+	(*WatchUpdateRequest)(nil),                // 130: masir.daemon.v1.WatchUpdateRequest
+	(*WatchUpdateResponse)(nil),               // 131: masir.daemon.v1.WatchUpdateResponse
+	(*GeoCategory)(nil),                       // 132: masir.daemon.v1.GeoCategory
+	(*ListGeoCategoriesRequest)(nil),          // 133: masir.daemon.v1.ListGeoCategoriesRequest
+	(*ListGeoCategoriesResponse)(nil),         // 134: masir.daemon.v1.ListGeoCategoriesResponse
+	(*ImportDesktopUpdateRequest)(nil),        // 135: masir.daemon.v1.ImportDesktopUpdateRequest
+	(*ImportDesktopUpdateResponse)(nil),       // 136: masir.daemon.v1.ImportDesktopUpdateResponse
+	(*GetSubscriptionConfigJSONRequest)(nil),  // 137: masir.daemon.v1.GetSubscriptionConfigJSONRequest
+	(*GetSubscriptionConfigJSONResponse)(nil), // 138: masir.daemon.v1.GetSubscriptionConfigJSONResponse
+	(*ImportLocalConfigsRequest)(nil),         // 139: masir.daemon.v1.ImportLocalConfigsRequest
+	(*ImportLocalConfigsResponse)(nil),        // 140: masir.daemon.v1.ImportLocalConfigsResponse
+	(*DuplicateConfigRequest)(nil),            // 141: masir.daemon.v1.DuplicateConfigRequest
+	(*DuplicateConfigResponse)(nil),           // 142: masir.daemon.v1.DuplicateConfigResponse
+	(*AlterLocalConfigRequest)(nil),           // 143: masir.daemon.v1.AlterLocalConfigRequest
+	(*AlterLocalConfigResponse)(nil),          // 144: masir.daemon.v1.AlterLocalConfigResponse
+	(*GetConfigShareLinkRequest)(nil),         // 145: masir.daemon.v1.GetConfigShareLinkRequest
+	(*GetConfigShareLinkResponse)(nil),        // 146: masir.daemon.v1.GetConfigShareLinkResponse
+	(*GetSiteIconRequest)(nil),                // 147: masir.daemon.v1.GetSiteIconRequest
+	(*GetSiteIconResponse)(nil),               // 148: masir.daemon.v1.GetSiteIconResponse
+	(*RemoveLocalConfigRequest)(nil),          // 149: masir.daemon.v1.RemoveLocalConfigRequest
+	(*RemoveLocalConfigResponse)(nil),         // 150: masir.daemon.v1.RemoveLocalConfigResponse
 }
 var file_masir_daemon_v1_daemon_proto_depIdxs = []int32{
 	21,  // 0: masir.daemon.v1.Status.settings:type_name -> masir.daemon.v1.Settings
-	112, // 1: masir.daemon.v1.Status.latest_release:type_name -> masir.daemon.v1.ReleaseInfo
-	47,  // 2: masir.daemon.v1.Status.rule_problems:type_name -> masir.daemon.v1.RuleProblem
+	116, // 1: masir.daemon.v1.Status.latest_release:type_name -> masir.daemon.v1.ReleaseInfo
+	51,  // 2: masir.daemon.v1.Status.rule_problems:type_name -> masir.daemon.v1.RuleProblem
 	13,  // 3: masir.daemon.v1.Status.outbound_traffic:type_name -> masir.daemon.v1.OutboundTraffic
 	6,   // 4: masir.daemon.v1.GetStatusResponse.status:type_name -> masir.daemon.v1.Status
 	6,   // 5: masir.daemon.v1.WatchStatusResponse.status:type_name -> masir.daemon.v1.Status
@@ -8910,176 +9116,180 @@ var file_masir_daemon_v1_daemon_proto_depIdxs = []int32{
 	3,   // 14: masir.daemon.v1.UpdateSettingsRequest.update_channel:type_name -> masir.daemon.v1.UpdateChannel
 	21,  // 15: masir.daemon.v1.UpdateSettingsResponse.settings:type_name -> masir.daemon.v1.Settings
 	0,   // 16: masir.daemon.v1.SetFallbackRequest.fallback:type_name -> masir.daemon.v1.Fallback
-	37,  // 17: masir.daemon.v1.StreamLogsResponse.entry:type_name -> masir.daemon.v1.LogEntry
+	41,  // 17: masir.daemon.v1.StreamLogsResponse.entry:type_name -> masir.daemon.v1.LogEntry
 	1,   // 18: masir.daemon.v1.RoutingRule.when_missing:type_name -> masir.daemon.v1.MissingServer
-	47,  // 19: masir.daemon.v1.CheckRulesResponse.problems:type_name -> masir.daemon.v1.RuleProblem
-	46,  // 20: masir.daemon.v1.ListRoutingRulesResponse.rules:type_name -> masir.daemon.v1.RoutingRule
+	51,  // 19: masir.daemon.v1.CheckRulesResponse.problems:type_name -> masir.daemon.v1.RuleProblem
+	50,  // 20: masir.daemon.v1.ListRoutingRulesResponse.rules:type_name -> masir.daemon.v1.RoutingRule
 	1,   // 21: masir.daemon.v1.AddRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
 	1,   // 22: masir.daemon.v1.AlterRoutingRequest.when_missing:type_name -> masir.daemon.v1.MissingServer
-	66,  // 23: masir.daemon.v1.ListInboundsResponse.inbounds:type_name -> masir.daemon.v1.TaggedConfig
-	66,  // 24: masir.daemon.v1.ListOutboundsResponse.outbounds:type_name -> masir.daemon.v1.TaggedConfig
-	85,  // 25: masir.daemon.v1.Subscription.usage:type_name -> masir.daemon.v1.Usage
-	86,  // 26: masir.daemon.v1.Subscription.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	84,  // 27: masir.daemon.v1.Subscription.skipped:type_name -> masir.daemon.v1.SkippedServer
-	87,  // 28: masir.daemon.v1.SubscriptionConfig.latency:type_name -> masir.daemon.v1.LatencyResult
-	83,  // 29: masir.daemon.v1.ListSubscriptionsResponse.subscriptions:type_name -> masir.daemon.v1.Subscription
-	83,  // 30: masir.daemon.v1.GetSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	86,  // 31: masir.daemon.v1.GetSubscriptionResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	83,  // 32: masir.daemon.v1.AddSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	83,  // 33: masir.daemon.v1.AlterSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	83,  // 34: masir.daemon.v1.UpdateSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
-	87,  // 35: masir.daemon.v1.TestSubscriptionLatencyResponse.result:type_name -> masir.daemon.v1.LatencyResult
-	86,  // 36: masir.daemon.v1.GetActiveConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	70,  // 23: masir.daemon.v1.ListInboundsResponse.inbounds:type_name -> masir.daemon.v1.TaggedConfig
+	70,  // 24: masir.daemon.v1.ListOutboundsResponse.outbounds:type_name -> masir.daemon.v1.TaggedConfig
+	89,  // 25: masir.daemon.v1.Subscription.usage:type_name -> masir.daemon.v1.Usage
+	90,  // 26: masir.daemon.v1.Subscription.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	88,  // 27: masir.daemon.v1.Subscription.skipped:type_name -> masir.daemon.v1.SkippedServer
+	91,  // 28: masir.daemon.v1.SubscriptionConfig.latency:type_name -> masir.daemon.v1.LatencyResult
+	87,  // 29: masir.daemon.v1.ListSubscriptionsResponse.subscriptions:type_name -> masir.daemon.v1.Subscription
+	87,  // 30: masir.daemon.v1.GetSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	90,  // 31: masir.daemon.v1.GetSubscriptionResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	87,  // 32: masir.daemon.v1.AddSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	87,  // 33: masir.daemon.v1.AlterSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	87,  // 34: masir.daemon.v1.UpdateSubscriptionResponse.subscription:type_name -> masir.daemon.v1.Subscription
+	91,  // 35: masir.daemon.v1.TestSubscriptionLatencyResponse.result:type_name -> masir.daemon.v1.LatencyResult
+	90,  // 36: masir.daemon.v1.GetActiveConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
 	3,   // 37: masir.daemon.v1.ReleaseInfo.channel:type_name -> masir.daemon.v1.UpdateChannel
 	2,   // 38: masir.daemon.v1.UpdateJob.target:type_name -> masir.daemon.v1.UpdateTarget
 	4,   // 39: masir.daemon.v1.UpdateJob.state:type_name -> masir.daemon.v1.UpdateState
-	47,  // 40: masir.daemon.v1.UpdateJob.blocked_rules:type_name -> masir.daemon.v1.RuleProblem
+	51,  // 40: masir.daemon.v1.UpdateJob.blocked_rules:type_name -> masir.daemon.v1.RuleProblem
 	3,   // 41: masir.daemon.v1.CheckUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	112, // 42: masir.daemon.v1.CheckUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
+	116, // 42: masir.daemon.v1.CheckUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
 	3,   // 43: masir.daemon.v1.IgnoreUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	112, // 44: masir.daemon.v1.IgnoreUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
+	116, // 44: masir.daemon.v1.IgnoreUpdateResponse.release:type_name -> masir.daemon.v1.ReleaseInfo
 	2,   // 45: masir.daemon.v1.StartUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
 	3,   // 46: masir.daemon.v1.StartUpdateRequest.channel:type_name -> masir.daemon.v1.UpdateChannel
-	113, // 47: masir.daemon.v1.StartUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	117, // 47: masir.daemon.v1.StartUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
 	2,   // 48: masir.daemon.v1.PauseUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	113, // 49: masir.daemon.v1.PauseUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	117, // 49: masir.daemon.v1.PauseUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
 	2,   // 50: masir.daemon.v1.ResumeUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	113, // 51: masir.daemon.v1.ResumeUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	117, // 51: masir.daemon.v1.ResumeUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
 	2,   // 52: masir.daemon.v1.StopUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	113, // 53: masir.daemon.v1.StopUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	117, // 53: masir.daemon.v1.StopUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
 	2,   // 54: masir.daemon.v1.WatchUpdateRequest.target:type_name -> masir.daemon.v1.UpdateTarget
-	113, // 55: masir.daemon.v1.WatchUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
+	117, // 55: masir.daemon.v1.WatchUpdateResponse.job:type_name -> masir.daemon.v1.UpdateJob
 	5,   // 56: masir.daemon.v1.ListGeoCategoriesRequest.kind:type_name -> masir.daemon.v1.GeoKind
-	128, // 57: masir.daemon.v1.ListGeoCategoriesResponse.categories:type_name -> masir.daemon.v1.GeoCategory
-	86,  // 58: masir.daemon.v1.ImportLocalConfigsResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
-	86,  // 59: masir.daemon.v1.DuplicateConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
-	86,  // 60: masir.daemon.v1.AlterLocalConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
-	38,  // 61: masir.daemon.v1.DaemonService.GetXrayVersion:input_type -> masir.daemon.v1.GetXrayVersionRequest
-	40,  // 62: masir.daemon.v1.DaemonService.GetXrayConfig:input_type -> masir.daemon.v1.GetXrayConfigRequest
+	132, // 57: masir.daemon.v1.ListGeoCategoriesResponse.categories:type_name -> masir.daemon.v1.GeoCategory
+	90,  // 58: masir.daemon.v1.ImportLocalConfigsResponse.configs:type_name -> masir.daemon.v1.SubscriptionConfig
+	90,  // 59: masir.daemon.v1.DuplicateConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	90,  // 60: masir.daemon.v1.AlterLocalConfigResponse.config:type_name -> masir.daemon.v1.SubscriptionConfig
+	42,  // 61: masir.daemon.v1.DaemonService.GetXrayVersion:input_type -> masir.daemon.v1.GetXrayVersionRequest
+	44,  // 62: masir.daemon.v1.DaemonService.GetXrayConfig:input_type -> masir.daemon.v1.GetXrayConfigRequest
 	7,   // 63: masir.daemon.v1.DaemonService.GetStatus:input_type -> masir.daemon.v1.GetStatusRequest
 	9,   // 64: masir.daemon.v1.DaemonService.WatchStatus:input_type -> masir.daemon.v1.WatchStatusRequest
 	17,  // 65: masir.daemon.v1.DaemonService.Shutdown:input_type -> masir.daemon.v1.ShutdownRequest
 	19,  // 66: masir.daemon.v1.DaemonService.Restart:input_type -> masir.daemon.v1.RestartRequest
-	33,  // 67: masir.daemon.v1.DaemonService.StreamLogs:input_type -> masir.daemon.v1.StreamLogsRequest
+	37,  // 67: masir.daemon.v1.DaemonService.StreamLogs:input_type -> masir.daemon.v1.StreamLogsRequest
 	11,  // 68: masir.daemon.v1.DaemonService.WatchTraffic:input_type -> masir.daemon.v1.WatchTrafficRequest
 	15,  // 69: masir.daemon.v1.DaemonService.GetOutboundTraffic:input_type -> masir.daemon.v1.GetOutboundTrafficRequest
-	35,  // 70: masir.daemon.v1.DaemonService.CaptureEvent:input_type -> masir.daemon.v1.CaptureEventRequest
-	42,  // 71: masir.daemon.v1.DaemonService.TestLatency:input_type -> masir.daemon.v1.TestLatencyRequest
-	44,  // 72: masir.daemon.v1.DaemonService.CancelLatencyTest:input_type -> masir.daemon.v1.CancelLatencyTestRequest
+	39,  // 70: masir.daemon.v1.DaemonService.CaptureEvent:input_type -> masir.daemon.v1.CaptureEventRequest
+	46,  // 71: masir.daemon.v1.DaemonService.TestLatency:input_type -> masir.daemon.v1.TestLatencyRequest
+	48,  // 72: masir.daemon.v1.DaemonService.CancelLatencyTest:input_type -> masir.daemon.v1.CancelLatencyTestRequest
 	22,  // 73: masir.daemon.v1.DaemonService.GetSettings:input_type -> masir.daemon.v1.GetSettingsRequest
 	25,  // 74: masir.daemon.v1.DaemonService.UpdateSettings:input_type -> masir.daemon.v1.UpdateSettingsRequest
 	27,  // 75: masir.daemon.v1.DaemonService.SetPower:input_type -> masir.daemon.v1.SetPowerRequest
 	29,  // 76: masir.daemon.v1.DaemonService.SetFallback:input_type -> masir.daemon.v1.SetFallbackRequest
 	31,  // 77: masir.daemon.v1.DaemonService.SetTunEnabled:input_type -> masir.daemon.v1.SetTunEnabledRequest
-	52,  // 78: masir.daemon.v1.DaemonService.ListRoutingRules:input_type -> masir.daemon.v1.ListRoutingRulesRequest
-	54,  // 79: masir.daemon.v1.DaemonService.AddRouting:input_type -> masir.daemon.v1.AddRoutingRequest
-	56,  // 80: masir.daemon.v1.DaemonService.RemoveRouting:input_type -> masir.daemon.v1.RemoveRoutingRequest
-	58,  // 81: masir.daemon.v1.DaemonService.AlterRouting:input_type -> masir.daemon.v1.AlterRoutingRequest
-	60,  // 82: masir.daemon.v1.DaemonService.MoveRouting:input_type -> masir.daemon.v1.MoveRoutingRequest
-	62,  // 83: masir.daemon.v1.DaemonService.MoveRules:input_type -> masir.daemon.v1.MoveRulesRequest
-	64,  // 84: masir.daemon.v1.DaemonService.TestRouting:input_type -> masir.daemon.v1.TestRoutingRequest
-	48,  // 85: masir.daemon.v1.DaemonService.CheckRules:input_type -> masir.daemon.v1.CheckRulesRequest
-	50,  // 86: masir.daemon.v1.DaemonService.SetRuleEnabled:input_type -> masir.daemon.v1.SetRuleEnabledRequest
-	67,  // 87: masir.daemon.v1.DaemonService.ListInbounds:input_type -> masir.daemon.v1.ListInboundsRequest
-	71,  // 88: masir.daemon.v1.DaemonService.AddInbound:input_type -> masir.daemon.v1.AddInboundRequest
-	73,  // 89: masir.daemon.v1.DaemonService.RemoveInbound:input_type -> masir.daemon.v1.RemoveInboundRequest
-	75,  // 90: masir.daemon.v1.DaemonService.AlterInbound:input_type -> masir.daemon.v1.AlterInboundRequest
-	69,  // 91: masir.daemon.v1.DaemonService.ListOutbounds:input_type -> masir.daemon.v1.ListOutboundsRequest
-	77,  // 92: masir.daemon.v1.DaemonService.AddOutbound:input_type -> masir.daemon.v1.AddOutboundRequest
-	79,  // 93: masir.daemon.v1.DaemonService.RemoveOutbound:input_type -> masir.daemon.v1.RemoveOutboundRequest
-	81,  // 94: masir.daemon.v1.DaemonService.AlterOutbound:input_type -> masir.daemon.v1.AlterOutboundRequest
-	88,  // 95: masir.daemon.v1.DaemonService.ListSubscriptions:input_type -> masir.daemon.v1.ListSubscriptionsRequest
-	96,  // 96: masir.daemon.v1.DaemonService.GetSubscription:input_type -> masir.daemon.v1.GetSubscriptionRequest
-	133, // 97: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:input_type -> masir.daemon.v1.GetSubscriptionConfigJSONRequest
-	98,  // 98: masir.daemon.v1.DaemonService.AddSubscription:input_type -> masir.daemon.v1.AddSubscriptionRequest
-	100, // 99: masir.daemon.v1.DaemonService.AlterSubscription:input_type -> masir.daemon.v1.AlterSubscriptionRequest
-	102, // 100: masir.daemon.v1.DaemonService.RemoveSubscription:input_type -> masir.daemon.v1.RemoveSubscriptionRequest
-	104, // 101: masir.daemon.v1.DaemonService.UpdateSubscription:input_type -> masir.daemon.v1.UpdateSubscriptionRequest
-	90,  // 102: masir.daemon.v1.DaemonService.MoveSubscriptions:input_type -> masir.daemon.v1.MoveSubscriptionsRequest
-	92,  // 103: masir.daemon.v1.DaemonService.MoveConfigs:input_type -> masir.daemon.v1.MoveConfigsRequest
-	94,  // 104: masir.daemon.v1.DaemonService.ResetConfigOrder:input_type -> masir.daemon.v1.ResetConfigOrderRequest
-	135, // 105: masir.daemon.v1.DaemonService.ImportLocalConfigs:input_type -> masir.daemon.v1.ImportLocalConfigsRequest
-	137, // 106: masir.daemon.v1.DaemonService.DuplicateConfig:input_type -> masir.daemon.v1.DuplicateConfigRequest
-	139, // 107: masir.daemon.v1.DaemonService.AlterLocalConfig:input_type -> masir.daemon.v1.AlterLocalConfigRequest
-	145, // 108: masir.daemon.v1.DaemonService.RemoveLocalConfig:input_type -> masir.daemon.v1.RemoveLocalConfigRequest
-	141, // 109: masir.daemon.v1.DaemonService.GetConfigShareLink:input_type -> masir.daemon.v1.GetConfigShareLinkRequest
-	143, // 110: masir.daemon.v1.DaemonService.GetSiteIcon:input_type -> masir.daemon.v1.GetSiteIconRequest
-	106, // 111: masir.daemon.v1.DaemonService.TestSubscriptionLatency:input_type -> masir.daemon.v1.TestSubscriptionLatencyRequest
-	108, // 112: masir.daemon.v1.DaemonService.SelectConfig:input_type -> masir.daemon.v1.SelectConfigRequest
-	110, // 113: masir.daemon.v1.DaemonService.GetActiveConfig:input_type -> masir.daemon.v1.GetActiveConfigRequest
-	114, // 114: masir.daemon.v1.DaemonService.CheckUpdate:input_type -> masir.daemon.v1.CheckUpdateRequest
-	116, // 115: masir.daemon.v1.DaemonService.IgnoreUpdate:input_type -> masir.daemon.v1.IgnoreUpdateRequest
-	131, // 116: masir.daemon.v1.DaemonService.ImportDesktopUpdate:input_type -> masir.daemon.v1.ImportDesktopUpdateRequest
-	118, // 117: masir.daemon.v1.DaemonService.StartUpdate:input_type -> masir.daemon.v1.StartUpdateRequest
-	120, // 118: masir.daemon.v1.DaemonService.PauseUpdate:input_type -> masir.daemon.v1.PauseUpdateRequest
-	122, // 119: masir.daemon.v1.DaemonService.ResumeUpdate:input_type -> masir.daemon.v1.ResumeUpdateRequest
-	124, // 120: masir.daemon.v1.DaemonService.StopUpdate:input_type -> masir.daemon.v1.StopUpdateRequest
-	126, // 121: masir.daemon.v1.DaemonService.WatchUpdate:input_type -> masir.daemon.v1.WatchUpdateRequest
-	129, // 122: masir.daemon.v1.DaemonService.ListGeoCategories:input_type -> masir.daemon.v1.ListGeoCategoriesRequest
-	39,  // 123: masir.daemon.v1.DaemonService.GetXrayVersion:output_type -> masir.daemon.v1.GetXrayVersionResponse
-	41,  // 124: masir.daemon.v1.DaemonService.GetXrayConfig:output_type -> masir.daemon.v1.GetXrayConfigResponse
-	8,   // 125: masir.daemon.v1.DaemonService.GetStatus:output_type -> masir.daemon.v1.GetStatusResponse
-	10,  // 126: masir.daemon.v1.DaemonService.WatchStatus:output_type -> masir.daemon.v1.WatchStatusResponse
-	18,  // 127: masir.daemon.v1.DaemonService.Shutdown:output_type -> masir.daemon.v1.ShutdownResponse
-	20,  // 128: masir.daemon.v1.DaemonService.Restart:output_type -> masir.daemon.v1.RestartResponse
-	34,  // 129: masir.daemon.v1.DaemonService.StreamLogs:output_type -> masir.daemon.v1.StreamLogsResponse
-	12,  // 130: masir.daemon.v1.DaemonService.WatchTraffic:output_type -> masir.daemon.v1.WatchTrafficResponse
-	16,  // 131: masir.daemon.v1.DaemonService.GetOutboundTraffic:output_type -> masir.daemon.v1.GetOutboundTrafficResponse
-	36,  // 132: masir.daemon.v1.DaemonService.CaptureEvent:output_type -> masir.daemon.v1.CaptureEventResponse
-	43,  // 133: masir.daemon.v1.DaemonService.TestLatency:output_type -> masir.daemon.v1.TestLatencyResponse
-	45,  // 134: masir.daemon.v1.DaemonService.CancelLatencyTest:output_type -> masir.daemon.v1.CancelLatencyTestResponse
-	23,  // 135: masir.daemon.v1.DaemonService.GetSettings:output_type -> masir.daemon.v1.GetSettingsResponse
-	26,  // 136: masir.daemon.v1.DaemonService.UpdateSettings:output_type -> masir.daemon.v1.UpdateSettingsResponse
-	28,  // 137: masir.daemon.v1.DaemonService.SetPower:output_type -> masir.daemon.v1.SetPowerResponse
-	30,  // 138: masir.daemon.v1.DaemonService.SetFallback:output_type -> masir.daemon.v1.SetFallbackResponse
-	32,  // 139: masir.daemon.v1.DaemonService.SetTunEnabled:output_type -> masir.daemon.v1.SetTunEnabledResponse
-	53,  // 140: masir.daemon.v1.DaemonService.ListRoutingRules:output_type -> masir.daemon.v1.ListRoutingRulesResponse
-	55,  // 141: masir.daemon.v1.DaemonService.AddRouting:output_type -> masir.daemon.v1.AddRoutingResponse
-	57,  // 142: masir.daemon.v1.DaemonService.RemoveRouting:output_type -> masir.daemon.v1.RemoveRoutingResponse
-	59,  // 143: masir.daemon.v1.DaemonService.AlterRouting:output_type -> masir.daemon.v1.AlterRoutingResponse
-	61,  // 144: masir.daemon.v1.DaemonService.MoveRouting:output_type -> masir.daemon.v1.MoveRoutingResponse
-	63,  // 145: masir.daemon.v1.DaemonService.MoveRules:output_type -> masir.daemon.v1.MoveRulesResponse
-	65,  // 146: masir.daemon.v1.DaemonService.TestRouting:output_type -> masir.daemon.v1.TestRoutingResponse
-	49,  // 147: masir.daemon.v1.DaemonService.CheckRules:output_type -> masir.daemon.v1.CheckRulesResponse
-	51,  // 148: masir.daemon.v1.DaemonService.SetRuleEnabled:output_type -> masir.daemon.v1.SetRuleEnabledResponse
-	68,  // 149: masir.daemon.v1.DaemonService.ListInbounds:output_type -> masir.daemon.v1.ListInboundsResponse
-	72,  // 150: masir.daemon.v1.DaemonService.AddInbound:output_type -> masir.daemon.v1.AddInboundResponse
-	74,  // 151: masir.daemon.v1.DaemonService.RemoveInbound:output_type -> masir.daemon.v1.RemoveInboundResponse
-	76,  // 152: masir.daemon.v1.DaemonService.AlterInbound:output_type -> masir.daemon.v1.AlterInboundResponse
-	70,  // 153: masir.daemon.v1.DaemonService.ListOutbounds:output_type -> masir.daemon.v1.ListOutboundsResponse
-	78,  // 154: masir.daemon.v1.DaemonService.AddOutbound:output_type -> masir.daemon.v1.AddOutboundResponse
-	80,  // 155: masir.daemon.v1.DaemonService.RemoveOutbound:output_type -> masir.daemon.v1.RemoveOutboundResponse
-	82,  // 156: masir.daemon.v1.DaemonService.AlterOutbound:output_type -> masir.daemon.v1.AlterOutboundResponse
-	89,  // 157: masir.daemon.v1.DaemonService.ListSubscriptions:output_type -> masir.daemon.v1.ListSubscriptionsResponse
-	97,  // 158: masir.daemon.v1.DaemonService.GetSubscription:output_type -> masir.daemon.v1.GetSubscriptionResponse
-	134, // 159: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:output_type -> masir.daemon.v1.GetSubscriptionConfigJSONResponse
-	99,  // 160: masir.daemon.v1.DaemonService.AddSubscription:output_type -> masir.daemon.v1.AddSubscriptionResponse
-	101, // 161: masir.daemon.v1.DaemonService.AlterSubscription:output_type -> masir.daemon.v1.AlterSubscriptionResponse
-	103, // 162: masir.daemon.v1.DaemonService.RemoveSubscription:output_type -> masir.daemon.v1.RemoveSubscriptionResponse
-	105, // 163: masir.daemon.v1.DaemonService.UpdateSubscription:output_type -> masir.daemon.v1.UpdateSubscriptionResponse
-	91,  // 164: masir.daemon.v1.DaemonService.MoveSubscriptions:output_type -> masir.daemon.v1.MoveSubscriptionsResponse
-	93,  // 165: masir.daemon.v1.DaemonService.MoveConfigs:output_type -> masir.daemon.v1.MoveConfigsResponse
-	95,  // 166: masir.daemon.v1.DaemonService.ResetConfigOrder:output_type -> masir.daemon.v1.ResetConfigOrderResponse
-	136, // 167: masir.daemon.v1.DaemonService.ImportLocalConfigs:output_type -> masir.daemon.v1.ImportLocalConfigsResponse
-	138, // 168: masir.daemon.v1.DaemonService.DuplicateConfig:output_type -> masir.daemon.v1.DuplicateConfigResponse
-	140, // 169: masir.daemon.v1.DaemonService.AlterLocalConfig:output_type -> masir.daemon.v1.AlterLocalConfigResponse
-	146, // 170: masir.daemon.v1.DaemonService.RemoveLocalConfig:output_type -> masir.daemon.v1.RemoveLocalConfigResponse
-	142, // 171: masir.daemon.v1.DaemonService.GetConfigShareLink:output_type -> masir.daemon.v1.GetConfigShareLinkResponse
-	144, // 172: masir.daemon.v1.DaemonService.GetSiteIcon:output_type -> masir.daemon.v1.GetSiteIconResponse
-	107, // 173: masir.daemon.v1.DaemonService.TestSubscriptionLatency:output_type -> masir.daemon.v1.TestSubscriptionLatencyResponse
-	109, // 174: masir.daemon.v1.DaemonService.SelectConfig:output_type -> masir.daemon.v1.SelectConfigResponse
-	111, // 175: masir.daemon.v1.DaemonService.GetActiveConfig:output_type -> masir.daemon.v1.GetActiveConfigResponse
-	115, // 176: masir.daemon.v1.DaemonService.CheckUpdate:output_type -> masir.daemon.v1.CheckUpdateResponse
-	117, // 177: masir.daemon.v1.DaemonService.IgnoreUpdate:output_type -> masir.daemon.v1.IgnoreUpdateResponse
-	132, // 178: masir.daemon.v1.DaemonService.ImportDesktopUpdate:output_type -> masir.daemon.v1.ImportDesktopUpdateResponse
-	119, // 179: masir.daemon.v1.DaemonService.StartUpdate:output_type -> masir.daemon.v1.StartUpdateResponse
-	121, // 180: masir.daemon.v1.DaemonService.PauseUpdate:output_type -> masir.daemon.v1.PauseUpdateResponse
-	123, // 181: masir.daemon.v1.DaemonService.ResumeUpdate:output_type -> masir.daemon.v1.ResumeUpdateResponse
-	125, // 182: masir.daemon.v1.DaemonService.StopUpdate:output_type -> masir.daemon.v1.StopUpdateResponse
-	127, // 183: masir.daemon.v1.DaemonService.WatchUpdate:output_type -> masir.daemon.v1.WatchUpdateResponse
-	130, // 184: masir.daemon.v1.DaemonService.ListGeoCategories:output_type -> masir.daemon.v1.ListGeoCategoriesResponse
-	123, // [123:185] is the sub-list for method output_type
-	61,  // [61:123] is the sub-list for method input_type
+	33,  // 78: masir.daemon.v1.DaemonService.StartTunTrial:input_type -> masir.daemon.v1.StartTunTrialRequest
+	35,  // 79: masir.daemon.v1.DaemonService.EndTunTrial:input_type -> masir.daemon.v1.EndTunTrialRequest
+	56,  // 80: masir.daemon.v1.DaemonService.ListRoutingRules:input_type -> masir.daemon.v1.ListRoutingRulesRequest
+	58,  // 81: masir.daemon.v1.DaemonService.AddRouting:input_type -> masir.daemon.v1.AddRoutingRequest
+	60,  // 82: masir.daemon.v1.DaemonService.RemoveRouting:input_type -> masir.daemon.v1.RemoveRoutingRequest
+	62,  // 83: masir.daemon.v1.DaemonService.AlterRouting:input_type -> masir.daemon.v1.AlterRoutingRequest
+	64,  // 84: masir.daemon.v1.DaemonService.MoveRouting:input_type -> masir.daemon.v1.MoveRoutingRequest
+	66,  // 85: masir.daemon.v1.DaemonService.MoveRules:input_type -> masir.daemon.v1.MoveRulesRequest
+	68,  // 86: masir.daemon.v1.DaemonService.TestRouting:input_type -> masir.daemon.v1.TestRoutingRequest
+	52,  // 87: masir.daemon.v1.DaemonService.CheckRules:input_type -> masir.daemon.v1.CheckRulesRequest
+	54,  // 88: masir.daemon.v1.DaemonService.SetRuleEnabled:input_type -> masir.daemon.v1.SetRuleEnabledRequest
+	71,  // 89: masir.daemon.v1.DaemonService.ListInbounds:input_type -> masir.daemon.v1.ListInboundsRequest
+	75,  // 90: masir.daemon.v1.DaemonService.AddInbound:input_type -> masir.daemon.v1.AddInboundRequest
+	77,  // 91: masir.daemon.v1.DaemonService.RemoveInbound:input_type -> masir.daemon.v1.RemoveInboundRequest
+	79,  // 92: masir.daemon.v1.DaemonService.AlterInbound:input_type -> masir.daemon.v1.AlterInboundRequest
+	73,  // 93: masir.daemon.v1.DaemonService.ListOutbounds:input_type -> masir.daemon.v1.ListOutboundsRequest
+	81,  // 94: masir.daemon.v1.DaemonService.AddOutbound:input_type -> masir.daemon.v1.AddOutboundRequest
+	83,  // 95: masir.daemon.v1.DaemonService.RemoveOutbound:input_type -> masir.daemon.v1.RemoveOutboundRequest
+	85,  // 96: masir.daemon.v1.DaemonService.AlterOutbound:input_type -> masir.daemon.v1.AlterOutboundRequest
+	92,  // 97: masir.daemon.v1.DaemonService.ListSubscriptions:input_type -> masir.daemon.v1.ListSubscriptionsRequest
+	100, // 98: masir.daemon.v1.DaemonService.GetSubscription:input_type -> masir.daemon.v1.GetSubscriptionRequest
+	137, // 99: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:input_type -> masir.daemon.v1.GetSubscriptionConfigJSONRequest
+	102, // 100: masir.daemon.v1.DaemonService.AddSubscription:input_type -> masir.daemon.v1.AddSubscriptionRequest
+	104, // 101: masir.daemon.v1.DaemonService.AlterSubscription:input_type -> masir.daemon.v1.AlterSubscriptionRequest
+	106, // 102: masir.daemon.v1.DaemonService.RemoveSubscription:input_type -> masir.daemon.v1.RemoveSubscriptionRequest
+	108, // 103: masir.daemon.v1.DaemonService.UpdateSubscription:input_type -> masir.daemon.v1.UpdateSubscriptionRequest
+	94,  // 104: masir.daemon.v1.DaemonService.MoveSubscriptions:input_type -> masir.daemon.v1.MoveSubscriptionsRequest
+	96,  // 105: masir.daemon.v1.DaemonService.MoveConfigs:input_type -> masir.daemon.v1.MoveConfigsRequest
+	98,  // 106: masir.daemon.v1.DaemonService.ResetConfigOrder:input_type -> masir.daemon.v1.ResetConfigOrderRequest
+	139, // 107: masir.daemon.v1.DaemonService.ImportLocalConfigs:input_type -> masir.daemon.v1.ImportLocalConfigsRequest
+	141, // 108: masir.daemon.v1.DaemonService.DuplicateConfig:input_type -> masir.daemon.v1.DuplicateConfigRequest
+	143, // 109: masir.daemon.v1.DaemonService.AlterLocalConfig:input_type -> masir.daemon.v1.AlterLocalConfigRequest
+	149, // 110: masir.daemon.v1.DaemonService.RemoveLocalConfig:input_type -> masir.daemon.v1.RemoveLocalConfigRequest
+	145, // 111: masir.daemon.v1.DaemonService.GetConfigShareLink:input_type -> masir.daemon.v1.GetConfigShareLinkRequest
+	147, // 112: masir.daemon.v1.DaemonService.GetSiteIcon:input_type -> masir.daemon.v1.GetSiteIconRequest
+	110, // 113: masir.daemon.v1.DaemonService.TestSubscriptionLatency:input_type -> masir.daemon.v1.TestSubscriptionLatencyRequest
+	112, // 114: masir.daemon.v1.DaemonService.SelectConfig:input_type -> masir.daemon.v1.SelectConfigRequest
+	114, // 115: masir.daemon.v1.DaemonService.GetActiveConfig:input_type -> masir.daemon.v1.GetActiveConfigRequest
+	118, // 116: masir.daemon.v1.DaemonService.CheckUpdate:input_type -> masir.daemon.v1.CheckUpdateRequest
+	120, // 117: masir.daemon.v1.DaemonService.IgnoreUpdate:input_type -> masir.daemon.v1.IgnoreUpdateRequest
+	135, // 118: masir.daemon.v1.DaemonService.ImportDesktopUpdate:input_type -> masir.daemon.v1.ImportDesktopUpdateRequest
+	122, // 119: masir.daemon.v1.DaemonService.StartUpdate:input_type -> masir.daemon.v1.StartUpdateRequest
+	124, // 120: masir.daemon.v1.DaemonService.PauseUpdate:input_type -> masir.daemon.v1.PauseUpdateRequest
+	126, // 121: masir.daemon.v1.DaemonService.ResumeUpdate:input_type -> masir.daemon.v1.ResumeUpdateRequest
+	128, // 122: masir.daemon.v1.DaemonService.StopUpdate:input_type -> masir.daemon.v1.StopUpdateRequest
+	130, // 123: masir.daemon.v1.DaemonService.WatchUpdate:input_type -> masir.daemon.v1.WatchUpdateRequest
+	133, // 124: masir.daemon.v1.DaemonService.ListGeoCategories:input_type -> masir.daemon.v1.ListGeoCategoriesRequest
+	43,  // 125: masir.daemon.v1.DaemonService.GetXrayVersion:output_type -> masir.daemon.v1.GetXrayVersionResponse
+	45,  // 126: masir.daemon.v1.DaemonService.GetXrayConfig:output_type -> masir.daemon.v1.GetXrayConfigResponse
+	8,   // 127: masir.daemon.v1.DaemonService.GetStatus:output_type -> masir.daemon.v1.GetStatusResponse
+	10,  // 128: masir.daemon.v1.DaemonService.WatchStatus:output_type -> masir.daemon.v1.WatchStatusResponse
+	18,  // 129: masir.daemon.v1.DaemonService.Shutdown:output_type -> masir.daemon.v1.ShutdownResponse
+	20,  // 130: masir.daemon.v1.DaemonService.Restart:output_type -> masir.daemon.v1.RestartResponse
+	38,  // 131: masir.daemon.v1.DaemonService.StreamLogs:output_type -> masir.daemon.v1.StreamLogsResponse
+	12,  // 132: masir.daemon.v1.DaemonService.WatchTraffic:output_type -> masir.daemon.v1.WatchTrafficResponse
+	16,  // 133: masir.daemon.v1.DaemonService.GetOutboundTraffic:output_type -> masir.daemon.v1.GetOutboundTrafficResponse
+	40,  // 134: masir.daemon.v1.DaemonService.CaptureEvent:output_type -> masir.daemon.v1.CaptureEventResponse
+	47,  // 135: masir.daemon.v1.DaemonService.TestLatency:output_type -> masir.daemon.v1.TestLatencyResponse
+	49,  // 136: masir.daemon.v1.DaemonService.CancelLatencyTest:output_type -> masir.daemon.v1.CancelLatencyTestResponse
+	23,  // 137: masir.daemon.v1.DaemonService.GetSettings:output_type -> masir.daemon.v1.GetSettingsResponse
+	26,  // 138: masir.daemon.v1.DaemonService.UpdateSettings:output_type -> masir.daemon.v1.UpdateSettingsResponse
+	28,  // 139: masir.daemon.v1.DaemonService.SetPower:output_type -> masir.daemon.v1.SetPowerResponse
+	30,  // 140: masir.daemon.v1.DaemonService.SetFallback:output_type -> masir.daemon.v1.SetFallbackResponse
+	32,  // 141: masir.daemon.v1.DaemonService.SetTunEnabled:output_type -> masir.daemon.v1.SetTunEnabledResponse
+	34,  // 142: masir.daemon.v1.DaemonService.StartTunTrial:output_type -> masir.daemon.v1.StartTunTrialResponse
+	36,  // 143: masir.daemon.v1.DaemonService.EndTunTrial:output_type -> masir.daemon.v1.EndTunTrialResponse
+	57,  // 144: masir.daemon.v1.DaemonService.ListRoutingRules:output_type -> masir.daemon.v1.ListRoutingRulesResponse
+	59,  // 145: masir.daemon.v1.DaemonService.AddRouting:output_type -> masir.daemon.v1.AddRoutingResponse
+	61,  // 146: masir.daemon.v1.DaemonService.RemoveRouting:output_type -> masir.daemon.v1.RemoveRoutingResponse
+	63,  // 147: masir.daemon.v1.DaemonService.AlterRouting:output_type -> masir.daemon.v1.AlterRoutingResponse
+	65,  // 148: masir.daemon.v1.DaemonService.MoveRouting:output_type -> masir.daemon.v1.MoveRoutingResponse
+	67,  // 149: masir.daemon.v1.DaemonService.MoveRules:output_type -> masir.daemon.v1.MoveRulesResponse
+	69,  // 150: masir.daemon.v1.DaemonService.TestRouting:output_type -> masir.daemon.v1.TestRoutingResponse
+	53,  // 151: masir.daemon.v1.DaemonService.CheckRules:output_type -> masir.daemon.v1.CheckRulesResponse
+	55,  // 152: masir.daemon.v1.DaemonService.SetRuleEnabled:output_type -> masir.daemon.v1.SetRuleEnabledResponse
+	72,  // 153: masir.daemon.v1.DaemonService.ListInbounds:output_type -> masir.daemon.v1.ListInboundsResponse
+	76,  // 154: masir.daemon.v1.DaemonService.AddInbound:output_type -> masir.daemon.v1.AddInboundResponse
+	78,  // 155: masir.daemon.v1.DaemonService.RemoveInbound:output_type -> masir.daemon.v1.RemoveInboundResponse
+	80,  // 156: masir.daemon.v1.DaemonService.AlterInbound:output_type -> masir.daemon.v1.AlterInboundResponse
+	74,  // 157: masir.daemon.v1.DaemonService.ListOutbounds:output_type -> masir.daemon.v1.ListOutboundsResponse
+	82,  // 158: masir.daemon.v1.DaemonService.AddOutbound:output_type -> masir.daemon.v1.AddOutboundResponse
+	84,  // 159: masir.daemon.v1.DaemonService.RemoveOutbound:output_type -> masir.daemon.v1.RemoveOutboundResponse
+	86,  // 160: masir.daemon.v1.DaemonService.AlterOutbound:output_type -> masir.daemon.v1.AlterOutboundResponse
+	93,  // 161: masir.daemon.v1.DaemonService.ListSubscriptions:output_type -> masir.daemon.v1.ListSubscriptionsResponse
+	101, // 162: masir.daemon.v1.DaemonService.GetSubscription:output_type -> masir.daemon.v1.GetSubscriptionResponse
+	138, // 163: masir.daemon.v1.DaemonService.GetSubscriptionConfigJSON:output_type -> masir.daemon.v1.GetSubscriptionConfigJSONResponse
+	103, // 164: masir.daemon.v1.DaemonService.AddSubscription:output_type -> masir.daemon.v1.AddSubscriptionResponse
+	105, // 165: masir.daemon.v1.DaemonService.AlterSubscription:output_type -> masir.daemon.v1.AlterSubscriptionResponse
+	107, // 166: masir.daemon.v1.DaemonService.RemoveSubscription:output_type -> masir.daemon.v1.RemoveSubscriptionResponse
+	109, // 167: masir.daemon.v1.DaemonService.UpdateSubscription:output_type -> masir.daemon.v1.UpdateSubscriptionResponse
+	95,  // 168: masir.daemon.v1.DaemonService.MoveSubscriptions:output_type -> masir.daemon.v1.MoveSubscriptionsResponse
+	97,  // 169: masir.daemon.v1.DaemonService.MoveConfigs:output_type -> masir.daemon.v1.MoveConfigsResponse
+	99,  // 170: masir.daemon.v1.DaemonService.ResetConfigOrder:output_type -> masir.daemon.v1.ResetConfigOrderResponse
+	140, // 171: masir.daemon.v1.DaemonService.ImportLocalConfigs:output_type -> masir.daemon.v1.ImportLocalConfigsResponse
+	142, // 172: masir.daemon.v1.DaemonService.DuplicateConfig:output_type -> masir.daemon.v1.DuplicateConfigResponse
+	144, // 173: masir.daemon.v1.DaemonService.AlterLocalConfig:output_type -> masir.daemon.v1.AlterLocalConfigResponse
+	150, // 174: masir.daemon.v1.DaemonService.RemoveLocalConfig:output_type -> masir.daemon.v1.RemoveLocalConfigResponse
+	146, // 175: masir.daemon.v1.DaemonService.GetConfigShareLink:output_type -> masir.daemon.v1.GetConfigShareLinkResponse
+	148, // 176: masir.daemon.v1.DaemonService.GetSiteIcon:output_type -> masir.daemon.v1.GetSiteIconResponse
+	111, // 177: masir.daemon.v1.DaemonService.TestSubscriptionLatency:output_type -> masir.daemon.v1.TestSubscriptionLatencyResponse
+	113, // 178: masir.daemon.v1.DaemonService.SelectConfig:output_type -> masir.daemon.v1.SelectConfigResponse
+	115, // 179: masir.daemon.v1.DaemonService.GetActiveConfig:output_type -> masir.daemon.v1.GetActiveConfigResponse
+	119, // 180: masir.daemon.v1.DaemonService.CheckUpdate:output_type -> masir.daemon.v1.CheckUpdateResponse
+	121, // 181: masir.daemon.v1.DaemonService.IgnoreUpdate:output_type -> masir.daemon.v1.IgnoreUpdateResponse
+	136, // 182: masir.daemon.v1.DaemonService.ImportDesktopUpdate:output_type -> masir.daemon.v1.ImportDesktopUpdateResponse
+	123, // 183: masir.daemon.v1.DaemonService.StartUpdate:output_type -> masir.daemon.v1.StartUpdateResponse
+	125, // 184: masir.daemon.v1.DaemonService.PauseUpdate:output_type -> masir.daemon.v1.PauseUpdateResponse
+	127, // 185: masir.daemon.v1.DaemonService.ResumeUpdate:output_type -> masir.daemon.v1.ResumeUpdateResponse
+	129, // 186: masir.daemon.v1.DaemonService.StopUpdate:output_type -> masir.daemon.v1.StopUpdateResponse
+	131, // 187: masir.daemon.v1.DaemonService.WatchUpdate:output_type -> masir.daemon.v1.WatchUpdateResponse
+	134, // 188: masir.daemon.v1.DaemonService.ListGeoCategories:output_type -> masir.daemon.v1.ListGeoCategoriesResponse
+	125, // [125:189] is the sub-list for method output_type
+	61,  // [61:125] is the sub-list for method input_type
 	61,  // [61:61] is the sub-list for extension type_name
 	61,  // [61:61] is the sub-list for extension extendee
 	0,   // [0:61] is the sub-list for field type_name
@@ -9091,16 +9301,16 @@ func file_masir_daemon_v1_daemon_proto_init() {
 		return
 	}
 	file_masir_daemon_v1_daemon_proto_msgTypes[19].OneofWrappers = []any{}
-	file_masir_daemon_v1_daemon_proto_msgTypes[52].OneofWrappers = []any{}
-	file_masir_daemon_v1_daemon_proto_msgTypes[94].OneofWrappers = []any{}
-	file_masir_daemon_v1_daemon_proto_msgTypes[133].OneofWrappers = []any{}
+	file_masir_daemon_v1_daemon_proto_msgTypes[56].OneofWrappers = []any{}
+	file_masir_daemon_v1_daemon_proto_msgTypes[98].OneofWrappers = []any{}
+	file_masir_daemon_v1_daemon_proto_msgTypes[137].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_masir_daemon_v1_daemon_proto_rawDesc), len(file_masir_daemon_v1_daemon_proto_rawDesc)),
 			NumEnums:      6,
-			NumMessages:   141,
+			NumMessages:   145,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

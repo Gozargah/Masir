@@ -12,6 +12,13 @@ const (
 	exitUnreachable            = 20 // the release host couldn't be reached
 )
 
+// Exit codes for scripts. A number means the same whichever command returns it; README lists
+// them, and codedReason names them for --json.
+const (
+	exitNoConnectivity = 30 // masir is on, and the connection doesn't work
+	exitRolledBack     = 31 // the tunnel was turned off again (see connectTrial)
+)
+
 // codedError is an error that picks the process's exit status.
 type codedError struct {
 	code int

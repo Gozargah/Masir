@@ -199,11 +199,14 @@ run_guest() {
 	bad=0
 	if [ "$flags" = openrc ]; then
 		script="$root/scripts/lima/openrc-test.sh"
-		guest "$vm" "$script" "SUB_URL='$sub_url'" || bad=1
-		say "   -- after a reboot"
-		reboot_guest "$vm" && guest "$vm" "$script" PHASE=boot || bad=1
-		say "   -- masir daemon disable"
-		guest "$vm" "$script" PHASE=remove || bad=1
+		for as in user root; do
+			say "   -- for $as"
+			guest "$vm" "$script" "AS=$as" "SUB_URL='$sub_url'" || bad=1
+			say "   -- after a reboot"
+			reboot_guest "$vm" && guest "$vm" "$script" "AS=$as" PHASE=boot || bad=1
+			say "   -- masir daemon disable"
+			guest "$vm" "$script" "AS=$as" PHASE=remove || bad=1
+		done
 	else
 		guest "$vm" "$guest_script" "SUB_URL='$sub_url'" "GEO='$geo'" "MASIR_LIMA_DISTRO='$vm'" || bad=1
 		if [ -n "$sub_url" ]; then
@@ -212,16 +215,19 @@ run_guest() {
 		fi
 		say "   -- masir for root"
 		run_root "$vm" || bad=1
+		say "   -- the tunnel's trial"
+		run_trial "$vm" || bad=1
 	fi
 	[ "$containers" = 0 ] || run_containers "$vm" || bad=1
 	return "$bad"
 }
 
-# run_containers tests masir in Docker, with the Dockerfile that docs/containers.md gives.
+# run_containers tests masir in Docker, with the Dockerfile that docs/containers.md gives: the
+# first one there. What follows it are lines to change in it, such as another CMD.
 run_containers() {
 	cfg="$HOME/.lima/$1/ssh.config"
 	say "   -- containers"
-	awk '/^```dockerfile$/ {on=1; next} /^```$/ {on=0} on' "$root/docs/containers.md" >"$sub_dir/Dockerfile"
+	awk '/^```dockerfile$/ && !done {on=1; next} /^```$/ && on {on=0; done=1} on' "$root/docs/containers.md" >"$sub_dir/Dockerfile"
 	cat >"$sub_dir/docker.sh" <<'EOF'
 #!/bin/sh
 if command -v apk >/dev/null; then
@@ -261,6 +267,13 @@ run_root() {
 	# From a file, not stdin: it starts itself again where sudo can't run.
 	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$1:/tmp/" </dev/null || return 1
 	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh"
+}
+
+# run_trial is the tunnel's trial for root over SSH, with a service of its own.
+run_trial() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/trial-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/trial-test.sh"
 }
 
 # run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and

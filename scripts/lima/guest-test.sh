@@ -187,7 +187,7 @@ leftovers() {
 check_without_ipv6() {
 	local since report said
 	since=$(date '+%F %T')
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' && ok "$1: the tunnel comes up" || {
 		bad "$1: no tunnel: $(tail -4 /tmp/connect.log | tr '\n' ' ')"
 		return
@@ -252,7 +252,7 @@ check_inbound() {
 	hold 10.200.0.1 held4
 	[ "$v6" = 1 ] && hold 2001:db8:1::1 held6
 	sleep 2
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	ip -br link | grep -qE '^utun' || bad "no tunnel for the inbound checks: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 	nft delete table inet masir_tun 2>/dev/null && bad "a firewall reload can remove the marks: $(journalctl -u masird -n 20 --no-pager -o cat | grep 'tunnel routes' | tail -1)" ||
 		ok "nobody but the daemon can remove the marks"
@@ -303,7 +303,7 @@ check_inbound() {
 	command -v python3 >/dev/null 2>&1 &&
 		(cd /run/masir-inbound && exec ip netns exec masir-box python3 -m http.server 80 >/dev/null 2>&1) &
 	sleep 1
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	[ "$(bypass)" = 0 ] && ok "the tunnel has the traffic beside a default route without a metric" ||
 		bad "a default route without a metric takes the traffic past the tunnel"
 	alive held4 && ok "the SSH session survives another connect" || bad "the SSH session died on another connect"
@@ -333,7 +333,7 @@ check_inbound() {
 	as_user disconnect >/dev/null 2>&1
 	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo "$f $(cat "$f")"; done >/run/masir-inbound/rp_filter
 	for f in /proc/sys/net/ipv4/conf/*/rp_filter; do echo 1 >"$f"; done
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	case "$(banner 10.200.0.1 22)" in SSH-*) ok "connections get in with the strict reverse path filter" ;; *) bad "the strict reverse path filter drops connections" ;; esac
 	while read -r f value; do echo "$value" >"$f"; done </run/masir-inbound/rp_filter
 
@@ -350,7 +350,7 @@ check_inbound() {
 	nft_path=$(readlink -f "$(command -v nft)")
 	: >/run/masir-inbound/none
 	mount --bind /run/masir-inbound/none "$nft_path"
-	as_user connect >/tmp/connect.log 2>&1
+	as_user connect --yes >/tmp/connect.log 2>&1
 	if ip -br link | grep -qE '^utun'; then
 		case "$(banner 10.200.0.1 22)" in SSH-*) ok "without nft a service still answers" ;; *) bad "without nft a service does not answer" ;; esac
 		alive held4 && ok "without nft the SSH session survives" || bad "without nft the SSH session died"
@@ -369,7 +369,7 @@ check_inbound() {
 		# Off for new interfaces, while another one has it: that traffic belongs in the tunnel.
 		sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=1
 		ip addr add 2001:db8:1::1/64 dev pub0 nodad 2>/dev/null
-		as_user connect >/tmp/connect.log 2>&1
+		as_user connect --yes >/tmp/connect.log 2>&1
 		case "$(ip -6 route get 2001:db8:ffff::1 2>&1)" in
 		*"dev utun"*) ok "IPv6 that only new interfaces lack goes into the tunnel" ;;
 		*) bad "IPv6 that only new interfaces lack passes by the tunnel: $(tail -2 /tmp/connect.log | tr '\n' ' ')" ;;
@@ -379,7 +379,7 @@ check_inbound() {
 	fi
 
 	# Stopping the daemon has to clean up as well.
-	as_user connect >/dev/null 2>&1
+	as_user connect --yes >/dev/null 2>&1
 	systemctl stop masird
 	[ "$(leftovers)" = "$clean" ] && ok "stopping the service removes the routes, rules and marks" ||
 		bad "stopping the service leaves something: $(diff <(echo "$clean") <(leftovers) | tr '\n' ' ')"
@@ -427,9 +427,9 @@ if [ -n "${SUB_URL:-}" ]; then
 	else
 		su - "$u" -c "/usr/local/bin/masir use '$node'" >/tmp/use.log 2>&1 ||
 			bad "masir use failed: $(tail -1 /tmp/use.log)"
-		su - "$u" -c "/usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "/usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if ip -br link 2>/dev/null | grep -qE '^(tun|utun)'; then
-			ok "TUN is up after masir connect"
+			ok "TUN is up after masir connect --yes"
 		else
 			bad "no tun device after connect: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		fi
@@ -536,7 +536,7 @@ if [ -n "${SUB_URL:-}" ]; then
 			EOF
 			# Xray looks its server up once and remembers it, so count from the start.
 			[ "${1:-}" = restart ] && systemctl restart masird && sleep 5
-			[ "${1:-}" = connect ] && su - "$u" -c "/usr/local/bin/masir connect" >/dev/null 2>&1
+			[ "${1:-}" = connect ] && su - "$u" -c "/usr/local/bin/masir connect --yes" >/dev/null 2>&1
 			resolvectl flush-caches
 			timeout 12 getent hosts "leak$RANDOM.example.com" >/dev/null 2>&1
 			answered=""
@@ -703,12 +703,12 @@ if [ -n "${SUB_URL:-}" ]; then
 		echo 'nameserver 127.0.0.53' >/run/masir-test/resolv.conf
 		mount --bind /run/masir-test/resolv.conf "$(readlink -f /etc/resolv.conf)"
 		systemctl restart masird && sleep 3
-		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		! ip -br link | grep -qE '^(tun|utun)' && grep -q 'start systemd-resolved' /tmp/connect.log &&
 			ok "masir refuses while DNS points at a stopped systemd-resolved" ||
 			bad "with DNS at a stopped systemd-resolved: $(tail -2 /tmp/connect.log | tr '\n' ' ')"
 		echo "nameserver $lan" >/run/masir-test/resolv.conf
-		su - "$u" -c "timeout 60 /usr/local/bin/masir connect" >/tmp/connect.log 2>&1
+		su - "$u" -c "timeout 60 /usr/local/bin/masir connect --yes" >/tmp/connect.log 2>&1
 		if nft --version >/dev/null 2>&1; then
 			answered=""
 			for proto in udp tcp; do ask_lan "$proto" && answered="$answered $proto"; done

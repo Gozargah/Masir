@@ -36,6 +36,11 @@ service DaemonService {
   rpc SetPower(SetPowerRequest) returns (SetPowerResponse);
   rpc SetFallback(SetFallbackRequest) returns (SetFallbackResponse);
   rpc SetTunEnabled(SetTunEnabledRequest) returns (SetTunEnabledResponse);
+  // StartTunTrial turns masir on in TUN mode without saving it, and turns it back to what
+  // it was unless EndTunTrial keeps it in time. It is for a person who may lose their way
+  // to this machine when the tunnel comes up, and so can't be relied on to undo it.
+  rpc StartTunTrial(StartTunTrialRequest) returns (StartTunTrialResponse);
+  rpc EndTunTrial(EndTunTrialRequest) returns (EndTunTrialResponse);
   // routing
   rpc ListRoutingRules(ListRoutingRulesRequest) returns (ListRoutingRulesResponse);
   rpc AddRouting(AddRoutingRequest) returns (AddRoutingResponse);
@@ -186,6 +191,9 @@ message Status {
   repeated OutboundTraffic outbound_traffic = 30;
   // This daemon accepts StreamLogsRequest.replay_marker and sends replay_complete.
   bool log_replay_marker = 31;
+  // When the tunnel turns off by itself (see StartTunTrial); 0 when it isn't on trial.
+  // Until then settings.power and settings.tun say what runs, not what is saved.
+  int64 tun_trial_ends_at_ms = 32;
 }
 
 message GetStatusRequest {}
@@ -295,6 +303,23 @@ message SetFallbackResponse {}
 // Nothing is saved in that case; elevate the daemon and call again.
 message SetTunEnabledRequest { bool enabled = 1; }
 message SetTunEnabledResponse {}
+
+// Fails like SetTunEnabled when the daemon isn't root. A trial that starts during another
+// replaces it, and goes back to what was there before the first. SetPower and SetTunEnabled
+// end a trial too: they are the person's choice, and are saved.
+message StartTunTrialRequest {
+  uint32 seconds = 1; // 5 to 600, counted from when the tunnel is up
+}
+message StartTunTrialResponse {
+  string trial_id = 1; // empty when the tunnel was on and saved already: nothing is on trial
+}
+
+// Fails with FAILED_PRECONDITION and reason "TRIAL_OVER" when that trial has ended.
+message EndTunTrialRequest {
+  string trial_id = 1;
+  bool keep = 2; // save it; false goes back at once
+}
+message EndTunTrialResponse {}
 
 message StreamLogsRequest {
   bool follow = 1;       // send history, then keep streaming

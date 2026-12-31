@@ -164,6 +164,10 @@ func printStatus(st *pb.Status) {
 	if !st.TunAvailable && set.GetTun() {
 		rows = append(rows, [2]string{"TUN", ui.Yellow("on, but needs " + privilegeName + ": `masir connect` sets it up")})
 	}
+	if ends := st.TunTrialEndsAtMs; ends != 0 {
+		left := max(time.Until(time.UnixMilli(ends)).Round(time.Second), 0)
+		rows = append(rows, [2]string{"TUN", ui.Yellow(fmt.Sprintf("on trial: it turns off in %s unless the session that connected confirms it", left))})
+	}
 	if st.FellBackRules > 0 {
 		rows = append(rows, [2]string{"Rules", ui.Yellow(fmt.Sprintf("%d rule(s) lost their pinned proxy; see `masir rules list`", st.FellBackRules))})
 	}
@@ -254,7 +258,12 @@ func showConnectivity(c pb.DaemonServiceClient, st *pb.Status) *connectivity {
 func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row int, r probeResult)) *connectivity {
 	conn := &connectivity{ProxyName: st.ActiveConfigName}
 	var wg sync.WaitGroup
-	wg.Add(3)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		// Its own check: the direct probe looks names up outside the tunnel, so it can work.
+		conn.NamesFail = st.TunRunning && !namesResolve(appCtx)
+	}()
 	go func() {
 		defer wg.Done()
 		conn.SubscriptionIssue = subscriptionIssue(c, st)
@@ -274,10 +283,10 @@ func measureConnectivity(c pb.DaemonServiceClient, st *pb.Status, done func(row 
 		}
 	}()
 	wg.Wait()
-	// Its own check: the direct probe looks names up outside the tunnel, so it can work.
-	conn.NamesFail = st.TunRunning && !localdns.NamesResolve(appCtx)
 	return conn
 }
+
+var namesResolve = localdns.NamesResolve // replaced in tests
 
 // probeInternet measures the internet without masir's routing. It has to run in the
 // daemon: while TUN is on, a request from the CLI goes back into Xray and follows the
@@ -403,6 +412,21 @@ func (c *connectivity) verdict() {
 	default:
 		fmt.Println(ui.Red("✖") + " No connectivity.")
 	}
+}
+
+// failed reports whether masir, being on, doesn't do what it is on for: the active proxy
+// doesn't respond, host names don't resolve, or nothing answers at all (nil: not even the
+// daemon). Direct internet alone may fail: on a filtered network it does.
+func (c *connectivity) failed() bool {
+	return c == nil || !c.Proxy.OK && c.Proxy.Skipped == "" || !c.Internet.OK && !c.Proxy.OK || c.NamesFail
+}
+
+// advice is what to try about a connection that failed.
+func (c *connectivity) advice() advice {
+	if c == nil || c.Proxy.OK || c.Proxy.Skipped != "" {
+		return advice{"See what is wrong:", []string{"masir doctor"}}
+	}
+	return advice{"Try another server:", []string{"masir use --fastest"}}
 }
 
 func shortErr(err error) string {

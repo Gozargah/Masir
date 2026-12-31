@@ -248,3 +248,20 @@ func TestRootIsNotToldAboutSudo(t *testing.T) {
 		}
 	}
 }
+
+// An app of one account can update a service that serves another, root for one.
+func TestAHoldAsksTheDaemonOfTheService(t *testing.T) {
+	old := startHold
+	t.Cleanup(func() { startHold = old })
+	var asked string
+	startHold = func(_, user string) func() { asked = user; return func() {} }
+	for _, tc := range []struct{ defined, given, want string }{
+		{"0", "501", "0"}, {"501", "", "501"}, {"", "501", "501"},
+	} {
+		stubMachine(t, tc.defined, "")
+		holdTraffic(tc.given)()
+		if asked != tc.want {
+			t.Errorf("service of %q, called for %q: asked %q, want %q", tc.defined, tc.given, asked, tc.want)
+		}
+	}
+}

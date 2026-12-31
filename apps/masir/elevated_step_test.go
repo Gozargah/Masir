@@ -27,6 +27,9 @@ func printed(t *testing.T, fn func()) string {
 
 func withService(t *testing.T, running, silent bool, restart func() error) {
 	t.Helper()
+	remote := remoteSession
+	t.Cleanup(func() { remoteSession = remote })
+	remoteSession = func() bool { return false } // whoever runs the tests may use SSH
 	installed, alive, serviceAlive, elevate, oldRestart, oldWait := serviceIsInstalled, daemonAliveFn, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn
 	t.Cleanup(func() {
 		serviceIsInstalled, daemonAliveFn, serviceAliveFn, canElevateSilentlyFn, restartServiceFn, waitServiceReadyFn = installed, alive, serviceAlive, elevate, oldRestart, oldWait

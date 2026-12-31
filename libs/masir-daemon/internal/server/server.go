@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"path/filepath"
 	"slices"
@@ -88,6 +89,11 @@ type Server struct {
 	// masir on: a daemon the CLI started for other work (subscriptions, rules,
 	// updates) shouldn't start proxying.
 	idle atomic.Bool
+
+	// trial is the tunnel nobody has confirmed yet; nil when what runs is what is saved.
+	// Guarded by mu. trialFromIdle says the daemon was idle before it, for Idle.
+	trial         *tunTrial
+	trialFromIdle atomic.Bool
 
 	// prepareTimer builds the next start's Xray a moment after masir turns off. It is nil
 	// until Boot. Guarded by mu.
@@ -214,8 +220,13 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	if err := update.RecoverGeo(s.xray.AssetDir()); err != nil {
 		s.diagnostic(ctx, "warn", "Recover geo data", err)
 	}
+	trial, lasts := s.tryAtBootLocked()
 	if err := s.reconcileLocked(ctx); err != nil {
 		log.Printf("start xray: %v", err)
+	}
+	if trial != nil {
+		s.startTrialClock(trial, lasts)
+		s.Log("info", fmt.Sprintf("the saved tunnel is on trial for %s: a command started this daemon and waits for it to be confirmed", lasts))
 	}
 	// Boot is the handover, and it ends with this first apply: whatever the daemon this
 	// one replaced was holding, it has either let go or the apply above reported it. A
@@ -241,8 +252,9 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 // always-on proxy is switched on. Call it before Boot.
 func (s *Server) StartIdle() { s.idle.Store(true) }
 
-// Idle reports whether the daemon is still idle.
-func (s *Server) Idle() bool { return s.idle.Load() }
+// Idle reports whether the daemon is still idle. A tunnel on trial doesn't count: a restart
+// goes back to what was there before it.
+func (s *Server) Idle() bool { return s.idle.Load() || s.trialFromIdle.Load() }
 
 // Stopped is closed when a client asks the daemon to shut down.
 func (s *Server) Stopped() <-chan struct{} { return s.stopped }

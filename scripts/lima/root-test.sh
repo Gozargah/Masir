@@ -93,7 +93,8 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 
 # --- a session daemon: no service at all ---
-check "connect without a service" r connect
+# --yes: this runs over SSH, where the tunnel would be on trial (see trial-test.sh).
+check "connect without a service" r connect --yes --no-check
 check "the tunnel is up in a session daemon" tun_up
 [ -S "$sock" ] && ok "the daemon answers on root's socket" || bad "no $sock"
 r status --no-check
@@ -122,7 +123,13 @@ if [ -n "${SUB_URL:-}" ]; then
 else
 	note "no python3 and no SUB_URL: no subscription"
 fi
-check "connect through the service" r connect
+r connect --yes
+code=$?
+if [ -n "${SUB_URL:-}" ]; then # a server that doesn't answer
+	[ "$code" = 30 ] && ok "connect through the service, and hear that its server doesn't respond" || bad "connect: exit $code, want 30: $(last)"
+else
+	[ "$code" = 0 ] && ok "connect through the service" || bad "connect: exit $code: $(last)"
+fi
 check "the tunnel is up through the service" tun_up
 r status --no-check
 check "status says privileged, service" has "Active (privileged, service)"
@@ -140,6 +147,22 @@ if [ "$(getenforce 2>/dev/null)" = Enforcing ]; then
 	*unconfined_service_t*) ok "the daemon serving root runs in unconfined_service_t" ;;
 	*) bad "the daemon serving root runs in ${domain:-an unknown domain}" ;;
 	esac
+fi
+# What the CLI asks for once an update is in place: an empty gRPC message.
+if curl -V 2>/dev/null | grep -q HTTP2 && tun_up; then
+	printf '\0\0\0\0\0' >/tmp/empty.grpc
+	asked=$(date '+%Y-%m-%d %H:%M:%S')
+	curl -sS -m 15 --http2-prior-knowledge --unix-socket "$sock" -H 'content-type: application/grpc' -H 'te: trailers' \
+		--data-binary @/tmp/empty.grpc -o /dev/null http://masir/masir.daemon.v1.DaemonService/Restart >"$out" 2>&1
+	for _ in 1 2 3 4 5 6 7 8 9 10; do
+		journalctl -u masird --since "$asked" -o cat --no-pager >"$out"
+		has 'the tunnel is back' && break
+		sleep 1
+	done
+	check "traffic is held while root's daemon starts a new version" has 'traffic was held for'
+	check "until its tunnel is back" has 'the tunnel is back'
+else
+	note "no curl with HTTP/2, or no tunnel: a restart into a new version isn't checked"
 fi
 sed -i '/^CapabilityBoundingSet=/d' "$unit" && systemctl daemon-reload
 check "sync-unit without --user" r daemon sync-unit

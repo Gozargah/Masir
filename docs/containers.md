@@ -10,10 +10,12 @@ Install the CLI as in the [README](../README.md#2-standalone-cli-without-gui), t
 
 ```sh
 apk add nftables          # TUN mode needs it for DNS
-masir daemon enable       # as your normal user, with sudo installed
+masir daemon enable       # as the account that uses masir
 ```
 
-Without `sudo`, run `masir daemon enable --user <your uid>` as root.
+On a server where you log in as root, that is root, and the service then serves root. A
+regular account needs `sudo` for it; without `sudo`, run `masir daemon enable --user <uid>`
+as root, with that account's uid.
 
 The service is `/etc/init.d/masird`, in the default runlevel, and runs under OpenRC's
 `supervise-daemon`: a crash brings it back, a stop is bounded, and `masir daemon stop` leaves
@@ -93,7 +95,22 @@ use. It asks the host's name servers from the host, where Masir can't see it. Wi
 asks from inside the container, and Masir answers. The default bridge doesn't have that
 resolver.
 
-The CLI has to run as the user that the daemon serves, hence `docker exec -u masir`.
+The CLI has to run as the user that the daemon serves, hence `docker exec -u masir`. Root is
+told whose masir it is.
+
+### As root
+
+An image without a `USER`, as most are, runs everything as root. Masir then serves root: name
+it in the command, because a root daemon that isn't told whom it serves refuses to start.
+
+```dockerfile
+CMD ["masir", "daemon", "run", "--user", "0"]
+```
+
+`docker exec masir masir …` needs no `-u`, and the settings to keep in a volume are in
+`/root/.config/masir`. Proxy mode needs no capability here either; for TUN mode add the options
+above, without `--user masir`. In a container that runs something else, `masir connect --proxy`
+starts a daemon in the background, which ends with the container.
 
 ### Running it
 

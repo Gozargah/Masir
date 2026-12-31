@@ -20,7 +20,7 @@ bad() {
 }
 net=masir-test-net
 cleanup() {
-	docker rm -f masir-proxy masir-tun >/dev/null 2>&1
+	docker rm -f masir-proxy masir-tun masir-root >/dev/null 2>&1
 	docker volume rm masir-test >/dev/null 2>&1
 	docker network rm "$net" >/dev/null 2>&1
 }
@@ -86,6 +86,34 @@ sleep 2
 through && ok "a started container goes on where it was" || bad "the proxy didn't come back after docker start"
 docker rm -f masir-proxy >/dev/null
 
+echo "   -- root is the person"
+said=/tmp/root-said.log
+: >"$said"
+as_root() { docker exec -u root masir-root timeout 60 masir "$@" >/tmp/root.out 2>&1; code=$?; cat /tmp/root.out >>"$said"; return $code; }
+says() { grep -qF -- "$1" /tmp/root.out; }
+docker run -d --name masir-root --user root masir-test sleep 600 >/dev/null
+as_root daemon enable
+says 'masir daemon run --user 0' && ok "daemon enable says how root runs it" || bad "daemon enable: $(one_line </tmp/root.out)"
+as_root connect --proxy --no-check && as_root status --no-check && says 'root (uid 0)' && ok "connect --proxy starts a daemon that serves root" || bad "connect --proxy: $(one_line </tmp/root.out)"
+as_root daemon restart && as_root status --no-check && says 'root (uid 0)' && ok "a daemon beside the container's program restarts" || bad "daemon restart: $(one_line </tmp/root.out)"
+as_root connect
+says '--device /dev/net/tun' && ok "connect names the options that TUN mode needs" || bad "connect: $(one_line </tmp/root.out)"
+as_root daemon stop && ! docker exec masir-root pgrep -f 'daemon run' >/dev/null && running masir-root && ok "daemon stop" || bad "daemon stop: $(one_line </tmp/root.out)"
+docker rm -f masir-root >/dev/null
+docker run -d --name masir-root --user root --cap-drop ALL --security-opt no-new-privileges -p 127.0.0.1:17890:7890 masir-test masir daemon run --user 0 >/dev/null
+sleep 2
+as_root settings set allowLan true && as_root rules add --ip 1.0.0.1 -o direct --name direct && as_root connect --proxy --no-check && through &&
+	ok "without any capability, a daemon that serves root carries traffic" || bad "nothing comes through: $(one_line </tmp/root.out) $(docker logs masir-root 2>&1 | tail -2 | one_line)"
+as_root daemon restart
+running masir-root && says 'docker restart' && ok "daemon restart doesn't end the container" || bad "daemon restart: $(one_line </tmp/root.out)"
+stop masir-root && ok "docker stop ends it cleanly" || bad "docker stop: exit code $code"
+docker rm -f masir-root >/dev/null
+docker run -d --name masir-root --user root --cap-add NET_ADMIN --device /dev/net/tun --sysctl net.ipv4.conf.all.rp_filter=2 --dns 1.1.1.1 masir-test masir daemon run --user 0 >/dev/null
+sleep 2
+as_root mode direct && as_root connect --no-check && docker exec masir-root ip link | grep -qE ' u?tun[0-9]+:' && ok "connect brings the tunnel up for root" || bad "connect: $(one_line </tmp/root.out)"
+docker rm -f masir-root >/dev/null
+! grep -qiE 'sudo|normal user|password' "$said" && ok "root never reads about sudo or another account" || bad "root was told: $(grep -iE 'sudo|normal user|password' "$said" | sort -u | one_line)"
+
 echo "   -- TUN mode"
 start masir-tun --user root masir-test masir daemon run --user masir
 out=$(masir masir-tun connect)
@@ -96,6 +124,8 @@ docker network create "$net" >/dev/null
 tun="--user root --cap-add NET_ADMIN --cap-add SYS_PTRACE --device /dev/net/tun --sysctl net.ipv4.conf.all.rp_filter=2 --dns 1.1.1.1 --network $net"
 # shellcheck disable=SC2086
 start masir-tun $tun masir-test masir daemon run --user masir || bad "no daemon: $(docker logs masir-tun 2>&1 | tail -2 | one_line)"
+out=$(docker exec masir-tun masir status 2>&1)
+echo "$out" | grep -q "su - masir -c 'masir status'" && ok "root is told whom the daemon serves" || bad "root's status: $(echo "$out" | one_line)"
 masir masir-tun mode direct >/dev/null
 masir masir-tun connect >/tmp/connect.log
 docker exec masir-tun ip link | grep -qE ' u?tun[0-9]+:' && ok "TUN is up" || bad "no tun device: $(one_line </tmp/connect.log)"

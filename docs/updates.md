@@ -234,7 +234,10 @@ restarts the service.
   the hold's process dies: the system removes its TUN and routes. If it is killed on
   macOS or Linux and no new daemon starts either, the DNS stays with masir until one does,
   as after a crash (`masir daemon start`). On Linux systemd ends it
-  when the new version crashes, so the network is back sooner there.
+  when the new version crashes, so the network is back sooner there. OpenRC's supervisor
+  starts the new version again instead, and the hold waits for that until its limit.
+- A tunnel on trial (`masir connect` in a remote session) isn't held: the next daemon comes up
+  without it.
 - An update never depends on it. If it can't start within 30 seconds, the daemon logs why
   and restarts as it did before.
 - On macOS and Linux the old daemon leaves the system's DNS pointing at itself and the new

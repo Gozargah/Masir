@@ -62,7 +62,7 @@ password() { # yes: sudo asks for one
 }
 # The daemon that masir starts through sudo, killed as the system does when memory runs out.
 kill_session() { pkill -KILL -f "$masir daemon run --user"; sleep 0.5; pkill -KILL -f "$masir daemon run"; sleep 0.5; }
-connect() { as connect; soon tunnel && soon table || bad "masir connect brought no tunnel: $(printf '%s' "$out" | tail -4)"; }
+connect() { as connect --yes; soon tunnel && soon table || bad "masir connect brought no tunnel: $(printf '%s' "$out" | tail -4)"; }
 finish() {
 	password no
 	usermod -p "$hash" "$u"

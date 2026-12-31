@@ -38,6 +38,7 @@ var ignoredRPCs = map[string]bool{
 // the app asks whenever its window opens, mostly to hear that nothing is new.
 var measuredRPCs = map[string]bool{
 	"SetPower": true, "SetFallback": true, "SetTunEnabled": true, "UpdateSettings": true,
+	"StartTunTrial": true, "EndTunTrial": true,
 	"AddRouting": true, "RemoveRouting": true, "AlterRouting": true, "MoveRouting": true, "MoveRules": true, "SetRuleEnabled": true,
 	"AddInbound": true, "RemoveInbound": true, "AlterInbound": true,
 	"AddOutbound": true, "RemoveOutbound": true, "AlterOutbound": true,

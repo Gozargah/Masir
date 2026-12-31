@@ -38,7 +38,8 @@ make lima-cli-test                                 # the CLI in a real terminal,
   `apps/masir/service_linux.go`, the daemon's privileges, TUN, updates or SELinux.
 - `make lima-test` also runs `scripts/lima/root-test.sh`: masir used by a server's root,
   without sudo. Run it when a change touches `rootRefusal`, `servedUser` or whom a daemon
-  serves.
+  serves. `scripts/lima/trial-test.sh` follows it: the tunnel's trial for root over a real SSH
+  connection, for changes to `masir connect`, `remote.go` or the trial.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -114,6 +115,29 @@ subscriptions while smoke-testing unless that is the change under test.
 - **An idle daemon reports off but saves nothing.** `--idle` keeps Xray down for the
   process; it must not write `Power=false`. The app starts the daemon in normal mode so a
   restart doesn't silently turn masir (or the tunnel) off.
+- **A tunnel on trial is not saved until it is confirmed.** `StartTunTrial` (what `masir
+  connect` uses in a remote session) turns the tunnel on, and the daemon turns it off again
+  unless `EndTunTrial` keeps it in time: a client whose session the tunnel cut off can't undo
+  anything. Meanwhile `s.state` is what runs, and every save goes through `trial.saved`, so a
+  restart, a crash or `BeginShutdown` goes back by itself. An explicit `SetPower` or
+  `SetTunEnabled` ends the trial and is saved. When a trial ends the tunnel must be down
+  whatever else fails, and saved as off (`goBackTo`): the next start has nobody to ask. The CLI
+  asks for a code from the screen, not a keypress: when only replies are cut, keys pressed at
+  a frozen terminal still arrive. With nobody to ask, `sshReplies` judges the session itself,
+  or else `wayBack`: the way its replies take, which on Linux isn't the way of a
+  new connection to the client. Whether a session is remote can't be read from the
+  environment alone: sudo and `su -` clear it, so `sshAbove`, the one place that decides it, asks
+  the processes above. Keep both RPCs separate from `SetPower`: an older daemon must refuse a
+  trial, not ignore a field and keep the tunnel.
+- **A person's command is on trial, a boot is not.** `masir daemon start`, `restart` and
+  `enable` go through `daemonStarter`, which keeps a start request
+  (`libs/masir-core/startrequest`) locked while it runs; `Boot` begins the trial only while
+  that lock is held. Never decide by the file, its age or an argument in a service
+  definition: those outlive the command, and a boot would then lose its tunnel. It works the
+  same under every service manager, so keep it out of the systemd, OpenRC, launchd and Windows
+  code. The request goes to the directory of whom the daemon serves (`servedDir`), so
+  `definedUser` must be able to read the uid from every kind of service definition. What a
+  command refuses, it refuses before it announces a trial.
 - **Quitting disconnects; hiding does not.** The tray's Quit, Cmd+Q and Settings' Quit
   Masir send `SetPower(false)` as `masir disconnect` does (Always-on Proxy keeps its port
   up). Closing the window into the tray only hides it, and an update's relaunch keeps
@@ -145,8 +169,9 @@ subscriptions while smoke-testing unless that is the change under test.
   before the old daemon's goes away, so nothing leaves around the tunnel until the new one
   runs. Work that restarts the service for an update goes through `holdTrafficFn`
   (`whileHeld`, `applyHeld`, `heldRestart`). It must never cost somebody their network: it
-  ends after `hold.Limit` whatever the new version does, a failed hold never stops an
-  update, and it is its own process with nothing left behind when it dies. Don't replace it
+  ends after `hold.Limit` whatever the new version does, a tunnel on trial isn't held, a
+  failed hold never stops an update, and it is its own process with nothing left behind when
+  it dies. Don't replace it
   with firewall rules, which outlive a crash. While it runs the stopping daemon leaves the
   system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
   `docs/updates.md`.
@@ -180,8 +205,9 @@ subscriptions while smoke-testing unless that is the change under test.
   `supervise-daemon` restarts a clean exit too: a daemon that a client stops signals its
   supervisor (`StopSelf`) before it exits. Don't have it run `rc-service stop` instead, which
   races a restart and leaves a supervisor that nothing can stop. In a container without an
-  init system (`service.Contained`) the daemon is what the container runs: the CLI never
-  replaces it, takes over from it or updates it. See `docs/containers.md`.
+  init system (`service.Contained`) the CLI never updates masir, and never replaces or takes
+  over from a daemon that is what the container runs (`FirstProcess`). Everything here holds
+  for a service that serves root too, the usual case on Alpine and in a container. See `docs/containers.md`.
 - **The Linux unit is sandboxed.** `ProtectSystem=full` makes `/usr` read-only, so the unit
   lists the service's install directory in `ReadWritePaths`: an update replaces the service
   binary and the geo data there. `CapabilityBoundingSet` is exactly `CAP_CHOWN
