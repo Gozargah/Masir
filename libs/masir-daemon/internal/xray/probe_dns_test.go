@@ -36,11 +36,15 @@ func TestProbeDNSServers(t *testing.T) {
 	}
 }
 
-func TestProbeDNSMovesOnFromASilentServer(t *testing.T) {
+func TestProbeDNSMovesOnFromAServerThatDoesNotAnswer(t *testing.T) {
 	var ignored atomic.Int32
 	silent := startDNS(t, func(mdns.ResponseWriter, *mdns.Msg) { ignored.Add(1) })
-	working := startDNS(t, func(w mdns.ResponseWriter, q *mdns.Msg) { _ = w.WriteMsg(new(mdns.Msg).SetReply(q)) })
-	dial := probeDNSDialer([]string{silent, working})
+	replies := func(code int) string {
+		return startDNS(t, func(w mdns.ResponseWriter, q *mdns.Msg) { _ = w.WriteMsg(new(mdns.Msg).SetRcode(q, code)) })
+	}
+	failing, refusing := replies(mdns.RcodeServerFailure), replies(mdns.RcodeRefused)
+	unknown, working := replies(mdns.RcodeNameError), replies(mdns.RcodeSuccess)
+	var dial func(context.Context, string, string) (net.Conn, error)
 	ask := func(want string, answered bool) {
 		t.Helper()
 		// The address is what Go read from the system, which leads into the tunnel.
@@ -68,9 +72,16 @@ func TestProbeDNSMovesOnFromASilentServer(t *testing.T) {
 			t.Fatalf("read: %v", err)
 		}
 	}
+	dial = probeDNSDialer([]string{silent, failing, refusing, working})
 	ask(silent, false)
+	ask(failing, true)
+	ask(refusing, true)
 	ask(working, true)
 	ask(working, true) // and stays there
+
+	dial = probeDNSDialer([]string{unknown, working})
+	ask(unknown, true)
+	ask(unknown, true) // that a name doesn't exist is an answer
 }
 
 func TestProbeDNSNeverFallsBackToTheSystem(t *testing.T) {

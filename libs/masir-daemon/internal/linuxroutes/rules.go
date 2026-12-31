@@ -143,7 +143,7 @@ func markRules(tun string, p ports, foreign []rule, strict bool) string {
 	if strict {
 		pre = append(pre, fmt.Sprintf(`fib daddr type local meta mark set meta mark or %#x`, tunroute.ReplyMark))
 	}
-	// Another bit would hide these marks from the routing rules that look for them.
+	// With another bit, the routing rules that look for these marks would decide differently.
 	for _, r := range foreign {
 		both(fmt.Sprintf(`meta mark and %#x == %#x accept`, r.mask, r.mark))
 	}
@@ -188,12 +188,15 @@ func set(ports []uint16) string {
 	return "{ " + strings.Join(s, ", ") + " }"
 }
 
-// foreignMarks are the rules of others that a packet would no longer match with the reply
-// bit added to its mark. They come before Masir's, so their packets are routed already.
+// foreignMarks are the rules of others that compare the reply bit, so that adding it to a
+// packet's mark changes whether they match. They come before Masir's, so their packets are
+// routed already. An inverted one counts too: wg-quick's "not fwmark" sends into its tunnel
+// whatever doesn't have WireGuard's exact mark, and with another bit that is WireGuard's own
+// packets.
 func foreignMarks(have []rule) []rule {
 	var found []rule
 	for _, r := range have {
-		if r.mark != 0 && !r.not && r.mask&tunroute.ReplyMark != 0 && !ours(r) &&
+		if r.mark != 0 && r.mask&tunroute.ReplyMark != 0 && !ours(r) &&
 			!slices.ContainsFunc(found, func(f rule) bool { return f.mark == r.mark && f.mask == r.mask }) {
 			found = append(found, r)
 		}

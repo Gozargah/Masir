@@ -52,7 +52,9 @@ Limits:
   is up, as on Windows and macOS.
 - The packages depend on `nftables`. Without the `nft` command (a command-line install on a
   minimal system) the tunnel still works beside systemd-resolved, and the daemon logs that
-  it can't block these lookups.
+  it can't block these lookups. Installing `nft` while connected isn't enough for them: the
+  daemon marks [replies](linux-tun-routing.md#without-nft) with it within seconds, but adds
+  this table only at the next connect.
 - A program that binds its DNS socket to a network link gets no answer.
 - If Tailscale sends a private domain to a nameserver on the local network, Masir answers
   that lookup, so names only that server knows don't resolve.

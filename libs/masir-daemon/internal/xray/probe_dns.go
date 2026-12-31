@@ -48,7 +48,7 @@ func useProbeDNS(servers []string) {
 }
 
 // probeDNSDialer ignores the address that Go's resolver read from the system. It stays with
-// one server until that leaves a query unanswered, and Go asks again.
+// one server until that leaves a query unanswered or refuses it, and Go asks again.
 func probeDNSDialer(servers []string) func(context.Context, string, string) (net.Conn, error) {
 	var current atomic.Uint32
 	dialer := &net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
@@ -85,10 +85,21 @@ type probeDNSPacketConn struct {
 
 func (c *probeDNSPacketConn) Read(b []byte) (int, error) {
 	n, err := c.UDPConn.Read(b)
-	if err == nil {
+	if err == nil && answersQuery(b[:n]) {
 		c.answered.Store(true)
 	}
 	return n, err
+}
+
+// answersQuery reports whether a DNS reply says something about the name: its addresses, or
+// that it doesn't exist. Any other code, such as SERVFAIL or REFUSED, is about the server.
+func answersQuery(reply []byte) bool {
+	const headerSize, noError, noSuchName = 12, 0, 3
+	if len(reply) < headerSize {
+		return false
+	}
+	code := reply[3] & 0xf
+	return code == noError || code == noSuchName
 }
 
 func (c *probeDNSPacketConn) Close() error {
