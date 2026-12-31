@@ -39,9 +39,9 @@ var (
 )
 
 // Look finds what a killed daemon left. The kernel takes the tunnel's interface and its routes
-// away with the process, but resolvconf(8) remembers the resolver it was given. The default
-// route in the second routing table stays too, and harms nobody: the tunnel's own sockets
-// alone use that table.
+// away with the process, but resolvconf(8) remembers the resolver it was given. What stays in
+// the second routing table breaks nothing now, and the next tunnel clears it before it starts:
+// the tunnel's own sockets alone use that table.
 func Look(ctx context.Context) Found {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()

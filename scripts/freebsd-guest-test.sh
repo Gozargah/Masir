@@ -152,7 +152,7 @@ connect() {
 	[ "$(through)" = masir0 ] && ok "connected" || bad "no tunnel: $(head -3 "$work/connect.log" | tr '\n' ' ')"
 }
 clean() { # clean WHEN
-	left="$(ifconfig -l | grep -o 'masir[0-9]*') $(netstat -rn | grep masir) $(setfib 1 netstat -rn4 | grep default) $(resolvconf -i 2>/dev/null | grep -o 'masir[^ ]*')"
+	left="$(ifconfig -l | grep -o 'masir[0-9]*') $(netstat -rn | grep masir) $(setfib 1 netstat -rn 2>/dev/null | grep -E ' (US|UGS) ') $(resolvconf -i 2>/dev/null | grep -o 'masir[^ ]*')"
 	[ -z "$(echo "$left" | tr -d ' \n')" ] && ok "nothing is left: $1" || bad "left behind: $1: $left"
 }
 

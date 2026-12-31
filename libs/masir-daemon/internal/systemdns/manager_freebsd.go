@@ -66,6 +66,9 @@ func (m *Manager) Start(ctx context.Context) error {
 		m.release()
 		return err
 	}
+	if !tunnelsUp() { // a daemon that was killed long ago may have left routes there
+		clearEscapeFIB(ctx)
+	}
 	return nil
 }
 

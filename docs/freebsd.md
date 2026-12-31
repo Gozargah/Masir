@@ -74,8 +74,10 @@ listener, as Linux and macOS have.
   service has started the daemon again. Where none starts, `masir status` and `masir doctor` say
   so, and `masir disconnect` puts DNS back, as on [Linux](linux-tun-dns.md#what-a-killed-daemon-left).
   By hand it is `resolvconf -d masir0`, as root. That is all a killed daemon leaves that matters:
-  the kernel takes `masir0` and its routes away with the process, masir never changes pf, and the
-  default route that stays in FIB 1 is used by nobody. The repair removes that too. While the
+  the kernel takes `masir0` and its routes away with the process, and masir never changes pf.
+  Its routes in FIB 1 stay, which nothing else uses. They would mislead a later tunnel on another
+  interface, as routers have the same link-local address in every network, so the repair and
+  every new tunnel remove them. While the
   service's `daemon(8)` lives, or a tunnel is up, nothing counts as left over.
 
 ### Connections from outside
