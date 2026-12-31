@@ -394,11 +394,17 @@ func TestCommandLine(t *testing.T) {
 
 func TestForeignMarks(t *testing.T) {
 	exact := rule{priority: 100, mark: 1, mask: 0xffffffff, table: 100}
+	wgQuick := rule{priority: 32761, mark: 0xca6c, mask: 0xffffffff, not: true, table: 51820}
 	have := append(wantedRules(false, nil, nil), exact, exact,
 		rule{priority: 5210, mark: tailscaleMark, mask: tailscaleMask, table: mainTable},
-		rule{priority: 32761, mark: 0xca6c, mask: 0xffffffff, not: true, table: 51820})
-	if got := foreignMarks(have); len(got) != 1 || got[0] != exact {
+		wgQuick)
+	got := foreignMarks(have)
+	if !slices.Equal(got, []rule{exact, wgQuick}) {
 		t.Fatalf("foreign = %v", got)
+	}
+	// WireGuard's own packets keep their mark: with another bit they would go into wg0.
+	if n := strings.Count(markRules("utun10", ports{}, got, false), "meta mark and 0xffffffff == 0xca6c accept\n"); n != 2 {
+		t.Fatalf("WireGuard's mark is left alone in %d chains, want 2", n)
 	}
 }
 
