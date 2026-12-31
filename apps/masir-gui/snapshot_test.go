@@ -951,8 +951,8 @@ func endOfRulesSnapshot(a *app, tt *ui.Tester) {
 }
 
 func dragRuleSnapshot(a *app, tt *ui.Tester) {
-	from, _ := tt.Find(ltr("Iran"))
-	to, _ := tt.Find(ltr("bank.test"))
+	from, _ := tt.Find(ltr("ir-ips"))
+	to, _ := tt.Find(ltr("bank"))
 	tt.Press(from.Center(), 0)
 	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y - 2})
 	tt.Frame()

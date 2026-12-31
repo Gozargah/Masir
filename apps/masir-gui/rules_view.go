@@ -135,7 +135,10 @@ func (a *app) rulesPanelRows(p palette) {
 		if i < 0 || i >= len(items) {
 			return ""
 		}
-		return a.metaFor(items[i].rule).info.title
+		if m := a.metaFor(items[i].rule); m.generated {
+			return m.info.title
+		}
+		return items[i].rule.RuleTag
 	}
 	a.reorderRules(p, items)
 	a.rulesList.Menu = func(i int, at ui.Point) {
@@ -349,7 +352,8 @@ func (a *app) ruleRow(p palette, it ruleListItem) {
 // ruleContent is what a rule's row shows: the tile, the title, and where it goes.
 func (a *app) ruleContent(p palette, it ruleListItem) {
 	r := it.rule
-	info := a.metaFor(r).info
+	meta := a.metaFor(r)
+	info := meta.info
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
 		iconTile(p, func() {
 			// Only the tile follows the icon cache.
@@ -374,6 +378,12 @@ func (a *app) ruleContent(p palette, it ruleListItem) {
 			})
 		})
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			if !meta.generated {
+				// A rule the person named shows that name alone.
+				ltrLabel(r.RuleTag, sizeBody, 18, 500, p.text)
+				return
+			}
+			// A rule left with masir's suggested name is shown by what it matches.
 			ui.DynamicOn(func() string {
 				a.uiIcons.Get()
 				if info.appPath != "" {
