@@ -259,7 +259,7 @@ func TestExportToAFile(t *testing.T) {
 		}
 	}
 	out, diagnostic, code := runJSONCommand(t, d, "export", "-o", link)
-	if code != 0 || strings.Contains(out, "version") {
+	if code != 0 || strings.Contains(out, "version") || !strings.Contains(out, "Saved your setup to ") {
 		t.Fatalf("exit %d\n%s%s", code, out, diagnostic)
 	}
 	got, err := os.ReadFile(path)
