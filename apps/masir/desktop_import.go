@@ -14,10 +14,7 @@ import (
 // RPC support. It never downloads components and the installer verifies its own
 // embedded release keys; the GUI cannot supply a key or a privileged target path.
 func daemonImportDesktop(a args) error {
-	user, source := a.str("user"), a.str("from")
-	if user == "" {
-		user = currentUser()
-	}
+	user, source := servedUser(a.str("user")), a.str("from")
 	if source == "" {
 		return errors.New("missing desktop component directory")
 	}

@@ -61,9 +61,9 @@ func removeLeftover(left leftover.Found) error {
 func cleanupCommand() string {
 	exe, err := self()
 	if err != nil {
-		return "sudo masir daemon cleanup"
+		return asRootCommand("masir daemon cleanup")
 	}
-	return "sudo " + quoteArg(exe) + " daemon cleanup"
+	return asRootCommand(quoteArg(exe) + " daemon cleanup")
 }
 
 func warnLeftover(left leftover.Found) {

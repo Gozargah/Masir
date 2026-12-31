@@ -172,6 +172,14 @@ run_leftover() {
 	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo bash /tmp/leftover-test.sh"
 }
 
+# run_root is masir for a machine whose person is root. It removes the service of run_guest.
+run_root() {
+	cfg="$HOME/.lima/$1/ssh.config"
+	# From a file, not stdin: it starts itself again where sudo can't run.
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/root-test.sh" "lima-$1:/tmp/" </dev/null || return 1
+	ssh -n -F "$cfg" -o BatchMode=yes "lima-$1" "sudo env SUB_URL='$sub_url' GEO='$geo' bash /tmp/root-test.sh"
+}
+
 # run_guest_without_ipv6 boots the guest with ipv6.disable=1 for the checks that need it, and
 # back again, because the next run uses the same guest.
 run_guest_without_ipv6() {
@@ -228,6 +236,9 @@ while IFS=$'\t' read -r distro template vmtype flags <&3; do
 		run_leftover "masir-test-$distro" 2>&1 | tee -a "$log"
 		[ "${PIPESTATUS[0]}" = 0 ] || status=1
 	fi
+	say "   masir for root"
+	run_root "masir-test-$distro" 2>&1 | tee -a "$log"
+	[ "${PIPESTATUS[0]}" = 0 ] || status=1
 	if [ "$reboot" = 1 ] && [ -n "$sub_url" ]; then
 		say "   again without IPv6 in the kernel"
 		run_guest_without_ipv6 "masir-test-$distro" 2>&1 | tee -a "$log"

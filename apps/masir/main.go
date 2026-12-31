@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -69,7 +70,9 @@ func main() {
 	ui.Interrupted = func() bool { return ctx.Err() != nil }
 	// fang parses arguments and renders help; errors that reach it are cobra's usage
 	// errors (unknown command, bad flag), which handleError prints in masir's style.
-	cliLogEnabled = !internalRun() && !elevated()
+	// The app's permission prompt leaves no trace of the account behind it, but its helpers
+	// always name one: only a root that is the person gets a log in root's directory.
+	cliLogEnabled = !internalRun() && (!elevated() || rootIsPerson() && !slices.Contains(os.Args, "--user"))
 	err := executeCLI(ctx, os.Args[1:])
 	stop()
 	if elevatedResult != "" {
@@ -99,8 +102,7 @@ func internalRun() bool {
 
 // mayRunAsRoot reports whether a command is one a privileged masir exists to run: the
 // daemon itself, the update helpers, and installing, removing or restoring the service.
-// Everything else is a client command, and a root client can't reach the daemon it
-// starts (see rootRefusal).
+// Everything else is a client command, for the person's own account (see rootRefusal).
 func mayRunAsRoot(path string) bool {
 	switch path {
 	case "masir daemon run",
@@ -123,6 +125,21 @@ func mayRunAsRoot(path string) bool {
 		return true
 	}
 	return false
+}
+
+// needsNoDaemon reports whether a command works without the machine's daemon, so whom that
+// daemon serves doesn't matter. The app runs the desktop helpers.
+func needsNoDaemon(path string) bool {
+	return mayRunAsRoot(path) || path == "masir version" || path == "masir licenses" ||
+		strings.HasPrefix(path, "masir desktop ")
+}
+
+// clientRefusal is why this account can't run the command at path here, or nil.
+func clientRefusal(path string) error {
+	if err := rootRefusal(path); err != nil || needsNoDaemon(path) {
+		return err
+	}
+	return otherUserRefusal(path)
 }
 
 // withoutSudo is the command to run as the person instead.
@@ -460,13 +477,17 @@ func rootCmd() *cobra.Command {
 
 	restart := leaf("restart", "Restart the daemon", daemonRestart, cobra.NoArgs)
 	restart.Aliases = []string{"reload"}
-	enable := leaf("enable", "Install as a root service (needed for TUN); asks for sudo", daemonEnable, cobra.NoArgs,
+	asks := "; asks for sudo"
+	if elevated() {
+		asks = ""
+	}
+	enable := leaf("enable", "Install as a root service (needed for TUN)"+asks, daemonEnable, cobra.NoArgs,
 		flagSpec{names: []string{"user"}, help: "The uid to serve (default: you)"},
 		flagSpec{names: []string{"confirmed"}, bool: true, help: "Stopping the daemon for installation was already confirmed"})
 	_ = enable.Flags().MarkHidden("confirmed")
 	enable.Aliases = []string{"install"}
-	disable := leaf("disable", "Remove the root service; asks for sudo", daemonDisable, cobra.NoArgs,
-		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: you)"},
+	disable := leaf("disable", "Remove the root service"+asks, daemonDisable, cobra.NoArgs,
+		flagSpec{names: []string{"user"}, help: "The uid the service serves (default: read from the service)"},
 		flagSpec{names: []string{"ports"}, bool: true, help: "Wait for the ports the service was using (default: yes)"},
 		flagSpec{names: []string{"stopped"}, bool: true, help: "The service's daemon has already stopped"})
 	_ = disable.Flags().MarkHidden("ports")
@@ -508,7 +529,7 @@ func rootCmd() *cobra.Command {
 		leaf("stop", "Stop the daemon", daemonStop, cobra.NoArgs),
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
-		leaf("label", "Relabel the service binary for SELinux and restart; asks for sudo", daemonLabel, cobra.NoArgs),
+		leaf("label", "Relabel the service binary for SELinux and restart"+asks, daemonLabel, cobra.NoArgs),
 		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, cleanup, checkRules, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
@@ -628,7 +649,7 @@ func runE(fn func(args) error) func(*cobra.Command, []string) error {
 		if jsonOutput(cmd) {
 			reportError = reportJSON
 		}
-		if err := rootRefusal(cmd.CommandPath()); err != nil {
+		if err := clientRefusal(cmd.CommandPath()); err != nil {
 			exitStatus = reportError(err)
 			return nil
 		}

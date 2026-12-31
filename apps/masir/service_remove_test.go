@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -174,8 +175,7 @@ func TestRemovingTheServiceCanSkipTheSocketStop(t *testing.T) {
 
 // A removal that ran through sudo must still name the user the service serves. sudo sets
 // the real uid to 0 as well, so os.Getuid() is root here; the daemon serves SUDO_UID.
-// Naming root made the port wait refuse ("the daemon serves a regular user, not root")
-// after the service was already gone, which is how CI caught it.
+// Naming root would stop and wait for a daemon that isn't there.
 func TestRemovingTheServiceServesTheUserBehindSudo(t *testing.T) {
 	stubServiceInstalled(t)
 	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
@@ -193,8 +193,9 @@ func TestRemovingTheServiceServesTheUserBehindSudo(t *testing.T) {
 		return nil
 	}
 
-	// No --user, as the app's permission prompt and a bare `sudo masir daemon disable`
-	// both arrive. SUDO_UID is what sudo left behind.
+	// No --user and nothing readable in the definition. SUDO_UID is what sudo left behind.
+	stubMachine(t, "", "")
+	stubServiceInstalled(t)
 	t.Setenv("SUDO_UID", "501")
 	if err := daemonDisable(args{}); err != nil {
 		t.Fatal(err)
@@ -204,39 +205,43 @@ func TestRemovingTheServiceServesTheUserBehindSudo(t *testing.T) {
 	}
 }
 
-// Without --user and without sudo there is no user to name, and the removal says so
-// instead of waiting on root's ports.
-func TestRemovingTheServiceWithoutAUserSaysWhichOne(t *testing.T) {
-	stubServiceInstalled(t)
-	oldElevated, oldStop, oldUninstall, oldWait, oldRemove := elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
+// Whom a removal names: --user, then the installed definition, then the account behind
+// sudo, and root only when root is the person. The stop, the wait and the settings all
+// follow it, so a wrong one leaves the old daemon holding the ports.
+func TestRemovingTheServiceNamesTheUserItServes(t *testing.T) {
+	oldStop, oldUninstall, oldWait, oldRemove := stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir
 	t.Cleanup(func() {
-		elevated, stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldElevated, oldStop, oldUninstall, oldWait, oldRemove
+		stopTheDaemon, removeServiceFn, waitPortsFree, removeInstallDir = oldStop, oldUninstall, oldWait, oldRemove
 	})
-
-	elevated = func() bool { return true }
-	stopTheDaemon = func(string) error { return nil }
 	removeServiceFn = func() error { return nil }
 	removeInstallDir = func() error { return nil }
-	waited := false
-	waitPortsFree = func(string, time.Duration) error {
-		waited = true
-		return nil
-	}
-
-	t.Setenv("SUDO_UID", "")
-	err := daemonDisable(args{})
-	if err == nil {
-		t.Fatal("a removal with no user to serve succeeded")
-	}
-	if waited {
-		t.Fatal("the port wait ran for a user nobody named")
-	}
-	var ue *userError
-	if !errors.As(err, &ue) {
-		t.Fatalf("err = %T, want the usual failure format", err)
-	}
-	if len(ue.advice.cmds) != 1 || ue.advice.cmds[0] != "masir daemon disable" {
-		t.Fatalf("advice = %v, want the command to run without sudo", ue.advice.cmds)
+	for _, tc := range []struct{ name, flag, defined, sudoUID, want string }{
+		{name: "--user wins", flag: "501", defined: "502", sudoUID: "503", want: "501"},
+		{name: "the definition", defined: "502", sudoUID: "503", want: "502"},
+		{name: "a definition that serves root", defined: "0", sudoUID: "503", want: "0"},
+		{name: "the account behind sudo", sudoUID: "503", want: "503"},
+		{name: "root itself", want: "0"},
+		{name: "root's own sudo", sudoUID: "0", want: "0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubMachine(t, tc.defined, "")
+			stubServiceInstalled(t)
+			stubRoot(t, true, tc.sudoUID)
+			var stopped, waited string
+			stopTheDaemon = func(sock string) error { stopped = sock; return nil }
+			waitPortsFree = func(user string, _ time.Duration) error { waited = user; return nil }
+			a := args{}
+			if tc.flag != "" {
+				a.flags = map[string][]string{"user": {tc.flag}}
+			}
+			if err := daemonDisable(a); err != nil {
+				t.Fatal(err)
+			}
+			uid, _ := strconv.Atoi(tc.want)
+			if waited != tc.want || stopped != paths.PrivilegedSocketPath(uid) {
+				t.Fatalf("waited for %q and stopped %s, want user %s", waited, stopped, tc.want)
+			}
+		})
 	}
 }
 
