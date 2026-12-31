@@ -38,6 +38,7 @@ var (
 	holdStartRequest  = holdStartRequestFor
 	triesTunnel       = binaryTriesTunnel
 	confirmUnsafely   = ui.Confirm
+	servedDaemonAt    = daemonAt
 	abandonedStartFor = 1500 * time.Millisecond
 )
 
@@ -92,12 +93,11 @@ func (d daemonStarter) run(a args, start func() error) error {
 		t.abandon(before.GetStartedAtMs())
 		return err
 	}
-	return t.watch(a, d.ownDaemon())
+	return t.watch(a)
 }
 
-// watch settles a trial that the daemon has begun. own is whether the daemon serves the
-// person who runs this, which testing the connection needs.
-func (t *connectTrial) watch(a args, own bool) error {
+// watch settles a trial that the daemon has begun.
+func (t *connectTrial) watch(a args) error {
 	st, err := statusFrom(t.daemon)
 	switch {
 	case err != nil:
@@ -116,8 +116,14 @@ func (t *connectTrial) watch(a args, own bool) error {
 	}
 	ui.Success("The tunnel is on.")
 	var check func() *connectivity
-	if own && a.boolean("check", true) {
-		check = func() *connectivity { return connectionOf(st) }
+	if a.boolean("check", true) {
+		check = func() *connectivity {
+			c, ok := t.daemon() // not connectionOf's: behind sudo that would be root's own
+			if !ok {
+				return nil
+			}
+			return connectionThrough(c, st)
+		}
 	}
 	return t.settle(check)
 }
@@ -193,13 +199,16 @@ func (d daemonStarter) daemon() func() (pb.DaemonServiceClient, bool) {
 		return runningDaemon
 	}
 	sock := serviceSocket(d.user)
-	return func() (pb.DaemonServiceClient, bool) {
-		if !client.AliveAt(sock) {
-			return nil, false
-		}
-		_, c, err := client.DialSocket(sock) // the process ends soon after; nothing to close
-		return c, err == nil
+	return func() (pb.DaemonServiceClient, bool) { return servedDaemonAt(sock) }
+}
+
+// daemonAt is the daemon that answers on sock.
+func daemonAt(sock string) (pb.DaemonServiceClient, bool) {
+	if !client.AliveAt(sock) {
+		return nil, false
 	}
+	_, c, err := client.DialSocket(sock) // the process ends soon after; nothing to close
+	return c, err == nil
 }
 
 // servedDir is where the daemon that serves user keeps its files.

@@ -208,6 +208,44 @@ func TestTheElevatedMasirStartsNoTrialOfItsOwn(t *testing.T) {
 	}
 }
 
+// `ssh host sudo masir daemon restart`: root has no daemon of its own here, and the one it
+// started serves somebody else. That one has to answer for the connection.
+func TestARestartBehindSudoTestsTheConnection(t *testing.T) {
+	for name, c := range map[string]struct {
+		noNet, tun bool
+		calls      string
+		exit       int
+		says       string
+	}{
+		"works":   {tun: true, calls: "start tunnel up reach keep", says: "Confirmed"},
+		"offline": {noNet: true, calls: "start tunnel up reach back", exit: exitRolledBack, says: "The connection doesn't work"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupStart(t, starting{session: session{remote: true, path: fakeReplies{ok: true}}, noNet: c.noNet})
+			stubMachine(t, "4242", "")
+			stubRoot(t, true, "4242")
+			oldEnsure, oldServed := daemonEnsure, servedDaemonAt
+			t.Cleanup(func() { daemonEnsure, servedDaemonAt = oldEnsure, oldServed })
+			cachedClient = nil
+			daemonEnsure = func(bool) error {
+				t.Error("asked for a daemon of root's own")
+				return errNoDaemon
+			}
+			servedDaemonAt = func(sock string) (pb.DaemonServiceClient, bool) {
+				if want := paths.PrivilegedSocketPath(4242); sock != want {
+					t.Errorf("asked the daemon on %s, want %s", sock, want)
+				}
+				return f, true
+			}
+			out, code := runCLI(t, "daemon", "restart")
+			flat := strings.Join(strings.Fields(out), " ")
+			if got := strings.Join(f.calls, " "); code != c.exit || got != c.calls || f.st.TunRunning != c.tun || !strings.Contains(flat, c.says) {
+				t.Errorf("exit %d, calls %q, tunnel %v: %s", code, got, f.st.TunRunning, out)
+			}
+		})
+	}
+}
+
 // Without a service the daemon runs as the person, and can have no tunnel.
 func TestAnUnprivilegedDaemonNeedsNoTrial(t *testing.T) {
 	setupStart(t, starting{session: session{remote: true}})
@@ -308,7 +346,7 @@ func TestADaemonThatBringsTheTunnelUpAnywayIsReported(t *testing.T) {
 	f.st.TunTrialEndsAtMs = 0
 	tr := &connectTrial{seconds: 20, daemon: func() (pb.DaemonServiceClient, bool) { return f, true }}
 	out := printed(t, func() {
-		if err := tr.watch(args{}, true); err != nil {
+		if err := tr.watch(args{}); err != nil {
 			t.Error(err)
 		}
 	})
