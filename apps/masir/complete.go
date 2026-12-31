@@ -50,6 +50,36 @@ func completeSubs(_ *cobra.Command, _ []string, _ string) ([]string, cobra.Shell
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// movePlaces are the places a subscription or a server can be moved to.
+var movePlaces = []string{"first\tabove every other one", "last\tbelow every other one", "up\tone place up", "down\tone place down", "before\tright above another one"}
+
+// completeSubMove offers names, and the IDs that begin with what is typed, then the places,
+// then what to go before.
+func completeSubMove(_ *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
+	const none = cobra.ShellCompDirectiveNoFileComp
+	if len(args) == 1 {
+		return movePlaces, none
+	}
+	if len(args) > 2 || len(args) == 2 && !strings.EqualFold(args[1], "before") {
+		return nil, none
+	}
+	return subMoveChoices(completionSubs(false), args, typed), none
+}
+
+func subMoveChoices(subs []*pb.Subscription, args []string, typed string) []string {
+	var out []string
+	for _, s := range subs {
+		if len(args) == 2 && (s.Id == args[0] || strings.EqualFold(s.Name, args[0])) {
+			continue // it can't go before itself
+		}
+		out = append(out, s.Name+"\t"+ui.StripANSI(subHint(s)))
+		if typed != "" && strings.HasPrefix(s.Id, typed) {
+			out = append(out, s.Id+"\t"+s.Name)
+		}
+	}
+	return out
+}
+
 // completeNodes offers config ids, described by name and subscription.
 func completeNodes(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
@@ -145,12 +175,22 @@ func completeSetting(c *cobra.Command, args []string, typed string) ([]string, c
 	return out, cobra.ShellCompDirectiveNoFileComp
 }
 
+// completeRuleMove offers the rules, then the places, then what to go before.
 func completeRuleMove(c *cobra.Command, args []string, typed string) ([]string, cobra.ShellCompDirective) {
-	if len(args) == 0 {
+	const none = cobra.ShellCompDirectiveNoFileComp
+	switch {
+	case len(args) == 0:
 		return completeRules(c, args, typed)
+	case len(args) == 2 && strings.EqualFold(args[1], "before"):
+		rules, d := completeRules(c, nil, typed)
+		return otherRules(rules, args[0]), d
+	case len(args) == 1:
+		return []string{"first\tchecked before every other rule", "last\tchecked after every other rule", "up\tone place up", "down\tone place down", "before\tright above another one"}, none
 	}
-	if len(args) > 1 {
-		return nil, cobra.ShellCompDirectiveNoFileComp
-	}
-	return []string{"first\tchecked before every other rule", "last\tchecked after every other rule"}, cobra.ShellCompDirectiveNoFileComp
+	return nil, none
+}
+
+// otherRules drops the choice tag: a rule can't go before itself.
+func otherRules(choices []string, tag string) []string {
+	return slices.DeleteFunc(choices, func(c string) bool { return strings.HasPrefix(c, tag+"\t") })
 }

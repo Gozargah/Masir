@@ -42,6 +42,7 @@ var (
 
 	stopServiceForInstallFn  = stopServiceForInstall
 	restartServiceFn         = restartService
+	holdTrafficFn            = holdTraffic
 	installBinaryFn          = installBinary
 	installServiceFn         = installService
 	waitServiceReadyFn       = waitServiceReady
@@ -328,7 +329,7 @@ func daemonRollback(args) error {
 	if _, err := os.Stat(prev); err != nil {
 		return fail("there is no previous version to restore")
 	}
-	if err := rollbackServiceBinary(bin, stopServiceForInstallFn, restartServiceFn, labelServiceBinary); err != nil {
+	if err := rollbackHeld(bin, labelServiceBinary); err != nil {
 		return err
 	}
 	if err := serviceAnswers("", "The previous masir version is back in place, but the service hasn't answered yet."); err != nil {
@@ -336,6 +337,25 @@ func daemonRollback(args) error {
 	}
 	ui.Success("The previous masir version is running.")
 	return nil
+}
+
+// rollbackHeld is rollbackServiceBinary for the installed service, with traffic held.
+func rollbackHeld(bin string, label func(string) error) error {
+	release, restarted := func() {}, false
+	stop := func() (bool, error) {
+		release = holdTrafficFn("")
+		return stopServiceForInstallFn()
+	}
+	restart := func() error {
+		err := restartServiceFn()
+		restarted = err == nil
+		return err
+	}
+	err := rollbackServiceBinary(bin, stop, restart, label)
+	if err != nil && !restarted { // or the hold waits for the tunnel of the version that is back
+		release()
+	}
+	return err
 }
 
 // stageRollbackFile copies from to dst+".rollback" and verifies the copy, leaving dst
@@ -586,7 +606,10 @@ func daemonDisable(a args) error {
 var (
 	waitPortsFree    = masird.WaitPortsFree
 	removeServiceFn  = uninstallService
-	removeInstallDir = func() error { return os.RemoveAll(service.InstallDir()) }
+	removeInstallDir = func() error {
+		_ = os.RemoveAll(masird.HoldDir()) // one file that a hold may still have loaded
+		return os.RemoveAll(service.InstallDir())
+	}
 )
 
 // removePortTimeout bounds the wait for the removed service's ports. Xray closes its
@@ -1136,7 +1159,7 @@ func asRootByHand(argv []string) string {
 		return ""
 	}
 	switch argv[2] {
-	case "enable", "disable", "rollback", "label", "sync-unit":
+	case "enable", "disable", "rollback", "label", "sync-unit", "cleanup":
 		return "masir " + strings.Join(slices.DeleteFunc(slices.Clone(argv[1:]), func(a string) bool {
 			return a == "--confirmed" // masir's own note that it already asked
 		}), " ")
@@ -1214,8 +1237,52 @@ func syncServiceUnit(user string) error {
 
 func applySyncedServiceUnit(user string, retry bool) error {
 	return syncServiceUnitWith(user, func(path, text string) error {
-		return applyServiceDefinition(path, text, retry)
+		return applyHeld(path, text, user, retry, func() error {
+			return applyServiceDefinition(path, text, retry)
+		})
 	})
+}
+
+// applyHeld runs apply, which makes text the definition at path, and holds traffic unless
+// that leaves the service alone: when nothing changes and it isn't a retry.
+func applyHeld(path, text, user string, retry bool, apply func() error) error {
+	if old, err := os.ReadFile(path); err == nil && string(old) == text && !retry {
+		return apply()
+	}
+	return whileHeld(user, apply)
+}
+
+// whileHeld holds traffic for a restart of the service, and lets it go if that fails and
+// the service isn't back as it was either.
+func whileHeld(user string, restart func() error) error {
+	release := holdTrafficFn(user)
+	err := restart()
+	if err != nil && !errors.As(err, new(serviceBackError)) {
+		release()
+	}
+	return err
+}
+
+// serviceBackError is why a change to the service failed, when the service runs again as
+// it did before. Its tunnel may still be on the way.
+type serviceBackError struct{ error }
+
+func (e serviceBackError) Unwrap() error { return e.error }
+
+// daemonHold keeps traffic from leaving around the tunnel until the daemon that runs now
+// has been replaced by one with a tunnel, or until its limit. See holdTraffic.
+func daemonHold(a args) error {
+	return masird.RunHold(appCtx, serviceSocket(a.str("user")), os.Stdout)
+}
+
+// holdTraffic starts that in the background, for work with root rights that is about to
+// restart the service for an update. Call the result if the service didn't start again.
+func holdTraffic(user string) (release func()) {
+	exe, err := self()
+	if err != nil {
+		return func() {}
+	}
+	return masird.HoldTraffic(exe, user)
 }
 
 func syncServiceUnitWith(user string, apply func(string, string) error) error {

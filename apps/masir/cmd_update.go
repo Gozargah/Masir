@@ -609,7 +609,7 @@ func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpd
 // awaitDaemon waits for the daemon to come back running version: launchd or systemd starts
 // the service again, and a background daemon restarts itself.
 var (
-	awaitDaemonTimeout = time.Minute
+	awaitDaemonTimeout = 90 * time.Second // on a slow machine 30 of them until traffic is held
 	awaitDaemonPoll    = 500 * time.Millisecond
 	awaitStartedWait   = 10 * time.Second
 	awaitRunningDaemon = runningDaemon

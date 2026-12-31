@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 
 	coreanalytics "github.com/Gozargah/Masir/libs/masir-core/analytics"
 	"github.com/Gozargah/Masir/libs/masir-core/client"
@@ -368,6 +370,7 @@ func main() {
 	defer conn.Close()
 
 	a := newApp(d, "")
+	mygo.Updater.SetHTTPClient(&http.Client{Transport: newUpdateTransport(&a.localProxy, netproxy.Transport())})
 	demo := os.Getenv("MASIR_DEMO")
 	a.starPromptDemo = demo == "star"
 	ctx, cancel := context.WithCancel(context.Background())
@@ -427,7 +430,7 @@ func main() {
 				})
 			})
 		}
-		// MASIR_DEMO=servers|rules|settings|add opens that part of the panel a moment
+		// MASIR_DEMO=servers|rules|settings|add|troubleshooting opens that part of the panel a moment
 		// after launch, for watching the transitions when no one is there to click.
 		// MASIR_DEMO=cycle goes between the main page and settings, on repeat, to watch
 		// the transition and its window resizing hold up.
@@ -450,6 +453,8 @@ func main() {
 						a.openPage(settingsPath)
 					case "add":
 						a.openPage(addSubscriptionPath)
+					case "troubleshooting":
+						a.openTroubleshooting()
 					case "onboarding":
 						a.startOnboardingDemo()
 					}

@@ -21,10 +21,9 @@ the second connect on each socket was bound twice. Linux refuses that without
 Sockets are no longer bound once the TUN closes.
 
 On macOS, binding selects a matching non-TUN route, respecting interface scope
-and including connected LAN and local host routes. The daemon snapshots its
-active TUN after the probe acquires a worker slot. If that interface disappears
-before setup, the helper retries once with the new state. With Masir's TUN off,
-probes use normal system routing, including routes owned by other VPNs. On
+and including connected LAN and local host routes. With Masir's TUN off, probes use
+normal system routing, including routes owned by other VPNs; with it on, see
+[latency probes](latency-probes.md). On
 Linux, automatic binding uses a scoped IPv6 peer's zone first, then the
 peer address family's default route for unscoped peers. Explicit interface
 settings take precedence.
@@ -58,7 +57,7 @@ sh scripts/with-xray.sh go test ./libs/masir-daemon/internal/xray
 sh scripts/with-xray.sh go build -o dist/masir ./apps/masir
 ```
 
-On macOS the probe helper detects the added `BindSocket` API through a small
+On macOS and Windows the probe helper detects the added `BindSocket` API through a small
 interface. A prepared-build regression test requires that capability to exist.
 Stock Xray builds retain their no-op helper, while prepared builds install the
 binding regardless of caller-supplied build tags. The preparer does not inspect
@@ -78,6 +77,10 @@ the patch, run the project and patched-dependency tests, and verify an XICMP
 probe with TUN enabled. Remove the patch and conditional API use when upstream
 provides the equivalent socket controller behavior and binding API.
 
+`patches/xray-probe-windows-binding.patch` adds `SetExcludedTunIndex` on Windows, which the
+patch above has for macOS. A probe helper names the daemon's TUN with it, and then binds its
+sockets with the same code as the daemon.
+
 `patches/xray-wfp-tailscale-dns.patch` permits DNS traffic to Tailscale's
 MagicDNS service addresses (`100.100.100.100`, `fd7a:115c:a1e0::53`) through the
 Windows WFP DNS block, while leaving the block in place for other outside-TUN
@@ -89,6 +92,14 @@ Masir needs this for SRV, TXT, MX and similar lookups. Forwarding them to port 5
 stock Xray can do, fails on proxy servers that drop that port. A failed lookup is answered
 with SERVFAIL, and an answer larger than a UDP client accepts is marked truncated so that
 it asks again over TCP. `internal/xray/live_dns.go` passes the calls to the current client.
+
+`patches/xray-dns-retry.patch` keeps lookups working on a slow or lossy line. Stock Xray asks
+once, over one shared connection, so a single silent connection fails every lookup. With the
+patch a lookup asks again over a second connection after 1.5 and 5 seconds, and the first
+answer counts. An expired address, where the server's settings allow it, is used only when no
+new answer comes within a second. `ResetConnections` lets the daemon open new connections
+after sleep or a network change without emptying the cache. Without the patch the daemon
+replaces the whole DNS client instead.
 
 `patches/xray-tun-block-ipv6.patch` makes Xray's TUN stack refuse IPv6 TCP
 connections with RST (and drop other IPv6 packets) when Masir sets
@@ -114,6 +125,17 @@ test now sets the time itself.
 lists it in its IP tables a moment after it is created, and Xray slept a whole second before
 it asked again, on every connect that met that moment. It now asks again after 10 ms, then
 less and less often, for the same 15 seconds.
+
+`patches/xray-local-address-cache.patch` lets app rules match as soon as the TUN has an
+address. Before Xray looks for the program behind a connection it checks that the source
+address is this machine's, against a list it keeps for a minute. When something had filled
+that list just before the TUN started or got another address (a request on the proxy port is
+enough), every connection through the TUN counted as another machine's and no app rule
+matched until the minute was over. The TUN handler now drops the list once the interface has
+its address (`ForgetLocalIPs`), on every system. An address that something else adds, such as
+DHCP or a new container bridge, is found within a second: a list older than that is read
+again before it says no. So connections forwarded from containers or from the LAN, whose
+addresses are never on the list, read it once a second and not each time.
 
 `patches/xray-balancer-observation-races.patch` makes Xray's standard observatory return a
 locked copy of its probe results, which routing can read while probes update them. The

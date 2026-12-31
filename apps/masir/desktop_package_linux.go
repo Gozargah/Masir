@@ -36,7 +36,7 @@ func desktopCommands() []*cobra.Command {
 		flagSpec{names: []string{"version"}, help: "The release version"},
 		flagSpec{names: []string{"format"}, help: "deb or rpm"},
 		flagSpec{names: []string{"dir"}, help: "Where to put the files"},
-		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try when direct fails"})
+		flagSpec{names: []string{"proxy"}, help: "A running local proxy to try first"})
 	fetch.Hidden = true
 	install := leaf("install-package", "Install a verified desktop package as root", installPackageCommand, cobra.NoArgs,
 		flagSpec{names: []string{"package"}, help: "The downloaded package"},
@@ -264,7 +264,7 @@ func installDesktopPackage(pkg, sums, sig, user string, out io.Writer) (err erro
 			return coded(exitUnitPending, err)
 		}
 		if !restarted && runningErr == nil && newerVersion(version, running) {
-			if err := restartServiceNow(); err != nil {
+			if err := whileHeld(user, restartServiceNow); err != nil {
 				return coded(exitServicePending, err)
 			}
 		}
@@ -282,9 +282,10 @@ func installDesktopPackage(pkg, sums, sig, user string, out io.Writer) (err erro
 func reconcilePackageServiceUnit(user string) (bool, error) {
 	var restarted bool
 	err := syncServiceUnitWith(user, func(path, text string) error {
-		var err error
-		restarted, err = applyLinuxServiceDefinition(path, text, false)
-		return err
+		return applyHeld(path, text, user, false, func() (err error) {
+			restarted, err = applyLinuxServiceDefinition(path, text, false)
+			return err
+		})
 	})
 	return restarted, err
 }

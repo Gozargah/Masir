@@ -94,7 +94,7 @@ func internalRun() bool {
 		return false
 	}
 	switch os.Args[2] {
-	case "run", "sync-service", "sync-self", "check", "import-desktop", "label":
+	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label", "cleanup":
 		return true
 	}
 	return false
@@ -106,6 +106,7 @@ func internalRun() bool {
 func mayRunAsRoot(path string) bool {
 	switch path {
 	case "masir daemon run",
+		"masir daemon hold",
 		"masir daemon sync-service",
 		"masir daemon import-desktop",
 		"masir daemon sync-self",
@@ -116,6 +117,7 @@ func mayRunAsRoot(path string) bool {
 		"masir daemon disable",
 		"masir daemon rollback",
 		"masir daemon label",
+		"masir daemon cleanup",
 		"masir desktop install-package",
 		// An installed service is restarted through the service manager; without one,
 		// daemonRestart refuses a root caller itself.
@@ -375,7 +377,13 @@ func rootCmd() *cobra.Command {
 		"masir sub edit\n" +
 		"# Rename it, and refresh it every 6 hours\n" +
 		"masir sub edit Work --rename Office --interval 360"
-	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subUpdate, subRemove, subUse, subTest)
+	subMove := leaf("move <name> <where> [other]", "Move a subscription: first, last, up, down, or before another one", cmdSubMove, cobra.RangeArgs(2, 3))
+	subMove.ValidArgsFunction = completeSubMove
+	subMove.Example = "# List this subscription above every other one\n" +
+		"masir sub move Work first\n" +
+		"# Put it right above another one\n" +
+		"masir sub move Work before Sweden"
+	sub := group("sub", "List and manage subscriptions", subAdd, subList, subEdit, subMove, subResetOrderCommand(), subUpdate, subRemove, subUse, subTest)
 	listByDefault(sub, cmdSubList,
 		flagSpec{names: []string{"nodes"}, bool: true, help: "also list each config with its id"},
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the tree"})
@@ -424,15 +432,18 @@ func rootCmd() *cobra.Command {
 	rulesRemove := leaf("remove [names...]", "Remove rules", cmdRulesRemove, cobra.ArbitraryArgs)
 	rulesRemove.Aliases = []string{"rm"}
 	rulesRemove.ValidArgsFunction = completeRules
-	rulesMove := leaf("move <name> <position>", "Move a rule: a number, first, or last; the first match wins", cmdRulesMove, cobra.ExactArgs(2))
+	rulesMove := leaf("move <name> <where> [other]", "Move a rule: first, last, up, down, a number, or before another one", cmdRulesMove, cobra.RangeArgs(2, 3))
 	rulesMove.ValidArgsFunction = completeRuleMove
 	rulesMove.Example = "# Check this rule before every other one\n" +
 		"masir rules move netflix first\n" +
+		"# Check it right before another one, as the first match wins\n" +
+		"masir rules move netflix before streaming\n" +
 		"# Make it the third rule\n" +
 		"masir rules move netflix 3"
-	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes", cmdRulesTest, cobra.ExactArgs(1),
+	rulesTest := leaf("test <domain|ip>", "Show where traffic to a destination goes, and which rule decides", cmdRulesTest, cobra.ExactArgs(1),
 		flagSpec{names: []string{"port"}, help: "Destination port (default 443)"},
-		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"})
+		flagSpec{names: []string{"network"}, help: "Network: tcp (default) or udp"},
+		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object"})
 	rulesTest.Example = "# Where does Netflix go?\n" +
 		"masir rules test netflix.com\n" +
 		"# Check a UDP destination\n" +
@@ -486,6 +497,9 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "As root: the user to serve (name or uid); default SUDO_UID"},
 		flagSpec{names: []string{"idle"}, bool: true, help: "Start with masir off and Xray down until it's turned on"})
 	runDaemon.Hidden = true // the background daemon and the service run this
+	holdCmd := leaf("hold", "Keep traffic from leaving around the tunnel while the daemon restarts", daemonHold, cobra.NoArgs,
+		flagSpec{names: []string{"user"}, help: "The uid the daemon serves"})
+	holdCmd.Hidden = true // an update runs it, for as long as the restart takes
 	syncSvc := leaf("sync-service", "Copy a new masir binary into the system service's location", daemonSyncService, cobra.NoArgs,
 		flagSpec{names: []string{"from"}, help: "The new masir binary"},
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"})
@@ -502,6 +516,8 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"},
 		flagSpec{names: []string{"retry"}, bool: true, help: "Retry loading the Linux service definition"})
 	syncUnitCmd.Hidden = true // an update applies a definition that changed
+	cleanup := leaf("cleanup", "Remove what a killed daemon left in the system's network", daemonCleanup, cobra.NoArgs)
+	cleanup.Hidden = true // masir disconnect runs it with root rights
 	checkRules := leaf("check", "Answer whether the rules on stdin can run (a daemon asks a new version this)", daemonCheck, cobra.NoArgs)
 	checkRules.Hidden = true // the daemon runs it on a downloaded version before installing it
 	importDesktop := leaf("import-desktop", "Install signed desktop components into a legacy service", daemonImportDesktop, cobra.NoArgs,
@@ -514,7 +530,7 @@ func rootCmd() *cobra.Command {
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
 		leaf("label", "Relabel the service binary for SELinux and restart"+asks, daemonLabel, cobra.NoArgs),
-		enable, disable, runDaemon, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
+		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, cleanup, checkRules, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
 	targets := []string{"masir\tthe app itself", "geo\tgeosite.dat and geoip.dat"}

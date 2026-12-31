@@ -92,6 +92,20 @@ func darwinStatus() Info {
 	return info
 }
 
+// Ended reports whether the installed service is stopped for good: it won't start its
+// daemon again by itself, as it does within a moment after a crash. When systemd doesn't
+// say, the answer is no.
+func Ended(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, statusQueryTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "systemctl", "show", "-p", "ActiveState", "--value", "masird.service").Output()
+	return err == nil && endedState(strings.TrimSpace(string(out)))
+}
+
+// endedState reads systemd's ActiveState. A service between a crash and its restart is
+// "activating"; "failed" is one that systemd gave up on.
+func endedState(state string) bool { return state == "inactive" || state == "failed" }
+
 // linuxStatus asks systemd in a single call for ActiveState and UnitFileState.
 func linuxStatus() Info {
 	p := DefinitionPath()

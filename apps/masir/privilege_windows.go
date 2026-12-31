@@ -91,7 +91,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 // elevate re-runs masir with args as Administrator: Windows shows its permission
 // prompt. ShellExecute can't wait for the elevated process, so that process writes its
 // outcome to a file (see --elevated-result) and this waits for the file.
-func elevate(args ...string) error {
+var elevate = func(args ...string) error {
 	exe, err := self()
 	if err != nil {
 		return err

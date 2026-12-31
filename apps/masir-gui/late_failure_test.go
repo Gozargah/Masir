@@ -43,6 +43,14 @@ func TestAFailureAfterThePanelClosedIsReported(t *testing.T) {
 			func(a *app) { a.subscriptionAction("remove", nil) },
 			func(a *app) { a.openSubscription("s1"); a.openSubscriptionEdit() },
 			func(a *app) (bool, string) { return a.subscriptionPage.busy, a.subscriptionPage.err }},
+		{"reset the servers' order", "Couldn't reset the order", func(t *testing.T) *app {
+			a, d, _ := orderedServers(t)
+			d.refuseReset = errFake
+			a.openSubscription("a")
+			return a
+		}, func(a *app) { a.subscriptionAction("reset-order", nil) },
+			func(a *app) { a.openSubscription("a") },
+			func(a *app) (bool, string) { return a.subscriptionPage.busy, a.subscriptionPage.err }},
 		{"rename server", "Couldn't rename the server", func(t *testing.T) *app {
 			a, d, _ := newLocalApp(t, "Mine")
 			d.alterErr = errFake

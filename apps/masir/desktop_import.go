@@ -25,10 +25,33 @@ func daemonImportDesktop(a args) error {
 	fmt.Println("authorized")
 	ctx, cancel := context.WithTimeout(appCtx, 4*time.Minute)
 	defer cancel()
-	return masird.InstallDesktopOffline(ctx, source, user, version, stopOfflineService, func() error {
+	stop, resume, finish := heldRestart(user, stopOfflineService, func() error {
 		if err := service.EnsureBinaryReady(service.BinaryPath()); err != nil {
 			return err
 		}
 		return startOfflineService()
 	})
+	return finish(masird.InstallDesktopOffline(ctx, source, user, version, stop, resume))
+}
+
+// heldRestart holds traffic from stop until the service runs again. finish lets it go when
+// the import failed without that, whichever step it was.
+func heldRestart(user string, stop, resume func() error) (heldStop, heldResume func() error, finish func(error) error) {
+	release, resumed := func() {}, false
+	heldStop = func() error {
+		release = holdTrafficFn(user)
+		return stop()
+	}
+	heldResume = func() error {
+		err := resume()
+		resumed = err == nil
+		return err
+	}
+	finish = func(err error) error {
+		if err != nil && !resumed {
+			release()
+		}
+		return err
+	}
+	return heldStop, heldResume, finish
 }

@@ -39,6 +39,7 @@ func TestSudoMayRunTheDaemonAndServiceCommands(t *testing.T) {
 
 	for _, path := range []string{
 		"masir daemon run",
+		"masir daemon hold",
 		"masir daemon sync-service",
 		"masir daemon sync-self",
 		"masir daemon import-desktop",
@@ -48,6 +49,7 @@ func TestSudoMayRunTheDaemonAndServiceCommands(t *testing.T) {
 		"masir daemon enable",
 		"masir daemon disable",
 		"masir daemon rollback",
+		"masir daemon cleanup",
 		"masir daemon restart",
 		"masir desktop install-package",
 	} {

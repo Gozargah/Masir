@@ -51,6 +51,17 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"This system's DNS service is stopped. Start systemd-resolved, then connect again."},
 		{status.Error(codes.FailedPrecondition, "configure system DNS: set up the DNS firewall rule: exit status 1: syntax error"),
 			"Nftables refused Masir's DNS rule. Run masir logs to see why."},
+		// The daemon has administrator rights when it starts a tunnel: these name what failed.
+		{status.Error(codes.Internal, "multierr: app/proxyman/inbound: failed to start proxy > proxy/tun: failed to add interface address fd00::1/64 > permission denied | "),
+			"The system refused to give the tunnel an IPv6 address (permission denied). Run masir logs to see why."},
+		{status.Error(codes.Internal, "multierr: app/proxyman/inbound: failed to start proxy > proxy/tun: failed to add interface address fd00::1/64 > operation not supported | "),
+			"The system refused to give the tunnel an IPv6 address (operation not supported). Run masir logs to see why."},
+		{errors.New("configure tunnel routes: route traffic to the tunnel: permission denied"),
+			"The system refused to route traffic into the tunnel (permission denied). Run masir logs to see why."},
+		{status.Error(codes.Internal, "open /var/lib/x: permission denied"),
+			"The system denied Masir permission for something it needs. Run masir logs to see what."},
+		{errors.New("open /usr/local/bin/masir.new: permission denied"),
+			"Administrator permission is required."},
 		{status.Error(codes.FailedPrecondition, "an update is already running; pause or stop it first"),
 			"An update is already running. Pause or stop it first."},
 	} {

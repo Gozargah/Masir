@@ -8,6 +8,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/doctor"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -54,6 +55,9 @@ func cmdConnect(a args) error {
 		sp.Stop(fmt.Sprintf("Connected in proxy mode %s", ui.Dim("· proxy on "+st.ProxyAddress)))
 	}
 
+	if st.TunRunning {
+		warnTunnelRoutes(st)
+	}
 	switch {
 	case st.ActiveConfigId == "":
 		ui.Warn("No proxy selected yet, so everything goes direct. Pick one with `masir use`.")
@@ -74,10 +78,32 @@ func cmdConnect(a args) error {
 	return appCtx.Err()
 }
 
+// warnTunnelRoutes says so when the tunnel is up but the machine's traffic goes past it,
+// or when it can cut off connections to this machine.
+func warnTunnelRoutes(st *pb.Status) {
+	env := doctor.Env{TunRunning: true, TunGateway: st.Settings.GetTunGateway()}
+	for _, r := range doctor.RunChecks(appCtx, doctor.TunnelRoutes(), env, nil) {
+		if r.State == doctor.Warn {
+			ui.Warn(r.Detail + " " + r.Fix)
+		}
+	}
+}
+
 func cmdDisconnect(args) error {
-	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
+	_, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: false})
-	}); err != nil {
+	})
+	// Also without an answer: what a killed service left stays until somebody starts it.
+	if left := findLeftover(appCtx); left.Any() && !cancelled(err) {
+		if cerr := removeLeftover(left); cerr != nil {
+			return cerr
+		}
+		if err != nil && serviceIsInstalled() && !daemonAliveFn() {
+			ui.Info("The masir service is stopped, so masir is off. `masir daemon start` starts it.")
+			return nil
+		}
+	}
+	if err != nil {
 		return err
 	}
 	st, err := currentStatus()

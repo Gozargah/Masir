@@ -89,7 +89,7 @@ func withLinuxRollbackError(cause, rollbackErr error) error {
 
 // rollbackLinuxServiceDefinition restores the previous unit (or removes the new one),
 // reloads systemd, restores enable/active state, and surfaces every rollback failure.
-func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) error {
+func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) (back bool, err error) {
 	var errs []error
 	if hadOld {
 		if err := writeFileAtomic(path, old, 0o644); err != nil {
@@ -110,9 +110,11 @@ func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior 
 		if prior.active {
 			if err := run("systemctl", "restart", "masird.service"); err != nil {
 				errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
+			} else {
+				back = true
 			}
 		}
-		return errors.Join(errs...)
+		return back, errors.Join(errs...)
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
 		errs = append(errs, fmt.Errorf("reload systemd: %w", err))
@@ -129,9 +131,11 @@ func rollbackLinuxServiceDefinition(path string, old []byte, hadOld bool, prior 
 	if prior.active {
 		if err := run("systemctl", "restart", "masird.service"); err != nil {
 			errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
+		} else {
+			back = true
 		}
 	}
-	return errors.Join(errs...)
+	return back, errors.Join(errs...)
 }
 
 func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool, err error) {
@@ -161,8 +165,12 @@ func applyLinuxServiceDefinition(path, text string, retry bool) (restarted bool,
 		return false, err
 	}
 	fail := func(cause error) (bool, error) {
-		rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, false)
-		return false, withLinuxRollbackError(cause, rb)
+		back, rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, false)
+		err := withLinuxRollbackError(cause, rb)
+		if back { // even if something else of the rollback failed
+			err = serviceBackError{err}
+		}
+		return false, err
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
 		return fail(err)
@@ -230,7 +238,7 @@ func installLinuxService(path, text string) error {
 		return err
 	}
 	fail := func(cause error) error {
-		rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, true)
+		_, rb := rollbackLinuxServiceDefinition(path, old, hadOld, prior, true)
 		return withLinuxRollbackError(cause, rb)
 	}
 	if err := run("systemctl", "daemon-reload"); err != nil {
