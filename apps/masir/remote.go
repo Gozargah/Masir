@@ -141,22 +141,32 @@ type sshReplies struct {
 	way     string // wayBack before the tunnel
 	visible bool   // the system showed the connection before the tunnel
 	before  tcpProgress
+	counted bool // tunnelUp could read before
 	// progress is progressOf; tests play a session.
 	progress func(sshSession) (tcpProgress, bool)
 }
 
 func (r *sshReplies) tunnelUp() {
+	if !r.visible {
+		return
+	}
 	// What was sent before the tunnel must not count. Usually it has all arrived within a
 	// moment; on a connection that is never quiet, what is under way is counted instead.
+	// The system can miss a connection that is there, so a miss is asked again.
 	waitUntil(settleWait, func() bool {
-		var ok bool
-		r.before, ok = r.progress(r.ssh)
-		return !ok || r.before.inFlight == 0
+		now, ok := r.progress(r.ssh)
+		if ok {
+			r.before, r.counted = now, true
+		}
+		return ok && now.inFlight == 0
 	})
 }
 
 func (r *sshReplies) reach() bool {
 	if r.visible {
+		if !r.counted {
+			return false // it is gone, or nothing tells old bytes from new ones
+		}
 		var now tcpProgress
 		alive := true
 		arrived := waitUntil(reachWait, func() bool {

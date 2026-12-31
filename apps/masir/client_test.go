@@ -22,6 +22,9 @@ func TestExplainCommonFailures(t *testing.T) {
 		"configure system DNS: set up the DNS firewall rule: exit status 1: Error: syntax error":                     "masir logs",
 		"failed to start proxy > proxy/tun: failed to add interface address fd00::1/64 > permission denied":          "masir logs",
 		"configure tunnel routes: route traffic to the tunnel: permission denied":                                    "masir logs",
+		"failed to start proxy > proxy/tun: failed to create tun > operation not permitted":                          "masir logs",
+		"configure tunnel routes: add routing rule: operation not permitted":                                         "masir logs",
+		"open /dev/net/tun: operation not permitted":                                                                 "masir daemon enable",
 		"failed to load code geosite:category-nope":                                                                  "geo data",
 	} {
 		if got := explain(msg); !strings.Contains(strings.ToLower(got.plain()), strings.ToLower(want)) {

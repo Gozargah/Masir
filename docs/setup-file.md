@@ -111,6 +111,9 @@ needs no network.
 - **A server that isn't there.** When a rule or `active` names a server that its subscription
   doesn't have, masir refreshes that subscription once, since the provider may have added it.
   If the server still isn't there, the file can't be applied, and nothing is changed.
+- **A new name goes everywhere.** When you rename a subscription or a server in the file, or
+  take one out and use `--prune`, change the rules and `active` that name it too. A file that
+  still uses the old name can't be applied, here or on another machine.
 
 While a tunnel that was turned on from a remote session [waits to be confirmed](../README.md#on-a-server),
 masir doesn't apply a file: another server or other rules would change what the person is
@@ -153,6 +156,9 @@ who has it can use them. `masir export -o` makes the file readable only by you.
 `masir export --redact` replaces every address, server, custom inbound and outbound, and a
 custom `dohDns` with `REDACTED`. Names, matches and other settings stay, so read the result
 before you post it. A redacted file can't be applied until you put the values back.
+
+`masir apply` prints only the host of a subscription's address and of a custom `dohDns`, as the
+rest of it can name your account.
 
 In version control, encrypt the file, or keep the redacted one and fill the values in when you
 deploy.

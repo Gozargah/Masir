@@ -58,6 +58,13 @@ func TestHintPreconditionGuidance(t *testing.T) {
 			"The system refused to give the tunnel an IPv6 address (operation not supported). Run masir logs to see why."},
 		{errors.New("configure tunnel routes: route traffic to the tunnel: permission denied"),
 			"The system refused to route traffic into the tunnel (permission denied). Run masir logs to see why."},
+		// A busy port isn't the tunnel's, whatever Xray was starting.
+		{status.Error(codes.Internal, "multierr: app/proxyman/inbound: failed to start proxy > listen udp 127.0.0.1:7890: bind: address already in use | "),
+			"That port is busy. Choose another port."},
+		{status.Error(codes.Internal, "listen tcp 127.0.0.1:7890: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted."),
+			"That port is busy. Choose another port."},
+		{status.Error(codes.FailedPrecondition, "configure system DNS: local DNS 127.0.2.2:53 unavailable: listen udp 127.0.2.2:53: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted."),
+			"Masir's local DNS port 53 is busy. Stop the other DNS server or VPN using it, then try again."},
 		{status.Error(codes.Internal, "open /var/lib/x: permission denied"),
 			"The system denied Masir permission for something it needs. Run masir logs to see what."},
 		{errors.New("open /usr/local/bin/masir.new: permission denied"),
