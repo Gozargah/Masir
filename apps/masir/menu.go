@@ -160,7 +160,7 @@ func daemonMenu(with func(func(args) error) func() error) []menuItem {
 	}
 	switch {
 	case serviceIsInstalled():
-		hint := elevationAsk
+		hint := elevationAsk()
 		if elevated() {
 			hint = ""
 		}

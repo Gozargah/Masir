@@ -112,13 +112,13 @@ check "doctor says how to repair it" has "masir disconnect"
 password yes
 as disconnect
 check "disconnect without a way to root says so" has "names don't resolve"
+check "and why, in masir's own words" has "sudo can ask for your password only in a terminal"
 check "it doesn't claim to be done" hasnt "Disconnected"
 check "it fails" exits 1
 check "it removes nothing" there
-command=$(printf '%s\n' "$out" | sed -n 's/.*\(sudo .* daemon cleanup\).*/\1/p' | head -1)
-check "it prints a command" test -n "$command"
+check "it gives root's command" has "run this as root: masir daemon cleanup"
 password no
-out=$(su - "$u" -c "$command" 2>&1)
+cleanup
 check "that command removes everything" gone
 check "lookups work again" lookups
 check "src_valid_mark is off again" test "$(cat $valid)" = 0

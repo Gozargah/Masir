@@ -91,9 +91,11 @@ Some things are checked after **every** command, whatever the scenario is about:
 | | V10 | Connect from a remote session: no answer, the code, giving up, no terminal |
 | | V11 | Start, restart and install the service from a remote session, with a saved tunnel |
 | | V07–V09 | The service stops while masir is used; remove it; a user without sudo |
+| | V12–V13 | Linux: `doas` where there is no sudo, and where sudo refuses the account |
 | updates | U01 | Check for a release: declined, rate limited, GitHub down |
 | | U02–U03 | Geo data: slow, paused, resumed, stopped; a damaged download |
 | | U04–U05 | Update with the service, roll back; update without it |
+| | U06 | Linux: update with the service through `doas`, asked once |
 
 ## Adding a scenario
 
@@ -112,6 +114,8 @@ leaves behind, name that one: `@scenario("S14", "subs", "…", needs="S13")`.
 
 ## What it doesn't cover
 
-Windows, screen readers, mouse input, and real providers. sudo is each system's own; Ubuntu's
+Windows, screen readers, mouse input, and real providers. Alpine: the harness needs bash,
+systemd and `apt`, so `doas` is tested in the Ubuntu guest with its sudo out of reach, and on
+Alpine by `scripts/lima/doas-test.sh` ([lima.md](lima.md)). sudo is each system's own; Ubuntu's
 default (sudo-rs) words its prompt differently from classic sudo, and `ASKS` in `machine.py`
 accepts both.

@@ -81,16 +81,11 @@ func checkSELinux(ctx context.Context, env Env) Result {
 	if label := service.BinaryLabel(bin); label != "" {
 		detail += fmt.Sprintf(" (it is %s)", label)
 	}
-	restore := "restorecon -F " + bin
-	if os.Geteuid() != 0 {
-		restore = "sudo " + restore
-	}
 	return Result{
 		State: Fail,
 		Detail: env.words(detail+", so the next service start runs in a confined domain with no network.",
 			fmt.Sprintf("SELinux has the wrong label for Masir's service program %s, so the service has no network the next time it starts.", bin)),
-		Fix: env.words(fmt.Sprintf("Relabel it and restart: `%s` then `masir daemon restart` (`masir daemon label` does both).", restore),
-			"Repair the label and restart the service with `masir daemon label`."),
+		Fix: env.words("Relabel it and restart the service: `masir daemon label`.", "Repair the label and restart the service with `masir daemon label`."),
 	}
 }
 

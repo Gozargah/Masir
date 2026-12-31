@@ -85,6 +85,9 @@ func uninstallService() error {
 	return s.Delete()
 }
 
+// restartCommand is for Unix, whose tools can refuse one command and allow another.
+func restartCommand() []string { return nil }
+
 func restartService() error {
 	if !elevated() {
 		return elevate("daemon", "restart")

@@ -16,10 +16,15 @@ import (
 // stubRoot makes this process look like root, or not, with the uid sudo recorded.
 func stubRoot(t *testing.T, root bool, sudoUID string) {
 	t.Helper()
-	old := elevated
-	t.Cleanup(func() { elevated = old })
+	old, above := elevated, accountAbove
+	t.Cleanup(func() { elevated, accountAbove = old, above })
 	elevated = func() bool { return root }
+	accountAbove = func() string { return "0" }
 	t.Setenv("SUDO_UID", sudoUID)
+	t.Setenv("DOAS_USER", "")
+	answer := sudoAnswer
+	t.Cleanup(func() { sudoAnswer = answer })
+	sudoAnswer.asked, sudoAnswer.refusal, sudoAnswer.told, sudoAnswer.slow = false, "", false, false
 }
 
 // stubMachine is a machine whose service serves the uid service, or that has no service
@@ -205,10 +210,10 @@ func TestRootNeverNeedsSudo(t *testing.T) {
 	if _, err := os.Stat(ran); err != nil {
 		t.Fatal("the command didn't run")
 	}
-	if err := sudo(sh, "-c", "exit 3"); !errors.Is(err, errReported) {
+	if err := asRootDo(sh, "-c", "exit 3"); !errors.Is(err, errReported) {
 		t.Errorf("a failing command: err = %v, want it reported", err)
 	}
-	if err := sudo("masir-no-such-command"); err == nil || strings.Contains(err.Error(), "sudo") {
+	if err := asRootDo("masir-no-such-command"); err == nil || strings.Contains(err.Error(), "sudo") {
 		t.Errorf("a missing command: err = %v, want no word about sudo", err)
 	}
 	if !canElevateSilently() {
@@ -216,7 +221,7 @@ func TestRootNeverNeedsSudo(t *testing.T) {
 	}
 
 	stubRoot(t, false, "")
-	if err := sudo(sh, "-c", "exit 0"); err == nil || !strings.Contains(err.Error(), "sudo isn't installed") {
+	if err := asRootDo(sh, "-c", "exit 0"); err == nil || !strings.Contains(err.Error(), "neither sudo nor doas is installed") {
 		t.Errorf("a regular user without sudo: err = %v", err)
 	}
 }

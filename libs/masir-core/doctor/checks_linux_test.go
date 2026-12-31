@@ -199,8 +199,8 @@ func TestCheckSELinuxLabel(t *testing.T) {
 	}
 	binaryLabelOK = func(string) bool { return false }
 	r := checkSELinux(context.Background(), Env{})
-	if r.State != Fail || !strings.Contains(r.Fix, "restorecon") {
-		t.Fatalf("bad label = %+v, want Fail with the restorecon fix", r)
+	if r.State != Fail || !strings.Contains(r.Fix, "masir daemon label") {
+		t.Fatalf("bad label = %+v, want Fail with the command that relabels it", r)
 	}
 }
 

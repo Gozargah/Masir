@@ -218,6 +218,9 @@ run_guest() {
 		say "   -- the tunnel's trial"
 		run_trial "$vm" || bad=1
 	fi
+	say "   -- doas instead of sudo"
+	scp -q -F "$cfg" -o BatchMode=yes "$root/scripts/lima/doas-test.sh" "lima-$vm:/tmp/" </dev/null &&
+		ssh -F "$cfg" -o BatchMode=yes "lima-$vm" "sudo timeout -k 90 600 sh /tmp/doas-test.sh" </dev/null || bad=1
 	[ "$containers" = 0 ] || run_containers "$vm" || bad=1
 	return "$bad"
 }

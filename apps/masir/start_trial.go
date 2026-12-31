@@ -188,10 +188,10 @@ func servedUID(user string) int {
 func (d daemonStarter) ownDaemon() bool { return servesCaller(d.user) }
 
 // servesCaller reports whether the daemon that serves user is this process's own. Behind
-// sudo it never is: root there has the environment of somebody else.
+// sudo or doas it never is: root there has the environment of somebody else.
 func servesCaller(user string) bool {
 	uid := servedUID(user)
-	return uid < 0 || uid == os.Getuid() && !behindSudo()
+	return uid < 0 || uid == os.Getuid() && !behindUser()
 }
 
 // daemon finds the daemon that serves d.user: this person's own, or for root somebody's.

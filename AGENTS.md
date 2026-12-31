@@ -40,6 +40,8 @@ make lima-cli-test                                 # the CLI in a real terminal,
   without sudo. Run it when a change touches `rootRefusal`, `servedUser` or whom a daemon
   serves. `scripts/lima/trial-test.sh` follows it: the tunnel's trial for root over a real SSH
   connection, for changes to `masir connect`, `remote.go` or the trial.
+  `scripts/lima/doas-test.sh` is masir with `doas` instead of sudo, on Ubuntu and Alpine: for
+  changes to `elevator.go`, `asRootDo`, `elevatedFrom` or what masir says about root.
 - `make lima-cli-test` types commands in a real terminal in an Ubuntu guest and checks the
   screen (`docs/cli-e2e.md`). Run the groups a change touches (`LIMA_FLAGS="--only service"`)
   when it changes prompts, menus, spinners, sudo steps or CLI wording.
@@ -126,7 +128,7 @@ subscriptions while smoke-testing unless that is the change under test.
   a frozen terminal still arrive. With nobody to ask, `sshReplies` judges the session itself,
   or else `wayBack`: the way its replies take, which on Linux isn't the way of a
   new connection to the client. Whether a session is remote can't be read from the
-  environment alone: sudo and `su -` clear it, so `sshAbove`, the one place that decides it, asks
+  environment alone: sudo, doas and `su -` clear it, so `sshAbove`, the one place that decides it, asks
   the processes above. Keep both RPCs separate from `SetPower`: an older daemon must refuse a
   trial, not ignore a field and keep the tunnel.
 - **A person's command is on trial, a boot is not.** `masir daemon start`, `restart` and
@@ -157,7 +159,7 @@ subscriptions while smoke-testing unless that is the change under test.
   or it would bind the proxy port the shutdown had just released.
   `libs/masir-daemon/ports` is the one place that knows which ports Xray binds. The
   removal must name the uid the service serves (`servedUser`: `--user`, else the uid in the
-  installed definition, else sudo's `SUDO_UID`, else root when root is the person): sudo
+  installed definition, else the account behind sudo or doas, else root when root is the person): sudo
   sets the real uid to 0, so `os.Getuid()` names root, and the stop and the port wait would
   look at a daemon that isn't there. `sync-unit` keeps the definition's uid whoever runs it.
 - **A network change makes shared connections untrustworthy.** After sleep or a move to
@@ -176,25 +178,42 @@ subscriptions while smoke-testing unless that is the change under test.
   system's DNS for the next one (`CloseHeld`, `EnableSystemDNS(adopt)`). See
   `docs/updates.md`.
 - **On Unix the CLI is a client of the person's own daemon, and `sudo masir` is not the
-  person.** Sockets and config are keyed by uid. Three cases:
-  - *A regular account's command through sudo* (euid 0, `SUDO_UID` set and not 0) is
+  person.** Nor is `doas masir`. Sockets and config are keyed by uid. Three cases:
+  - *A regular account's command through sudo or doas* (euid 0, `elevatedFrom` is regular) is
     refused (`rootRefusal`), except the daemon, its update helpers and service management
     (`mayRunAsRoot`): the client would be root, with root's socket and settings, while the
-    person's daemon serves `SUDO_UID`. Don't add a command to `mayRunAsRoot` to make one
+    person's daemon serves that account. Don't add a command to `mayRunAsRoot` to make one
     case work: either it is an elevated helper, or it should run as the person.
-  - *Root that is the person* (euid 0, `SUDO_UID` empty or 0: a server's root login) is an
+  - *Root that is the person* (euid 0, no account behind it: a server's root login) is an
     ordinary client (`rootIsPerson`, `paths.RootIsPerson`). Its daemon serves uid 0 on
     `/var/run/masir/0.sock`, its config directory comes from the passwd entry and not
-    `$HOME`, and it never calls `sudo`, which such a server may not have.
+    `$HOME`, and it never calls `sudo` or `doas`, which such a server may not have.
   - *An account that masir on this machine doesn't serve* is refused by name
     (`otherUserRefusal`): the service's definition, or a root daemon that answers, belongs to
-    somebody else. A `sudo su -` shell keeps no trace of its account and counts as root, so
+    somebody else. A `sudo su -` or `doas su -` shell keeps no trace of its account and counts as root, so
     this is what stops it from starting a second root daemon beside a desktop's service.
     `enableRefusal` keeps an install from taking the service over between root and a user.
 
   A root daemon still needs to be told whom it serves: `daemon run` with neither `--user`
-  nor `SUDO_UID` fails rather than serve root. Windows is exempt from all of it: UAC keeps
+  nor an account behind it fails rather than serve root. Windows is exempt from all of it: UAC keeps
   the same account and there is one pipe.
+- **doas is not sudo with another name.** masir uses sudo where it is installed and doas
+  otherwise (`elevator`; a `sudo` that is a script loses to doas). With both, it also uses doas
+  when sudo refuses the account or the command, and only then: a wrong password or a missing
+  terminal is no refusal. `sudoRefuses` asks without a password (`sudo -n -v`, `sudo -n -l -- …`),
+  `sudoRefused` reads what sudo said when that couldn't tell, and `sudoAnswer` keeps the choice
+  until masir ends. Pass the command to `elevationAsk` before it runs, so the right tool is
+  named; don't ask sudo for help texts, as it reports unknown accounts to the administrator. `DOAS_USER` is a name, may
+  name nobody here, and an old doas may not set it: `elevatedFrom` then asks the process above,
+  and what stays unknown is refused, never taken for root's own session. doas has no `-b`, `-S`
+  or `-v`, so the session daemon detaches itself (`daemon run --detach`), nothing is asked ahead
+  of time, and without a terminal it gets `-n`. `persist` belongs to the process that ran doas,
+  so each masir command can ask: keep an operation to one elevated call (`daemon sync-self
+  --service-user`). It clears the environment and keeps the person's `PATH`: pass everything as
+  arguments, and leave `keepTrustedPath` first in `main`. Its own words on stderr are the only
+  way to tell its refusal from the command's failure (`toolWords`). sudo without a terminal gets
+  the same treatment as doas (`sudoAsksInVain`): masir says what to do and hides sudo's line, but
+  only for wordings it knows, and it is no reason to use doas.
 - **One list of exit codes.** `exit_code.go` has them all and README's table says what they
   mean: a number means the same whichever command returns it. Add new ones to both.
 - **A failed start says where it looked.** `client.Start` reports the daemon's exit, the

@@ -70,7 +70,7 @@ func uninstallService(bin string) error {
 		return err
 	}
 	// --user names the user the service serves, as enable does: the removal waits for
-	// that user's ports, and pkexec records no SUDO_UID for masir to fall back on.
+	// that user's ports, and pkexec tells masir nothing it could fall back on.
 	if _, err := pkexec(abs, "daemon", "disable", "--user", strconv.Itoa(os.Getuid())); err != nil {
 		return err
 	}
@@ -102,7 +102,7 @@ func pkexec(argv ...string) ([]byte, error) { return pkexecAnnounced(nil, argv..
 // line is a signal, not output. stdout and stderr share one pipe, as CombinedOutput did.
 func pkexecAnnounced(authorized func(), argv ...string) ([]byte, error) {
 	if _, err := exec.LookPath("pkexec"); err != nil {
-		return nil, &elevationError{kind: elevationUnavailable, msg: "this desktop has no pkexec to ask for root; run `sudo masir daemon enable` once"}
+		return nil, &elevationError{kind: elevationUnavailable, msg: "this desktop has no pkexec to ask for root; run `masir daemon enable` in a terminal once"}
 	}
 	cmd := exec.Command("pkexec", argv...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

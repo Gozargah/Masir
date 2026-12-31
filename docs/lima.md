@@ -109,6 +109,20 @@ does one that nobody confirms; root can log in again after each. It covers `su -
 an update's restart in the middle of a trial. The other scripts connect with `--yes`, because
 they run over SSH too.
 
+Ubuntu and Alpine then run `scripts/lima/doas-test.sh`: masir for an account that has `doas`
+and can't run `sudo`. Lima needs `sudo`, so it stays, and only the group of Lima's account may
+run it meanwhile. With `nopass`, with `persist` and with a password every time, the service is
+installed, stopped, started, restarted and removed, and the tunnel's daemon started without a
+service; without a terminal masir has to say what to do at once. Then a rule for masir alone, no
+rule, no `doas.conf`, a script that calls itself `sudo`, neither tool, and the tunnel's trial
+over SSH, also from a `doas su -` shell. At the end sudo is back for everybody, and the account
+is unknown to sudo, allowed by both tools, refused by both, or allowed only another command.
+Allowed with a password but without a terminal, masir has to say what to do itself, with and
+without `doas` there.
+Ubuntu repeats that with classic sudo after its own sudo-rs. `ONLY=persist` picks one part. Where `doas` isn't
+packaged for `apk` or `apt` it is a `SKIP`. A step that doesn't end is killed after a minute and
+fails with what was on its screen; when the same step does so twice, the run stops.
+
 Alpine runs `scripts/lima/openrc-test.sh` instead of the systemd scripts, which checks the same promises under
 OpenRC, and what is different there: `supervise-daemon` restarts a daemon that exits cleanly,
 so `masir daemon stop` has to keep it stopped, also when a restart follows at once. The guest

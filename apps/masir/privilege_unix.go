@@ -4,9 +4,15 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"syscall"
 
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
@@ -15,13 +21,38 @@ import (
 const privilegeName = "root"
 
 // elevationNote explains, before it happens, how masir gets privileges.
-const elevationNote = "masir starts its daemon as root for this session; sudo asks for your password."
+func elevationNote(user string, idle bool) string {
+	argv, _ := sessionDaemon(user, idle)
+	return "masir starts its daemon as root for this session; " + elevationAsk(argv...) + "."
+}
 
 // privilegeOwner is who may change the service's files.
 const privilegeOwner = "root"
 
-// elevationAsk finishes "To do X, ..." with how masir gets the rights.
-const elevationAsk = "sudo asks for your password"
+// elevationAsk finishes "To do X, ..." with how masir gets the rights, to run argv if that is
+// known.
+func elevationAsk(argv ...string) string {
+	if tool := elevator(argv...); tool != "" {
+		return tool + " asks for your password"
+	}
+	return "it needs root"
+}
+
+// elevationHelp ends a command's help with how it gets the rights. Every command builds the
+// help, so it doesn't ask sudo whether it allows this account.
+func elevationHelp() string {
+	switch sudo, doas := rootTools(); {
+	case elevated():
+		return ""
+	case sudo && doas:
+		return "; asks for sudo or doas"
+	case sudo:
+		return "; asks for sudo"
+	case doas:
+		return "; asks for doas"
+	}
+	return "; needs root"
+}
 
 // enableTip says how to stop being asked, once a session daemon runs as root.
 const enableTip = "Tip: `masir daemon enable` starts the daemon as root at boot, so connecting won't ask for your password again."
@@ -30,18 +61,99 @@ const enableTip = "Tip: `masir daemon enable` starts the daemon as root at boot,
 var elevated = func() bool { return os.Geteuid() == 0 }
 
 // rootIsPerson reports whether root is the person using masir, as on a server whose only
-// account is root. Root through sudo isn't: sudo names the account behind it.
-func rootIsPerson() bool { return elevated() && paths.SudoUser() == "" }
+// account is root. Root through sudo or doas isn't: there is an account behind it.
+func rootIsPerson() bool { return elevated() && !behindUser() }
 
-// behindSudo reports whether this is a regular account's command that sudo made root.
-func behindSudo() bool { return elevated() && paths.SudoUser() != "" }
+// behindUser reports whether this is a regular account's command that sudo or doas made root.
+func behindUser() bool { return elevated() && elevatedFrom().Regular() }
+
+// elevatedFrom is the account behind this root process, and the tool it used. doas can be
+// built not to say, and `doas masir` must not pass for root's own session then: root has
+// other settings and another socket. The process above tells: doas becomes the command it
+// runs, so that is the person's own shell. Then the tool stays unknown, as `su -c masir` can
+// look the same. A shell that doas opened without a trace looks like root's own, as one that
+// `su -` opened does, and is taken for it.
+func elevatedFrom() paths.Elevation {
+	from := paths.ElevatedFrom()
+	if from.UID != "" { // also when it is root's own
+		return from
+	}
+	if uid := accountAbove(); uid != "" && uid != "0" {
+		from.UID = uid
+		if from.Tool == "" {
+			from.Tool = unknownTool
+		}
+	}
+	return from
+}
+
+// unknownTool is the Elevation.Tool of a command whose tool left no trace.
+const unknownTool = "?"
+
+// accountAbove is the uid of the account whose process started this one, or "". Tests replace it.
+var accountAbove = func() string {
+	name, real, effective, ok := processOwner(os.Getppid())
+	switch {
+	case !ok:
+		return ""
+	case name == "doas": // one that waits for its command still knows who ran it
+		return real
+	}
+	return effective // not the real one: `su` waits as root on the account's behalf
+}
+
+// keepTrustedPath leaves out of root's PATH what an ordinary account can write to. doas passes
+// the person's on, and so does a sudo without a secure_path, as Alpine's and macOS's are: a
+// planted systemctl or nft there would run as root, and the directories of root's tools, such
+// as that of ip, can be missing.
+func keepTrustedPath() {
+	if !behindUser() {
+		return
+	}
+	var dirs []string
+	for _, dir := range append(filepath.SplitList(os.Getenv("PATH")), "/usr/sbin", "/usr/bin", "/sbin", "/bin") {
+		// Never the name of a symlink: its owner could point it elsewhere later.
+		if real, ok := rootControls(dir); ok && !slices.Contains(dirs, real) {
+			dirs = append(dirs, real)
+		}
+	}
+	_ = os.Setenv("PATH", strings.Join(dirs, string(filepath.ListSeparator)))
+}
+
+// rootControls returns the directory that dir is once symlinks are followed, and whether only
+// root can change what that holds, or put another in its place. It says nothing about dir itself.
+var rootControls = func(dir string) (real string, ok bool) {
+	if !filepath.IsAbs(dir) {
+		return "", false
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", false
+	}
+	dir = real
+	for leaf := true; ; leaf, dir = false, filepath.Dir(dir) {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			return "", false
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		// In a sticky directory above it, others can add names but not replace this one.
+		shared := fi.Mode().Perm()&0o022 != 0 && (leaf || fi.Mode()&os.ModeSticky == 0)
+		if !ok || st.Uid != 0 || shared {
+			return "", false
+		}
+		if dir == filepath.Dir(dir) {
+			return real, true
+		}
+	}
+}
 
 // rootRefusal explains why masir won't act as a client for `sudo masir ...`. Such a client
 // is root, with root's config directory and socket, while the person is the account behind
 // sudo, whose daemon answers somewhere else. Root that is the person (rootIsPerson) is an
 // ordinary client: the daemon it starts serves root, on the socket root looks at.
 func rootRefusal(path string) error {
-	if !behindSudo() || mayRunAsRoot(path) {
+	if !behindUser() || mayRunAsRoot(path) {
 		return nil
 	}
 	return refuseClient(path)
@@ -50,27 +162,61 @@ func rootRefusal(path string) error {
 // refuseClient is the failure for a root client, with the command to run instead. Without
 // sudo it wouldn't work either where masir serves root, so there it says that.
 func refuseClient(path string) error {
-	if me := callingUser(); otherOwner(me) == "0" {
+	if me := callingUser(); me != "" && otherOwner(me) == "0" {
 		return refuseOtherUser("0", me, path)
 	}
+	tool := elevatedFrom().Tool
+	if tool == unknownTool {
+		return &userError{
+			headline: fmt.Sprintf("masir runs as root here, but %s started it, so it can't tell whose masir you mean.", accountLabel(callingUser())),
+			advice:   advice{"For that account's, run it again without doas or su:", []string{asPerson(path)}},
+			note:     "For root's own masir, run it in a root login shell.",
+		}
+	}
 	return advised("This needs your normal user, not root: masir asks for permission itself.",
-		"Run it again without sudo:", withoutSudo(path))
+		"Run it again without "+tool+":", asPerson(path))
 }
 
 // rootRestartRefusal refuses `sudo masir daemon restart` when no service is installed:
 // with nothing supervising it, that command starts a session root daemon this client
 // can't reach. With a service, daemonRestart never asks.
 func rootRestartRefusal() error {
-	if !behindSudo() {
+	if !behindUser() {
 		return nil
 	}
 	return refuseClient("masir daemon restart")
 }
 
 // canElevateSilently reports whether becoming root won't prompt: already root, or sudo
-// still remembers the password (or is set up not to ask).
+// still remembers the password (or is set up not to ask). A doas that is allowed to run only
+// some commands may say no here and still not ask for those.
 func canElevateSilently() bool {
-	return elevated() || exec.Command("sudo", "-n", "true").Run() == nil
+	if elevated() {
+		return true
+	}
+	tool := elevator()
+	return tool != "" && exec.Command(tool, "-n", "true").Run() == nil
+}
+
+// sessionDaemon is the command that startElevatedDaemon runs as root.
+func sessionDaemon(user string, idle bool) ([]string, error) {
+	exe, err := self()
+	argv := []string{exe, "daemon", "run", "--user", user}
+	if idle {
+		argv = append(argv, "--idle")
+	}
+	return argv, err
+}
+
+// writtenSince is what the file holds after the first offset bytes, up to 4 KB of it.
+func writtenSince(path string, offset int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.NewSectionReader(f, offset, 4096))
+	return string(b)
 }
 
 // startElevatedDaemon starts `masir daemon run` as root in the background, serving
@@ -80,28 +226,32 @@ func canElevateSilently() bool {
 // sudo runs on this terminal, so it asks for the password here if it needs to and
 // accepts one it remembers: sudo remembers per terminal, so a detached sudo would
 // always find none. Its -b flag then starts the daemon in the background and returns.
+// doas has no such flag, so there the root copy of masir does that itself.
 func startElevatedDaemon(user string, idle bool, log *os.File) error {
-	exe, err := self()
+	argv, err := sessionDaemon(user, idle)
 	if err != nil {
 		return err
 	}
-	argv := []string{exe, "daemon", "run", "--user", user}
-	if idle {
-		argv = append(argv, "--idle")
-	}
 	if elevated() {
-		cmd := exec.Command(argv[0], argv[1:]...)
-		cmd.Stdout, cmd.Stderr = log, log
-		cmd.SysProcAttr = detached()
-		if err := cmd.Start(); err != nil {
-			return err
-		}
-		return cmd.Process.Release()
+		return startDetached(argv, log)
 	}
-	cmd := exec.Command("sudo", append([]string{"-b", "--"}, argv...)...)
+	if chooseElevator(argv...) == "doas" {
+		return runDoas(append(argv, "--detach"), log)
+	}
+	cmd := sudoCommand(argv, "-b")
 	cmd.Stdin = os.Stdin // the password prompt itself goes to the terminal
 	cmd.Stdout, cmd.Stderr = log, log
+	before, _ := log.Seek(0, io.SeekEnd)
 	if err := cmd.Run(); err != nil {
+		// Read from the log: the daemon keeps what it was given as stderr, so that can't be a pipe.
+		said := writtenSince(log.Name(), before)
+		if sudoRefused(err, said) {
+			chooseElevator()
+			return runDoas(append(argv, "--detach"), log)
+		}
+		if failure := sudoAsksInVain(said, argv); failure != nil {
+			return failure
+		}
 		// sudo running and exiting non-zero means the prompt was cancelled or the
 		// password was wrong; sudo missing or unable to start is a broken setup.
 		var exit *exec.ExitError
@@ -113,7 +263,7 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	return nil
 }
 
-// elevate re-runs masir with args as root, through sudo when it isn't root already. It is a
+// elevate re-runs masir with args as root, through sudo or doas when it isn't root already. It is a
 // variable so a test can see what the elevated copy is asked to do without becoming root.
 var elevate = func(args ...string) error { return asRoot(args...) }
 
@@ -125,12 +275,12 @@ func currentUser() string {
 	return strconv.Itoa(os.Getuid())
 }
 
-// callingUser is the account the person uses: the one sudo recorded before it became
-// root, or this process's own. A permission prompt that isn't sudo (the app's osascript,
-// pkexec) records nothing, so its caller names the uid with --user instead.
+// callingUser is the account the person uses: the one behind sudo or doas, or this process's
+// own. It is "" when there is one that can't be told. A permission prompt that is neither
+// (the app's osascript, pkexec) records nothing, so its caller names the uid with --user.
 func callingUser() string {
-	if behindSudo() {
-		return paths.SudoUser()
+	if behindUser() {
+		return elevatedFrom().UID
 	}
 	return currentUser()
 }
@@ -138,9 +288,9 @@ func callingUser() string {
 // stopServiceForInstall is a no-op: on Unix, a running binary can be renamed over.
 func stopServiceForInstall() (bool, error) { return false, nil }
 
-// asRootExe runs exe with args as root (see sudo), attached to the terminal for the
+// asRootExe runs exe with args as root (see asRootDo), attached to the terminal for the
 // password prompt. It is for a binary other than this one: after an update the CLI in hand may not be the
 // copy that should write the service definition.
 func asRootExe(exe string, args ...string) error {
-	return sudo(append([]string{exe}, args...)...)
+	return asRootDo(append([]string{exe}, args...)...)
 }
