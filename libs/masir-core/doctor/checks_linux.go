@@ -220,7 +220,8 @@ func checkInbound(ctx context.Context, env Env) Result {
 		return Result{
 			State:  Warn,
 			Detail: "Replies to connections from the network can't be marked. Services of this machine stay reachable, but published container ports and some UDP services don't.",
-			Fix:    "Install nftables (the `nft` command); " + env.words("masir", "Masir") + " starts to use it within seconds.",
+			// Masir marks replies as soon as nft is there, but adds its DNS rule only when it connects.
+			Fix: "Install nftables (the `nft` command), then " + env.words("reconnect masir (`masir disconnect` then `masir connect`).", "turn Masir off and on again."),
 		}
 	}
 	return Result{State: OK, Detail: "Connections from the network to this machine stay outside the tunnel.", Summary: "outside the tunnel"}
