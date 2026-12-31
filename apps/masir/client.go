@@ -287,6 +287,8 @@ func explain(msg string) advice {
 				[]string{"masir settings set mixedPort 7891"}}
 		}
 		return advice{text: "A port masir needs is taken by another program. Quit the other VPN or proxy, then try again."}
+	case strings.Contains(lower, "configure tunnel routes") || strings.Contains(lower, "failed to start proxy >") && !strings.Contains(lower, "wintun"):
+		return advice{"The daemon's log has what the system answered:", []string{"masir logs"}}
 	case strings.Contains(lower, "operation not permitted") && strings.Contains(lower, "tun"):
 		return advice{"TUN needs the daemon to run as root. Set that up once:", []string{"masir daemon enable"}}
 	case strings.Contains(lower, "wintun.dll"):

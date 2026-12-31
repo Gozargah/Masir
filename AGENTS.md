@@ -172,6 +172,22 @@ subscriptions while smoke-testing unless that is the change under test.
   own binary and restarts the service only when the file changed (the CLI and the app call
   it after a daemon update). A change to the unit must keep that path working, or existing
   installs never see it.
+- **On Linux the daemon owns the tunnel's routes, not Xray.** Default routes live in table
+  7353, behind policy rules right before main's (`internal/linuxroutes`,
+  `docs/linux-tun-routing.md`); never put one in the main table, where it takes the replies
+  of SSH and published ports with it. `inet masir_tun` marks replies with one bit
+  (`0x2000`), and a marked packet must meet none of Masir's rules. Add the marks before the
+  routes and remove them after: Xray resets a connection it doesn't know. That is also why
+  a running `nft -i` owns the table: a firewall reload can't remove it. The mark `0x353`
+  stays exact, because `inet masir_dns` compares all of it, and it is what keeps latency
+  measurements out of the tunnel. A machine can have IPv6 off, and then refuses every IPv6
+  address and route: ask `compose.NoIPv6` before adding one. `make lima-test` holds an SSH
+  session across every change.
+- **What a killed daemon left is removed only when nobody uses it.** After a `kill -9` the
+  `masir_dns` table keeps lookups from leaking, and breaks them until a privileged daemon
+  starts. `masir disconnect` removes it, through `masir daemon cleanup`. A new state that
+  outlives the daemon belongs in `libs/masir-core/leftover`, and a new process that uses the
+  tunnel's state has to be in its `InUse`. See `docs/linux-tun-dns.md`.
 - **Signature checks fail closed.** A build without an update key refuses every release;
   `MASIR_UPDATE_ALLOW_UNSIGNED=1` is a development-only escape hatch. Updates need HTTPS
   (loopback excepted).

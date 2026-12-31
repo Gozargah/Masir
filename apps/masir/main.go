@@ -91,7 +91,7 @@ func internalRun() bool {
 		return false
 	}
 	switch os.Args[2] {
-	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label":
+	case "run", "hold", "sync-service", "sync-self", "check", "import-desktop", "label", "cleanup":
 		return true
 	}
 	return false
@@ -115,6 +115,7 @@ func mayRunAsRoot(path string) bool {
 		"masir daemon disable",
 		"masir daemon rollback",
 		"masir daemon label",
+		"masir daemon cleanup",
 		"masir desktop install-package",
 		// An installed service is restarted through the service manager; without one,
 		// daemonRestart refuses a root caller itself.
@@ -494,6 +495,8 @@ func rootCmd() *cobra.Command {
 		flagSpec{names: []string{"user"}, help: "The uid the service serves"},
 		flagSpec{names: []string{"retry"}, bool: true, help: "Retry loading the Linux service definition"})
 	syncUnitCmd.Hidden = true // an update applies a definition that changed
+	cleanup := leaf("cleanup", "Remove what a killed daemon left in the system's network", daemonCleanup, cobra.NoArgs)
+	cleanup.Hidden = true // masir disconnect runs it with root rights
 	checkRules := leaf("check", "Answer whether the rules on stdin can run (a daemon asks a new version this)", daemonCheck, cobra.NoArgs)
 	checkRules.Hidden = true // the daemon runs it on a downloaded version before installing it
 	importDesktop := leaf("import-desktop", "Install signed desktop components into a legacy service", daemonImportDesktop, cobra.NoArgs,
@@ -506,7 +509,7 @@ func rootCmd() *cobra.Command {
 		restart,
 		leaf("rollback", "Put the service's previous version back after a failed update", daemonRollback, cobra.NoArgs),
 		leaf("label", "Relabel the service binary for SELinux and restart; asks for sudo", daemonLabel, cobra.NoArgs),
-		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, checkRules, importDesktop)
+		enable, disable, runDaemon, holdCmd, syncSvc, syncSelf, unitCmd, syncUnitCmd, cleanup, checkRules, importDesktop)
 
 	targetArg := cobra.MatchAll(cobra.MaximumNArgs(1), cobra.OnlyValidArgs)
 	targets := []string{"masir\tthe app itself", "geo\tgeosite.dat and geoip.dat"}

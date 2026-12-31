@@ -386,6 +386,33 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	}
 }
 
+// The resolver closes after Stop, so a rule that stayed would end every lookup.
+func TestStopRemovesTheRuleWhenNftCantListIt(t *testing.T) {
+	const list, remove = "nft list table inet masir_dns", "nft delete table inet masir_dns"
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	start := func() {
+		t.Helper()
+		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil || !f.blocked {
+			t.Fatalf("start: %v, rule %v", err, f.blocked)
+		}
+	}
+	start()
+	f.setErr(list, errors.New("exit status 1"))
+	if err := m.Stop(); err != nil || f.blocked {
+		t.Fatalf("Stop = %v, rule %v", err, f.blocked)
+	}
+
+	// Somebody uninstalled nft meanwhile. That can't keep masir on.
+	start()
+	missing := &exec.Error{Name: "nft", Err: exec.ErrNotFound}
+	f.setErr(list, missing)
+	f.setErr(remove, missing)
+	if err := m.Stop(); err != nil {
+		t.Fatalf("Stop without nft = %v", err)
+	}
+}
+
 // withoutResolved is a system where resolvectl fails and programs ask nameserver.
 func withoutResolved(t *testing.T, nameserver string) (*Manager, *fakeResolvectl) {
 	t.Helper()
@@ -449,6 +476,30 @@ func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
 	}
 	if calls := f.take(); f.table() || slices.Contains(calls, "resolvectl revert utun10") {
 		t.Fatalf("rule still there = %v, stop calls = %q", f.table(), calls)
+	}
+}
+
+// With systemd-resolved too: it would ask the network's resolver about names under the
+// network's search domain.
+func TestARemovedFirewallRuleComesBackBesideSystemdResolved(t *testing.T) {
+	oldTailscale, oldInterval := tailscaleInterface, watchInterval
+	defer func() { tailscaleInterface, watchInterval = oldTailscale, oldInterval }()
+	tailscaleInterface = func() string { return "" }
+	watchInterval = 5 * time.Millisecond
+
+	f := &fakeResolvectl{}
+	m := &Manager{run: f.run}
+	if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	f.table(false)
+	for deadline := time.Now().Add(2 * time.Second); !f.table(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed firewall rule did not come back")
+		}
+	}
+	if err := m.Stop(); err != nil || f.table() {
+		t.Fatalf("Stop = %v, rule still there = %v", err, f.table())
 	}
 }
 
@@ -563,6 +614,18 @@ func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
 	if err := hold.Recover(); err != nil {
 		t.Fatal("Stop keeps the lock", err)
 	}
+
+	// The daemon reserves the DNS before it sets up routes, which can fail.
+	lockWait = 50 * time.Millisecond
+	if err := daemon.Reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if err := hold.Reserve(); !errors.Is(err, ErrInUse) {
+		t.Fatalf("reserved twice: %v", err)
+	}
+	if err := errors.Join(daemon.Stop(), hold.Recover()); err != nil {
+		t.Fatal("Stop keeps a reservation", err)
+	}
 }
 
 func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
@@ -589,4 +652,43 @@ func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
 			t.Fatalf("took %s", took)
 		}
 	})
+}
+
+// Only root can list the firewall's tables, so the note tells everybody else that the rule
+// may be there. It has to outlive the daemon exactly when the rule does.
+func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
+	f := &fakeResolvectl{links: map[string]string{"dns": ""}}
+	noted := false
+	daemon := func() *Manager {
+		return &Manager{run: f.run, note: func(there bool) {
+			if there && f.blocked {
+				t.Error("noted after the rule was there")
+			}
+			noted = there
+		}}
+	}
+	m := daemon()
+	begin := func() {
+		t.Helper()
+		if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || !noted || !f.blocked {
+			t.Fatalf("start: %v, note %v, rule %v", err, noted, f.blocked)
+		}
+	}
+	begin()
+	if err := m.Stop(); err != nil || noted {
+		t.Fatalf("stop: %v, note %v", err, noted)
+	}
+	begin()
+	m.Leave() // what is left is the same as after a kill
+	if !noted {
+		t.Fatal("the note went without the rule")
+	}
+	if err := daemon().Recover(); err != nil || noted || f.blocked {
+		t.Fatalf("recover: %v, note %v, rule %v", err, noted, f.blocked)
+	}
+	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("refused"))
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || noted {
+		t.Fatalf("without the rule: %v, note %v", err, noted)
+	}
+	_ = m.Stop()
 }

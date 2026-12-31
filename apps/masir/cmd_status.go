@@ -13,6 +13,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -26,8 +27,12 @@ const directProbeConfig = `{"outbounds":[{"tag":"direct","protocol":"freedom"}]}
 func cmdStatus(a args) error {
 	c, ok := runningDaemon()
 	if !ok {
+		left := findLeftover(appCtx)
 		if a.boolean("json", false) {
-			fmt.Println(`{"daemon":{"running":false}}`)
+			out := map[string]any{"daemon": map[string]any{"running": false}}
+			addLeftover(out, left)
+			b, _ := json.Marshal(out)
+			fmt.Println(string(b))
 			return nil
 		}
 		hint := "start it with `masir daemon start`, or `masir connect`"
@@ -35,6 +40,7 @@ func cmdStatus(a args) error {
 			hint = "the masir service is stopped; start it with `masir daemon start`"
 		}
 		fmt.Printf("\n%s %s\n%s\n\n", ui.Bold("Masir Daemon"), ui.Red("○ Inactive (not running)"), ui.Tree([][2]string{{"", ui.Dim(hint)}}))
+		warnLeftover(left)
 		return nil
 	}
 	st, err := promptStatus(c)
@@ -42,10 +48,15 @@ func cmdStatus(a args) error {
 		return err
 	}
 	check := a.boolean("check", true)
+	var left leftover.Found
+	if !st.TunRunning {
+		left = findLeftover(appCtx)
+	}
 
 	if a.boolean("json", false) {
 		raw, _ := protojson.Marshal(st)
 		out := map[string]any{"status": json.RawMessage(raw)}
+		addLeftover(out, left)
 		if check {
 			out["connectivity"] = measureConnectivity(c, st, nil)
 		}
@@ -54,6 +65,10 @@ func cmdStatus(a args) error {
 		return appCtx.Err()
 	}
 	printStatus(st)
+	if left.Any() {
+		fmt.Println()
+		warnLeftover(left)
+	}
 	if check {
 		conn := showConnectivity(c, st)
 		if verifiedForStar(st, conn) && st.GeoUpdatedAt != "" && !st.LatestRelease.GetAvailable() {

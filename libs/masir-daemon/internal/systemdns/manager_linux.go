@@ -10,11 +10,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	corelocaldns "github.com/Gozargah/Masir/libs/masir-core/localdns"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
@@ -32,6 +34,7 @@ type Manager struct {
 	synced   bool // applied mode matches primary
 	active   bool
 	unlinked bool // no systemd-resolved: the firewall rule alone brings lookups to Masir
+	blocked  bool // the firewall rule was there, so it has to stay
 	stopping bool
 	cancel   context.CancelFunc
 	done     chan struct{}
@@ -40,6 +43,9 @@ type Manager struct {
 	// beginning of Start until they are gone, or left to the next daemon.
 	lock   func() (func(), error)
 	unlock func()
+	// note records whether the firewall rule may be there, for those who can't list the
+	// firewall's tables: the rule outlives a daemon that is killed. See package leftover.
+	note func(there bool)
 }
 
 const commandTimeout = 5 * time.Second
@@ -57,7 +63,27 @@ func New() (*Manager, error) {
 			return exec.CommandContext(ctx, name, args...).CombinedOutput()
 		},
 		lock: func() (func(), error) { return lockFile(paths.PrivilegedRunDir, "dns.lock", 0, 0o755) },
+		note: noteRule,
 	}, nil
+}
+
+func noteRule(there bool) {
+	file := filepath.Join(paths.PrivilegedRunDir, leftover.DNSNote)
+	var err error
+	if there {
+		err = os.WriteFile(file, nil, 0o644) // the lock made sure that only root can write there
+	} else if err = os.Remove(file); errors.Is(err, os.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		log.Printf("system DNS: %v", err)
+	}
+}
+
+func (m *Manager) noted(there bool) {
+	if m.note != nil { // tests may have none
+		m.note(there)
+	}
 }
 
 func (m *Manager) acquire() error {
@@ -116,6 +142,14 @@ func (m *Manager) resolvectl(ctx context.Context, action string, args ...string)
 		return fmt.Errorf("resolvectl %s: %w: %s", strings.Join(all, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Reserve takes the machine-wide right to change the DNS ahead of Start, for what has to be
+// set up before it. Stop gives it up.
+func (m *Manager) Reserve() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.acquire()
 }
 
 func (m *Manager) Start(ctx context.Context, name string, servers []string) error {
@@ -295,9 +329,10 @@ func (m *Manager) watch(ctx context.Context, name string, done chan struct{}) {
 			return
 		case <-t.C:
 			m.mu.Lock()
-			if m.active && m.iface == name && m.unlinked {
+			if m.active && m.iface == name && m.blocked {
 				m.keepBlocked(ctx)
-			} else if m.active && m.iface == name {
+			}
+			if m.active && m.iface == name && !m.unlinked {
 				primary, err := m.detectTailscalePrimary(ctx)
 				if err == nil && (!m.synced || primary != m.primary) {
 					if err := m.applyMode(ctx, name, primary); err == nil {
@@ -331,7 +366,7 @@ func (m *Manager) Leave() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.cancel, m.done = nil, nil
-	m.active, m.unlinked, m.synced = false, false, false
+	m.active, m.unlinked, m.blocked, m.synced = false, false, false, false
 	m.iface, m.servers = "", nil
 	m.release()
 }
@@ -343,6 +378,7 @@ func (m *Manager) Adopt() {}
 func (m *Manager) Stop() error {
 	m.mu.Lock()
 	if !m.active {
+		m.release() // there may have been only a Reserve
 		m.mu.Unlock()
 		return nil
 	}
@@ -372,13 +408,14 @@ func (m *Manager) Stop() error {
 		if err := m.deleteTable(); err != nil {
 			return err // still active, so a later Stop tries again
 		}
-		m.active, m.unlinked = false, false
+		m.active, m.unlinked, m.blocked = false, false, false
 		m.iface, m.servers = "", nil
 		return nil
 	}
 	if err := m.unblockOutside(); err != nil {
 		return err // still active, so a later Stop tries again
 	}
+	m.blocked = false
 	if err := m.resolvectl(context.Background(), "revert", name); err != nil {
 		// Keep active/iface/servers so a later Stop retries the revert.
 		return fmt.Errorf("revert systemd-resolved link %s: %w", name, err)
