@@ -489,6 +489,32 @@ func TestARedactedSetupIsRefused(t *testing.T) {
 		`Outbound "exit": its secret`, `Inbound "extra": its secret`, "settings.dohDns: its secret")
 }
 
+// The address of a DNS server can name an account, and what apply prints ends up in the logs
+// of a CI.
+func TestADNSServersAddressIsntShown(t *testing.T) {
+	s := newTestServer(t)
+	doc := func(address string) string {
+		return fmt.Sprintf(`{"version":1,"settings":{"mixedPort":%d,"dohDns":%q}}`, s.state.Settings.ProxyPort, address)
+	}
+	none := fmt.Sprintf(`{"version":1,"settings":{"mixedPort":%d}}`, s.state.Settings.ProxyPort)
+	for _, tc := range []struct {
+		doc     string
+		options []setupOption
+		want    string // of the changes, and then of what isn't in the file
+	}{
+		{doc("https://dns.example/my-account"), nil, "change setting dohDns: https://1.1.1.1/dns-query → dns.example"},
+		{none, nil, "setting dohDns: dns.example"},
+		{doc("https://dns.example/my-account-2"), nil, "change setting dohDns: a new address at dns.example"},
+		{doc("https://me:my-account@other.example/my-account"), nil, "change setting dohDns: dns.example → other.example"},
+		{none, []setupOption{prune}, "change setting dohDns: other.example → https://1.1.1.1/dns-query"},
+	} {
+		res := apply(t, s, tc.doc, tc.options...)
+		if got := strings.TrimSpace(lines(res.Changes) + lines(res.NotInSetup)); got != tc.want {
+			t.Errorf("got  %s\nwant %s", got, tc.want)
+		}
+	}
+}
+
 // The heart of it: whatever step fails, and however late, what is saved and what runs are
 // exactly as before.
 func TestAFailureChangesNothing(t *testing.T) {

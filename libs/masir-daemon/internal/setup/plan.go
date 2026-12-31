@@ -339,7 +339,7 @@ func (p *planner) planSettings() {
 			// can't take unmatched traffic before there is one.
 			keep := s.key == "analytics" || (s.key == "routingMode" && def == string(store.FallbackProxy) && !hasActive())
 			if !p.Prune || keep {
-				p.Kept = append(p.Kept, Change{Kind: "setting", Name: s.key, Detail: shown(have)})
+				p.Kept = append(p.Kept, Change{Kind: "setting", Name: s.key, Detail: s.shown(have)})
 				continue
 			}
 			v = def
@@ -354,13 +354,22 @@ func (p *planner) planSettings() {
 		if err := s.set(&p.State.Settings, v); err != nil {
 			p.bad("settings.%s: %s.", s.key, plain(err))
 		}
-		p.change("change", "setting", s.key, shown(have)+" → "+shown(v))
+		detail := s.shown(have) + " → " + s.shown(v)
+		if s.shown(have) == s.shown(v) {
+			detail = "a new address at " + s.shown(v)
+		}
+		p.change("change", "setting", s.key, detail)
 	}
 }
 
-func shown(v string) string {
-	if v == "" {
+// shown is a value for people. The address of a person's own DNS server can name their
+// account, as Redact knows, so only its host is shown.
+func (s setting) shown(v string) string {
+	switch {
+	case v == "":
 		return "(none)"
+	case s.key == "dohDns" && v != setupfile.PublicDNS:
+		return hostOf(v)
 	}
 	return v
 }

@@ -157,6 +157,9 @@ who has it can use them. `masir export -o` makes the file readable only by you.
 custom `dohDns` with `REDACTED`. Names, matches and other settings stay, so read the result
 before you post it. A redacted file can't be applied until you put the values back.
 
+`masir apply` prints only the host of a subscription's address and of a custom `dohDns`, as the
+rest of it can name your account.
+
 In version control, encrypt the file, or keep the redacted one and fill the values in when you
 deploy.
 
