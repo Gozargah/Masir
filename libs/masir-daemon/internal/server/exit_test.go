@@ -473,6 +473,24 @@ func TestExitHopRegistrationFails(t *testing.T) {
 	}
 }
 
+// The daemon makes the system's own TUN refuse IPv6, and WARP's tunnel is built on the same
+// stack. Inside the tunnel IPv6 has to pass: names are looked up in WARP and their IPv6
+// addresses are tried first, so in the real daemon the hop's own check hung on it.
+func TestExitHopCarriesIPv6WhereTheTunRefusesIt(t *testing.T) {
+	t.Setenv("MASIR_TUN_BLOCK_IPV6", "1") // as the daemon sets it
+	e := newExitTest(t, func(dir string, peer *warptest.Peer) {
+		peer.Device.Addresses = append(peer.Device.Addresses, "fd00::2/128")
+		savedDevice(dir, peer)
+	})
+	e.exitService.trace = "http://[2001:db8::9]/cdn-cgi/trace"
+	e.selectServer(e.server.Outbound)
+	if err := e.setHop(pb.ExitHop_EXIT_HOP_WARP); err != nil {
+		t.Fatal(err)
+	}
+	on(t, e.Server)
+	e.wantState(pb.ExitHopState_EXIT_HOP_STATE_UP)
+}
+
 func TestExitHopStatusTellsTheExitFromTheServer(t *testing.T) {
 	e := newExitTest(t, savedDevice)
 	e.selectServer(e.server.Outbound)

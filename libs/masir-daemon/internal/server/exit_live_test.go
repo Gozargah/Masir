@@ -22,6 +22,7 @@ func TestLiveExitHop(t *testing.T) {
 	if os.Getenv("MASIR_WARP_LIVE") != "1" {
 		t.Skip("set MASIR_WARP_LIVE=1 to register a device with Cloudflare")
 	}
+	t.Setenv("MASIR_TUN_BLOCK_IPV6", "1") // as the daemon sets it; without it this passed where the daemon failed
 	full := warptest.NewRealServer(t)
 	tcpOnly := warptest.NewRealServerWithoutUDP(t)
 	web := warptest.NewRealHTTPServer(t)
