@@ -177,7 +177,7 @@ index 0000000..b67a43b
 +	reads := fakeLocalIPs(t, func() []net.Addr { return addrs })
 +	checkLocal(t, "192.0.2.2", false)
 +	addrs = append(addrs, localNet("192.0.2.2"))
-+	ageLocalIPs(notLocalIPTime)
++	ageLocalIPs(notLocalIPTime + time.Millisecond) // a clock that stood still leaves it a second old exactly
 +	checkLocal(t, "192.0.2.1", true)
 +	if n := reads.Load(); n != 1 {
 +		t.Fatalf("an address on the list made it read %d times, want 1", n)
