@@ -132,6 +132,8 @@ fi
 
 if [ "$u" = root ]; then
 	$masir daemon disable >/dev/null 2>&1
+	pkill -f "[m]asir daemon run"
+	rm -rf /root/.config/masir # an earlier script's server carries no traffic, and lookups go through it
 	as mode direct
 	connect
 	kill_session
