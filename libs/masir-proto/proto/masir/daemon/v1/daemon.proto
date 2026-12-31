@@ -121,6 +121,20 @@ service DaemonService {
   // ListGeoCategories lists every category in the installed geosite.dat or geoip.dat,
   // so a UI can offer them all (by search), not just the ones it knows by name.
   rpc ListGeoCategories(ListGeoCategoriesRequest) returns (ListGeoCategoriesResponse);
+
+  // ApplySetup makes everything a setup file describes so: subscriptions, servers, custom
+  // inbounds and outbounds, rules, settings and the active server. It is one change. All of
+  // it is checked first, Xray is changed once, and if anything fails what is saved and what
+  // runs stay as they were.
+  //
+  // Errors with an ErrorInfo of the domain "masir":
+  //   SETUP_INVALID (INVALID_ARGUMENT): the file can't be used here. A BadRequest has a
+  //     violation for each problem, whose description is for the person who wrote it.
+  //   SETUP_FETCH_FAILED (UNAVAILABLE): subscriptions couldn't be downloaded. A BadRequest
+  //     has a violation for each, with its name as the field.
+  //   SETUP_NOT_UNDONE (INTERNAL): saving failed, and so did putting the files back. What
+  //     runs is as before, and the daemon puts the files back when it starts.
+  rpc ApplySetup(ApplySetupRequest) returns (ApplySetupResponse);
 }
 
 // Everything a UI needs to draw the daemon's state and decide what to offer,
@@ -574,6 +588,9 @@ message LatencyResult {
 
 message ListSubscriptionsRequest {
   bool include_configs = 1;
+  // List the servers of each provider as the provider does, whatever order the user gave
+  // them. `masir export` counts servers of the same name in it, since every machine has it.
+  bool provider_order = 2;
 }
 message ListSubscriptionsResponse {
   repeated Subscription subscriptions = 1;
@@ -889,3 +906,26 @@ message GetSiteIconResponse { bytes image = 1; }
 // A selected server keeps running from its copy, as when a subscription is removed.
 message RemoveLocalConfigRequest { string config_id = 1; }
 message RemoveLocalConfigResponse {}
+
+message ApplySetupRequest {
+  // The file, as `masir export` writes it. The daemon reads it itself, so one that doesn't
+  // know a field refuses the file instead of leaving something out.
+  bytes setup = 1;
+  // Do all of it, downloads too, except for the change itself.
+  bool dry_run = 2;
+  // Remove what the sections in the file don't have.
+  bool prune = 3;
+}
+message ApplySetupResponse {
+  repeated SetupChange changes = 1;     // made, or with dry_run, to be made
+  repeated SetupChange not_in_setup = 2; // here, not in the file, and left alone; no op
+  uint32 unreadable_subscriptions = 3;  // saved ones the daemon can't read, so didn't compare
+}
+
+// One difference between a setup and what is here. It never holds a secret.
+message SetupChange {
+  string op = 1;     // add, change or remove
+  string kind = 2;   // subscription, server, outbound, inbound, setting, rule or active server
+  string name = 3;
+  string detail = 4; // for people
+}

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,32 +27,67 @@ import (
 //
 // Every probe listener stays open until the end, so conflicting TCP inbounds (or an
 // inbound on the proxy's port) are caught too.
-func Busy(st store.State) error {
-	var listeners []net.Listener
+func Busy(st store.State) error { return probe(listenersOf(st)) }
+
+// BusyNew is Busy for the ports next asks for and running doesn't, while the Xray of
+// running holds its own.
+func BusyNew(running, next store.State) error {
+	held := listenersOf(running)
+	all := listenersOf(next)
+	var added []listener
+	for i, l := range all {
+		if slices.ContainsFunc(held, func(h listener) bool { return h.port == l.port }) {
+			// Xray has it, and gives it up only for the change itself. What can be told now is
+			// whether two would want it then.
+			for j, other := range all {
+				if i != j && l.port == other.port && l.overlaps(other) && !slices.Contains(held, l) {
+					return fmt.Errorf("%s: port %d is also the one of %s", l.what, l.port, other.what)
+				}
+			}
+			continue
+		}
+		added = append(added, l)
+	}
+	return probe(added)
+}
+
+type listener struct {
+	what, host string
+	port       int
+}
+
+func (l listener) overlaps(o listener) bool {
+	any := func(host string) bool { return host == "0.0.0.0" || host == "::" }
+	return l.host == o.host || any(l.host) || any(o.host)
+}
+
+func probe(wanted []listener) error {
+	var open []net.Listener
 	defer func() {
-		for _, l := range listeners {
+		for _, l := range open {
 			_ = l.Close()
 		}
 	}()
-	probe := func(what, host string, port int) error {
-		l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+	for _, w := range wanted {
+		l, err := net.Listen("tcp", net.JoinHostPort(w.host, strconv.Itoa(w.port)))
 		if err != nil {
-			return fmt.Errorf("%s: %w", what, err)
+			return fmt.Errorf("%s: %w", w.what, err)
 		}
-		listeners = append(listeners, l)
-		return nil
+		open = append(open, l)
 	}
+	return nil
+}
 
+// listenersOf lists the TCP ports the state asks for.
+func listenersOf(st store.State) []listener {
+	var out []listener
 	if port := st.Settings.ProxyPort; port != 0 {
 		host := "127.0.0.1"
 		if st.Settings.AllowLAN {
 			host = "0.0.0.0"
 		}
-		if err := probe("proxy", host, port); err != nil {
-			return err
-		}
+		out = append(out, listener{"proxy", host, port})
 	}
-
 	for _, inbound := range st.Inbounds {
 		var config struct {
 			Protocol string          `json:"protocol"`
@@ -75,11 +111,9 @@ func Busy(st store.State) error {
 		if host == "" {
 			host = "0.0.0.0"
 		}
-		if err := probe("inbound "+inbound.Tag, host, port); err != nil {
-			return err
-		}
+		out = append(out, listener{"inbound " + inbound.Tag, host, port})
 	}
-	return nil
+	return out
 }
 
 // singlePort reads Xray's port field, which may be a number or a quoted number. Ranges

@@ -12,7 +12,11 @@ import (
 
 func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscriptionsRequest) (*pb.ListSubscriptionsResponse, error) {
 	s.collectTraffic(ctx)
-	all, failed, err := s.subs.ListWithErrors()
+	list := s.subs.ListWithErrors
+	if req.ProviderOrder {
+		list = s.subs.ListAsProvided
+	}
+	all, failed, err := list()
 	if err != nil {
 		return nil, toStatus(err)
 	}

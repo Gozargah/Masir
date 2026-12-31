@@ -194,3 +194,11 @@ func completeRuleMove(c *cobra.Command, args []string, typed string) ([]string, 
 func otherRules(choices []string, tag string) []string {
 	return slices.DeleteFunc(choices, func(c string) bool { return strings.HasPrefix(c, tag+"\t") })
 }
+
+// completeSetupFile leaves the one argument of `masir apply` to the shell's file names.
+func completeSetupFile(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return nil, cobra.ShellCompDirectiveDefault
+}

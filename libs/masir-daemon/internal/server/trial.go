@@ -145,7 +145,7 @@ func (s *Server) tryAtBootLocked() (*tunTrial, time.Duration) {
 	// Before the tunnel comes up, so that no way for this daemon to end leaves a tunnel to
 	// the next one.
 	without := t.saved(s.state)
-	if err := store.SaveDiff(s.dir, s.state, without); err != nil {
+	if err := s.saveDiff(s.state, without); err != nil {
 		s.state = without
 		s.Log("error", "the tunnel stays off, because it couldn't be tried safely: save state: "+err.Error())
 		return nil, 0
@@ -172,7 +172,7 @@ func (s *Server) EndTunTrial(ctx context.Context, req *pb.EndTunTrialRequest) (*
 		s.rollbackTrialLocked("it wasn't kept")
 		return &pb.EndTunTrialResponse{}, nil
 	}
-	if err := store.SaveDiff(s.dir, t.saved(s.state), s.state); err != nil {
+	if err := s.saveDiff(t.saved(s.state), s.state); err != nil {
 		// It goes on being a trial, and so ends: what runs mustn't outlive what is saved.
 		return nil, status.Error(codes.Internal, "save state: "+err.Error())
 	}

@@ -118,7 +118,7 @@ func accountLabel(uid string) string {
 
 // asAccount is how root runs cmd as uid, which needs no password and no sudo.
 func asAccount(uid, cmd string) string {
-	return fmt.Sprintf("su - %s -c '%s'", accountName(uid), cmd)
+	return fmt.Sprintf("su - %s -c %s", accountName(uid), quoteArg(cmd))
 }
 
 // rootShell opens a shell that is root's own. `sudo -i` isn't one: it leaves SUDO_UID

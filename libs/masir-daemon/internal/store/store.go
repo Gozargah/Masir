@@ -359,6 +359,11 @@ const (
 	outboundsFile = "outbounds.json"
 )
 
+// IsFile reports whether name is one of the files that a State is saved in.
+func IsFile(name string) bool {
+	return name == settingsFile || name == routingFile || name == inboundsFile || name == outboundsFile
+}
+
 // Load reads the state from dir. Missing files mean defaults; missing settings keep their defaults.
 func Load(dir string) (State, error) {
 	st := State{Settings: DefaultSettings()}
@@ -400,12 +405,17 @@ func Load(dir string) (State, error) {
 
 // Save writes every part. Each file is replaced atomically.
 func Save(dir string, st State) error {
-	return saveFiles(dir, st, true, true, true, true)
+	return saveFiles(files(dir, st, true, true, true, true))
 }
 
 // SaveDiff writes only the state files whose contents differ from prev.
 func SaveDiff(dir string, prev, next State) error {
-	return saveFiles(
+	return saveFiles(Diff(dir, prev, next))
+}
+
+// Diff is what SaveDiff writes.
+func Diff(dir string, prev, next State) ([]userfs.File, error) {
+	return files(
 		dir,
 		next,
 		!settingsEqual(prev.Settings, next.Settings),
@@ -415,38 +425,41 @@ func SaveDiff(dir string, prev, next State) error {
 	)
 }
 
-func saveFiles(dir string, st State, writeSettings, writeRules, writeInbounds, writeOutbounds bool) error {
-	type part struct {
+func saveFiles(all []userfs.File, err error) error {
+	for _, f := range all {
+		if err == nil {
+			err = userfs.Write(f.Path, f.Data)
+		}
+	}
+	return err
+}
+
+func files(dir string, st State, settings, rules, inbounds, outbounds bool) ([]userfs.File, error) {
+	saved := st.Rules
+	if saved == nil {
+		saved = []Rule{}
+	}
+	var out []userfs.File
+	for _, f := range []struct {
 		write bool
 		name  string
 		v     any
-	}
-	var rules any
-	if writeRules {
-		r := st.Rules
-		if r == nil {
-			r = []Rule{}
-		}
-		rules = map[string]any{"rules": r}
-	}
-	for _, f := range []part{
-		{writeSettings, settingsFile, st.Settings},
-		{writeRules, routingFile, rules},
-		{writeInbounds, inboundsFile, nonNil(st.Inbounds)},
-		{writeOutbounds, outboundsFile, nonNil(st.Outbounds)},
+	}{
+		{settings, settingsFile, st.Settings},
+		{rules, routingFile, map[string]any{"rules": saved}},
+		{inbounds, inboundsFile, nonNil(st.Inbounds)},
+		{outbounds, outboundsFile, nonNil(st.Outbounds)},
 	} {
 		if !f.write {
 			continue
 		}
 		raw, err := json.MarshalIndent(f.v, "", "  ")
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := userfs.Write(filepath.Join(dir, f.name), raw); err != nil {
-			return err
-		}
+		out = append(out, userfs.File{Path: filepath.Join(dir, f.name), Data: raw})
 	}
-	return nil
+	return out, nil
 }
 
 func settingsEqual(a, b Settings) bool {
