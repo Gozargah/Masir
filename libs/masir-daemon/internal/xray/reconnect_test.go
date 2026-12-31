@@ -166,8 +166,10 @@ func dohProfile(t *testing.T, addr string) *Profile {
 	return p
 }
 
-func lookup(d *liveDNS, name string) error {
-	_, _, err := d.LookupIP(context.Background(), name, dns.IPOption{IPv4Enable: true})
+func lookup(d *liveDNS, name string) error { return lookupWithin(context.Background(), d, name) }
+
+func lookupWithin(ctx context.Context, d *liveDNS, name string) error {
+	_, _, err := d.LookupIP(ctx, name, dns.IPOption{IPv4Enable: true})
 	return err
 }
 
@@ -338,6 +340,15 @@ func captureLog(t *testing.T) (logged func() string) {
 		mu.Lock()
 		defer mu.Unlock()
 		return out.String()
+	}
+}
+
+func waitForLog(t *testing.T, logged func() string, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(15 * time.Second); !strings.Contains(logged(), want); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing said %q: %s", want, logged())
+		}
 	}
 }
 

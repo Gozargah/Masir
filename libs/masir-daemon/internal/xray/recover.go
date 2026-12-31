@@ -116,13 +116,13 @@ func (c *Core) recoverDNS(ctx context.Context, inst *instance, cause reconnectCa
 	answers := make(chan answer)
 	for n := 1; ; n++ {
 		asked := time.Now()
-		go func() {
+		go func(answers chan<- answer) {
 			a := answer{n, inst.dns.answers(ctx)}
 			select {
 			case answers <- a:
 			case <-ctx.Done():
 			}
-		}()
+		}(answers)
 		pace := tryTime
 		if time.Since(began) > eagerTime || c.offline(inst) {
 			pace = slowTry
@@ -134,6 +134,7 @@ func (c *Core) recoverDNS(ctx context.Context, inst *instance, cause reconnectCa
 			log.Printf("xray: DNS answers again after %s", time.Since(began).Round(100*time.Millisecond))
 			return
 		case onNewNetwork:
+			answers = make(chan answer) // what the old network brought says nothing about this one
 			received = c.reconnect(inst, networkChanged, tries)
 		case unanswered:
 			if !inst.dns.heardSince(asked) { // otherwise it is only slow

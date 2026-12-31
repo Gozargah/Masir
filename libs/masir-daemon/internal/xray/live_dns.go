@@ -77,7 +77,7 @@ func (d *liveDNS) watch() (stop func() bool) {
 	}).Stop
 }
 
-// answers reports whether a DNS server answers a question that isn't in the cache. The name
+// answers reports whether the DNS server answers a question that isn't in the cache. The name
 // can't exist (RFC 6761), and an answer that says so is as good as any.
 func (d *liveDNS) answers(ctx context.Context) bool {
 	client := d.acquire()
@@ -85,7 +85,17 @@ func (d *liveDNS) answers(ctx context.Context) bool {
 		return false
 	}
 	defer d.release(client)
-	_, _, err := client.LookupIP(ctx, strconv.FormatUint(rand.Uint64(), 36)+".invalid", dns.IPOption{IPv4Enable: true})
+	name := strconv.FormatUint(rand.Uint64(), 36) + ".invalid"
+	if resolver, ok := any(client.DNS).(rawResolver); ok {
+		// Unlike a lookup, this can't be answered by a provider's static hosts.
+		query, err := new(mdns.Msg).SetQuestion(mdns.Fqdn(name), mdns.TypeA).Pack()
+		if err != nil {
+			return false
+		}
+		_, err = resolver.QueryRaw(ctx, query)
+		return err == nil
+	}
+	_, _, err := client.LookupIP(ctx, name, dns.IPOption{IPv4Enable: true})
 	code := dns.RCodeFromError(err)
 	// Xray also reports a lookup that timed out as a server failure.
 	return err == nil || errors.Is(err, dns.ErrEmptyResponse) || code != 0 && code != mdns.RcodeServerFailure
@@ -222,17 +232,20 @@ func (d *liveDNS) LookupIP(ctx context.Context, host string, option dns.IPOption
 	return client.LookupIP(ctx, host, option)
 }
 
-// QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only the Xray that
-// patches/xray-dns-doh-queries.patch changed can do it, and only that one asks.
+// rawResolver is the DNS client of the Xray that patches/xray-dns-doh-queries.patch changed.
+type rawResolver interface {
+	QueryRaw(context.Context, []byte) ([]byte, error)
+}
+
+// QueryRaw answers a whole DNS message over DoH, for the DNS outbound. Only a rawResolver can
+// do it, and only the Xray that has one asks.
 func (d *liveDNS) QueryRaw(ctx context.Context, query []byte) ([]byte, error) {
 	client := d.acquire()
 	if client == nil {
 		return nil, errLiveDNSClosed
 	}
 	defer d.release(client)
-	resolver, ok := any(client.DNS).(interface {
-		QueryRaw(context.Context, []byte) ([]byte, error)
-	})
+	resolver, ok := any(client.DNS).(rawResolver)
 	if !ok {
 		return nil, errors.New("this Xray build can't pass DNS messages on")
 	}

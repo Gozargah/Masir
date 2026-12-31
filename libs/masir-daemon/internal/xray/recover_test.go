@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"sync/atomic"
@@ -23,9 +24,11 @@ func TestDNSComesBackEachTimeItsConnectionDies(t *testing.T) {
 		time.Sleep(3 * time.Second) // the address expires, and a connection counts as open
 		l.die()
 		died := time.Now()
-		for lookup(d, "b.short.test") != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		for lookupWithin(ctx, d, "b.short.test") != nil && ctx.Err() == nil {
 			time.Sleep(100 * time.Millisecond)
 		}
+		cancel()
 		if took := time.Since(died); took > 7*time.Second {
 			t.Errorf("death %d: DNS came back after %s", i+1, took)
 		}
@@ -39,6 +42,7 @@ func TestDNSComesBackEachTimeItsConnectionDies(t *testing.T) {
 // ask again only after five seconds.
 func TestAWaitingLookupContinuesOnceTheServerIsBack(t *testing.T) {
 	needsRetryPatch(t)
+	logged := captureLog(t)
 	l, _, d := xhttpProxy(t)
 	if err := lookup(d, "before.test"); err != nil {
 		t.Fatal(err)
@@ -46,8 +50,8 @@ func TestAWaitingLookupContinuesOnceTheServerIsBack(t *testing.T) {
 	l.down.Store(true)
 	l.die()
 	go func() { _ = lookup(d, "lost.test") }()
-	first := stallAfter + confirmTime // when the first try begins; the second follows tryTime later
-	time.Sleep(first + tryTime/4)
+	waitForLog(t, logged, "DNS stopped answering") // the first try begins; the second follows tryTime later
+	time.Sleep(tryTime / 4)
 	began := time.Now()
 	time.AfterFunc(tryTime/2, func() { l.down.Store(false) })
 	if err := lookup(d, "waiting.test"); err != nil {
@@ -60,6 +64,7 @@ func TestAWaitingLookupContinuesOnceTheServerIsBack(t *testing.T) {
 
 func TestANewNetworkIsTriedAtOnce(t *testing.T) {
 	needsRetryPatch(t)
+	logged := captureLog(t)
 	change := fakeAddrs(t, "192.168.1.5/24")
 	l, dial, _ := xhttpProxy(t)
 	if !echoes(dial()) {
@@ -68,7 +73,7 @@ func TestANewNetworkIsTriedAtOnce(t *testing.T) {
 	l.down.Store(true)
 	l.die()
 	change() // no network, and nothing looks anything up
-	time.Sleep(networkCheck + 500*time.Millisecond)
+	waitForLog(t, logged, "the network changed")
 	l.down.Store(false)
 	change("10.0.0.8/24")
 	back := time.Now()
@@ -76,6 +81,33 @@ func TestANewNetworkIsTriedAtOnce(t *testing.T) {
 		if time.Since(back) > networkCheck+3*time.Second {
 			t.Fatal("the proxy doesn't work on the new network")
 		}
+	}
+}
+
+// The question was asked before the move, and its answer still arrives.
+func TestAnAnswerFromTheOldNetworkDoesNotEndTheRecovery(t *testing.T) {
+	needsRetryPatch(t)
+	l := newLink(t, dohServer(t))
+	c := startCore(t, dohProfile(t, l.addr))
+	l.slow.Store(int64(time.Second)) // two for a question and its answer
+	ctx, cancel := context.WithCancel(t.Context())
+	changes, ended := make(chan networkChange), make(chan struct{})
+	go func() {
+		defer close(ended)
+		c.recoverDNS(ctx, c.inst, dnsStalled, changes)
+	}()
+	defer func() { cancel(); <-ended }()
+	for deadline := time.Now().Add(time.Second); l.opened() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("no question was asked")
+		}
+	}
+	l.down.Store(true) // for new connections only
+	changes <- networkChange{}
+	select {
+	case <-ended:
+		t.Fatal("the recovery ended though nothing works on the new network")
+	case <-time.After(3 * time.Second):
 	}
 }
 
@@ -91,6 +123,28 @@ func TestASilentServerDoesNotAnswer(t *testing.T) {
 	defer cancel()
 	if d.answers(ctx) {
 		t.Fatal("a timeout counts as an answer")
+	}
+}
+
+// A provider's hosts may cover every name that can't exist.
+func TestStaticHostsAreNoAnswer(t *testing.T) {
+	needsRetryPatch(t)
+	l := newLink(t, dohServer(t))
+	p := dohProfile(t, l.addr)
+	p.base["dns"] = bytes.Replace(p.base["dns"], []byte(`{`), []byte(`{"hosts":{"domain:invalid":"0.0.0.0"},`), 1)
+	d := startCore(t, p).inst.dns
+	if !d.answers(t.Context()) {
+		t.Fatal("no answer from a server that works")
+	}
+	l.down.Store(true)
+	l.die()
+	if err := lookup(d, "x.invalid"); err != nil {
+		t.Fatalf("the hosts aren't in use: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if d.answers(ctx) {
+		t.Fatal("the hosts count as an answer")
 	}
 }
 
