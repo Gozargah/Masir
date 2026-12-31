@@ -21,6 +21,7 @@ import (
 	"github.com/xtls/xray-core/common/session"
 	"github.com/xtls/xray-core/core"
 	_ "github.com/xtls/xray-core/main/distro/all" // registers all protocols/transports
+	"github.com/xtls/xray-core/proxy/tun"
 )
 
 // Core owns the single Xray instance. Everything else in masird talks to this, never to *core.Instance.
@@ -135,6 +136,29 @@ func (c *Core) Running() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.inst != nil
+}
+
+// TunName is the interface name of the running TUN, or empty without one. Xray picks the
+// name where the config leaves it out, as it does on Windows.
+func (c *Core) TunName() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.inst == nil {
+		return ""
+	}
+	handler, err := c.inst.Inbound.GetHandler(context.Background(), "tun-in")
+	if err != nil {
+		return ""
+	}
+	settings, err := handler.ProxySettings().GetInstance()
+	if err != nil {
+		return ""
+	}
+	config, ok := settings.(*tun.Config)
+	if !ok {
+		return ""
+	}
+	return config.Name
 }
 
 func (c *Core) GetVersion() string {

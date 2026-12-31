@@ -21,10 +21,9 @@ the second connect on each socket was bound twice. Linux refuses that without
 Sockets are no longer bound once the TUN closes.
 
 On macOS, binding selects a matching non-TUN route, respecting interface scope
-and including connected LAN and local host routes. The daemon snapshots its
-active TUN after the probe acquires a worker slot. If that interface disappears
-before setup, the helper retries once with the new state. With Masir's TUN off,
-probes use normal system routing, including routes owned by other VPNs. On
+and including connected LAN and local host routes. With Masir's TUN off, probes use
+normal system routing, including routes owned by other VPNs; with it on, see
+[latency probes](latency-probes.md). On
 Linux, automatic binding uses a scoped IPv6 peer's zone first, then the
 peer address family's default route for unscoped peers. Explicit interface
 settings take precedence.
@@ -58,7 +57,7 @@ sh scripts/with-xray.sh go test ./libs/masir-daemon/internal/xray
 sh scripts/with-xray.sh go build -o dist/masir ./apps/masir
 ```
 
-On macOS the probe helper detects the added `BindSocket` API through a small
+On macOS and Windows the probe helper detects the added `BindSocket` API through a small
 interface. A prepared-build regression test requires that capability to exist.
 Stock Xray builds retain their no-op helper, while prepared builds install the
 binding regardless of caller-supplied build tags. The preparer does not inspect
@@ -77,6 +76,10 @@ When upgrading Xray, the preparer fails if the patch no longer applies. Rebase
 the patch, run the project and patched-dependency tests, and verify an XICMP
 probe with TUN enabled. Remove the patch and conditional API use when upstream
 provides the equivalent socket controller behavior and binding API.
+
+`patches/xray-probe-windows-binding.patch` adds `SetExcludedTunIndex` on Windows, which the
+patch above has for macOS. A probe helper names the daemon's TUN with it, and then binds its
+sockets with the same code as the daemon.
 
 `patches/xray-wfp-tailscale-dns.patch` permits DNS traffic to Tailscale's
 MagicDNS service addresses (`100.100.100.100`, `fd7a:115c:a1e0::53`) through the

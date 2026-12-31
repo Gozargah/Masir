@@ -28,7 +28,7 @@ Baseline review before the implementation. The first three sections describe cur
 2. [SetPower](../libs/masir-daemon/internal/server/settings.go) calls [change and applyLockedWithCollection](../libs/masir-daemon/internal/server/state.go). Possible stages include reading selection, checking rules, composing and validating the profile, probing ports, applying Xray, then saving state. An attended failure returns to the caller. It does not automatically populate Status.LastError or emit a durable daemon error.
 3. [Core.Apply](../libs/masir-daemon/internal/xray/core.go) can join live apply, restart, DNS, shutdown and recovery failures. A successful restart can recover a failed live change. If saving state fails, change attempts to restore the previous state and discards the restoration error. Never promise that a previous connection survived without checking.
 4. Boot, retry and subscription changes use reconcileLocked. It publishes changed failures to the stream and sets Status.LastError. The [main banner](../apps/masir-gui/main_view.go) treats all such failures as connection failures, even when an older profile is still running. A successful apply clears the status. The desktop records changed status text only while observing it.
-5. [Health checks](../apps/masir-gui/connection.go) test internet and proxy reachability separately. A failed probe alone does not prove that Xray failed to start.
+5. [Health checks](../apps/masir-gui/connection.go) test internet and proxy reachability separately, and whether host names resolve while the tunnel runs. A failed probe alone does not prove that Xray failed to start.
 
 ## The Troubleshooting page
 

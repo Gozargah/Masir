@@ -172,6 +172,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.Log = s.Log
 	m.OnChange = s.subscriptionsChanged
 	m.OnRefresh = s.subscriptionsRefreshed
+	m.ProbeDNS = s.probeDNS
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
 		state.Settings.Fallback = store.FallbackProxy
