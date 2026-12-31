@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,10 +25,19 @@ type fakeResolvectl struct {
 	links   map[string]string // action -> "Link N (name): value"
 	outputs map[string]string
 	errs    map[string]error
-	blocked bool // the firewall table exists
+	tables  map[string]string // the firewall's tables of Masir's, with their rules
+	loads   []string          // the tables of each nft transaction that adds rules
+	lacks   []string          // what the kernel doesn't support, as it is in the rules
 }
 
-func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]byte, error) {
+// These are the keys in errs for what the daemon asks nft for.
+const (
+	nftList   = "nft list tables"
+	nftAdd    = "nft add"
+	nftRemove = "nft remove"
+)
+
+func (f *fakeResolvectl) run(_ context.Context, stdin, name string, args ...string) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := name + " " + strings.Join(args, " ")
@@ -34,7 +45,7 @@ func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]
 		return []byte("193\n"), nil
 	}
 	if name == "nft" {
-		return f.nft(key)
+		return f.nft(stdin, key)
 	}
 	f.calls = append(f.calls, key)
 	if err := f.errs[key]; err != nil {
@@ -48,23 +59,75 @@ func (f *fakeResolvectl) run(_ context.Context, name string, args ...string) ([]
 	return []byte(f.outputs[key]), nil
 }
 
-func (f *fakeResolvectl) nft(key string) ([]byte, error) {
-	if err := f.errs[key]; err != nil {
-		return nil, err
-	}
-	switch key {
-	case "nft list table inet masir_dns":
-		if !f.blocked {
-			return []byte("Error: No such file or directory"), errors.New("exit status 1")
+// nft runs a transaction on a copy of the tables, so that a refused one changes nothing.
+func (f *fakeResolvectl) nft(stdin, key string) ([]byte, error) {
+	if key == nftList {
+		out := "table ip filter\ntable bridge masir_dns\n"
+		for _, name := range slices.Sorted(maps.Keys(f.tables)) {
+			out += "table " + name + "\n"
 		}
-	case "nft delete table inet masir_dns":
-		f.blocked = false
-	case "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept"):
-		f.blocked = true
-	default:
+		return []byte(out), f.errs[nftList]
+	}
+	if key != "nft -f -" {
 		return nil, errors.New("unexpected " + key)
 	}
+	tables := maps.Clone(f.tables)
+	if tables == nil {
+		tables = map[string]string{}
+	}
+	var added []string
+	for rest := stdin; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		if name, ok := strings.CutPrefix(line, "add table "); ok {
+			tables[name] += ""
+		} else if name, ok := strings.CutPrefix(line, "delete table "); ok {
+			if _, there := tables[name]; !there {
+				return []byte("Error: No such file or directory\n"), errors.New("exit status 1")
+			}
+			delete(tables, name)
+		} else if name, ok := strings.CutPrefix(line, "table "); ok {
+			name = strings.TrimSuffix(name, " {")
+			var body string
+			body, rest, _ = strings.Cut(rest, "\n}")
+			rest = strings.TrimPrefix(rest, "\n")
+			tables[name] = body
+			added = append(added, name)
+		} else {
+			return nil, fmt.Errorf("unexpected line %q", line)
+		}
+	}
+	kind := nftRemove
+	if len(added) > 0 {
+		kind = nftAdd
+		load := strings.Join(added, "+")
+		if strings.Contains(stdin, " reject\n") {
+			load += " reject"
+		} else {
+			load += " drop"
+		}
+		f.loads = append(f.loads, load)
+	}
+	if err := f.errs[kind]; err != nil {
+		return nil, err
+	}
+	for _, lack := range f.lacks {
+		if strings.Contains(stdin, lack) {
+			return []byte("/dev/stdin:1:1-24: Error: Could not process rule: Operation not supported\n" +
+				"add table inet masir_dns\n^^^^^^^^^^^^^^^^^^^^^^^^\n" +
+				strings.Repeat("/dev/stdin:3:7-20: Error: Could not process rule: No such file or directory\n", 9)), errors.New("exit status 1")
+		}
+	}
+	f.tables = tables
 	return nil, nil
+}
+
+func (f *fakeResolvectl) takeLoads() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	loads := f.loads
+	f.loads = nil
+	return loads
 }
 
 func (f *fakeResolvectl) setErr(key string, err error) {
@@ -336,6 +399,7 @@ func TestManagerWatcherRetriesPartialModeAfterPrimaryChangesBack(t *testing.T) {
 }
 
 func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
+	withIPv6(t, false)
 	old := tailscaleInterface
 	tailscaleInterface = func() string { return "" }
 	defer func() { tailscaleInterface = old }()
@@ -349,23 +413,22 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 		}
 	}
 	start()
-	if !f.blocked {
+	if !f.table() {
 		t.Fatal("lookups can leave the tunnel")
 	}
 	// A rule left behind would break DNS while masir is off, so Stop has to try again.
-	const remove = "nft delete table inet masir_dns"
-	f.setErr(remove, errors.New("busy"))
+	f.setErr(nftRemove, errors.New("busy"))
 	if err := m.Stop(); err == nil {
 		t.Fatal("Stop hid that the rule is still there")
 	}
-	f.setErr(remove, nil)
-	if err := m.Stop(); err != nil || f.blocked {
-		t.Fatalf("Stop = %v, blocked = %v", err, f.blocked)
+	f.setErr(nftRemove, nil)
+	if err := m.Stop(); err != nil || f.table() {
+		t.Fatalf("Stop = %v, blocked = %v", err, f.table())
 	}
 
-	f.blocked = true // left by a crash
+	f.table(true) // left by a crash
 	f.links = map[string]string{"dns": "Link 4 (masir0): 127.0.2.2\n"}
-	f.setErr(remove, errors.New("busy"))
+	f.setErr(nftRemove, errors.New("busy"))
 	f.take()
 	if err := (&Manager{run: f.run}).Recover(); err == nil {
 		t.Fatal("Recover hid that the rule is still there")
@@ -373,13 +436,13 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 	if got := f.take(); !slices.Contains(got, "resolvectl revert masir0") {
 		t.Fatalf("Recover left the link alone: %q", got)
 	}
-	f.setErr(remove, nil)
+	f.setErr(nftRemove, nil)
 	f.links = nil
-	if err := (&Manager{run: f.run}).Recover(); err != nil || f.blocked {
-		t.Fatalf("Recover = %v, blocked = %v", err, f.blocked)
+	if err := (&Manager{run: f.run}).Recover(); err != nil || f.table() {
+		t.Fatalf("Recover = %v, blocked = %v", err, f.table())
 	}
 
-	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("nft is not installed"))
+	f.setErr(nftAdd, errors.New("nft is not installed"))
 	start()
 	if err := m.Stop(); err != nil {
 		t.Fatal(err)
@@ -388,26 +451,25 @@ func TestLookupsOutsideTheTunnelAreBlockedWhileItRuns(t *testing.T) {
 
 // The resolver closes after Stop, so a rule that stayed would end every lookup.
 func TestStopRemovesTheRuleWhenNftCantListIt(t *testing.T) {
-	const list, remove = "nft list table inet masir_dns", "nft delete table inet masir_dns"
 	f := &fakeResolvectl{}
 	m := &Manager{run: f.run}
 	start := func() {
 		t.Helper()
-		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil || !f.blocked {
-			t.Fatalf("start: %v, rule %v", err, f.blocked)
+		if err := m.Start(context.Background(), "masir-none", []string{"127.0.2.2"}); err != nil || !f.table() {
+			t.Fatalf("start: %v, rule %v", err, f.table())
 		}
 	}
 	start()
-	f.setErr(list, errors.New("exit status 1"))
-	if err := m.Stop(); err != nil || f.blocked {
-		t.Fatalf("Stop = %v, rule %v", err, f.blocked)
+	f.setErr(nftList, errors.New("exit status 1"))
+	if err := m.Stop(); err != nil || f.table() {
+		t.Fatalf("Stop = %v, rule %v", err, f.table())
 	}
 
 	// Somebody uninstalled nft meanwhile. That can't keep masir on.
 	start()
 	missing := &exec.Error{Name: "nft", Err: exec.ErrNotFound}
-	f.setErr(list, missing)
-	f.setErr(remove, missing)
+	f.setErr(nftList, missing)
+	f.setErr(nftRemove, missing)
 	if err := m.Stop(); err != nil {
 		t.Fatalf("Stop without nft = %v", err)
 	}
@@ -429,13 +491,29 @@ func withoutResolved(t *testing.T, nameserver string) (*Manager, *fakeResolvectl
 	return &Manager{run: f.run}, f
 }
 
+// table reports whether the firewall rule is there, after adding or removing it if asked to.
 func (f *fakeResolvectl) table(set ...bool) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(set) > 0 {
-		f.blocked = set[0]
+		f.tables = nil
+		if set[0] {
+			f.tables = map[string]string{"inet masir_dns": ""}
+		}
 	}
-	return f.blocked
+	return len(f.tables) > 0
+}
+
+func withIPv6(t *testing.T, there bool) {
+	t.Helper()
+	old := ipv6Setting
+	t.Cleanup(func() { ipv6Setting = old })
+	ipv6Setting = filepath.Join(t.TempDir(), "disable_ipv6")
+	if there { // turned off for new interfaces, which doesn't keep others from having it
+		if err := os.WriteFile(ipv6Setting, []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
@@ -464,12 +542,11 @@ func TestManagerWithoutSystemdResolvedUsesTheFirewallRule(t *testing.T) {
 	}
 
 	// Not knowing whether the table is gone keeps the manager responsible for it.
-	const remove = "nft delete table inet masir_dns"
-	f.setErr(remove, errors.New("netlink failed"))
+	f.setErr(nftRemove, errors.New("netlink failed"))
 	if err := m.Stop(); err == nil || !m.active {
 		t.Fatalf("err = %v, active = %v", err, m.active)
 	}
-	f.setErr(remove, nil)
+	f.setErr(nftRemove, nil)
 	f.take()
 	if err := m.Stop(); err != nil || m.active {
 		t.Fatalf("err = %v, active = %v", err, m.active)
@@ -523,7 +600,6 @@ func TestOnlyResolvedStub(t *testing.T) {
 }
 
 func TestManagerWithoutSystemdResolvedRefusesWhatWouldNotWork(t *testing.T) {
-	rule := "nft " + firewallRules("127.0.2.2", "meta skuid 193 accept")
 	for _, tc := range []struct {
 		name, nameserver, want string
 		nftErr                 error
@@ -534,7 +610,7 @@ func TestManagerWithoutSystemdResolvedRefusesWhatWouldNotWork(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, f := withoutResolved(t, tc.nameserver)
-			f.setErr(rule, tc.nftErr)
+			f.setErr(nftAdd, tc.nftErr)
 			err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"})
 			if err == nil || !strings.Contains(err.Error(), tc.want) || m.active || f.table() {
 				t.Fatalf("err = %v, active = %v, rule = %v", err, m.active, f.table())
@@ -630,7 +706,7 @@ func TestRestoringNeverUndoesAnotherDaemonsDNS(t *testing.T) {
 
 func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		m := &Manager{run: func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		m := &Manager{run: func(ctx context.Context, _, name string, args ...string) ([]byte, error) {
 			if name == "nft" {
 				return nil, exec.ErrNotFound
 			}
@@ -657,11 +733,12 @@ func TestRestoringEndsInTimeHoweverManyLinksThereAre(t *testing.T) {
 // Only root can list the firewall's tables, so the note tells everybody else that the rule
 // may be there. It has to outlive the daemon exactly when the rule does.
 func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
+	withIPv6(t, false)
 	f := &fakeResolvectl{links: map[string]string{"dns": ""}}
 	noted := false
 	daemon := func() *Manager {
 		return &Manager{run: f.run, note: func(there bool) {
-			if there && f.blocked {
+			if there && f.table() {
 				t.Error("noted after the rule was there")
 			}
 			noted = there
@@ -670,8 +747,8 @@ func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
 	m := daemon()
 	begin := func() {
 		t.Helper()
-		if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || !noted || !f.blocked {
-			t.Fatalf("start: %v, note %v, rule %v", err, noted, f.blocked)
+		if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || !noted || !f.table() {
+			t.Fatalf("start: %v, note %v, rule %v", err, noted, f.table())
 		}
 	}
 	begin()
@@ -683,18 +760,177 @@ func TestTheNoteFollowsTheFirewallRule(t *testing.T) {
 	if !noted {
 		t.Fatal("the note went without the rule")
 	}
-	list := "nft list table " + firewallTable
-	f.setErr(list, exec.ErrNotFound)
+	f.setErr(nftList, exec.ErrNotFound)
 	if err := daemon().Recover(); err != nil || !noted {
 		t.Fatalf("without nft nobody knows whether the rule is gone: %v, note %v", err, noted)
 	}
-	f.setErr(list, nil)
-	if err := daemon().Recover(); err != nil || noted || f.blocked {
-		t.Fatalf("recover: %v, note %v, rule %v", err, noted, f.blocked)
+	f.setErr(nftList, nil)
+	if err := daemon().Recover(); err != nil || noted || f.table() {
+		t.Fatalf("recover: %v, note %v, rule %v", err, noted, f.table())
 	}
-	f.setErr("nft "+firewallRules("127.0.2.2", "meta skuid 193 accept"), errors.New("refused"))
+	f.setErr(nftAdd, errors.New("refused"))
 	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil || noted {
 		t.Fatalf("without the rule: %v, note %v", err, noted)
 	}
 	_ = m.Stop()
+}
+
+func TestTheFirewallRuleTakesTheBestFormThatTheKernelHas(t *testing.T) {
+	const (
+		inet, split, ip       = "inet masir_dns", "ip masir_dns+ip6 masir_dns", "ip masir_dns"
+		noInet, noReject, no6 = "table inet", " reject\n", "table ip6"
+	)
+	all6 := []string{inet + " reject", split + " reject", inet + " drop", split + " drop"}
+	all4 := []string{inet + " reject", ip + " reject", inet + " drop", ip + " drop"}
+	for _, tc := range []struct {
+		name  string
+		ipv6  bool
+		lacks []string
+		tried []string
+		open6 bool // IPv6 can't be kept in
+	}{
+		{"everything", true, nil, all6[:1], false},
+		{"everything without IPv6", false, nil, all4[:1], false},
+		{"no inet", true, []string{noInet}, all6[:2], false},
+		{"no reject", true, []string{noReject}, all6[:3], false},
+		{"neither", true, []string{noInet, noReject}, all6, false},
+		{"unkernel", false, []string{noInet, noReject, no6}, all4, false},
+		{"no ip6 and no IPv6", false, []string{noInet, no6}, all4[:2], false},
+		{"no ip6", true, []string{noInet, no6}, all6, true},
+		{"no NAT", true, []string{"type nat"}, all6, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, resolved := range []bool{false, true} {
+				withIPv6(t, tc.ipv6)
+				m, f := withoutResolved(t, "192.168.1.1")
+				if resolved {
+					f.errs = nil
+				}
+				f.lacks = tc.lacks
+				err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"})
+				if got := f.takeLoads(); !slices.Equal(got, tc.tried) {
+					t.Errorf("tried %q, want %q", got, tc.tried)
+				}
+				if tc.open6 {
+					// With systemd-resolved too: its link goes back to what it was.
+					if !errors.Is(err, errIPv6Open) || m.active || f.table() || resolved != slices.Contains(f.take(), "resolvectl revert utun10") {
+						t.Errorf("Start = %v, active %v, rule %v", err, m.active, f.table())
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				names, _, _ := strings.Cut(tc.tried[len(tc.tried)-1], " reject")
+				names = strings.TrimSuffix(names, " drop")
+				if got := strings.Join(slices.Sorted(maps.Keys(f.tables)), "+"); got != names {
+					t.Errorf("tables = %q, want %q", got, names)
+				}
+				if err := m.Stop(); err != nil || f.table() {
+					t.Errorf("Stop = %v, left %v", err, f.tables)
+				}
+			}
+		})
+	}
+}
+
+func TestARefusedFirewallRuleGetsOneLine(t *testing.T) {
+	withIPv6(t, false)
+	m, f := withoutResolved(t, "192.168.1.1")
+	f.lacks = []string{"type nat"}
+	err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"})
+	const want = "set up the DNS firewall rule: can't block lookups outside the tunnel: nftables refused every form of the rule: exit status 1: Could not process rule: Operation not supported (add table inet masir_dns)"
+	if err == nil || err.Error() != want || errors.Is(err, errIPv6Open) {
+		t.Fatalf("err = %v\nwant  %s", err, want)
+	}
+
+	// Beside systemd-resolved it is only logged, as without nft.
+	f.errs = nil
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(logged.String(), "\n") != 1 {
+		t.Fatalf("logged %s", logged.String())
+	}
+	if err := m.Stop(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A weaker form is for a kernel that refuses the better one, not for an nft that can't tell.
+func TestNoWeakerFirewallRuleWhenNftHangsOrIsMissing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, missing := range []bool{true, false} {
+			tries := 0
+			m := &Manager{run: func(ctx context.Context, _, name string, args ...string) ([]byte, error) {
+				if name != "nft" || missing {
+					return nil, exec.ErrNotFound
+				}
+				tries++
+				<-ctx.Done()
+				return nil, errors.New("signal: killed")
+			}}
+			if err := m.blockOutside(context.Background(), "127.0.2.2"); err == nil || errors.Is(err, exec.ErrNotFound) != missing || tries > 1 {
+				t.Errorf("missing %v: %v after %d tries", missing, err, tries)
+			}
+		}
+	})
+}
+
+func TestEveryTableOfTheFirewallRuleIsKeptAndRemoved(t *testing.T) {
+	withIPv6(t, true)
+	m, f := withoutResolved(t, "192.168.1.1")
+	f.lacks = []string{"table inet"}
+	if err := m.Start(context.Background(), "utun10", []string{"127.0.2.2"}); err != nil {
+		t.Fatal(err)
+	}
+	there := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.tables) == 2
+	}
+	f.mu.Lock()
+	delete(f.tables, "ip6 masir_dns") // one alone is enough to leave lookups open
+	f.mu.Unlock()
+	for deadline := time.Now().Add(2 * time.Second); !there(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the removed table did not come back")
+		}
+	}
+	// Another form takes over, with only one of the two tables gone. nft can't list what is
+	// left when the tunnel stops, so nothing of the old form may stay.
+	f.mu.Lock()
+	f.lacks = nil
+	delete(f.tables, "ip6 masir_dns")
+	f.mu.Unlock()
+	switched := func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		_, inet := f.tables["inet masir_dns"]
+		return inet
+	}
+	for deadline := time.Now().Add(2 * time.Second); !switched(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the rule did not come back in the better form")
+		}
+	}
+	f.setErr(nftList, errors.New("exit status 1"))
+	if err := m.Stop(); err != nil || f.table() {
+		t.Fatalf("Stop = %v, left %v", err, f.tables)
+	}
+	f.setErr(nftList, nil)
+
+	// What a killed daemon left, in whichever form, and nobody else's.
+	for _, left := range [][]string{{"inet"}, {"ip"}, {"ip6"}, {"ip", "ip6"}, {"inet", "ip", "ip6"}} {
+		f.lacks, f.tables = nil, map[string]string{}
+		for _, family := range left {
+			f.tables[family+" masir_dns"] = ""
+		}
+		if err := (&Manager{run: f.run}).Recover(); err != nil || f.table() {
+			t.Errorf("%v: Recover = %v, left %v", left, err, f.tables)
+		}
+	}
 }

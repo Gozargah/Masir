@@ -33,4 +33,7 @@ const (
 	DNSNote = "dns-rule"
 	// ValidMarkNote says that src_valid_mark was off before Masir turned it on.
 	ValidMarkNote = "src-valid-mark"
+	// ReplyMarkNote holds nft's error while nft is there but can't mark replies to
+	// connections from the network. Nothing is left over then: doctor shows it.
+	ReplyMarkNote = "reply-marks"
 )

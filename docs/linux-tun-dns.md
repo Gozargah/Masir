@@ -23,6 +23,22 @@ systemd-resolved, whose sockets are bound to a link. The table leaves alone:
   An outbound with its own `sockopt.mark` replaces it, which matters only for a server on
   port 53.
 
+Some kernels are built without the `inet` family, which has IPv4 and IPv6 in one table, or
+without `reject`. The daemon then uses the first of these that the kernel takes, each in one
+transaction:
+
+1. `inet` with `reject`
+2. `ip` and `ip6` with `reject`
+3. `inet` with `drop`
+4. `ip` and `ip6` with `drop`
+
+With `drop`, a program that isn't redirected may wait for its lookup to time out. The `ip6`
+table has no redirect, as the `inet` one has none for IPv6: Masir's resolver listens on
+127.0.2.2 alone. Where the kernel runs without IPv6 there is no `ip6` table. Where it has
+IPv6 and takes none of these, the tunnel doesn't start, not with systemd-resolved either: IPv6
+lookups could leave in plain text. The daemon logs which form it uses when it
+isn't the first, and one line with nft's error when none works.
+
 Routing rules can't do this: Linux ignores a failed route for a socket bound to a link,
 which is how systemd-resolved asks.
 
@@ -44,7 +60,8 @@ daemon starts again, so lookups fail rather than leak. The service restarts by i
 daemon that somebody started with `sudo` is killed, none with those rights comes after it, and
 names stop resolving. `masir status` and `masir doctor` say so, and `masir disconnect` removes
 the table and the [routing rules](linux-tun-routing.md#lifecycle) as root, through
-`masir daemon cleanup`. By hand it is `sudo nft delete table inet masir_dns`.
+`masir daemon cleanup`. By hand it is `sudo nft delete table inet masir_dns`, or `ip` and `ip6`
+in place of `inet` where the kernel has no such tables (`sudo nft list tables` shows them).
 
 Limits:
 

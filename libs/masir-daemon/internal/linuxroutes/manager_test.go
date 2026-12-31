@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/leftover"
 	"github.com/Gozargah/Masir/libs/masir-core/tunroute"
 )
 
@@ -21,9 +22,12 @@ type fakeSystem struct {
 	mu       sync.Mutex
 	have     map[bool][]rule
 	defaults map[bool]string
-	table    string // what nft holds of Masir's
+	table    string   // what nft holds of Masir's
+	left     []string // Masir's tables in other families, from an earlier daemon
+	tries    []string // the first line of what nft was asked to add
 	noNft    bool
-	failList bool // nft can't list the tables just now
+	lacks    []string // what the kernel doesn't support, as it is in the rules
+	failList bool     // nft can't list the tables just now
 	holder   chan struct{}
 	owned    bool // the kernel knows tables that belong to a process
 	noIPv6   bool
@@ -104,24 +108,56 @@ func (f *fakeSystem) nft(_ context.Context, stdin, name string, args ...string) 
 		return nil, &exec.Error{Name: name, Err: exec.ErrNotFound}
 	case args[0] == "list" && f.failList:
 		return []byte("netlink: Error: cache initialization failed"), errors.New("exit status 1")
-	case args[0] == "list" && f.table == "":
-		return []byte("table inet masir_dns\n"), nil
 	case args[0] == "list":
-		return []byte("table inet masir_dns\ntable inet masir_tun\n"), nil
-	case strings.Contains(stdin, "table inet masir_tun {"):
+		out := "table inet masir_dns\ntable bridge masir_tun\n"
+		for line := range strings.Lines(f.table) {
+			if strings.HasPrefix(line, "table ") {
+				out += strings.Replace(line, " {", "", 1)
+			}
+		}
+		for _, t := range f.left {
+			out += "table " + t + "\n"
+		}
+		return []byte(out), nil
+	}
+	adds := strings.HasPrefix(stdin, "table ")
+	if adds {
+		f.tries = append(f.tries, tableNames(stdin))
+	}
+	for _, lack := range f.lacks {
+		if strings.Contains(stdin, lack) {
+			return []byte("/dev/stdin:3:1-9: Error: Could not process rule: Operation not supported\n\t" + lack + "\n\t^^^\n" +
+				strings.Repeat("/dev/stdin:9:1-9: Error: Could not process rule: No such file or directory\n", 9)), errors.New("exit status 1")
+		}
+	}
+	switch {
+	case adds:
 		f.log = append(f.log, "nft on")
 		f.table = stdin
-	case f.table != "":
+	case stdin != "":
 		f.log = append(f.log, "nft off")
 		f.table = ""
+		f.left = slices.DeleteFunc(f.left, func(t string) bool { return strings.Contains(stdin, "\ndelete table "+t+"\n") })
 	}
 	return nil, nil
 }
 
-func (f *fakeSystem) hold(_ context.Context, rules string) (func(), <-chan struct{}, error) {
+// tableNames are the tables that rules adds.
+func tableNames(rules string) string {
+	var names []string
+	for line := range strings.Lines(rules) {
+		if name, ok := strings.CutPrefix(line, "table "); ok {
+			names = append(names, strings.TrimSuffix(name, " {\n"))
+		}
+	}
+	return strings.Join(names, "+")
+}
+
+func (f *fakeSystem) hold(_ context.Context, tables []string, rules string) (func(), <-chan struct{}, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.owned || !strings.Contains(rules, "\tflags owner\n") {
+	if !f.owned || strings.Count(rules, " {\n\tflags owner\n") != len(tables) || tableNames(rules) != strings.Join(tables, "+") ||
+		slices.ContainsFunc(f.lacks, func(lack string) bool { return strings.Contains(rules, lack) }) {
 		return nil, nil, errors.New("not supported")
 	}
 	f.log = append(f.log, "nft held")
@@ -331,6 +367,116 @@ func TestWithoutNftTheOwnAddressesKeepTheirConnections(t *testing.T) {
 	m.mu.Unlock()
 	if slices.Contains(f.have[false], v4) || slices.Contains(f.have[true], v6) || f.table == "" {
 		t.Fatalf("rules = %v, table = %q", f.have, f.table)
+	}
+}
+
+func TestTheMarksTakeTheBestFormThatTheKernelHas(t *testing.T) {
+	const inet, ip, split = "inet masir_tun", "ip masir_tun", "ip masir_tun+ip6 masir_tun"
+	for name, tc := range map[string]struct {
+		lacks  []string
+		noIPv6 bool
+		tries  []string
+		marks  string
+	}{
+		"everything":             {nil, false, []string{inet}, inet},
+		"no inet":                {[]string{"table inet"}, false, []string{inet, split}, split},
+		"no inet and no IPv6":    {[]string{"table inet", "table ip6"}, true, []string{inet, ip}, ip},
+		"IPv6 can't be marked":   {[]string{"table inet", "table ip6"}, false, []string{inet, split}, ""},
+		"unkernel":               {[]string{"table inet", "ct direction"}, true, []string{inet, ip}, ""},
+		"an incomplete nftables": {[]string{"ct mark"}, false, []string{inet, split}, ""},
+	} {
+		for _, owned := range []bool{false, true} {
+			m, f := newFake(t)
+			m.notes = t.TempDir()
+			f.owned, f.lacks, f.noIPv6 = owned, tc.lacks, tc.noIPv6
+			start(t, m)
+			tries := tc.tries
+			if owned && tc.marks != "" {
+				tries = tries[:len(tries)-1] // the process that keeps the table added the last one
+			}
+			if !slices.Equal(f.tries, tries) || tableNames(f.table) != tc.marks || m.marking != (tc.marks != "") {
+				t.Errorf("%s: tried %q, added %q", name, f.tries, tableNames(f.table))
+			}
+			// Services stay reachable by the machine's addresses, and doctor can say why.
+			byAddress := slices.ContainsFunc(f.have[false], func(r rule) bool { return r.priority == tunroute.PriorityAddress })
+			note, _ := os.ReadFile(filepath.Join(m.notes, leftover.ReplyMarkNote))
+			if byAddress != (tc.marks == "") || (len(note) > 0) != (tc.marks == "") {
+				t.Errorf("%s: by address %v, note %q", name, byAddress, note)
+			}
+			if tc.marks == "" && string(note) != "Could not process rule: Operation not supported ("+tc.lacks[len(tc.lacks)-1]+")\n" {
+				t.Errorf("%s: note %q", name, note)
+			}
+			// What the kernel lacks isn't tried again at each look.
+			f.tries = nil
+			m.mu.Lock()
+			m.repair(context.Background())
+			m.mu.Unlock()
+			if len(f.tries) > 0 {
+				t.Errorf("%s: tried again at once: %q", name, f.tries)
+			}
+			if err := m.Stop(); err != nil || f.table != "" || !slices.Equal(f.have[false], ordinary) {
+				t.Errorf("%s: Stop = %v, left %q %v", name, err, f.table, f.have[false])
+			}
+			if _, err := os.Stat(filepath.Join(m.notes, leftover.ReplyMarkNote)); err == nil {
+				t.Errorf("%s: the note is still there", name)
+			}
+		}
+	}
+}
+
+// A kernel without nftables refuses to list and to remove as well.
+func TestAnNftThatRefusesEverythingIsAskedOnceAMinute(t *testing.T) {
+	m, f := newFake(t)
+	m.notes = t.TempDir()
+	f.failList, f.lacks = true, []string{"table "}
+	start(t, m)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.marking || time.Since(m.refused) > refusedWait {
+		t.Fatalf("marking %v, refused %v", m.marking, m.refused)
+	}
+	last := m.refused
+	m.repair(context.Background())
+	if m.refused != last {
+		t.Error("tried again at once")
+	}
+	m.refused = time.Now().Add(-refusedWait)
+	m.repair(context.Background())
+	if time.Since(m.refused) > refusedWait/2 {
+		t.Error("not tried again after the wait")
+	}
+	if _, err := os.Stat(filepath.Join(m.notes, leftover.ReplyMarkNote)); err != nil {
+		t.Error("doctor can't tell why:", err)
+	}
+}
+
+func TestEveryFormOfTheTableIsKeptAndRemoved(t *testing.T) {
+	m, f := newFake(t)
+	f.lacks = []string{"table inet"}
+	start(t, m)
+	f.mu.Lock()
+	f.table, _, _ = strings.Cut(f.table, "table ip6") // somebody removed one of the two
+	f.mu.Unlock()
+	m.mu.Lock()
+	m.repair(context.Background())
+	m.mu.Unlock()
+	if got := tableNames(f.table); got != "ip masir_tun+ip6 masir_tun" {
+		t.Fatalf("repaired to %q", got)
+	}
+	for _, left := range [][]string{{"inet masir_tun"}, {"ip masir_tun"}, {"ip masir_tun", "ip6 masir_tun"}} {
+		m, f := newFake(t)
+		f.left = slices.Clone(left)
+		if err := m.Recover(); err != nil || len(f.left) > 0 {
+			t.Errorf("%q: Recover = %v, left %q", left, err, f.left)
+		}
+	}
+	// Not knowing isn't the same as none.
+	f.failList = true
+	if err := m.Recover(); err != nil {
+		t.Errorf("Recover = %v, though it removed what it added", err)
+	}
+	if err := m.Recover(); err == nil {
+		t.Error("hid that a table may still be there")
 	}
 }
 
