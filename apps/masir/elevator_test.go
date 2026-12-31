@@ -254,7 +254,7 @@ func TestProcessOwner(t *testing.T) {
 func TestRootsPathIsTrusted(t *testing.T) {
 	old := rootControls
 	t.Cleanup(func() { rootControls = old })
-	rootControls = func(dir string) bool { return !strings.HasPrefix(dir, "/home") }
+	rootControls = func(dir string) (string, bool) { return dir, !strings.HasPrefix(dir, "/home") }
 	const mine = "/home/me/bin:/usr/local/bin:/usr/bin"
 	for _, tc := range []struct {
 		name, sudo, doas, want string
@@ -275,12 +275,32 @@ func TestRootsPathIsTrusted(t *testing.T) {
 	}
 }
 
+// The person can point a symlink of theirs elsewhere while root's process still runs.
+func TestRootsPathHasNoSymlinks(t *testing.T) {
+	real, err := filepath.EvalSymlinks("/usr/bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "bin")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	stubRoot(t, true, "")
+	t.Setenv("DOAS_USER", "501")
+	t.Setenv("PATH", link)
+	keepTrustedPath()
+	dirs := filepath.SplitList(os.Getenv("PATH"))
+	if slices.Contains(dirs, link) || len(dirs) == 0 || dirs[0] != real {
+		t.Errorf("PATH = %q, want %s first and not %s", dirs, real, link)
+	}
+}
+
 func TestRootControls(t *testing.T) {
-	if !rootControls("/usr/bin") {
+	if _, ok := rootControls("/usr/bin"); !ok {
 		t.Error("/usr/bin isn't trusted")
 	}
 	for _, dir := range []string{"/tmp", "bin", "", "/no/such/dir", t.TempDir()} {
-		if rootControls(dir) && os.Geteuid() != 0 {
+		if _, ok := rootControls(dir); ok && os.Geteuid() != 0 {
 			t.Errorf("%q is trusted", dir)
 		}
 	}
