@@ -102,11 +102,12 @@ var accountAbove = func() string {
 	return effective // not the real one: `su` waits as root on the account's behalf
 }
 
-// keepTrustedPath leaves out of root's PATH what an ordinary account can write to. sudo gives
-// its command a PATH of its own; doas passes the person's on, where a planted systemctl or nft
-// would run as root and where the directories of root's tools can be missing.
+// keepTrustedPath leaves out of root's PATH what an ordinary account can write to. doas passes
+// the person's on, and so does a sudo without a secure_path, as Alpine's and macOS's are: a
+// planted systemctl or nft there would run as root, and the directories of root's tools, such
+// as that of ip, can be missing.
 func keepTrustedPath() {
-	if !behindUser() || elevatedFrom().Tool == "sudo" {
+	if !behindUser() {
 		return
 	}
 	var dirs []string
