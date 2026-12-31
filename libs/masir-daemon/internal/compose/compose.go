@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -22,8 +23,8 @@ import (
 )
 
 const (
-	ProxyInboundTag = "masir-proxy"
-	TunInboundTag   = "tun-in"
+	ProxyInboundTag = route.ProxyInbound
+	TunInboundTag   = route.TunInbound
 	proxyTag        = "proxy"
 
 	// FallbackBalancer is the balancer the catch-all rule points at. Its selector names
@@ -298,12 +299,12 @@ func Build(in Input) (Output, error) {
 	rules := []any{
 		// Bootstrap queries are Xray's own plain-DNS lookups for proxy server
 		// names; keep them on the explicit direct path before the hijack.
-		obj{"ruleTag": "masir-dns-bootstrap", "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
+		obj{"ruleTag": route.DNSBootstrap, "inboundTag": []string{"dns-bootstrap"}, "outboundTag": "direct"},
 		// Hijack DNS before the self-process anti-loop rule: Masir's own
 		// loopback resolver forwards through the TUN from the daemon process,
 		// and must reach dns-out rather than be sent direct.
-		obj{"ruleTag": "masir-dns-hijack", "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
-		obj{"ruleTag": "masir-anti-loop", "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
+		obj{"ruleTag": route.DNSHijack, "port": 53, "network": "tcp,udp", "outboundTag": "dns-out"},
+		obj{"ruleTag": route.AntiLoop, "process": []string{"self/", "xray/"}, "outboundTag": "direct"},
 		upstream,
 	}
 	if hasProxy {
@@ -330,12 +331,12 @@ func Build(in Input) (Output, error) {
 	if proxy.scoped {
 		fallback = "direct"
 	}
-	defaultRoute := obj{"ruleTag": "masir-default-route", "network": "tcp,udp", "balancerTag": FallbackBalancer}
+	defaultRoute := obj{"ruleTag": route.Default, "network": "tcp,udp", "balancerTag": FallbackBalancer}
 	if st.Settings.Fallback == store.FallbackProxy && proxy.scoped {
 		delete(defaultRoute, "balancerTag")
 		defaultRoute["outboundTag"] = proxy.tag
 	}
-	rules = append(rules, obj{"ruleTag": "masir-lan-bypass", "ip": privateRanges, "outboundTag": "direct"})
+	rules = append(rules, obj{"ruleTag": route.LANBypass, "ip": privateRanges, "outboundTag": "direct"})
 	if in.Proxy {
 		// Unmatched traffic on the mixed proxy port must use the selection.
 		proxyFallback := "block"
@@ -343,7 +344,7 @@ func Build(in Input) (Output, error) {
 			proxyFallback = proxy.tag
 		}
 		rules = append(rules, obj{
-			"ruleTag": "masir-proxy-default-route", "inboundTag": []string{ProxyInboundTag},
+			"ruleTag": route.ProxyDefault, "inboundTag": []string{ProxyInboundTag},
 			"network": "tcp,udp", "outboundTag": proxyFallback,
 		})
 	}

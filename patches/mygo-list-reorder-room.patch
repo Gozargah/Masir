@@ -1,0 +1,820 @@
+diff --git a/ui/dragdrop.go b/ui/dragdrop.go
+index ea62443..f63faa4 100644
+--- a/ui/dragdrop.go
++++ b/ui/dragdrop.go
+@@ -146,6 +146,11 @@ type shownValue struct {
+ // while noCopy says so, as the label of rows a list drags out.
+ type copyless interface{ noCopy() bool }
+ 
++// copyHolder is a dragShower that says where the copy of the source shows,
++// in place of under the pointer at at, or false for nowhere: a row a list
++// reorders moves up and down alone.
++type copyHolder interface{ holdCopy(at Point) (Point, bool) }
++
+ // dragSource returns the element's record, made the first time.
+ func (el Element) dragSource() *dragSource {
+ 	id := el.node()
+@@ -483,12 +488,21 @@ func (d *dragger) paint(p *Painter) {
+ 	}
+ 	n := e.n(a.src)
+ 	at := Point{e.pointer.X - a.off.X, e.pointer.Y - a.off.Y}
+-	saved, savedClip := p.opacity, p.clip
+-	p.opacity, p.clip, p.copying = 0.75, Rect{0, 0, e.width, e.height}, true
++	opacity := float32(0.75)
++	if h, ok := a.shower.(copyHolder); ok {
++		if at, ok = h.holdCopy(at); !ok {
++			return
++		}
++		// Over the rows it passes in its own column, their text would
++		// show through it.
++		opacity = 1
++	}
++	saved, savedClip, savedLift := p.opacity, p.clip, p.lift
++	p.opacity, p.clip, p.copying, p.lift = opacity, Rect{0, 0, e.width, e.height}, true, a.src
+ 	if c, ok := a.shower.(copyless); !ok || !c.noCopy() {
+ 		p.node(a.src, at.X-n.x, at.Y-n.y, [3]int32{}, [3]int32{}, false)
+ 	}
+-	p.opacity, p.copying = saved, false
++	p.opacity, p.copying, p.lift = saved, false, savedLift
+ 	if s := a.shower; s != nil {
+ 		s.dragPaint(p)
+ 	}
+diff --git a/ui/list_reorder.go b/ui/list_reorder.go
+index d3f276b..6eec2e4 100644
+--- a/ui/list_reorder.go
++++ b/ui/list_reorder.go
+@@ -11,10 +11,9 @@ import (
+ // chosen, when the row dragged is one of them, else that row. move gets
+ // their indexes, in order, and the index of the row they go before, the
+ // number of items for the end; move the items there. As they are dragged,
+-// a copy of the row follows the pointer, a line shows where they would
+-// go, and the list scrolls while the pointer is near its top or bottom.
+-// Dropped where they are, nothing moves. With MoveAnimation, the rows
+-// glide to their new places.
++// a copy of the row follows the pointer up and down, the other rows make
++// room where they would go (listRoom), and the list scrolls while the
++// pointer is near its top or bottom. Dropped where they are, nothing moves.
+ //
+ // A press on a row chosen among several chooses it alone as it is
+ // released, not pressed, so that dragging the rows chosen keeps them.
+@@ -79,7 +78,16 @@ func MoveItems[T any](items []T, rows []int, to int) []T {
+ // reorderRow makes row r drag the rows to reorder.
+ func (l *ListElement[T, K]) reorderRow(r *vrow[T, K]) {
+ 	r.element().DragFrom(func() any {
+-		return &rowDrag{e: l.c.e, list: l.id, rows: l.dragged(r.i), at: l.dropAt, line: l.lineAt, scroll: l.v.scrollBy, user: l.v.noteUser}
++		row, list := l.c.e.absRect(r.node), l.c.e.absRect(l.id)
++		d := &rowDrag{e: l.c.e, list: l.id, gen: l.gen, left: row.X - list.X, high: row.H,
++			rows: l.dragged(r.i), end: l.v.endRoom, scroll: l.v.scrollBy, user: l.v.noteUser}
++		d.room = func() {
++			if l.v.room == nil {
++				l.v.makeRoom(&listRoom{rows: d.rows, at: func() int { return l.dropAt(d.p) }})
++			}
++			l.v.followRoom()
++		}
++		return d
+ 	})
+ }
+ 
+@@ -123,33 +131,18 @@ func (l *ListElement[T, K]) contentY(y float32) float64 {
+ 	return float64(y-r.Y-t) + v.top(v.anchor) + v.off
+ }
+ 
+-// lineAt returns the line that shows where rows dropped at p go, in the
+-// window, and the list's box, which it is clipped to.
+-func (l *ListElement[T, K]) lineAt(p Point) (line, box Rect) {
+-	v := l.v
+-	e := v.e
+-	box = e.absRect(v.id)
+-	le, t, ri, _ := e.style(v.id).edges()
+-	to := l.dropAt(p)
+-	var y float64
+-	switch {
+-	case v.n == 0:
+-	case to < v.n:
+-		y = v.top(to) - float64(v.gap)/2
+-	default:
+-		y = v.top(v.n-1) + v.height(v.n-1) + float64(v.gap)/2
+-	}
+-	y += float64(box.Y+t) - v.top(v.anchor) - v.off
+-	return Rect{box.X + le, float32(y) - 1, box.W - le - ri, 2}, box
+-}
+-
+ // rowDrag is rows of a list dragged to another place in it (Reorder).
+ type rowDrag struct {
+ 	e    *engine
+ 	list nodeID
+-	rows []int
+-	at   func(Point) int
+-	line func(Point) (Rect, Rect)
++	gen  uint32
++	// left is how far the row is from the list's left, and high its height,
++	// which keep its copy in its column and inside the list (holdCopy).
++	left, high float32
++	rows       []int
++	// room has the other rows make room where the pointer is, and end puts
++	// them back.
++	room, end func()
+ 	// scroll scrolls the list; p is where the pointer is, speed how fast
+ 	// the list scrolls near an edge, and stop stops it.
+ 	scroll func(float64) bool
+@@ -188,6 +181,9 @@ func (d *rowDrag) dragMove(p Point) {
+ 	if d.speed != 0 && d.stop == nil {
+ 		d.step()
+ 	}
++	if e.alive(d.list, d.gen) {
++		d.room()
++	}
+ }
+ 
+ // step scrolls the list a frame's way while the pointer is near its edge.
+@@ -202,13 +198,24 @@ func (d *rowDrag) step() {
+ 	d.stop = d.e.schedule(16*time.Millisecond, d.step)
+ }
+ 
+-// keeps keeps the list the rows' target off it, above or below it or over
+-// a bar covering its end, while the pointer is between its sides.
+-func (d *rowDrag) keeps(p Point) nodeID {
+-	if r := d.e.absRect(d.list); p.X >= r.X && p.X < r.X+r.W {
+-		return d.list
++// keeps keeps the list the rows' target wherever the pointer goes, as the
++// copy of the row stays in it.
++func (d *rowDrag) keeps(Point) nodeID {
++	if !d.e.alive(d.list, d.gen) {
++		return 0
++	}
++	return d.list
++}
++
++// holdCopy moves the copy of the row up and down alone, inside the list:
++// at is where it would follow the pointer. It is false once the list is
++// gone, as its items were shown anew.
++func (d *rowDrag) holdCopy(at Point) (Point, bool) {
++	if !d.e.alive(d.list, d.gen) {
++		return at, false
+ 	}
+-	return 0
++	r := d.e.absRect(d.list)
++	return Point{r.X + d.left, max(min(at.Y, r.Y+r.H-d.high), r.Y)}, true
+ }
+ 
+ // scrollsItself says the list scrolls itself as the rows near its edges.
+@@ -234,16 +241,6 @@ func paintDragCount(p *Painter, at Point, n int, corner *Rect) {
+ func (d *rowDrag) dragPaint(p *Painter) {
+ 	// A badge counts the rows dragged.
+ 	paintDragCount(p, d.p, len(d.rows), nil)
+-	dr := d.e.madeDrops()
+-	if dr == nil || dr.valueOver != d.list {
+-		return
+-	}
+-	line, box := d.line(d.p)
+-	p.clip = box
+-	p.Clip(box, 0, func() {
+-		p.Fill(line, style.Palette.Accent, 1)
+-		p.Fill(Rect{line.X, line.Y - 3, 8, 8}, style.Palette.Accent, 4)
+-	})
+ }
+ 
+ func (d *rowDrag) dragEnd() {
+@@ -252,4 +249,7 @@ func (d *rowDrag) dragEnd() {
+ 		d.stop()
+ 		d.stop = nil
+ 	}
++	if d.e.alive(d.list, d.gen) {
++		d.end()
++	}
+ }
+diff --git a/ui/list_reorder_test.go b/ui/list_reorder_test.go
+index ca0244b..e0fd91b 100644
+--- a/ui/list_reorder_test.go
++++ b/ui/list_reorder_test.go
+@@ -59,9 +59,10 @@ func TestListReorder(t *testing.T) {
+ 	if tt.e.gesture.(*dragger).active == nil {
+ 		t.Fatal("no drag")
+ 	}
+-	// Where the rows would go shows as a line.
+-	if !paints(tt, func(op sceneOp) bool { return op.H == 2 && op.W > 200 }) {
+-		t.Error("no line shows where the row goes")
++	// Where the row would go shows as the room the others make.
++	tt.Advance(time.Second)
++	if c := rowNodeOf(tt, "c"); tt.e.shownBox(c).Y != tt.e.absRect(c).Y-30 {
++		t.Error("no room shows where the row goes")
+ 	}
+ 	tt.Key(0, KeyEscape)
+ 	tt.Release(Point{a.X, a.Y + 80})
+diff --git a/ui/list_room.go b/ui/list_room.go
+new file mode 100644
+index 0000000..72f5083
+--- /dev/null
++++ b/ui/list_room.go
+@@ -0,0 +1,134 @@
++package ui
++
++import (
++	"slices"
++	"time"
++
++	"github.com/egoist/mygo/style"
++)
++
++// listRoom is the room the rows of a list make for rows dragged to another
++// place in it (Reorder): the places of the rows dragged show empty, and
++// the rows between them and where a drop puts them show moved, so that the
++// gap is where they would land. The layout keeps every row at its place:
++// the rows show elsewhere by a pose of theirs, as a Draggable's, which the
++// frames move and only paint.
++type listRoom struct {
++	rows []int // the rows dragged, in order
++	to   int   // the row they go before
++	// at returns the row that rows dropped where the pointer is go before,
++	// in the list as it is scrolled.
++	at func() int
++}
++
++// roomMotion is how a row goes to where it makes room: each from where it
++// shows, as the pointer turns back on the way.
++var roomMotion = DraggableOptions{Axis: style.Vertical, Animation: Animation{Duration: 180 * time.Millisecond, Ease: EaseOut}}
++
++// makeRoom has the rows make room for those of m from now on.
++func (v *virtual[T, K]) makeRoom(m *listRoom) {
++	m.to = m.at()
++	v.room = m
++	if v.e.motion == nil {
++		v.e.motion = motionCode{}
++	}
++	for _, r := range v.rows {
++		v.slideRow(r)
++	}
++	// Rows out of view may come into it as they make room (roomHeight).
++	v.e.mark(v.id, dirtyWindow|dirtyPaint)
++}
++
++// followRoom moves the gap to where the rows dragged would land now, as
++// the pointer moved or the list scrolled.
++func (v *virtual[T, K]) followRoom() {
++	if v.room == nil {
++		return
++	}
++	to := v.room.at()
++	if to == v.room.to {
++		return
++	}
++	v.room.to = to
++	for _, r := range v.rows {
++		v.slideRow(r)
++	}
++}
++
++// roomHeight returns how far a row may show from its place, making room:
++// as high as the rows dragged are.
++func (v *virtual[T, K]) roomHeight() float64 {
++	var h float64
++	if v.room != nil {
++		for _, i := range v.room.rows {
++			h += v.height(i) + float64(v.gap)
++		}
++	}
++	return h
++}
++
++// slideRow has row r, placed, show where the room made has it: gone from
++// its place if it is dragged, else up by the rows dragged from above it,
++// and down by those that would land above it. A row not laid out yet, as
++// one scrolled into view, shows there at once.
++func (v *virtual[T, K]) slideRow(r *vrow[T, K]) {
++	if v.room == nil {
++		return
++	}
++	e := v.e
++	n := e.n(r.node)
++	if away := slices.Contains(v.room.rows, r.i); away != n.lifted {
++		n.lifted = away // the copy under the pointer paints it (dragger.paint)
++		e.mark(r.node, dirtyPaint)
++	}
++	var y float64
++	if !n.lifted {
++		for _, i := range v.room.rows {
++			if i < r.i {
++				y -= v.height(i) + float64(v.gap)
++			}
++		}
++		if r.i >= v.room.to {
++			y += v.roomHeight()
++		}
++	}
++	to := Point{Y: float32(y)}
++	if r.room == nil {
++		m := e.motionOf(r.node)
++		if y == 0 || m.drag != nil {
++			return
++		}
++		r.room = &dragState{o: roomMotion}
++		m.drag, m.room = &r.room.dragOffset, true
++		n.flags |= flagPosed
++		e.overflowUp(r.node)
++	}
++	if r.room.rest != to {
++		e.dragTo(r.node, r.room, to, Point{}, true)
++	}
++}
++
++// endRoom puts every row at its place at once, as the drag ends: a drop
++// has the list show the new order from the next frame, whose places are
++// those the rows show at.
++func (v *virtual[T, K]) endRoom() {
++	if v.room == nil {
++		return
++	}
++	v.room = nil
++	e := v.e
++	for _, r := range v.rows {
++		n := e.n(r.node)
++		n.lifted = false
++		if r.room != nil {
++			m := e.motionOf(r.node)
++			m.drag, m.room, m.tracks[propDrag] = nil, false, nil
++			if !e.style(r.node).posed() && (m.live == nil || !m.live.posed) {
++				n.flags &^= flagPosed
++			}
++			r.room = nil
++		}
++		e.markTree(r.node, dirtyPaint)
++	}
++	e.moved++
++}
+diff --git a/ui/masir_reorder_lock_test.go b/ui/masir_reorder_lock_test.go
+new file mode 100644
+index 0000000..114d832
+--- /dev/null
++++ b/ui/masir_reorder_lock_test.go
+@@ -0,0 +1,385 @@
++package ui
++
++import (
++	"fmt"
++	"slices"
++	"testing"
++	"time"
++
++	"github.com/egoist/mygo/style"
++)
++
++// The row dragged keeps to its column and stays inside its list, however
++// far the pointer goes, and drops where the others make room.
++func TestReorderedRowMovesUpAndDownAlone(t *testing.T) {
++	var got []int
++	mark := style.Hex("#123456")
++	tt := NewTester(func() {
++		Column().Style(style.Padding(40)).Children(func() {
++			List([]string{"a", "b", "c", "d"}, func(s string) string { return s }, func(s string, r ListRow) {
++				if s == "b" {
++					r.Element().Style(style.Background(mark))
++				}
++				Text(s)
++			}).RowHeight(30).Style(style.Width(200)).Reorder(func(rows []int, to int) { got = append(rows, to) })
++		})
++	}, 400, 400)
++	row, list := tt.e.absRect(rowNodeOf(tt, "b")), tt.e.absRect(tt.e.n(rowNodeOf(tt, "b")).parent)
++	// Where the copy paints: the last of the row's own color.
++	copyAt := func() (at Rect) {
++		for _, op := range tt.scene().Ops {
++			if r, k := op.Rect, tt.e.scale; r.W == row.W*k && r.H == row.H*k {
++				at = Rect{r.X / k, r.Y / k, row.W, row.H}
++			}
++		}
++		return at
++	}
++	from := row.Center()
++	tt.Press(from, 0)
++	for _, tc := range []struct{ to, copy Point }{
++		{Point{from.X + 90, from.Y + 20}, Point{row.X, row.Y + 20}},
++		{Point{-50, from.Y + 40}, Point{row.X, row.Y + 40}},
++		{Point{390, -30}, Point{row.X, list.Y}},
++		{Point{390, 395}, Point{row.X, list.Y + list.H - row.H}},
++	} {
++		tt.MoveTo(tc.to)
++		if at := copyAt(); at.X != tc.copy.X || at.Y != tc.copy.Y {
++			t.Errorf("pointer at %v: the row shows at %v, want %v", tc.to, at, tc.copy)
++		}
++	}
++	tt.Release(Point{390, 395})
++	if len(got) != 2 || got[0] != 1 || got[1] != 4 {
++		t.Fatalf("dropped beside the list: %v, want row 1 before 4", got)
++	}
++}
++
++// roomRow is a row of the lists below: its name, and how high it is.
++type roomRow struct {
++	name string
++	high float32
++}
++
++// roomTester shows rows in a list view high, reordered by dragging, with the
++// moves it made. Every row paints a color of its own.
++func roomTester(view float32, rows ...roomRow) (*Tester, *[][]int) {
++	items := NewSignalFunc(slices.Clone(rows), nil)
++	var moves [][]int
++	tt := NewTester(func() {
++		List(items, func(r roomRow) string { return r.name }, func(r roomRow, lr ListRow) {
++			lr.Element().Style(style.Height(r.high), style.Background(roomColor(r.name)))
++			Text(r.name)
++		}).Style(style.Width(200), style.Height(view)).Reorder(func(rows []int, to int) {
++			moves = append(moves, append(slices.Clone(rows), to))
++			items.Set(MoveItems(items.Peek(), rows, to))
++		})
++	}, 300, 500)
++	return tt, &moves
++}
++
++func roomColor(name string) style.Color {
++	return style.RGB(name[0], name[len(name)-1], name[max(len(name)-2, 0)])
++}
++
++// roomAt returns where the row name shows, from its place.
++func roomAt(tt *Tester, name string) float32 {
++	id := rowNodeOf(tt, name)
++	return tt.e.shownBox(id).Y - tt.e.absRect(id).Y
++}
++
++// roomPainted returns the tops of what the row name painted in the last
++// frame, its copy under the pointer too.
++func roomPainted(tt *Tester, name string) (tops []float32) {
++	c := sceneColor(tt.e.theme.Resolve(roomColor(name)))
++	for _, op := range tt.scene().Ops {
++		if op.Color == c {
++			y := op.Rect.Y
++			if op.Transform.Set {
++				_, y = op.Transform.Point(op.Rect.X, y)
++			}
++			tops = append(tops, y/tt.e.scale)
++		}
++	}
++	return tops
++}
++
++func roomShifts(tt *Tester, names ...string) string {
++	var out []float32
++	for _, n := range names {
++		out = append(out, roomAt(tt, n))
++	}
++	return fmt.Sprint(out)
++}
++
++var fiveRows = []roomRow{{"a", 30}, {"b", 50}, {"c", 20}, {"d", 30}, {"e", 40}}
++
++// The rows between the place of the row dragged and where it would land
++// make room as high as it is, whatever their own height. The others stay.
++func TestRowsMakeRoomForTheRowDragged(t *testing.T) {
++	for _, tc := range []struct {
++		drag   string
++		y      float32 // where the pointer goes in the list
++		to     int     // the row a drop goes before, or -1 for none
++		shifts string  // of a to e, but for the row dragged
++	}{
++		{"b", 95, 3, "[0 0 -50 0 0]"},      // past the middle of c
++		{"b", 169, 5, "[0 0 -50 -50 -50]"}, // the end
++		{"b", 5, 0, "[50 0 0 0 0]"},        // the start
++		{"d", 40, 1, "[0 30 30 0 0]"},
++		{"b", 85, -1, "[0 0 0 0 0]"}, // before the middle of c, where it is
++		{"b", 40, -1, "[0 0 0 0 0]"},
++	} {
++		t.Run(fmt.Sprint(tc.drag, tc.y), func(t *testing.T) {
++			tt, moves := roomTester(400, fiveRows...)
++			row := tt.e.absRect(rowNodeOf(tt, tc.drag))
++			p := Point{row.X + 20, tc.y}
++			tt.Press(row.Center(), 0)
++			tt.MoveTo(Point{p.X, row.Center().Y + 5}) // where it is, dragged
++			tt.MoveTo(p)
++			tt.Advance(time.Second)
++			if got := roomShifts(tt, "a", "b", "c", "d", "e"); got != tc.shifts {
++				t.Errorf("the rows show %s from their places, want %s", got, tc.shifts)
++			}
++			// Its place is empty: only its copy paints it. Nothing marks the place.
++			if at := roomPainted(tt, tc.drag); len(at) != 1 || at[0] == row.Y && tc.y != row.Center().Y {
++				t.Errorf("%s, of the place %v, paints at %v", tc.drag, row.Y, at)
++			}
++			accent := sceneColor(tt.e.theme.Resolve(style.Palette.Accent))
++			for _, op := range tt.scene().Ops {
++				if op.Color == accent {
++					t.Errorf("a mark is painted at %v", op.Rect)
++				}
++			}
++			// Nothing more moves at rest, and the rows paint where they show.
++			if tt.Animating() {
++				t.Error("the rows still move")
++			}
++			for _, n := range []string{"a", "b", "c", "d", "e"} {
++				if at := roomPainted(tt, n); n != tc.drag && (len(at) != 1 || at[0] != tt.e.shownBox(rowNodeOf(tt, n)).Y) {
++					t.Errorf("%s paints at %v", n, at)
++				}
++			}
++			showed := map[string]float32{}
++			for _, n := range []string{"a", "b", "c", "d", "e"} {
++				showed[n] = tt.e.shownBox(rowNodeOf(tt, n)).Y
++			}
++			tt.Release(p) // and the next frame
++			if got := roomShifts(tt, "a", "b", "c", "d", "e"); got != "[0 0 0 0 0]" || tt.Animating() {
++				t.Errorf("after the drop the rows show %s from their places, moving: %v", got, tt.Animating())
++			}
++			for n, y := range showed {
++				if at := roomPainted(tt, n); len(at) != 1 || n != tc.drag && at[0] != y {
++					t.Errorf("%s showed at %v, and after the drop at %v", n, y, at)
++				}
++			}
++			if tc.to < 0 && len(*moves) != 0 || tc.to >= 0 && (len(*moves) != 1 || (*moves)[0][1] != tc.to) {
++				t.Errorf("moves %v, want it before %d", *moves, tc.to)
++			}
++		})
++	}
++}
++
++// A row goes from where it shows as the pointer turns back, without a jump,
++// and takes a moment to get there.
++func TestRowsMakingRoomTurnBack(t *testing.T) {
++	tt, _ := roomTester(400, fiveRows...)
++	row := tt.e.absRect(rowNodeOf(tt, "b"))
++	x := row.X + 20
++	tt.Press(row.Center(), 0)
++	tt.MoveTo(Point{x, 115}) // over c and d
++	last := roomAt(tt, "c")
++	if last < -20 {
++		t.Fatalf("c is at %v at once", last)
++	}
++	step := func(why string, down bool) {
++		t.Helper()
++		tt.Frame()
++		now := roomAt(tt, "c")
++		if d := now - last; down && d < 0 || !down && d > 0 || max(d, -d) > 16 {
++			t.Fatalf("%s: c went from %v to %v in a frame", why, last, now)
++		}
++		last = now
++	}
++	for range 4 {
++		step("making room", false)
++	}
++	if last > -10 || last <= -50 {
++		t.Fatalf("c is at %v after 64 ms", last)
++	}
++	tt.MoveTo(Point{x, 60})
++	if now := roomAt(tt, "c"); now < last-1 || now > last+16 {
++		t.Fatalf("turning back, c went from %v to %v", last, now)
++	}
++	last = roomAt(tt, "c")
++	for range 3 {
++		step("turning back", true)
++	}
++	tt.MoveTo(Point{x, 115})
++	if now := roomAt(tt, "c"); now > last+1 || now < last-16 {
++		t.Fatalf("again, c went from %v to %v", last, now)
++	}
++	tt.Advance(200 * time.Millisecond)
++	if roomAt(tt, "c") != -50 || tt.Animating() {
++		t.Fatalf("c rests at %v", roomAt(tt, "c"))
++	}
++}
++
++// A drag given up puts the rows back, and moves nothing.
++func TestRowsGoBackWhenTheDragIsGivenUp(t *testing.T) {
++	for _, after := range []time.Duration{0, time.Second} {
++		tt, moves := roomTester(400, fiveRows...)
++		row := tt.e.absRect(rowNodeOf(tt, "b"))
++		tt.Press(row.Center(), 0)
++		tt.MoveTo(Point{row.X + 20, 169})
++		tt.Advance(after)
++		tt.Key(0, KeyEscape)
++		if got := roomShifts(tt, "a", "b", "c", "d", "e"); got != "[0 0 0 0 0]" || tt.Animating() {
++			t.Errorf("the rows show %s from their places, moving: %v", got, tt.Animating())
++		}
++		if at := roomPainted(tt, "b"); len(at) != 1 || at[0] != row.Y {
++			t.Errorf("the row dragged paints at %v, want %v", at, row.Y)
++		}
++		tt.Release(Point{row.X + 20, 169})
++		if len(*moves) != 0 {
++			t.Errorf("moves %v", *moves)
++		}
++		// Another drag starts afresh.
++		tt.Press(row.Center(), 0)
++		tt.MoveTo(Point{row.X + 20, 95})
++		tt.Advance(time.Second)
++		if got := roomShifts(tt, "a", "c", "d", "e"); got != "[0 -50 0 0]" {
++			t.Errorf("dragged again, the rows show %s from their places", got)
++		}
++	}
++}
++
++// Several rows leave their places, and the gap is as high as all of them.
++func TestRowsMakeRoomForSeveral(t *testing.T) {
++	set := NewSet[string]()
++	var got []int
++	tt := NewTester(func() {
++		List([]string{"a", "b", "c", "d", "e"}, func(s string) string { return s }, func(s string, r ListRow) { Text(s) }).
++			RowHeight(30).SelectMany(set).Reorder(func(rows []int, to int) { got = append(slices.Clone(rows), to) })
++	}, 300, 400)
++	tt.Click("a")
++	clickWith(tt, "c", Cmd)
++	at := tt.e.absRect(rowNodeOf(tt, "a"))
++	tt.Press(at.Center(), 0)
++	tt.MoveTo(Point{at.X + 20, at.Y + 112}) // past the middle of d
++	tt.Advance(time.Second)
++	if s := roomShifts(tt, "b", "d", "e"); s != "[-30 -60 0]" {
++		t.Errorf("the rows show %s from their places", s)
++	}
++	if !paints(tt, func(op sceneOp) bool { return op.H >= 18 && op.H <= 19 && op.W >= 18 && op.W < 30 }) {
++		t.Error("no badge counts the rows dragged")
++	}
++	tt.Release(Point{at.X + 20, at.Y + 112})
++	if !slices.Equal(got, []int{0, 2, 4}) || roomShifts(tt, "a", "b", "c", "d", "e") != "[0 0 0 0 0]" {
++		t.Errorf("moved %v, the rows show %s from their places", got, roomShifts(tt, "a", "b", "c", "d", "e"))
++	}
++}
++
++// As the list scrolls under the drag, rows come into view where they make
++// room, and none is missing at its edges, even for a row much higher than
++// they are.
++func TestRowsMakeRoomAsTheListScrolls(t *testing.T) {
++	const n, high = 60, 150
++	for _, tc := range []struct {
++		name string
++		from int       // the row dragged, 150 high
++		to   []float32 // where the pointer goes, from the top of a view 200 high
++		end  int       // the row it drops before
++	}{
++		{"down past the end", 0, []float32{198, 400}, n},
++		{"up past the start", n - 1, []float32{2, -200}, 0},
++		{"down and back", 0, []float32{400, 100, -200}, 0},
++		{"up and back", n - 1, []float32{-200, 100, 400}, n},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var rows []roomRow
++			for i := range n {
++				h := float32(20)
++				if i == tc.from {
++					h = high
++				}
++				rows = append(rows, roomRow{fmt.Sprint("R", i), h})
++			}
++			name := rows[tc.from].name
++			var l *ListElement[roomRow, string]
++			moves := 0
++			tt := NewTester(func() {
++				Column().Style(style.Padding(220, 0, 0)).Children(func() {
++					l = List(rows, func(r roomRow) string { return r.name }, func(r roomRow, lr ListRow) {
++						lr.Element().Style(style.Height(r.high), style.Background(roomColor(r.name)))
++						Text(r.name)
++					}).Style(style.Width(200), style.Height(200)).Reorder(func([]int, int) { moves++ })
++				})
++			}, 300, 640)
++			if tc.from > 0 {
++				l.ScrollToEnd()
++				tt.Advance(time.Second)
++			}
++			v := l.v
++			list, row := tt.e.absRect(v.id), tt.e.absRect(rowNodeOf(tt, name))
++			at := Point{row.X + 20, list.Y + 100}
++			tt.Press(at, 0)
++			for _, y := range tc.to {
++				p := Point{at.X, list.Y + y}
++				tt.MoveTo(p)
++				for frame := range 120 {
++					tt.Frame()
++					to := l.dropAt(p)
++					for i := range rows {
++						if i == tc.from {
++							continue
++						}
++						var shift float64
++						if i > tc.from && i < to {
++							shift = -high
++						} else if i < tc.from && i >= to {
++							shift = high
++						}
++						r := v.rows[rows[i].name]
++						if top := v.top(i) + shift - v.top(v.anchor) - v.off; r == nil {
++							if top < 200 && top+20 > 0 {
++								t.Fatalf("pointer at %v, frame %d: %s is missing at %v in the view", y, frame, rows[i].name, top)
++							}
++							continue
++						}
++						if r.room == nil && shift != 0 || r.room != nil && float64(r.room.rest.Y) != shift {
++							t.Fatalf("pointer at %v, frame %d: %s goes %+v from its place, want %v", y, frame, rows[i].name, r.room, shift)
++						}
++					}
++					// Its place stays empty, in view or not: only the copy paints.
++					if at := roomPainted(tt, name); len(at) != 1 {
++						t.Fatalf("pointer at %v, frame %d: the row dragged paints at %v", y, frame, at)
++					}
++				}
++			}
++			p := Point{at.X, list.Y + tc.to[len(tc.to)-1]}
++			if to := l.dropAt(p); to != tc.end || tt.Animating() && !v.atEnd {
++				t.Errorf("it would go before %d, want %d", to, tc.end)
++			}
++			tt.Release(p)
++			for _, r := range v.rows {
++				if tt.e.shownBox(r.node) != tt.e.absRect(r.node) || tt.e.n(r.node).lifted {
++					t.Errorf("%s isn't at its place after the drop", r.key)
++				}
++			}
++			if back := len(tc.to) == 3; back == (moves == 1) {
++				t.Errorf("%d moves", moves)
++			}
++		})
++	}
++}
++
++// While the desktop asks for less motion, the rows make room at once.
++func TestRowsMakeRoomAtOnceWithLessMotion(t *testing.T) {
++	tt, _ := roomTester(400, fiveRows...)
++	tt.SetReduceMotion(true)
++	row := tt.e.absRect(rowNodeOf(tt, "b"))
++	tt.Press(row.Center(), 0)
++	tt.MoveTo(Point{row.X + 20, 95})
++	if got := roomShifts(tt, "a", "c", "d", "e"); got != "[0 -50 0 0]" || tt.Animating() {
++		t.Errorf("the rows show %s from their places, moving: %v", got, tt.Animating())
++	}
++}
+diff --git a/ui/paint.go b/ui/paint.go
+index 5e51184..541913d 100644
+--- a/ui/paint.go
++++ b/ui/paint.go
+@@ -639,7 +639,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32,
+ 			p.clip = posedClip(p.clip, m)
+ 			// Moving in a transition, or flying, by a translation alone, as
+ 			// at rest: its glyphs keep their subpixels (Painter.pin).
+-			if (!outer.Set || outer == p.pin) && (n.flags&(flagMoving|flagPosed) == flagMoving || p.lift == id) {
++			if (!outer.Set || outer == p.pin) && (n.flags&(flagMoving|flagPosed) == flagMoving || p.lift == id || xe != nil && xe.motion != nil && xe.motion.room) {
+ 				if _, _, ok := m.Translation(); ok {
+ 					p.pin = p.xf
+ 				}
+diff --git a/ui/transition.go b/ui/transition.go
+index d13a55e..c5f0111 100644
+--- a/ui/transition.go
++++ b/ui/transition.go
+@@ -298,6 +298,9 @@ type motionState struct {
+ 	// place, nil for none: the offset of its *dragState, whose type apps
+ 	// without Draggable lack.
+ 	drag *dragOffset
++	// room says drag is the room a row of a list makes for those dragged
++	// (listRoom): moved up or down alone, it paints as at rest.
++	room bool
+ 	// shadows are the Shadows a propShadows track goes between, their
+ 	// colors resolved, and what it shows.
+ 	shadows *shadowMix
+diff --git a/ui/virtual.go b/ui/virtual.go
+index 9470b0c..5c9fb51 100644
+--- a/ui/virtual.go
++++ b/ui/virtual.go
+@@ -76,6 +76,9 @@ type vrow[T any, K comparable] struct {
+ 	// that placed it first, for MoveAnimation.
+ 	moved, fresh uint32
+ 	slid         float32
++	// room moves it from its place as it makes room for rows dragged, nil
++	// while it shows there (listRoom).
++	room *dragState
+ }
+ 
+ func (r *vrow[T, K]) index() int {
+@@ -196,6 +199,8 @@ type virtual[T any, K comparable] struct {
+ 	// scroll under it, until the next header pushes it away.
+ 	header func(i int) bool
+ 	stuck  *vrow[T, K]
++	// room is the room the rows make for those dragged, nil for none.
++	room *listRoom
+ 	// side is what scrolls sideways (sideScroll), made by RowWidth.
+ 	side *sideScroll
+ 	// laidRow, when set, is told of a row placed and laid out in the view,
+@@ -723,6 +728,7 @@ func (v *virtual[T, K]) put(r *vrow[T, K], x0, y0 float32, y float64, h float32)
+ 	}
+ 	r.at, r.seen = at, v.gen
+ 	v.e.place(r.node, x0, at)
++	v.slideRow(r)
+ 	if f := v.e.collapsed(r.node); f < 1 {
+ 		// Collapsing: laid out at its height, taking h of it.
+ 		v.e.arrange(r.node, v.rowWidth(), v.full(r))
+@@ -964,8 +970,8 @@ func (v *virtual[T, K]) layout(full bool) {
+ 		below := 0
+ 		// tail is how far above its place the last row gliding shows
+ 		// (MoveAnimation): the rows below it, which come up with it,
+-		// are made to cover the view.
+-		tail := 0.0
++		// are made to cover the view, as those that come up making room.
++		tail := -v.roomHeight()
+ 		v.last = v.anchor
+ 		for ; i < v.n && i-v.anchor < virtualMaxRows; i++ {
+ 			if y >= H {
+@@ -1027,7 +1033,7 @@ func (v *virtual[T, K]) layout(full bool) {
+ 	if !pinned {
+ 		v.first = v.anchor
+ 	}
+-	for i := v.anchor - 1; i >= 0 && v.anchor-i <= v.overscan && !pinned; i-- {
++	for i := v.anchor - 1; i >= 0 && (v.anchor-i <= v.overscan || y > -v.roomHeight()) && !pinned; i-- {
+ 		if h, out := v.outOfCover(i, y, -1); out {
+ 			y -= h + gap
+ 			continue
+@@ -1114,6 +1120,7 @@ func (v *virtual[T, K]) layout(full bool) {
+ 	}
+ 	v.content = v.total()
+ 	v.laid = true
++	v.followRoom()
+ 	if v.follow && (v.userMoved || v.lagFrom == 0) {
+ 		// Scrolled away from the end, it stops following it; back to it,
+ 		// it follows again.

@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
@@ -29,7 +31,7 @@ func (s *Server) ListRoutingRules(ctx context.Context, _ *pb.ListRoutingRulesReq
 		}
 		out[i] = rule
 	}
-	return &pb.ListRoutingRulesResponse{Rules: out}, nil
+	return &pb.ListRoutingRulesResponse{Rules: out, SupportsMovingRules: true}, nil
 }
 
 func (s *Server) AddRouting(ctx context.Context, req *pb.AddRoutingRequest) (*pb.AddRoutingResponse, error) {
@@ -110,6 +112,29 @@ func (s *Server) MoveRouting(ctx context.Context, req *pb.MoveRoutingRequest) (*
 	return &pb.MoveRoutingResponse{}, nil
 }
 
+// errUnchanged ends a change that has nothing to apply, save or tell clients.
+var errUnchanged = errors.New("unchanged")
+
+func (s *Server) MoveRules(ctx context.Context, req *pb.MoveRulesRequest) (*pb.MoveRulesResponse, error) {
+	unchanged := false
+	err := s.change(ctx, "rules moved: "+strings.Join(req.RuleTags, ", "), func(st *store.State) error {
+		moved, err := st.MoveRules(req.RuleTags, req.BeforeRuleTag)
+		if err == nil && !moved {
+			unchanged = true
+			return errUnchanged
+		}
+		return err
+	})
+	if unchanged {
+		return &pb.MoveRulesResponse{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.track("rule_moved", map[string]any{"count": len(req.RuleTags)})
+	return &pb.MoveRulesResponse{}, nil
+}
+
 func whenMissing(t store.Target) pb.MissingServer {
 	switch {
 	case t.Kind != store.TargetConfig:
@@ -166,10 +191,12 @@ func (s *Server) TestRouting(ctx context.Context, req *pb.TestRoutingRequest) (*
 	if res.RuleTag != "" {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		// A tag can be reused across applies. Only credit a verified user match.
+		// A tag can be reused across applies. Only credit a verified user match, and name no
+		// rule that may be another one by now.
 		if generation != s.routingGeneration {
 			return out, nil
 		}
+		out.RuleTag = res.RuleTag
 		for _, r := range s.resolved {
 			if r.Rule.Tag == res.RuleTag {
 				out.MatchedUserRule = true

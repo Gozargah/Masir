@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -10,9 +11,12 @@ import (
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
-// favouritesGroupID names the pinned server group. Subscription IDs are hex, and
-// "custom" names manual servers, so this never collides with either.
-const favouritesGroupID = "favourites"
+// favouritesGroupID names the pinned server group, and customGroupID that of servers in no
+// subscription. Subscription IDs are hex, so neither collides with one.
+const (
+	favouritesGroupID = "favourites"
+	customGroupID     = "custom"
+)
 
 func favouriteID(k serverKey) string { return k.sub + "/" + k.cfg }
 
@@ -112,6 +116,10 @@ func (a *app) toggleFavourite(k serverKey) {
 			}
 			a.favouriteMeta[id] = meta
 		}
+		// Last in an order of the person's own. One unstarred by mistake still has its place.
+		if len(a.favouriteOrder) > 0 && !slices.Contains(a.favouriteOrder, id) {
+			a.favouriteOrder = append(a.favouriteOrder, id)
+		}
 	}
 	a.favouritesChanged()
 }
@@ -125,8 +133,8 @@ func (a *app) favouritesChanged() {
 	a.syncTrayMenu()
 }
 
-// favouriteServers returns starred servers in the subscriptions' order, then provider
-// order, so reordering subscriptions also orders Favourites.
+// favouriteServers returns starred servers in the order the person gave them. Until they
+// move one, that is the subscriptions' order, then the servers' in each.
 func (a *app) favouriteServers() []server {
 	return a.favouriteServersFrom(a.subscriptions.servers)
 }
@@ -138,7 +146,30 @@ func (a *app) favouriteServersFrom(servers []server) []server {
 			out = append(out, s)
 		}
 	}
-	return out
+	if len(a.favouriteOrder) == 0 {
+		return out
+	}
+	return arrange(out, a.favouriteOrder, func(s server) string { return favouriteID(s.key) })
+}
+
+// moveFavourite is dragOrder for Favourites, which show listed. Their order is kept here,
+// with the stars, as the daemon knows neither.
+func (a *app) moveFavourite(listed []server, row, to int) {
+	order, ids := slices.Clone(a.favouriteOrder), make([]string, len(listed))
+	for i, s := range listed {
+		ids[i] = favouriteID(s.key)
+		if !slices.Contains(order, ids[i]) {
+			order = append(order, ids[i])
+		}
+	}
+	m, ok := dragMove(ids, []int{row}, to)
+	if !ok {
+		return
+	}
+	a.favouriteOrder = m.apply(order)
+	a.serverRowsRev++ // the list shows it now, unlike a star
+	bump(a.uiSubs)
+	a.favouritesChanged()
 }
 
 // removeFavouritesForSubscription drops the saved stars of a removed subscription.
@@ -341,6 +372,9 @@ func (a *app) reconcileFavourites(subs []*pb.Subscription, incomplete map[string
 		newKey := serverKey{sub: k.sub, cfg: nextID}
 		newID := favouriteID(newKey)
 		a.favourites[newID] = true
+		if i := slices.Index(a.favouriteOrder, oldID); i >= 0 && !slices.Contains(a.favouriteOrder, newID) {
+			a.favouriteOrder[i] = newID
+		}
 		if meta, ok := favouriteMetaIn(sub.GetConfigs(), nextID); ok {
 			if a.favouriteMeta == nil {
 				a.favouriteMeta = map[string]favouriteMeta{}

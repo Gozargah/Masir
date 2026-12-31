@@ -71,10 +71,10 @@ func TestXrayIdleAndBroken(t *testing.T) {
 
 func TestVersionsSkew(t *testing.T) {
 	seams(t)
-	if r := checkVersions(context.Background(), Env{DaemonRunning: true, CLIVersion: "0.1.10", DaemonVersion: "0.1.9"}); r.State != Warn {
+	if r := checkVersions(context.Background(), Env{DaemonRunning: true, ClientVersion: "0.1.10", DaemonVersion: "0.1.9"}); r.State != Warn {
 		t.Fatalf("skew = %+v, want Warn", r)
 	}
-	if r := checkVersions(context.Background(), Env{DaemonRunning: true, CLIVersion: "0.1.10", DaemonVersion: "0.1.10"}); r.State != OK {
+	if r := checkVersions(context.Background(), Env{DaemonRunning: true, ClientVersion: "0.1.10", DaemonVersion: "0.1.10"}); r.State != OK {
 		t.Fatalf("same version = %+v, want OK", r)
 	}
 	if r := checkVersions(context.Background(), Env{DaemonRunning: false}); r.State != Skip {

@@ -66,6 +66,8 @@ type Server struct {
 	subs    *subs.Manager // set by Boot
 
 	upd          *updates    // set by Boot
+	updProxyRest update.Rest // a proxy that just failed an update's request
+	updProxy     string      // the selection it failed with; see updateProxyChangedLocked
 	restart      atomic.Bool // the daemon stopped to start a newly installed version
 	stopTracked  sync.Once   // daemon_stopped is recorded once
 	subCount     atomic.Int64
@@ -183,6 +185,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 		return out.Config, nil
 	}
 	m.SetInterval(time.Duration(st.Settings.SubIntervalMinutes) * time.Minute)
+	m.KeepOrder() // after Log is set: a failure belongs in the log
 	s.subs = m
 	s.refreshSubscriptionCounts()
 
