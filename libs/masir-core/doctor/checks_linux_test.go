@@ -80,6 +80,17 @@ func TestCheckMTUCases(t *testing.T) {
 		t.Fatalf("blackhole = %+v, want Warn naming the missing reply", r)
 	}
 
+	// busybox's ping has no -M: it proves nothing, and is not a blackhole.
+	runCommand = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if dfProbe(args) {
+			return []byte("ping: unrecognized option: M\nBusyBox v1.37.0 multi-call binary."), errors.New("exit status 1")
+		}
+		return []byte("1 packets transmitted, 1 packets received, 0% packet loss"), nil
+	}
+	if r := checkMTU(context.Background(), env); r.State != Skip {
+		t.Fatalf("busybox ping = %+v, want Skip", r)
+	}
+
 	// Nothing answers even a small ping: the probe proves nothing, so skip.
 	runCommand = func(context.Context, string, ...string) ([]byte, error) {
 		return []byte("100% packet loss"), errors.New("exit status 1")

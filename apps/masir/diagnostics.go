@@ -48,6 +48,9 @@ func actionMessage(err error, fallback string) string {
 		return ue.headline
 	}
 	if errorReason(err) == "ROOT_REQUIRED" {
+		if containedFn() {
+			return "The tunnel needs a daemon that runs as root."
+		}
 		return "The tunnel needs the background service."
 	}
 	return failure.Hint(err, fallback)
@@ -62,6 +65,9 @@ func subscriptionFailure(err error) string {
 
 func actionAdvice(err error) advice {
 	if errorReason(err) == "ROOT_REQUIRED" {
+		if containedFn() {
+			return containerRootAdvice
+		}
 		return advice{"Install the background service:", []string{"masir daemon enable"}}
 	}
 	if strings.Contains(err.Error(), "connection error") {

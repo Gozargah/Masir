@@ -79,8 +79,9 @@ Nothing counts as left over, and `masir daemon cleanup` refuses to remove anythi
   serves, and the system drops it with the process;
 - a process has `/run/masir/hold.lock`: an update holds traffic for the next daemon;
 - something listens on 127.0.2.2:53: a daemon from before the first lock;
-- the service is installed and systemd calls it anything but `inactive` or `failed`. Between a
-  crash and its restart it is `activating`.
+- the service is installed and not stopped for good (`service.Ended`). systemd calls it
+  `inactive` or `failed` then, and `activating` between a crash and its restart. OpenRC keeps it
+  started while its supervisor lives, which covers that time too.
 
 Who has a lock is in `/proc/locks`, which needs no rights. The cleanup takes `dns.lock` itself,
 so no daemon can set up a tunnel meanwhile, and looks at the rest again after it has it.

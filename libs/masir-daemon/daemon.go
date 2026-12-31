@@ -276,6 +276,10 @@ func serve(ctx context.Context, daemon *server.Server, guard *panicGuard, srv *g
 		// killed the process — which is what made an install look stuck.
 		daemon.BeginShutdown()
 		log.Println("shutting down")
+		if ctx.Err() == nil && !daemon.RestartRequested() {
+			// A client asked, not the supervisor, which must hear of it before the exit.
+			stayStopped(ctx)
+		}
 		if gracefulStop(srv, shutdownGrace) {
 			serveErr = <-served
 		} else {
@@ -293,6 +297,26 @@ func serve(ctx context.Context, daemon *server.Server, guard *panicGuard, srv *g
 	}
 	daemon.TrackDaemonStopped(reason)
 	return daemon.RestartRequested(), daemon.Idle(), nil
+}
+
+// stopSelf is service.StopSelf, replaceable in tests.
+var stopSelf = service.StopSelf
+
+// stopSelfTimeout bounds the wait for the service manager's signal.
+var stopSelfTimeout = 10 * time.Second
+
+// stayStopped has the service manager stop this daemon when it would start it again after
+// a clean exit, as OpenRC's supervise-daemon does. Without it `masir daemon stop` would be
+// a restart. It returns once the manager's signal has come.
+func stayStopped(ctx context.Context) {
+	if !stopSelf() {
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(stopSelfTimeout):
+		log.Print("the service manager didn't stop masir; exiting, so it may start it again")
+	}
 }
 
 // shutdownGrace bounds the graceful part of a stop. Every stream ends when the daemon is
@@ -358,8 +382,9 @@ func prepareAssets(source, config string, privileged bool) (string, error) {
 // the hand-over after the user grants root for TUN. A second background daemon refuses.
 //
 // A supervised daemon is the exception's exception: when a service is installed only the
-// service itself may replace the daemon on the socket, because a service daemon that
-// exits cleanly is not started again (Restart=on-failure, KeepAlive{SuccessfulExit:false}).
+// service itself may replace the daemon on the socket, because a service daemon that a
+// client stopped is not started again (Restart=on-failure, KeepAlive{SuccessfulExit:false},
+// or stayStopped under OpenRC).
 // A stray `masir daemon run` would otherwise end the service for good.
 func takeOver(ctx context.Context, sock string, id identity.Identity) error {
 	if !id.Privileged {

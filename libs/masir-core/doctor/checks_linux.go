@@ -323,6 +323,11 @@ func checkMTU(ctx context.Context, env Env) Result {
 	if err == nil {
 		return Result{State: OK, Detail: "Full-size packets pass the tunnel path.", Summary: "1500-byte packets pass"}
 	}
+	if text := strings.ToLower(string(out)); strings.Contains(text, "option") && (strings.Contains(text, "unrecognized") || strings.Contains(text, "invalid")) {
+		// busybox's ping can't forbid fragmentation, and says so instead of probing.
+		return Result{State: Skip, Detail: env.words("This system's `ping` cannot probe packet size; the one from iputils can.",
+			"This system's ping tool can't test packet size.")}
+	}
 	if pmtu := localMTURejection(string(out)); pmtu != "" {
 		return Result{
 			State:   OK,
