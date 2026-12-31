@@ -851,8 +851,8 @@ def v09(r):
         machine.allow_sudo("e2e-service", True)
 
 
-@scenario("V11", "service", "Linux: a system with doas instead of sudo")
-def v11(r):
+@scenario("V12", "service", "Linux: a system with doas instead of sudo")
+def v12(r):
     if MAC:
         return  # it has no doas
     machine.doas_only("e2e-service", True)
@@ -874,8 +874,8 @@ def v11(r):
         machine.doas_only("e2e-service", False)
 
 
-@scenario("V12", "service", "Linux: sudo refuses the account, and doas allows it")
-def v12(r):
+@scenario("V13", "service", "Linux: sudo refuses the account, and doas allows it")
+def v13(r):
     if MAC:
         return
     machine.allow_sudo("e2e-service", False)
