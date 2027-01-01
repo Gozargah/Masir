@@ -342,6 +342,9 @@ func (a *app) refreshSubscriptions(ids ...string) {
 			continue
 		}
 		a.subscriptionRefreshing[id] = true
+		if a.subscriptionPage.id == id {
+			a.subscriptionPage.err, a.subscriptionPage.refreshFailed = "", false
+		}
 		started = append(started, id)
 	}
 	left := len(started)

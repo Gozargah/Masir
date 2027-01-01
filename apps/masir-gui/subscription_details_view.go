@@ -28,9 +28,21 @@ func (a *app) subscriptionDetailsKey() subscriptionDetailsKey {
 		sub:       a.selectedSubscription(),
 		active:    active,
 		hasActive: hasActive,
-		err:       a.subscriptionPage.err,
+		err:       a.subscriptionError(a.selectedSubscription()),
 		movable:   a.movableServers,
 	}
+}
+
+// subscriptionError is what the page says went wrong. A refresh under way will tell anew, so
+// what the last one said is gone as it starts.
+func (a *app) subscriptionError(s *pb.Subscription) string {
+	if a.subscriptionPage.err != "" {
+		return a.subscriptionPage.err
+	}
+	if s.GetLastError() == "" || a.subscriptionRefreshing[s.GetId()] {
+		return ""
+	}
+	return failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
 }
 
 func (a *app) subscriptionDetailsView(p palette) {
@@ -180,14 +192,7 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 				label(text, sizeCaption, 15, 400, p.text).Style(style.MaxLines(3), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			})
 		}
-		message := ""
-		if s.LastError != "" {
-			message = failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
-		}
-		if a.subscriptionPage.err != "" {
-			message = a.subscriptionPage.err
-		}
-		if message != "" {
+		if message := a.subscriptionError(s); message != "" {
 			ui.Column().Style(style.NoShrink(true), style.MinWidth(0), style.Gap(3)).Children(func() {
 				ui.Column().Style(style.Gap(4), style.Padding(8), style.Radius(cardRadius), style.Background(p.errorSurface), style.NoShrink(true)).Children(func() {
 					ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {

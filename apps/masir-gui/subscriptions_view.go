@@ -361,7 +361,7 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 					}
 					label(text, sizeCaption, 15, 400, p.degraded)
 				}
-				if s.LastError != "" {
+				if s.LastError != "" && !a.subscriptionRefreshing[s.Id] { // a new refresh tells anew
 					ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
 						message := "Refresh failed · Existing nodes kept"
 						if s.ConfigCount == 0 {

@@ -335,6 +335,51 @@ func TestRefreshAllSubscriptionsFromHeader(t *testing.T) {
 	}
 }
 
+// What the last refresh said is gone as the next one starts, and is back if that fails too.
+func TestARefreshTakesTheLastErrorAway(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, refresh string
+		open                func(*app)
+	}{
+		{"card", "Refresh failed · Existing nodes kept", "Refresh marzban", func(a *app) { a.openPage(subscriptionsPath) }},
+		{"page", "Couldn't refresh the subscription", "Refresh marzban", func(a *app) { a.openSubscription("s1") }},
+	} {
+		for _, fails := range []bool{true, false} {
+			f := &featureDaemon{fakeDaemon: ukServers(), refreshErr: errors.New("provider offline")}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			tc.open(a)
+			tt := tester(a)
+			if err := tt.Click(tc.refresh); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText(tc.text) {
+				t.Fatalf("%s: the failure isn't shown: %q", tc.name, tt.Texts())
+			}
+			if !fails {
+				f.refreshErr = nil
+			}
+			release := held(a)
+			if err := tt.Click(tc.refresh); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if tt.HasText(tc.text) {
+				t.Fatalf("%s: the last failure shows during a refresh", tc.name)
+			}
+			if !fails {
+				f.subs[0].LastError = ""
+			}
+			release()
+			tt.Frame()
+			if tt.HasText(tc.text) != fails {
+				t.Fatalf("%s: after a refresh that fails=%v: %q", tc.name, fails, tt.Texts())
+			}
+		}
+	}
+}
+
 // refreshDaemon refuses to refresh the subscriptions in refused.
 type refreshDaemon struct {
 	*featureDaemon
