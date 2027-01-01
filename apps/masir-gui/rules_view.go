@@ -14,10 +14,9 @@ import (
 func (a *app) rulesHeader(p palette) {
 	// The row is built once: rebuilding it on every revision restarted its
 	// hover colour animation, so hovering the trigger pulsed with the daemon's
-	// status updates. Its count and switch follow signals instead.
+	// status updates. What it shows follows signals instead.
 	row := ui.ButtonBase().Key("rules-row").Style(style.Padding(0, tw(3)), style.MinHeight(32), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 	a.rowSurface(row, "rules-header", style.Color{}, p)
-	count := len(a.ruleList())
 	row.Children(func() {
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center)).Children(func() {
 			ui.Box().Style(style.Width(tw(4)), style.Height(tw(4))).Style(style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
@@ -27,31 +26,17 @@ func (a *app) rulesHeader(p palette) {
 					return 90 * float64(a.motion.rules.x)
 				}))
 			})
-			label("RULES", sizeMicro, 14, 500, p.muted).Style(style.LetterSpacing(0.5))
-		})
-		ui.Row().Style(style.Gap(tw(2)), style.Align(style.Center)).Children(func() {
 			ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-				rollingNumber("rules-count", fmt.Sprint(count), sizeCaption, 15, 400, p.muted, false, func() string {
-					a.uiRules.Get()
-					a.uiRevision.Get()
-					return fmt.Sprint(len(a.ruleList()))
+				count := func() int { a.uiRules.Get(); return len(a.ruleList()) }
+				ui.Show(binding(a, func() bool { return count() > 0 }), func() {
+					rollingNumber("rules-count", "", sizeMicro, 14, 600, p.muted, false, binding(a, func() string { return fmt.Sprint(count()) })).Style(style.LetterSpacing(0.5))
 				})
-				ui.DynamicOn(func() string {
-					a.uiRevision.Get()
-					a.uiRules.Get()
-					if len(a.ruleList()) == 1 {
-						return "rule"
-					}
-					return "rules"
-				}, func(noun string) { label(noun, sizeCaption, 15, 400, p.muted) })
-			})
-			ui.Row().Style(style.Margin(0, 0, 0, tw(1.5))).Children(func() {
-				nativeSwitch("rules-switch", "Use rules", a.rulesOn(), switchSubdued, false, false, p, func(next bool) {
-					defer a.refreshUI()
-					a.setRulesEnabled(next)
-				}, func() bool { a.uiStatus.Get(); a.uiRevision.Get(); return a.rulesOn() })
+				ui.DynamicOn(binding(a, func() string { return rulesHeading(count(), a.rulesOn()) }), func(text string) {
+					label(text, sizeMicro, 14, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true))
+				})
 			})
 		})
+		a.rulesHeaderEnd(p)
 	})
 	row.OnClick(func() {
 		defer a.refreshUI()
@@ -59,21 +44,73 @@ func (a *app) rulesHeader(p palette) {
 	})
 }
 
-func (a *app) rulesPanel(p palette) {
-	panelBar(p, func() { searchInput("rule-search", &a.ruleQuery, "Search rules...", p, a) }, func() {
-		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-			iconButton("rule-add", iconPlus, "Add rule", p, iconMD, variantSubtle, 12).OnClick(func() {
-				defer a.refreshUI()
-				a.newRule()
+// rulesHeading follows the number of rules in the header. Without any, it stands alone.
+func rulesHeading(count int, on bool) string {
+	text := "RULES"
+	switch count {
+	case 0:
+		text = "NO RULES"
+	case 1:
+		text = "RULE"
+	}
+	if !on {
+		text += ", PAUSED"
+	}
+	return text
+}
+
+// rulesHeaderEnd is the right side of the header, the same with the rules open and closed. It
+// says when what no rule matches goes around the proxy. The proxy is what people expect, so then
+// there are pictures of what the rules are about instead. Rules can be paused only from the
+// command line, or by an earlier version's switch, so paused ones offer to resume. Closed and
+// with Direct too, that nothing uses the proxy is the thing to say.
+func (a *app) rulesHeaderEnd(p palette) {
+	type end struct {
+		direct, resume, icons bool
+		name                  string
+	}
+	ui.DynamicOn(binding(a, func() end {
+		a.uiRules.Get()
+		direct := a.elseDirect()
+		resume := !a.rulesOn() && (!direct || a.open == sectionRules)
+		return end{direct: direct && !resume, resume: resume, icons: !direct && a.rulesApply(), name: a.elseName()}
+	}), func(e end) {
+		switch {
+		case e.direct:
+			ui.Row().Key("rules-else").Style(style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				label(e.name, sizeCaption, 15, 400, p.muted).Style(style.SingleLine(true))
+				badge("Direct", nil, p.direct, p.directSurface, tw(6), 0)
 			})
+		case e.resume:
+			b := ui.ButtonBase().Key("rules-resume").Label("Resume rules").Style(style.Padding(tw(1), tw(1.5)), style.Radius(6), style.Cursor(style.CursorPointer), style.TextColor(p.healthy), style.Hover(style.Background(p.healthySurface)))
+			b.Children(func() {
+				ui.Text("Resume").Style(style.FontSize(sizeCaption), style.FixedLineHeight(14), style.FontWeight(600))
+			})
+			b.OnClick(func() {
+				defer a.refreshUI()
+				a.setRulesEnabled(true)
+			})
+		case e.icons:
+			// The list says it all to a screen reader; here it would be letters without a word.
+			ui.Row().Key("rules-icons").AccessHidden(true).Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() { a.ruleIcons(p) })
+		}
+	})
+}
+
+func (a *app) rulesPanel(p palette) {
+	panelBar(p, func() { searchInput("rule-search", &a.ruleQuery, "Search rules…", p, a) }, func() {
+		iconButton("rule-add", iconPlus, "Add rule", p, iconMD, variantSubtle, 12).OnClick(func() {
+			defer a.refreshUI()
+			a.newRule()
 		})
 	})
 	ui.DynamicOn(a.ruleListKey, func(ruleListKey) { a.rulesPanelRows(p) })
+	a.everythingElse(p)
 }
 
 // ruleListKey is everything that decides which rows the rules list makes and
-// what they show. A local action that changes none of it (a context menu, the
-// rules switch, a text keystroke, a traffic or status sample) wakes the key
+// what they show. A local action that changes none of it (a context menu, a
+// pause of the rules, a text keystroke, a traffic or status sample) wakes the key
 // function, compares equal, and leaves the rows made.
 type ruleListKey struct {
 	rules   uint64
@@ -116,20 +153,10 @@ func (a *app) rulesPanelRows(p palette) {
 	// rememberListScroll read its indices against Visible().
 	a.ruleItems = items
 	a.rulesList.Key = func(i int) any {
-		if i == len(items) {
-			return rulesHintKey
-		}
-		if i < 0 || i > len(items) {
+		if i < 0 || i >= len(items) {
 			return nil
 		}
 		return ruleItemKey(items[i])
-	}
-	// The hint after the last rule is a row of the list, and no rule: it stays where it is.
-	a.rulesList.Group = func(i int) (first, end int) {
-		if i >= len(items) {
-			return 0, 0
-		}
-		return 0, len(items)
 	}
 	a.rulesList.Label = func(i int) string {
 		if i < 0 || i >= len(items) {
@@ -151,7 +178,7 @@ func (a *app) rulesPanelRows(p palette) {
 	}
 	height := a.ruleListH
 	if height <= 0 {
-		height = maxMainListHeight
+		height = maxRuleListHeight
 	}
 	if len(items) == 0 {
 		msg := "No rules configured."
@@ -160,6 +187,11 @@ func (a *app) rulesPanelRows(p palette) {
 		}
 		empty := ui.Column().Key("rule-empty").Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			label(msg, sizeSubhead, 18, 400, p.muted).Style(style.TextAlign(style.Center))
+			if count == 0 {
+				ui.Show(binding(a, a.elseDirect), func() {
+					label("Nothing uses the proxy until you add one.", sizeCaption, 15, 400, p.degraded).Style(style.TextAlign(style.Center))
+				})
+			}
 		})
 		if count > 0 {
 			empty.Style(style.Height(height)) // keep the open list's height while a search narrows it
@@ -177,15 +209,11 @@ func (a *app) rulesPanelRows(p palette) {
 		a.lastRuleTop = target
 		a.lastRuleEnd = target
 	}
-	list := containListScroll(indexedList(&a.rulesList, len(items)+1, func(i int) {
-		if i == len(items) {
-			a.rulesHintRow(p)
-			return
-		}
+	list := containListScroll(indexedList(&a.rulesList, len(items), func(i int) {
 		a.ruleRow(p, items[i])
 	})).Style(style.Padding(0, tw(1.5), tw(1), tw(1)), style.Gap(tw(1.5)), style.NoShrink(true))
 	if a.ruleQuery == "" {
-		list.Style(style.MaxHeight(maxMainListHeight))
+		list.Style(style.MaxHeight(maxRuleListHeight))
 		ui.Watch(list.Size().Get, func(v, _ ui.Size) {
 			if v.Height > 0 {
 				a.ruleListH = v.Height
@@ -222,7 +250,7 @@ func (a *app) rulesPanelRows(p palette) {
 
 	list.Style(style.Opacity(func() float64 {
 		a.uiStatus.Get()
-		a.uiRevision.Get() // the switch shows before the daemon's status
+		a.uiRevision.Get() // a pause shows before the daemon's status
 		if a.rulesOn() {
 			return 1
 		}
@@ -250,20 +278,6 @@ func (a *app) cachedRuleListItems() []ruleListItem {
 		a.cachedRuleSrc = nil
 	}
 	return items
-}
-
-const (
-	rulesHintHeight float32 = 24
-	rulesHintKey            = "rules-hint"
-	rulesHint               = "Rules apply top to bottom. The first match wins."
-)
-
-// rulesHintRow says what the order means. It is the last row of the list, after the rules, and
-// scrolls with them.
-func (a *app) rulesHintRow(p palette) {
-	ui.Row().Key(rulesHintKey).Style(style.Height(rulesHintHeight), style.Padding(0, tw(1.5)), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-		label(rulesHint, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
-	})
 }
 
 func (a *app) swipeFor(tag string) *swipe {
@@ -351,28 +365,7 @@ func (a *app) ruleContent(p palette, it ruleListItem) {
 	r := it.rule
 	info := a.metaFor(r).info
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
-		iconTile(p, func() {
-			// Only the tile follows the icon cache.
-			ui.Dynamic(func() {
-				a.uiIcons.Get()
-				var icon *ui.Bitmap
-				if info.appPath != "" {
-					_, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
-				}
-				switch {
-				case icon != nil && info.appPath != "":
-					ui.Image(icon).Style(style.Width(tw(7)), style.Height(tw(7))).Style(style.Radius(4), style.Margin(-4, 0, -4, 0)).Label("Rule application icon")
-				case info.flag != "":
-					flagElement(info.flag, 18)
-				case a.siteIcons.known[info.site] != nil:
-					ui.Image(a.siteIcons.known[info.site]).Style(style.Width(18), style.Height(18)).Style(style.Radius(4)).Label("Website icon")
-				case info.letter != "":
-					label(info.letter, sizeBody, 18, 600, p.muted)
-				default:
-					ui.Icon(info.icon).Style(style.FontSize(14), style.TextColor(p.muted))
-				}
-			})
-		})
+		iconTile(p, func() { a.rulePicture(p, info, tw(7), 18) })
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ui.DynamicOn(func() string {
 				a.uiIcons.Get()
@@ -389,6 +382,32 @@ func (a *app) ruleContent(p palette, it ruleListItem) {
 		})
 	})
 	a.ruleDestinationBadge(p, r)
+}
+
+// rulePicture is what a rule matches, in a tile of size: an application, a flag, a website, or
+// a letter until its icon is here. Flags and websites are as large as pic says.
+func (a *app) rulePicture(p palette, info info, size, pic float32) {
+	k := size / tw(7)
+	// Only the tile follows the icon cache.
+	ui.Dynamic(func() {
+		a.uiIcons.Get()
+		var icon *ui.Bitmap
+		if info.appPath != "" {
+			_, icon = a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
+		}
+		switch {
+		case icon != nil && info.appPath != "":
+			ui.Image(icon).Style(style.Width(size), style.Height(size)).Style(style.Radius(4*k), style.Margin(-4*k, 0, -4*k, 0)).Label("Rule application icon")
+		case info.flag != "":
+			flagElement(info.flag, pic)
+		case a.siteIcons.known[info.site] != nil:
+			ui.Image(a.siteIcons.known[info.site]).Style(style.Width(pic), style.Height(pic)).Style(style.Radius(pic * 4 / 18)).Label("Website icon")
+		case info.letter != "":
+			label(info.letter, sizeBody*k, 18*k, 600, p.muted)
+		default:
+			ui.Icon(info.icon).Style(style.FontSize(14*k), style.TextColor(p.muted))
+		}
+	})
 }
 
 // swipeButtons are the buttons behind a row: they slide in from the right as the row slides

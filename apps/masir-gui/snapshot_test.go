@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -376,6 +379,45 @@ func TestSnapshots(t *testing.T) {
 		{"main-direct-dark", true, func(a *app, tt *ui.Tester) {
 			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
 			a.refreshUI()
+		}},
+		{"main-rule-icons-dark", true, func(a *app, tt *ui.Tester) {
+			a.rules.rules = iconRules(`{"domain":["geosite:category-ads-all"]}`, `{"domain":["domain:bank.test"]}`, `{"domain":["geosite:category-ir"]}`, `{"ip":["geoip:de"]}`, `{"port":"25"}`, `{"domain":["domain:netflix.com"]}`, `{"domain":["domain:telegram.org"]}`)
+			a.rulesRev++
+			a.refreshUI()
+		}},
+		{"main-rule-icons-light", false, func(a *app, tt *ui.Tester) {
+			a.rules.rules = iconRules(`{"domain":["geosite:category-ads-all"]}`, `{"domain":["domain:bank.test"]}`, `{"domain":["geosite:category-ir"]}`, `{"ip":["geoip:de"]}`, `{"port":"25"}`, `{"domain":["domain:netflix.com"]}`, `{"domain":["domain:telegram.org"]}`)
+			a.rulesRev++
+			a.refreshUI()
+		}},
+		{"main-rule-pictures-dark", true, func(a *app, tt *ui.Tester) { withRulePictures(a) }},
+		{"rules-pictures-dark", true, func(a *app, tt *ui.Tester) { withRulePictures(a); tt.Frame(); _ = tt.Click("RULES") }},
+		{"main-paused-dark", true, func(a *app, tt *ui.Tester) { a.setRulesEnabled(false) }},
+		{"rules-else-choices-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click("RULES"); tt.Frame(); _ = tt.Click("Everything else") }},
+		{"rules-else-choices-direct-dark", true, func(a *app, tt *ui.Tester) {
+			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+			_ = tt.Click("RULES")
+			a.choosingElse = true
+			a.refreshUI()
+		}},
+		{"rules-else-choices-light", false, func(a *app, tt *ui.Tester) {
+			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+			_ = tt.Click("RULES")
+			a.choosingElse = true
+			a.refreshUI()
+		}},
+		{"rules-paused-dark", true, func(a *app, tt *ui.Tester) {
+			a.setRulesEnabled(false)
+			tt.Frame()
+			_ = tt.Click("RULES, PAUSED")
+		}},
+		{"rules-none-direct-dark", true, func(a *app, tt *ui.Tester) {
+			a.rules.rules = nil
+			a.rulesRev++
+			a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
+			a.refreshUI()
+			tt.Frame()
+			_ = tt.Click("NO RULES")
 		}},
 		{"servers-dark", true, func(a *app, tt *ui.Tester) { _ = tt.Click(ltr("United Kingdom")) }},
 		{"servers-favourites-dark", true, func(a *app, tt *ui.Tester) {
@@ -1028,4 +1070,26 @@ func localServersSnapshot(a *app, tt *ui.Tester, row string) {
 		panic(err)
 	}
 	tt.Advance(time.Second)
+}
+
+// withRulePictures gives the rules a website's icon, which fills its square, and an
+// application's, which has the empty edge macOS icons come with.
+func withRulePictures(a *app) {
+	picture := func(c color.NRGBA, edge int) *ui.Bitmap {
+		img := image.NewNRGBA(image.Rect(0, 0, 64, 64))
+		for y := edge; y < 64-edge; y++ {
+			for x := edge; x < 64-edge; x++ {
+				img.SetNRGBA(x, y, c)
+			}
+		}
+		var raw bytes.Buffer
+		_ = png.Encode(&raw, img)
+		bmp, _ := ui.DecodeBitmap(raw.Bytes())
+		return bmp
+	}
+	a.rules.rules = iconRules(`{"domain":["domain:github.com"]}`, `{"process":["/Applications/Spotify.app/"]}`, `{"domain":["geosite:category-ir"]}`, `{"domain":["domain:bank.test"]}`, `{"port":"25"}`)
+	a.siteIcons.known["github.com"] = picture(color.NRGBA{245, 245, 245, 255}, 0)
+	a.apps.known["/Applications/Spotify.app/"] = &appMeta{name: "Spotify", icon: picture(color.NRGBA{30, 215, 96, 255}, 6)}
+	a.rulesRev++
+	a.refreshUI()
 }

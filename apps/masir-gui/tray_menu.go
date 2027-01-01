@@ -203,7 +203,7 @@ func (s *shell) refreshActiveServerMenuItem(it *mygo.MenuItem, displayed map[ser
 }
 
 // routingFallbackItems puts the fallback choices directly in the root menu, with
-// a small heading and a check on the active option.
+// a small heading and a check on the active option, in the words the panel ends its rules with.
 func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 	tunnel := s.a.fallback() != pb.Fallback_FALLBACK_DIRECT
 	header := &mygo.MenuItem{
@@ -212,17 +212,17 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 	}
 	if runtime.GOOS == "darwin" {
 		header.KeepOpen = true
-		header.Subtitle = "Routing Fallback"
+		header.Subtitle = s.a.elseName()
 	} else {
-		header.Label = "Routing Fallback"
+		header.Label = s.a.elseName()
 	}
 	tunnelItem := &mygo.MenuItem{
 		ID:    "routing-tunnel",
-		Label: "Tunnel",
+		Label: elseProxy,
 		Icon:  appMenuIcon("tunnel", iconShuffle),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			s.a.setFallbackThen(pb.Fallback_FALLBACK_PROXY, func() {
-				s.trayFeedback("Routing fallback: Tunnel")
+				s.trayFeedback(s.a.elseName() + ": " + elseProxy)
 			}, s.trayFailed)
 			s.sync()
 			s.refreshOpenTrayMenu()
@@ -230,11 +230,11 @@ func (s *shell) routingFallbackItems() []*mygo.MenuItem {
 	}
 	directItem := &mygo.MenuItem{
 		ID:    "routing-direct",
-		Label: "Direct",
+		Label: elseGoesDirect,
 		Icon:  appMenuIcon("direct", iconDirect),
 		Click: func(*mygo.MenuItem, *mygo.Window) {
 			s.a.setFallbackThen(pb.Fallback_FALLBACK_DIRECT, func() {
-				s.trayFeedback("Routing fallback: Direct")
+				s.trayFeedback(s.a.elseName() + ": " + elseGoesDirect)
 			}, s.trayFailed)
 			s.sync()
 			s.refreshOpenTrayMenu()
@@ -488,6 +488,16 @@ func (s *shell) refreshOpenTrayMenu() {
 			}
 		} else {
 			it.SetChecked(checked)
+		}
+	}
+	if it := m.ItemByID("tray-routing-heading"); it != nil {
+		heading := s.a.elseName() // it depends on the rules
+		if runtime.GOOS == "darwin" {
+			if it.Subtitle != heading {
+				it.SetSubtitle(heading)
+			}
+		} else if it.Label != heading {
+			it.SetLabel(heading)
 		}
 	}
 	tunnel := s.a.fallback() != pb.Fallback_FALLBACK_DIRECT

@@ -66,7 +66,7 @@ func (a *app) resetForOpen() {
 	a.subCustomInterval, a.subFromLink = 0, false
 	a.scrollToSubID = ""
 	a.motion = motion{instant: a.motion.instant} // a new panel starts at rest
-	a.motion.mode = spring{x: a.modeIndex(), target: a.modeIndex()}
+	a.choosingElse = false
 	clear(a.warmed) // a new window shapes its pages again
 	a.lastMotion = time.Time{}
 	a.lastSize = time.Time{}

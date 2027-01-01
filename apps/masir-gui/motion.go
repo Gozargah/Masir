@@ -21,7 +21,7 @@ func b2f(b bool) float32 {
 func (a *app) aimMotion() {
 	c := ui.Current()
 	pageTarget := b2f(!pageOf(a.path).main)
-	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, a.modeIndex())
+	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, b2f(a.choosingElse))
 	now := c.Now()
 	first := a.lastMotion.IsZero() || now.After(a.lastMotion)
 	if first {
@@ -133,7 +133,7 @@ func (a *app) willMove() bool {
 	return a.motion.servers.x != b2f(a.open == sectionServers) ||
 		a.motion.rules.x != b2f(a.open == sectionRules) ||
 		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled() ||
-		a.motion.mode.x != a.modeIndex()
+		a.motion.elsePicker.x != b2f(a.choosingElse)
 }
 
 // windowHeight is the window's height for the springs as they are: the main page with its
@@ -147,8 +147,12 @@ func (a *app) windowHeight() float32 {
 	// Moving between pages doesn't invalidate the main page's measurement.
 	// Only an expanding or collapsing list needs an interpolated height.
 	main := a.mainHeight
-	if main <= 0 || !a.motion.listsSettled() {
-		main = a.mainBaseHeight() + a.motion.servers.x*a.naturalHeight("servers") + a.motion.rules.x*a.naturalHeight("rules")
+	choosing := !a.motion.elsePicker.settled()
+	switch {
+	case a.mainHeight <= 0 || !a.motion.listsSettled() || (choosing && a.elseBase <= 0):
+		main = a.mainBaseHeight() + a.motion.servers.x*a.openHeight("servers") + a.motion.rules.x*a.openHeight("rules")
+	case choosing:
+		main = a.elseBase + a.motion.elsePicker.x*a.elseHeight
 	}
 	return main + (a.subHeight()-main)*a.motion.page.x
 }
@@ -182,8 +186,18 @@ func (a *app) naturalHeight(key string) float32 {
 		return 46 + min(maxMainListHeight, h)
 	default:
 		rows := float32(len(a.rules.rules))
-		return 46 + min(maxMainListHeight, rows*42+rulesHintHeight+8)
+		return 46 + min(maxRuleListHeight, rows*42+8) + everythingElseHeight
 	}
+}
+
+// openHeight is naturalHeight in this frame. While the choices under the rules move, what was
+// measured is the frame before: the list and the window both take their height from here, or
+// one would run ahead of the other.
+func (a *app) openHeight(key string) float32 {
+	if key == "rules" && a.rulesBase > 0 && !a.motion.elsePicker.settled() {
+		return a.rulesBase + a.motion.elsePicker.x*a.elseHeight
+	}
+	return a.naturalHeight(key)
 }
 
 // restHeight is how tall the panel is with everything at rest: the page shown, with an

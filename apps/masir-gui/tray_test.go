@@ -113,10 +113,10 @@ func TestTrayMenuItems(t *testing.T) {
 		t.Fatalf("routing heading = %+v, want a flat disabled heading", header)
 	}
 	if runtime.GOOS == "darwin" {
-		if !header.KeepOpen || header.Label != "" || header.Subtitle != "Routing Fallback" {
+		if !header.KeepOpen || header.Label != "" || header.Subtitle != s.a.elseName() {
 			t.Fatalf("routing heading = %+v, want the small macOS heading", header)
 		}
-	} else if header.Label != "Routing Fallback" || header.KeepOpen {
+	} else if header.Label != s.a.elseName() || header.KeepOpen {
 		t.Fatalf("routing heading = %+v, want a native heading", header)
 	}
 	tunnelItem, directItem := items[5], items[6]
@@ -124,14 +124,14 @@ func TestTrayMenuItems(t *testing.T) {
 		t.Fatal("routing options are still nested in a submenu")
 	}
 	if runtime.GOOS == "darwin" {
-		if tunnelItem.Label != "Tunnel" || !tunnelItem.KeepOpen || tunnelItem.Badge != "✓" || tunnelItem.BadgeAlign != mygo.BadgeAlignRight {
+		if tunnelItem.Label != "Proxy" || !tunnelItem.KeepOpen || tunnelItem.Badge != "✓" || tunnelItem.BadgeAlign != mygo.BadgeAlignRight {
 			t.Errorf("routing Tunnel = %+v, want keep-open row with right check", tunnelItem)
 		}
 		if directItem.Label != "Direct" || !directItem.KeepOpen || directItem.Badge != "" || directItem.BadgeAlign != mygo.BadgeAlignRight {
 			t.Errorf("routing Direct = %+v, want keep-open row without check", directItem)
 		}
 	} else {
-		if tunnelItem.Label != "Tunnel" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox || tunnelItem.KeepOpen {
+		if tunnelItem.Label != "Proxy" || !tunnelItem.Checked || tunnelItem.Type != mygo.MenuItemCheckbox || tunnelItem.KeepOpen {
 			t.Errorf("routing Tunnel = %+v, want checked checkbox with no KeepOpen", tunnelItem)
 		}
 		if directItem.Label != "Direct" || directItem.Checked || directItem.Type != mygo.MenuItemCheckbox || directItem.KeepOpen {
@@ -531,8 +531,8 @@ func TestTrayWindowsFeedbackNotifications(t *testing.T) {
 	want := []string{
 		"Connected",
 		"Disconnected",
-		"Routing fallback: Direct",
-		"Routing fallback: Tunnel",
+		"Everything else: Direct",
+		"Everything else: Proxy",
 		"Selected United Kingdom",
 		"Selected Germany",
 		"Proxy command copied",
@@ -612,8 +612,8 @@ func TestTrayWindowsFeedbackOnlyOnAcceptedActions(t *testing.T) {
 	f.failSelect = nil
 
 	click("routing-direct")
-	if len(got) != 1 || got[0] != "Routing fallback: Direct" {
-		t.Fatalf("accepted fallback feedback = %q, want [Routing fallback: Direct]", got)
+	if len(got) != 1 || got[0] != "Everything else: Direct" {
+		t.Fatalf("accepted fallback feedback = %q, want [Everything else: Direct]", got)
 	}
 
 	// Success feedback waits for the daemon's reply instead of firing on click.
@@ -629,8 +629,8 @@ func TestTrayWindowsFeedbackOnlyOnAcceptedActions(t *testing.T) {
 		t.Fatalf("queued RPCs = %d, want 1", len(queued))
 	}
 	queued[0]()
-	if len(got) != 2 || got[1] != "Routing fallback: Tunnel" {
-		t.Fatalf("queued accepted feedback = %q, want Tunnel", got)
+	if len(got) != 2 || got[1] != "Everything else: Proxy" {
+		t.Fatalf("queued accepted feedback = %q, want Everything else: Proxy", got)
 	}
 }
 
@@ -814,5 +814,38 @@ func TestTrayFavouriteNotificationUsesCurrentTitle(t *testing.T) {
 	fav.Click(fav, nil)
 	if len(got) != 1 || got[0] != "Selected Node Updated" {
 		t.Fatalf("favourite notification = %q, want [Selected Node Updated]", got)
+	}
+}
+
+// The tray says where the traffic goes in the panel's words, and follows the server.
+func TestTraySaysWhereTheRestGoes(t *testing.T) {
+	a := newTestApp(ukServers())
+	s := &shell{a: a}
+	s.trayMenu = s.buildTrayMenu()
+	heading := func() string {
+		it := s.trayMenu.ItemByID("tray-routing-heading")
+		return it.Label + it.Subtitle // macOS draws it from the subtitle
+	}
+	if got := heading(); got != "Everything else" {
+		t.Errorf("heading = %q", got)
+	}
+	if got := a.tooltip(); got != "Masir: Disconnected" {
+		t.Errorf("tooltip while off = %q", got)
+	}
+	a.selectServer(server{key: serverKey{"s1", "c2"}})
+	s.refreshOpenTrayMenu()
+	a.setRulesEnabled(false)
+	s.refreshOpenTrayMenu()
+	if got := heading(); got != "Everything" {
+		t.Errorf("heading of the open menu = %q with the rules paused", got)
+	}
+	a.setRulesEnabled(true)
+	a.status.Settings.Power, a.status.XrayRunning = true, true
+	if got := a.tooltip(); got != "Masir: Connected · Germany" {
+		t.Errorf("tooltip = %q", got)
+	}
+	a.setFallback(pb.Fallback_FALLBACK_DIRECT)
+	if got := a.tooltip(); got != "Masir: Connected · Germany · Everything else: Direct" {
+		t.Errorf("tooltip = %q", got)
 	}
 }

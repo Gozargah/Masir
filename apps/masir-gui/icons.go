@@ -16,6 +16,7 @@ var (
 	iconCalendar     = lucide(`<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>`)
 	iconClock        = lucide(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`)
 	iconPlus         = lucide(`<path d="M5 12h14"/><path d="M12 5v14"/>`)
+	iconAsterisk     = lucide(`<path d="M12 6v12"/><path d="M17.196 9 6.804 15"/><path d="m6.804 9 10.392 6"/>`)
 	iconMinus        = lucide(`<path d="M5 12h14"/>`)
 	iconChevronDown  = lucide(`<path d="m6 9 6 6 6-6"/>`)
 	iconChevronRight = lucide(`<path d="m9 18 6-6-6-6"/>`)
