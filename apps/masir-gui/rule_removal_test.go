@@ -60,7 +60,7 @@ func TestNewRuleHasNoDeleteIcon(t *testing.T) {
 
 func TestContextMenuDeleteCanBeCanceled(t *testing.T) {
 	a, f, tt := openRules(t)
-	if err := tt.RightClick(ltr("bank.test")); err != nil {
+	if err := tt.RightClick(ltr("r2")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
@@ -69,18 +69,18 @@ func TestContextMenuDeleteCanBeCanceled(t *testing.T) {
 	}
 	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	tt.Advance(time.Second)
-	if err := tt.RightClick(ltr("bank.test")); err != nil {
+	if err := tt.RightClick(ltr("r2")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
-	if f.called("remove r2") || a.menu.confirmRemove || !tt.HasText(ltr("bank.test")) {
+	if f.called("remove r2") || a.menu.confirmRemove || !tt.HasText(ltr("r2")) {
 		t.Fatal("cancel removed the rule or left the confirmation open")
 	}
 }
 
 func TestSwipeRemoveConfirmationResetsOnClose(t *testing.T) {
 	a, f, tt := openRules(t)
-	row, ok := tt.Find(ltr("google +1"))
+	row, ok := tt.Find(ltr("r1"))
 	if !ok {
 		t.Fatal("missing rule row")
 	}
@@ -181,9 +181,9 @@ func TestADoubleClickDoesNotRemove(t *testing.T) {
 		start             func(*testing.T) (*app, *fakeDaemon, *ui.Tester)
 		open              func(*testing.T, *ui.Tester)
 	}{
-		{"rule menu", "Remove Rule", "remove r2", rules, menu(ltr("bank.test"))},
+		{"rule menu", "Remove Rule", "remove r2", rules, menu(ltr("r2"))},
 		{"swipe", "Remove Rule", "remove r1", rules, func(t *testing.T, tt *ui.Tester) {
-			row, ok := tt.Find(ltr("google +1"))
+			row, ok := tt.Find(ltr("r1"))
 			if !ok {
 				t.Fatal("no row")
 			}

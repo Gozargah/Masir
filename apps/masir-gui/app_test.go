@@ -759,7 +759,10 @@ func TestRulesListAndSwitch(t *testing.T) {
 	tt := tester(a)
 	_ = tt.Click("RULES")
 	tt.Advance(time.Second)
-	if !tt.HasText("google +1") || !tt.HasText("bank.test") {
+	if _, ok := tt.Find(ltr("r1")); !ok {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+	if _, ok := tt.Find(ltr("r2")); !ok {
 		t.Fatalf("texts = %q", tt.Texts())
 	}
 	_ = tt.Click("Use rules")
@@ -1019,10 +1022,21 @@ func TestSearchFieldsTakeTheKeyboardAsTheirListsOpen(t *testing.T) {
 	}
 }
 
+// An application rule that kept masir's suggested name is listed by the app's name,
+// not by that generated name.
 func TestApplicationRulesShowTheAppsName(t *testing.T) {
-	_, _, tt := openRules(t)
-	if !tt.HasText(ltr("Spotify")) {
+	f := ukServers()
+	f.rules = []*pb.RoutingRule{{RuleTag: "spotify-app-proxy", RuleJson: `{"process":["/Applications/Spotify.app/"]}`, Target: "proxy"}}
+	a := newTestApp(f)
+	a.open = sectionRules
+	tt := tester(a)
+	tt.Resize(float32(panelWidth), 800)
+	tt.Advance(500 * time.Millisecond)
+	if !tt.HasText("Spotify") {
 		t.Fatalf("texts = %q", tt.Texts())
+	}
+	if _, ok := tt.Find(ltr("spotify-app-proxy")); ok {
+		t.Fatalf("the suggested name is shown as a title: %q", tt.Texts())
 	}
 }
 
@@ -1031,7 +1045,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 	if tt.HasText("Remove Rule") {
 		t.Fatal("the buttons are showing on a closed row")
 	}
-	box, ok := tt.Find(ltr("google +1"))
+	box, ok := tt.Find(ltr("r1"))
 	if !ok {
 		t.Fatalf("no row: %q", tt.Texts())
 	}
@@ -1057,7 +1071,7 @@ func TestSwipingARowLeftShowsItsButtons(t *testing.T) {
 
 func TestRightClickOpensTheRuleMenu(t *testing.T) {
 	a, f, tt := openRules(t)
-	if err := tt.RightClick(ltr("bank.test")); err != nil {
+	if err := tt.RightClick(ltr("r2")); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
@@ -1083,7 +1097,7 @@ func TestRightClickOpensTheRuleMenu(t *testing.T) {
 
 func TestMenuClosesOnAPressOutsideIt(t *testing.T) {
 	a, f, tt := openRules(t)
-	_ = tt.RightClick(ltr("bank.test"))
+	_ = tt.RightClick(ltr("r2"))
 	tt.Advance(time.Second)
 	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	tt.Advance(time.Second)
@@ -1174,7 +1188,7 @@ func TestRuleSwitchedOffShowsAtOnceAndGoesBackIfRefused(t *testing.T) {
 	tt := tester(a)
 	_ = tt.Click("RULES")
 	tt.Advance(time.Second)
-	_ = tt.RightClick(ltr("google +1"))
+	_ = tt.RightClick(ltr("r1"))
 	tt.Advance(time.Second)
 	_ = tt.Click("Disable Rule")
 	tt.Advance(time.Second)
@@ -1208,19 +1222,19 @@ func TestRemovedRuleLeavesAtOnceAndReturnsIfRefused(t *testing.T) {
 	tt := tester(a)
 	_ = tt.Click("RULES")
 	tt.Advance(time.Second)
-	_ = tt.RightClick(ltr("bank.test"))
+	_ = tt.RightClick(ltr("r2"))
 	tt.Advance(time.Second)
 	_ = tt.Click("Remove Rule")
 	tt.Advance(confirmGuard)
 	_ = tt.Click("Remove")
 	tt.Advance(time.Second)
-	if tt.HasText(ltr("bank.test")) || !tt.HasText("rules") {
+	if tt.HasText(ltr("r2")) || !tt.HasText("rules") {
 		t.Fatalf("the rule is still listed: %q", tt.Texts())
 	}
 	release()
 	tt.Frame()
 	tt.Advance(time.Second)
-	if !tt.HasText(ltr("bank.test")) {
+	if !tt.HasText(ltr("r2")) {
 		t.Fatalf("the rule didn't come back: %q", tt.Texts())
 	}
 }

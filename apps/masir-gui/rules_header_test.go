@@ -72,7 +72,7 @@ func TestRuleRowHoverSurvivesARebuild(t *testing.T) {
 	tt := tester(a)
 	tt.Resize(float32(panelWidth), 800)
 	tt.Advance(500 * time.Millisecond)
-	row, ok := tt.Find("cat1")
+	row, ok := tt.Find("r1")
 	if !ok {
 		t.Fatal("missing rule row")
 	}

@@ -154,6 +154,7 @@ type ruleMeta struct {
 	json        string
 	info        info
 	search      string
+	generated   bool // the tag is masir's suggested name, not one the person typed
 }
 
 func (m ruleMeta) matches(r *pb.RoutingRule) bool {
@@ -168,11 +169,12 @@ type ruleListItem struct {
 func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
 	inf := ruleInfo(r)
 	return ruleMeta{
-		tag:    r.RuleTag,
-		target: r.Target,
-		json:   r.RuleJson,
-		info:   inf,
-		search: strings.ToLower(r.RuleTag + " " + r.Target + " " + r.RuleJson + " " + inf.title),
+		tag:       r.RuleTag,
+		target:    r.Target,
+		json:      r.RuleJson,
+		info:      inf,
+		search:    strings.ToLower(r.RuleTag + " " + r.Target + " " + r.RuleJson + " " + inf.title),
+		generated: isDefaultRuleName(r),
 	}
 }
 

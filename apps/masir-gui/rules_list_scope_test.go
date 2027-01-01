@@ -47,7 +47,7 @@ func TestRuleSearchStillRebuildsTheList(t *testing.T) {
 	if a.rulesList.list == list {
 		t.Fatal("the search did not rebuild the list")
 	}
-	if _, ok := tt.Find("cat1"); !ok {
+	if _, ok := tt.Find("r1"); !ok {
 		t.Fatalf("the search result is missing: %v", tt.Texts())
 	}
 }

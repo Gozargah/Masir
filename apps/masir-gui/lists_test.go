@@ -61,7 +61,7 @@ func TestRulesListBuildsOnlyVisibleRows(t *testing.T) {
 
 	a.rulesList.ScrollToEnd()
 	tt.Advance(time.Second)
-	if !tt.HasText("1199") {
+	if !tt.HasText("r199") {
 		t.Fatalf("the list lost its last rule: %q", tt.Texts())
 	}
 }
