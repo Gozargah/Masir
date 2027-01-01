@@ -540,6 +540,27 @@ func TestResetDuringARefresh(t *testing.T) {
 	}
 }
 
+// A reset that fails during a refresh stays on the page, whatever the refresh then says.
+func TestAResetErrorOutlivesARefresh(t *testing.T) {
+	for _, answer := range []error{nil, errFake} {
+		a, d, tt := orderedServers(t)
+		a.openSubscription("a")
+		tt.Frame()
+		a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a4"}, "a1"})
+		a.subscriptionPage.refreshFailed, a.subscriptionPage.err = true, "An older refresh failed."
+		a.subscriptionRefreshing = map[string]bool{"a": true}
+		d.refuse, d.refuseReset = errFake, errFake
+		a.subscriptionAction("reset-order", nil)
+		said := a.subscriptionPage.err
+		if said == "" || a.subscriptionPage.refreshFailed {
+			t.Fatalf("the page says %q, as a failed refresh: %v", said, a.subscriptionPage.refreshFailed)
+		}
+		if hint := a.refreshAnswered("a", answer); a.subscriptionPage.err != said || (hint != "") != (answer != nil) {
+			t.Fatalf("after a refresh (%v) the page says %q, not %q; left to tell: %q", answer, a.subscriptionPage.err, said, hint)
+		}
+	}
+}
+
 // The reset ends the list, as the fastest server's button does on the main page: a long list
 // starts with its servers, and shows all of it when scrolled down.
 func TestResetEndsALongList(t *testing.T) {

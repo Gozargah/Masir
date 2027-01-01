@@ -211,7 +211,7 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		return
 	}
 	id, session, nav := st.id, st.session, a.navRev
-	st.busy, st.err = true, ""
+	st.busy, st.err, st.refreshFailed = true, "", false
 	if action == "remove" {
 		a.subscriptionOrder.removing(id)
 	}

@@ -362,7 +362,8 @@ func (a *app) refreshSubscriptions(ids ...string) {
 					failed = append(failed, failedRefresh{id, subscriptionName(sub), hint})
 				}
 				if left--; left == 0 {
-					a.reportFailedRefreshes(failed)
+					// The page of one that failed early may have been opened since.
+					a.reportFailedRefreshes(slices.DeleteFunc(failed, func(f failedRefresh) bool { return a.showsRefreshError(f.id) }))
 				}
 			})
 		})
@@ -384,11 +385,20 @@ func (a *app) refreshAnswered(id string, err error) (hint string) {
 		return hint
 	}
 	st := &a.subscriptionPage
+	if st.err != "" && !st.refreshFailed {
+		return hint // a reset of the order failed meanwhile, and the page says that
+	}
 	st.err, st.refreshFailed = hint, err != nil
 	if err != nil {
 		st.refreshCheckedAt = sub.GetCheckedAtMs()
 	}
 	return ""
+}
+
+// showsRefreshError reports whether the page that is open says that the refresh failed.
+func (a *app) showsRefreshError(id string) bool {
+	st := &a.subscriptionPage
+	return a.path == subscriptionDetailsPath && st.id == id && (st.refreshFailed || st.err == "") && a.subscriptionError(a.subscriptionByID(id)) != ""
 }
 
 // reportFailedRefreshes names the subscriptions in one toast.

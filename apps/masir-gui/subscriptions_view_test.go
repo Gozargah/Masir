@@ -445,6 +445,25 @@ func TestRefreshingAllNamesWhatFailed(t *testing.T) {
 	}
 }
 
+// The first of two to fail is being looked at by the time the second has answered.
+func TestAFailureOnItsPageGetsNoToast(t *testing.T) {
+	f := &featureDaemon{fakeDaemon: ukServers(), refreshErr: errors.New("provider offline")}
+	f.subs = append(f.subs, &pb.Subscription{Id: "s2", Name: "Other"})
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.refreshLists()
+	var queue []func()
+	a.async = func(fn func()) { queue = append(queue, fn) }
+	a.refreshSubscriptions("s1", "s2")
+	a.async = func(fn func()) { fn() }
+	queue[0]()
+	a.openSubscription("s1")
+	queue[1]()
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't refresh Other" {
+		t.Fatalf("notices = %q", a.notices)
+	}
+}
+
 func TestSubscriptionCardMarksOnlyActiveOwner(t *testing.T) {
 	a := newTestApp(ukServers())
 	for _, id := range []string{"s1", "s2"} {

@@ -240,7 +240,7 @@ func (a *app) toastViewport(p palette) {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
 		}
 		if !problem {
-			// A confirmation is a pill as wide as its words. It goes in two seconds, so a
+			// A confirmation is a pill as wide as its words. It goes in two seconds or less, so a
 			// click is enough to be rid of it sooner.
 			toast.Root.Style(s.Direction(s.Horizontal), s.AlignSelf(s.Center), s.Align(s.Center), s.Gap(5), s.Padding(5, 11, 5, 9), s.Radius(14), s.Cursor(s.CursorPointer)).OnClick(toast.Dismiss)
 			toast.Root.Children(func() {

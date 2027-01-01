@@ -3,7 +3,9 @@ new file mode 100644
 index 0000000..33c9ada
 --- /dev/null
 +++ b/internal/darwin/masir_menu_action_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,59 @@
++//go:build darwin && !ios
++
 +package darwin
 +
 +import (
