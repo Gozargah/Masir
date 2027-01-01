@@ -66,10 +66,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			ui.Column().Label("Subscription server group").Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				configs, notes := s.GetConfigs(), importNotes(s)
 				servers := max(1, len(configs))
-				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
+				rows := servers + len(notes)
 				if s.CustomConfigOrder {
-					a.resetServerOrder(p)
+					rows++ // the way back to the provider's order ends the list
 				}
+				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
 				cardDivider(p)
 				a.reorderSubscriptionServers(p, s)
 				a.subscriptionNodes.Menu = a.serverRowMenu(func(i int) (serverKey, *pb.SubscriptionConfig) {
@@ -88,6 +89,9 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					if n := i - servers; n >= 0 && n < len(notes) {
 						return fmt.Sprintf("note-%d", n)
 					}
+					if i == servers+len(notes) {
+						return "reset-server-order"
+					}
 					return nil
 				}
 				a.subscriptionNodes.Label = func(i int) string {
@@ -96,7 +100,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					}
 					return ""
 				}
-				containListScroll(indexedList(&a.subscriptionNodes, servers+len(notes), func(i int) {
+				containListScroll(indexedList(&a.subscriptionNodes, rows, func(i int) {
+					if i == servers+len(notes) {
+						a.resetServerOrder(p)
+						return
+					}
 					if i >= servers {
 						importNoteRow(p, notes[i-servers])
 						return
@@ -117,11 +125,12 @@ func (a *app) subscriptionDetailsBody(p palette) {
 // resetServerOrder undoes the order the person gave the servers. It is there only while
 // there is one.
 func (a *app) resetServerOrder(p palette) {
-	ui.Row().Style(style.Padding(0, tw(2), tw(1), tw(3)), style.NoShrink(true)).Children(func() {
-		textAction(p, "reset-server-order", "Reset to the provider's order", false).OnClick(func() {
+	listEndArea(p, style.Margin(0, -6, -6), func() {
+		listEndButton("reset-server-order", iconUndo, "Reset to the provider's order", p).OnClick(func() {
 			defer a.refreshUI()
 			a.subscriptionAction("reset-order", nil)
 		})
+		listEndLine("You arranged these servers yourself", p.muted)
 	})
 }
 

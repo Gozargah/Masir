@@ -491,6 +491,9 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	if rectOf(t, tt, "Use Node a4").Y >= rectOf(t, tt, "Use Node a1").Y {
 		t.Fatal("the page doesn't show the order")
 	}
+	if button, last := rectOf(t, tt, reset), rectOf(t, tt, "Use Node a3"); button.Y < last.Y+last.H {
+		t.Fatalf("the reset is at %v, not after the last server at %v", button, last)
+	}
 	d.refuse = status.Error(codes.Unavailable, "gone")
 	click(t, tt, reset)
 	if a.subscriptionPage.err == "" || a.subscriptionPage.busy || shownServers(a) != "a4 a1 a2 a3 m1 m2 b1 b2 b3" {
@@ -503,6 +506,28 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	}
 	if _, ok := tt.Find(reset); ok {
 		t.Fatal("a reset is still offered")
+	}
+}
+
+// The reset ends the list, as the fastest server's button does on the main page: a long list
+// starts with its servers, and shows all of it when scrolled down.
+func TestResetEndsALongList(t *testing.T) {
+	a := newTestApp(ukServers())
+	s := a.subscriptions.subscriptions[0]
+	s.Configs = append(s.Configs, manyConfigs(20)...)
+	s.CustomConfigOrder = true
+	a.openSubscription("s1")
+	tt := newTestUI(a.view, panelWidth, 560)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("Reset to the provider's order"); ok {
+		t.Fatal("the reset is there before the end of the list")
+	}
+	a.subscriptionNodes.ScrollToEnd()
+	tt.Advance(time.Second)
+	list, line := rectOf(t, tt, "Subscription servers"), rectOf(t, tt, "You arranged these servers yourself")
+	if button := rectOf(t, tt, "Reset to the provider's order"); button.Y < list.Y || line.Y < button.Y+button.H || line.Y+line.H > list.Y+list.H {
+		t.Fatalf("button %v and line %v aren't inside the list %v", button, line, list)
 	}
 }
 
