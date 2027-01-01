@@ -31,7 +31,6 @@ type Settings struct {
 	ProxyPort     int      `json:"proxyPort"`
 	DoHDNS        string   `json:"dohDns"`
 	DNSServers    []string `json:"dnsServers"`
-	TunDNS        []string `json:"tunDns"`
 	TunGateway    string   `json:"tunGateway"`
 	// SubIntervalMinutes is how often subscriptions refresh in the background, unless a
 	// subscription sets its own interval.
@@ -138,11 +137,9 @@ func (s Settings) Validate() error {
 	if len(s.DNSServers) == 0 {
 		return fmt.Errorf("at least one dns server is required: %w", ErrInvalid)
 	}
-	for _, list := range [][]string{s.DNSServers, s.TunDNS} {
-		for _, ip := range list {
-			if net.ParseIP(ip) == nil {
-				return fmt.Errorf("dns server %q must be an IP: %w", ip, ErrInvalid)
-			}
+	for _, ip := range s.DNSServers {
+		if net.ParseIP(ip) == nil {
+			return fmt.Errorf("dns server %q must be an IP: %w", ip, ErrInvalid)
 		}
 	}
 	if ip, _, err := net.ParseCIDR(s.TunGateway); err != nil || ip.To4() == nil {

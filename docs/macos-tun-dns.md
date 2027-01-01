@@ -123,9 +123,8 @@ unavailable until the service restarts, rather than leaking to physical DNS.
 Startup route checks do not eliminate handover races or verify upstream
 availability.
 
-`tunDns` is deprecated and ignored by the macOS manager; `dnsServers` remains the
-plain DNS list for proxy server names, which must resolve before the proxy works, while `dohDns`
-remains the encrypted upstream for every other lookup.
+`dnsServers` is the plain DNS list for proxy server names, which must resolve before the proxy
+works, while `dohDns` is the encrypted upstream for every other lookup.
 
 Scoped/supplemental DNS (including corporate VPN and `/etc/resolver` rules),
 Bonjour/multicast DNS, application-owned encrypted DNS and Private Relay require

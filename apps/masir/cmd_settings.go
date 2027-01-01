@@ -19,7 +19,6 @@ type setting struct {
 	key, label, desc string
 	aliases          []string
 	kind             string // "bool", "list", "mode", "level", or "" for text
-	deprecated       bool   // kept for scripts, and not shown
 	get              func(*pb.Settings) string
 	validate         func(string) error
 	// apply turns a value into a change; mode has its own RPC.
@@ -81,10 +80,6 @@ var settingsTable = []setting{
 		get:      func(s *pb.Settings) string { return strings.Join(s.GetDnsServers(), ",") },
 		validate: requireIPs(true),
 		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.DnsServers = &pb.StringList{Values: splitList(v)} }},
-	{key: "tunDns", label: "TUN DNS", desc: "Deprecated: the TUN advertises Masir's loopback resolver", kind: "list", deprecated: true,
-		get:      func(s *pb.Settings) string { return strings.Join(s.GetTunDns(), ",") },
-		validate: requireIPs(false),
-		apply:    func(r *pb.UpdateSettingsRequest, v string) { r.TunDns = &pb.StringList{Values: splitList(v)} }},
 	{key: "logLevel", label: "Xray log level", desc: "how much Xray writes to the log", aliases: []string{"xraylog", "log"}, kind: "level",
 		get: func(s *pb.Settings) string {
 			if s.GetXrayLogLevel() == "" {
@@ -310,9 +305,6 @@ func settingNote(s setting, st *pb.Status) string {
 	if s.key == "logLevel" && st.XrayRunning {
 		note = "Xray restarts for a moment to use it"
 	}
-	if s.key == "tunDns" {
-		note = "ignored: the TUN advertises Masir's loopback resolver"
-	}
 	return note
 }
 
@@ -351,9 +343,6 @@ func cmdSettings(a args) error {
 			w = max(w, ui.Width(s.label))
 		}
 		for _, s := range settingsTable {
-			if s.deprecated {
-				continue
-			}
 			// The value is part of the label, so all of them show and not only one row's.
 			opts = append(opts, ui.Option[string]{Label: ui.Pad(s.label, w) + "  " + ui.StripANSI(displayValue(s, s.get(res.Settings))), Hint: s.desc, Value: s.key})
 		}
@@ -427,9 +416,6 @@ func cmdSettingsList(a args) error {
 	if a.boolean("json", false) {
 		out := make(map[string]any, len(settingsTable))
 		for _, s := range settingsTable {
-			if s.deprecated {
-				continue
-			}
 			out[s.key] = jsonValue(s, s.get(res.Settings))
 		}
 		b, err := json.MarshalIndent(out, "", "  ")
@@ -441,9 +427,6 @@ func cmdSettingsList(a args) error {
 	}
 	var rows [][2]string
 	for _, s := range settingsTable {
-		if s.deprecated {
-			continue
-		}
 		v := s.get(res.Settings)
 		shown := displayValue(s, v)
 		if v == s.get(res.Defaults) {

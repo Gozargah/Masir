@@ -36,6 +36,9 @@ func Read(ctx context.Context, f *setupfile.File, check func(subs.Config) error)
 	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
 
 	for _, key := range slices.Sorted(maps.Keys(f.Settings)) {
+		if key == retiredTunDNS {
+			continue
+		}
 		s := settingCalled(key)
 		if s == nil {
 			i := slices.IndexFunc(settings, func(s setting) bool { return strings.EqualFold(s.key, key) })
@@ -273,7 +276,6 @@ var settings = []setting{
 			return nil
 		}},
 	listSetting("dnsServers", func(s *store.Settings) *[]string { return &s.DNSServers }),
-	listSetting("tunDns", func(s *store.Settings) *[]string { return &s.TunDNS }),
 	{key: "logLevel", get: func(s store.Settings) string { return s.XrayLogLevel },
 		set: func(s *store.Settings, v string) error {
 			s.XrayLogLevel = store.NormalizeXrayLogLevel(v)
@@ -288,6 +290,10 @@ var settings = []setting{
 			return nil
 		}},
 }
+
+// retiredTunDNS was a setting that nothing used. Files written while it existed can have it, and
+// they still mean the same without it.
+const retiredTunDNS = "tunDns"
 
 func settingCalled(key string) *setting {
 	if i := slices.IndexFunc(settings, func(s setting) bool { return s.key == key }); i >= 0 {

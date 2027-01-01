@@ -55,7 +55,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 	for _, want := range []string{
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
 		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
-		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
+		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"TROUBLESHOOTING", "Check for Problems",
 		"PRIVACY", "Anonymous Analytics",
@@ -344,13 +344,6 @@ func TestSettingsFieldsSaveAndRecover(t *testing.T) {
 	if !f.called("dns 9.9.9.9,1.1.1.1") {
 		t.Fatalf("calls = %v", f.calls)
 	}
-
-	f.status.Settings.TunDns = []string{"9.9.9.9"}
-	a.syncTextSettings(f.status.Settings)
-	a.saveTunDNS("")
-	if !f.called("tun dns ") {
-		t.Fatalf("clearing the tunnel DNS wasn't sent: %v", f.calls)
-	}
 }
 
 // Restore Defaults puts the daemon's defaults back, and leaves power and the privacy
@@ -411,7 +404,7 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	}
 	for _, want := range []string{
 		"always on off", "lan off", "port 7890",
-		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8", "tun dns ",
+		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8",
 		"gateway 198.18.0.1/30", "interval 720", "log level warning",
 	} {
 		if !f.called(want) {

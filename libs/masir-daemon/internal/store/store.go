@@ -57,7 +57,6 @@ type State struct {
 // Clone copies the slices; their elements are never modified in place.
 func (s State) Clone() State {
 	s.Settings.DNSServers = slices.Clone(s.Settings.DNSServers)
-	s.Settings.TunDNS = slices.Clone(s.Settings.TunDNS)
 	s.Rules = slices.Clone(s.Rules)
 	s.Inbounds = slices.Clone(s.Inbounds)
 	s.Outbounds = slices.Clone(s.Outbounds)
@@ -471,7 +470,6 @@ func settingsEqual(a, b Settings) bool {
 		a.ProxyPort == b.ProxyPort &&
 		a.DoHDNS == b.DoHDNS &&
 		slices.Equal(a.DNSServers, b.DNSServers) &&
-		slices.Equal(a.TunDNS, b.TunDNS) &&
 		a.TunGateway == b.TunGateway &&
 		a.SubIntervalMinutes == b.SubIntervalMinutes &&
 		a.XrayLogLevel == b.XrayLogLevel &&

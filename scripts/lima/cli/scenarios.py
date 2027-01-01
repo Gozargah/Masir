@@ -120,7 +120,7 @@ def b06(r):
     r.run("masir mode", ("wait", "Default routing mode"), ("key", "Down", "Enter"), want="mode set to direct")
     r.run("masir mode", ("wait", "Default routing mode"), ("key", "Up", "Enter"), exit=1, want=["Pick one first", "masir sub add"])
     r.run("masir mode --json", want='{"mode":"direct"}')
-    r.run("masir settings list --json", want='"mixedPort": 7890', never="tunDns")
+    r.run("masir settings list --json", want='"mixedPort": 7890')
     r.run("masir version --json", want='"daemon":"0.99.0"')
     r.term(width=60, height=30)
     r.run("masir settings list", want="mixedPort")

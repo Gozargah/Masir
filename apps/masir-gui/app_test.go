@@ -185,9 +185,6 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	if r.DnsServers != nil {
 		f.log("dns " + strings.Join(r.DnsServers.Values, ","))
 	}
-	if r.TunDns != nil {
-		f.log("tun dns " + strings.Join(r.TunDns.Values, ","))
-	}
 	if r.TunGateway != nil {
 		f.log("gateway " + *r.TunGateway)
 	}

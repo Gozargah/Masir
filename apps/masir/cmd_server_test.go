@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -95,9 +94,5 @@ func TestSettingValuesCompleteAndApply(t *testing.T) {
 				t.Errorf("%s offers %q and refuses it: %v", s.key, v.Value, err)
 			}
 		}
-	}
-	keys, _ := completeSetting(nil, nil, "")
-	if slices.ContainsFunc(keys, func(k string) bool { return strings.HasPrefix(k, "tunDns") }) {
-		t.Error("a deprecated setting is offered")
 	}
 }

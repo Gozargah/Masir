@@ -227,8 +227,8 @@ func TestExport(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range settingsTable {
-		if _, ok := f.Settings[s.key]; ok == s.deprecated {
-			t.Errorf("%s in the file: %v", s.key, ok)
+		if _, ok := f.Settings[s.key]; !ok {
+			t.Errorf("%s isn't in the file", s.key)
 		}
 		delete(f.Settings, s.key)
 	}
