@@ -11,6 +11,7 @@ import (
 // notice is one message in a.notices, which holds the ids in the order they were raised.
 type notice struct {
 	title, hint, kind string
+	timeout           time.Duration // in place of the kind's, if set
 	// rev changes each time the message is raised, so a repeat shows anew.
 	rev uint64
 	// sent names the toast showing it, or 0. A toast that was replaced must not take
@@ -34,6 +35,11 @@ func (a *app) notify(message string)        { a.queueNotice(message, "info") }
 func (a *app) notifyError(message string)   { a.queueNotice(message, "error") }
 func (a *app) notifyWarning(message string) { a.queueNotice(message, "warning") }
 func (a *app) notifySuccess(message string) { a.queueNotice(message, "success") }
+
+// notifyBriefly confirms a click whose result may be out of sight, in a word or two.
+func (a *app) notifyBriefly(message string) {
+	a.raiseNotice(message, notice{title: message, kind: "success", timeout: 1200 * time.Millisecond})
+}
 
 func (a *app) queueNotice(message, kind string) {
 	a.raiseNotice(message, notice{title: message, kind: kind})
@@ -105,6 +111,22 @@ func (a *app) forgetSeenNotices() {
 	bump(a.uiNotices)
 }
 
+// leaveNotices takes down the toasts of the page being left, so a message for the page that
+// opens is raised after the change. A problem raised while the panel is hidden hasn't shown
+// yet, and waits for it to open.
+func (a *app) leaveNotices() {
+	shown := false
+	for _, id := range slices.Clone(a.notices) {
+		if a.noticeByID[id].sent != 0 {
+			a.dropNotice(id)
+			shown = true
+		}
+	}
+	if shown {
+		bump(a.uiNotices)
+	}
+}
+
 // watchNotices keeps the window's toasts the same as a.notices. While the panel is hidden
 // it shows none: their time would pass with nobody looking.
 func (a *app) watchNotices() {
@@ -136,7 +158,11 @@ func (a *app) watchNotices() {
 			sent := a.noticeSeq
 			n.sent = sent
 			c.CloseToast(id) // a repeat goes last, where the newest shows
-			c.AddToast(ui.Toast{ID: id, Title: n.title, Description: n.hint, Type: n.kind, Timeout: noticeTimeout(n.kind), OnClose: func() {
+			timeout := n.timeout
+			if timeout == 0 {
+				timeout = noticeTimeout(n.kind)
+			}
+			c.AddToast(ui.Toast{ID: id, Title: n.title, Description: n.hint, Type: n.kind, Timeout: timeout, OnClose: func() {
 				if now := a.noticeByID[id]; now == nil || now.sent != sent {
 					return
 				}
@@ -214,7 +240,7 @@ func (a *app) toastViewport(p palette) {
 			toast.Root.Style(s.Enter(s.Y(6), s.Opacity(0)), s.Exit(s.Y(6), s.Opacity(0)), ui.Animate(&ui.Transition{Animation: appMotion(180 * time.Millisecond), Position: true, Opacity: true, Pose: true}))
 		}
 		if !problem {
-			// A confirmation is a pill as wide as its words. It goes in two seconds, so a
+			// A confirmation is a pill as wide as its words. It goes in two seconds or less, so a
 			// click is enough to be rid of it sooner.
 			toast.Root.Style(s.Direction(s.Horizontal), s.AlignSelf(s.Center), s.Align(s.Center), s.Gap(5), s.Padding(5, 11, 5, 9), s.Radius(14), s.Cursor(s.CursorPointer)).OnClick(toast.Dismiss)
 			toast.Root.Children(func() {

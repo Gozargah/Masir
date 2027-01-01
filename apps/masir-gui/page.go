@@ -181,6 +181,7 @@ func (a *app) syncPage() {
 	a.navRev++
 	a.stopFastest()
 	a.closeMenu()
+	a.leaveNotices()
 	a.fromHeight = a.windowHeight()
 	if a.path == mainPath && a.starPromptShown {
 		// Returning from a subpage must not repeat this session's invitation.

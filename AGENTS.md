@@ -313,10 +313,11 @@ subscriptions while smoke-testing unless that is the change under test.
   production to measure: it shapes text for another engine.
 - **A toast is the last resort.** The panel is small, so a result that already shows (a row,
   a badge, a spinner that stops, the footer) gets no toast, and a refused field says why
-  under itself. What is left: a confirmation nothing else gives (2 s, a pill) and a problem
-  (4 s or 6 s). Toasts stay above the page's footer (`toastInset`). `a.notices` outlives the
+  under itself. What is left: a confirmation nothing else gives (a pill, 2 s, or
+  1.2 s with `notifyBriefly`) and a problem (4 s or 6 s). Toasts stay above the page's footer (`toastInset`). `a.notices` outlives the
   window, so `shell.stop` drops what was seen; a problem raised while the panel is closed
-  waits for the next open.
+  waits for the next open. A change of page takes its toasts down (`leaveNotices`): raise one
+  for the page that opens after `goBack` or `openPage`, not before.
 - **Inputs belong inside their box.** Build a container, then create its input inside
   `box.Children(func() { ... })`. An input created just before `box.Children` is a sibling
   of the box, so its text is positioned somewhere else. This has bitten the port field and

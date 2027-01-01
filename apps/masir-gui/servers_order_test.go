@@ -491,6 +491,9 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	if rectOf(t, tt, "Use Node a4").Y >= rectOf(t, tt, "Use Node a1").Y {
 		t.Fatal("the page doesn't show the order")
 	}
+	if button, last := rectOf(t, tt, reset), rectOf(t, tt, "Use Node a3"); button.Y < last.Y+last.H {
+		t.Fatalf("the reset is at %v, not after the last server at %v", button, last)
+	}
 	d.refuse = status.Error(codes.Unavailable, "gone")
 	click(t, tt, reset)
 	if a.subscriptionPage.err == "" || a.subscriptionPage.busy || shownServers(a) != "a4 a1 a2 a3 m1 m2 b1 b2 b3" {
@@ -503,6 +506,80 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	}
 	if _, ok := tt.Find(reset); ok {
 		t.Fatal("a reset is still offered")
+	}
+	if !tt.HasText("Order reset") {
+		t.Fatalf("nothing says it was reset: %q", a.notices)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(1300 * time.Millisecond)
+	if tt.HasText("Order reset") || len(a.notices) != 0 {
+		t.Fatalf("the confirmation stays: %q", a.notices)
+	}
+}
+
+// A provider that doesn't answer keeps a refresh going for a minute and more. The order can be
+// reset meanwhile: a click that did nothing looked like a broken button.
+func TestResetDuringARefresh(t *testing.T) {
+	a, d, tt := orderedServers(t)
+	a.openSubscription("a")
+	tt.Frame()
+	a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a4"}, "a1"})
+	tt.Frame()
+	async := a.async
+	var refresh func()
+	a.async = func(fn func()) { refresh = fn }
+	a.refreshSubscription("a")
+	a.async = async
+	tt.Frame()
+	click(t, tt, "Reset to the provider's order")
+	if want := []string{"a:a4>a1", "a:reset"}; !slices.Equal(d.moves, want) || !a.subscriptionRefreshing["a"] {
+		t.Fatalf("sent %q, want %q; refreshing %v", d.moves, want, a.subscriptionRefreshing)
+	}
+	if want := "a1 a2 a3 a4 m1 m2 b1 b2 b3"; shownServers(a) != want || a.subscriptionPage.busy || refresh == nil {
+		t.Fatalf("servers = %s, want %s", shownServers(a), want)
+	}
+}
+
+// A reset that fails during a refresh stays on the page, whatever the refresh then says.
+func TestAResetErrorOutlivesARefresh(t *testing.T) {
+	for _, answer := range []error{nil, errFake} {
+		a, d, tt := orderedServers(t)
+		a.openSubscription("a")
+		tt.Frame()
+		a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a4"}, "a1"})
+		a.subscriptionPage.refreshFailed, a.subscriptionPage.err = true, "An older refresh failed."
+		a.subscriptionRefreshing = map[string]bool{"a": true}
+		d.refuse, d.refuseReset = errFake, errFake
+		a.subscriptionAction("reset-order", nil)
+		said := a.subscriptionPage.err
+		if said == "" || a.subscriptionPage.refreshFailed {
+			t.Fatalf("the page says %q, as a failed refresh: %v", said, a.subscriptionPage.refreshFailed)
+		}
+		if hint := a.refreshAnswered("a", answer); a.subscriptionPage.err != said || (hint != "") != (answer != nil) {
+			t.Fatalf("after a refresh (%v) the page says %q, not %q; left to tell: %q", answer, a.subscriptionPage.err, said, hint)
+		}
+	}
+}
+
+// The reset ends the list, as the fastest server's button does on the main page: a long list
+// starts with its servers, and shows all of it when scrolled down.
+func TestResetEndsALongList(t *testing.T) {
+	a := newTestApp(ukServers())
+	s := a.subscriptions.subscriptions[0]
+	s.Configs = append(s.Configs, manyConfigs(20)...)
+	s.CustomConfigOrder = true
+	a.openSubscription("s1")
+	tt := newTestUI(a.view, panelWidth, 560)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if _, ok := tt.Find("Reset to the provider's order"); ok {
+		t.Fatal("the reset is there before the end of the list")
+	}
+	a.subscriptionNodes.ScrollToEnd()
+	tt.Advance(time.Second)
+	list, line := rectOf(t, tt, "Subscription servers"), rectOf(t, tt, "You arranged these servers yourself")
+	if button := rectOf(t, tt, "Reset to the provider's order"); button.Y < list.Y || line.Y < button.Y+button.H || line.Y+line.H > list.Y+list.H {
+		t.Fatalf("button %v and line %v aren't inside the list %v", button, line, list)
 	}
 }
 
@@ -577,7 +654,7 @@ func TestAResetWaitsForAServerMove(t *testing.T) {
 		if want := []string{"a:a4>a1", "a:a3>a4", "a:reset", "a:a2>a1"}; !slices.Equal(d.moves, want) {
 			t.Fatalf("sent %q, want %q", d.moves, want)
 		}
-		if shownServers(a) != want || a.subscriptionPage.busy || len(a.notices) != 0 || len(a.serverOrders) != 0 {
+		if shownServers(a) != want || a.subscriptionPage.busy || !slices.Equal(a.notices, []string{"Order reset"}) || len(a.serverOrders) != 0 {
 			t.Fatalf("servers = %s, want %s; notices %q, still waiting for %v", shownServers(a), want, a.notices, a.serverOrders)
 		}
 	}

@@ -153,9 +153,11 @@ func (a *app) subscriptionsBody(p palette) {
 			a.pageHeader(p, "Subscriptions", func() {
 				iconButton("subscriptions-refresh-all", iconRefresh, "Refresh all subscriptions", p, iconSM, variantGhost, 16).OnClick(func() {
 					defer a.refreshUI()
-					for _, sub := range subs {
-						a.refreshSubscription(sub.Id)
+					ids := make([]string, len(subs))
+					for i, sub := range subs {
+						ids[i] = sub.Id
 					}
+					a.refreshSubscriptions(ids...)
 				})
 			}, add)
 		})
@@ -203,11 +205,13 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		return
 	}
 	st := &a.subscriptionPage
-	if st.busy || a.subscriptionRefreshing[st.id] {
+	// The order is beside the servers, so a refresh, which can take a minute, doesn't hold a
+	// reset up.
+	if st.busy || (a.subscriptionRefreshing[st.id] && action != "reset-order") {
 		return
 	}
 	id, session, nav := st.id, st.session, a.navRev
-	st.busy, st.err = true, ""
+	st.busy, st.err, st.refreshFailed = true, "", false
 	if action == "remove" {
 		a.subscriptionOrder.removing(id)
 	}
@@ -262,6 +266,8 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			}
 			if action == "edit" && a.path == editSubscriptionPath {
 				a.goBack()
+			} else if action == "reset-order" {
+				a.notifyBriefly("Order reset") // the rows that moved may be out of sight
 			} else if action == "remove" {
 				a.removeFavouritesForSubscription(id)
 				for a.path != mainPath && a.router.CanGoBack() {
@@ -355,7 +361,7 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 					}
 					label(text, sizeCaption, 15, 400, p.degraded)
 				}
-				if s.LastError != "" {
+				if s.LastError != "" && !a.subscriptionRefreshing[s.Id] { // a new refresh tells anew
 					ui.Row().Style(style.Padding(5, 7), style.Radius(5), style.Background(p.errorSurface)).Children(func() {
 						message := "Refresh failed · Existing nodes kept"
 						if s.ConfigCount == 0 {

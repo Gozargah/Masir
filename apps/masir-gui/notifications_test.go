@@ -331,6 +331,40 @@ func TestRepeatedNoticeShowsForItsWholeTimeAgain(t *testing.T) {
 	}
 }
 
+// A toast is about the page it came up on, and goes with it. One raised after the page changed
+// is for the page that opened, and one that nobody has seen stays.
+func TestToastsDontFollowToAnotherPage(t *testing.T) {
+	a := newTestApp(ukServers())
+	tt := tester(a)
+	a.notifyError("It failed")
+	a.notifyError("It failed again")
+	a.notifySuccess("It worked")
+	tt.Frame()
+	a.openPage(subscriptionsPath)
+	tt.Frame()
+	if len(a.notices) != 0 || tt.HasText("It failed") || tt.HasText("It failed again") || tt.HasText("It worked") {
+		t.Fatalf("after opening a page: %q", a.notices)
+	}
+	a.notifyError("It failed")
+	a.goBack()
+	a.notifyError("Said after it")
+	tt.Frame()
+	if len(a.notices) != 1 || tt.HasText("It failed") || !tt.HasText("Said after it") {
+		t.Fatalf("after going back: %q", a.notices)
+	}
+	a.notices, a.noticeByID = nil, nil
+	hidden := true
+	a.panelHidden = func() bool { return hidden }
+	a.notifyError("Failed while closed")
+	a.openPage(subscriptionsPath)
+	hidden = false
+	bump(a.uiNotices)
+	tt.Frame()
+	if !tt.HasText("Failed while closed") {
+		t.Fatalf("a problem nobody saw is gone: %q", a.notices)
+	}
+}
+
 // macOS makes a new window for each open, and Windows and Linux hide the one they have.
 func TestClosingThePanelForgetsWhatWasShown(t *testing.T) {
 	for _, persistent := range []bool{false, true} {

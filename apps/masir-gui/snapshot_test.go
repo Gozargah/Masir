@@ -304,6 +304,23 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"subscription-details-order-dark", true, subscriptionServersOrderSnapshot},
 		{"subscription-details-order-light", false, subscriptionServersOrderSnapshot},
+		{"subscription-details-reset-dark", true, subscriptionResetSnapshot},
+		{"subscription-details-reset-light", false, subscriptionResetSnapshot},
+		{"subscription-order-reset", true, func(a *app, tt *ui.Tester) {
+			a.openSubscription("s1")
+			tt.Frame()
+			a.raiseNotice("Order reset", notice{title: "Order reset", kind: "success", timeout: time.Minute})
+			tt.Frame()
+		}},
+		{"subscriptions-refresh-failed", true, func(a *app, tt *ui.Tester) {
+			a.openPage(subscriptionsPath)
+			tt.Frame()
+			a.reportFailedRefreshes([]failedRefresh{
+				{"s1", "Primary", "Couldn't reach the provider. Your saved servers are still available."},
+				{"s2", "Work", "Couldn't reach the provider. Your saved servers are still available."},
+			})
+			tt.Frame()
+		}},
 		{"subscriptions-refreshing", true, func(a *app, tt *ui.Tester) {
 			subscriptionSnapshotData(a)
 			a.subscriptionRefreshing = map[string]bool{"s1": true}
@@ -548,6 +565,7 @@ func TestSnapshots(t *testing.T) {
 		{"main-star-prompt-dark", true, supportRow},
 		{"main-star-prompt-light", false, supportRow},
 		{"settings-footer-dark", true, func(a *app, tt *ui.Tester) {
+			a.status.Version, a.status.XrayVersion = "0.1.15-beta.9", "26.12.22"
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)
 			tt.Resize(float32(panelWidth), float32(settingsHeight))
@@ -897,6 +915,21 @@ func serverOrderSnapshot(a *app, tt *ui.Tester) {
 	tt.Press(from.Center(), 0)
 	tt.MoveTo(ui.Point{X: from.Center().X, Y: to.Y + 5})
 	tt.Frame()
+}
+
+// subscriptionResetSnapshot is the end of the servers of a subscription with an order to reset.
+func subscriptionResetSnapshot(a *app, tt *ui.Tester) {
+	s := a.subscriptions.subscriptions[0]
+	s.Url = "https://primary.example/sub"
+	s.Configs = append(s.Configs, manyConfigs(20)...)
+	s.CustomConfigOrder = true
+	a.openSubscription("s1")
+	tt.Resize(panelWidth, a.restHeight()) // a later resize would leave the end out of sight
+	tt.Frame()
+	tt.Advance(time.Second)
+	a.subscriptionNodes.ScrollToEnd()
+	tt.Frame()
+	tt.Advance(time.Second)
 }
 
 // subscriptionServersOrderSnapshot is the page of a subscription with an order to reset, and

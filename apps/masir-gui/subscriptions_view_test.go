@@ -10,9 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/ui"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func (f *featureDaemon) UpdateSubscription(_ context.Context, r *pb.UpdateSubscriptionRequest, _ ...grpc.CallOption) (*pb.UpdateSubscriptionResponse, error) {
@@ -329,6 +332,135 @@ func TestRefreshAllSubscriptionsFromHeader(t *testing.T) {
 	tt.Frame()
 	if a.path != subscriptionsPath || f.count("refresh s1") != 1 || f.count("refresh s2") != 1 {
 		t.Fatalf("path=%s calls=%v", a.path, f.calls)
+	}
+}
+
+// What the last refresh said is gone as the next one starts, and is back if that fails too.
+func TestARefreshTakesTheLastErrorAway(t *testing.T) {
+	for _, tc := range []struct {
+		name, text, refresh string
+		open                func(*app)
+	}{
+		{"card", "Refresh failed · Existing nodes kept", "Refresh marzban", func(a *app) { a.openPage(subscriptionsPath) }},
+		{"page", "Couldn't refresh the subscription", "Refresh marzban", func(a *app) { a.openSubscription("s1") }},
+	} {
+		for _, fails := range []bool{true, false} {
+			f := &featureDaemon{fakeDaemon: ukServers(), refreshErr: errors.New("provider offline")}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			tc.open(a)
+			tt := tester(a)
+			if err := tt.Click(tc.refresh); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if !tt.HasText(tc.text) {
+				t.Fatalf("%s: the failure isn't shown: %q", tc.name, tt.Texts())
+			}
+			if !fails {
+				f.refreshErr = nil
+			}
+			release := held(a)
+			if err := tt.Click(tc.refresh); err != nil {
+				t.Fatal(err)
+			}
+			tt.Frame()
+			if tt.HasText(tc.text) {
+				t.Fatalf("%s: the last failure shows during a refresh", tc.name)
+			}
+			if !fails {
+				f.subs[0].LastError = ""
+			}
+			release()
+			tt.Frame()
+			if tt.HasText(tc.text) != fails {
+				t.Fatalf("%s: after a refresh that fails=%v: %q", tc.name, fails, tt.Texts())
+			}
+		}
+	}
+}
+
+// refreshDaemon refuses to refresh the subscriptions in refused.
+type refreshDaemon struct {
+	*featureDaemon
+	refused map[string]error
+}
+
+func (d *refreshDaemon) UpdateSubscription(_ context.Context, r *pb.UpdateSubscriptionRequest, _ ...grpc.CallOption) (*pb.UpdateSubscriptionResponse, error) {
+	return &pb.UpdateSubscriptionResponse{}, d.refused[r.Id]
+}
+
+// The cards that failed may be out of sight, so one toast names them, once all have answered.
+func TestRefreshingAllNamesWhatFailed(t *testing.T) {
+	offline, other := status.Error(codes.Unavailable, "gone"), status.Error(codes.InvalidArgument, "no servers in it")
+	for _, tc := range []struct {
+		name        string
+		refused     map[string]error
+		title, hint string
+	}{
+		{"none", nil, "", ""},
+		{"one", map[string]error{"s2": offline}, "Couldn't refresh Other", failure.RefreshHint(offline, false)},
+		{"two", map[string]error{"s2": offline, "s4": offline}, "Couldn't refresh 2 subscriptions", "Other and Fourth. " + failure.RefreshHint(offline, false)},
+		{"for different reasons", map[string]error{"s2": offline, "s3": offline, "s4": other}, "Couldn't refresh 3 subscriptions", "Other, Third and Fourth. Open one to see why."},
+		{"many", map[string]error{"s2": offline, "s3": offline, "s4": offline, "s5": offline}, "Couldn't refresh 4 subscriptions", "Other, Third, Fourth and 1 more. " + failure.RefreshHint(offline, false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &refreshDaemon{&featureDaemon{fakeDaemon: ukServers()}, tc.refused}
+			for i, name := range []string{"Other", "Third", "Fourth", "Fifth"} {
+				f.subs = append(f.subs, &pb.Subscription{Id: fmt.Sprintf("s%d", i+2), Name: name})
+			}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			a.refreshLists()
+			a.openPage(subscriptionsPath)
+			tt := tester(a)
+			var queue []func()
+			a.async = func(fn func()) { queue = append(queue, fn) }
+			if err := tt.Click("Refresh all subscriptions"); err != nil {
+				t.Fatal(err)
+			}
+			if len(queue) != 5 {
+				t.Fatalf("%d refreshes were sent", len(queue))
+			}
+			a.async = func(fn func()) { fn() }
+			for _, answer := range queue {
+				if len(a.notices) != 0 {
+					t.Fatalf("a toast before all have answered: %q", a.notices)
+				}
+				answer()
+			}
+			if tc.title == "" {
+				if len(a.notices) != 0 {
+					t.Fatalf("notices = %q", a.notices)
+				}
+				return
+			}
+			if len(a.notices) != 1 {
+				t.Fatalf("notices = %q", a.notices)
+			}
+			if n := a.noticeByID[a.notices[0]]; n.title != tc.title || n.hint != tc.hint {
+				t.Fatalf("toast = %q, %q; want %q, %q", n.title, n.hint, tc.title, tc.hint)
+			}
+		})
+	}
+}
+
+// The first of two to fail is being looked at by the time the second has answered.
+func TestAFailureOnItsPageGetsNoToast(t *testing.T) {
+	f := &featureDaemon{fakeDaemon: ukServers(), refreshErr: errors.New("provider offline")}
+	f.subs = append(f.subs, &pb.Subscription{Id: "s2", Name: "Other"})
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.refreshLists()
+	var queue []func()
+	a.async = func(fn func()) { queue = append(queue, fn) }
+	a.refreshSubscriptions("s1", "s2")
+	a.async = func(fn func()) { fn() }
+	queue[0]()
+	a.openSubscription("s1")
+	queue[1]()
+	if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't refresh Other" {
+		t.Fatalf("notices = %q", a.notices)
 	}
 }
 

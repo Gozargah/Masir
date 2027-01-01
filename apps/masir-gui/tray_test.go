@@ -152,8 +152,10 @@ func TestTrayMenuItems(t *testing.T) {
 	if copyProxy.Label != "Copy Proxy Command" || copyProxy.Icon == nil || copyProxy.Click == nil || copyProxy.Disabled {
 		t.Errorf("item 9 = %+v, want an enabled Copy Proxy Command item with an icon", copyProxy)
 	}
-	if runtime.GOOS == "darwin" && !copyProxy.KeepOpen {
-		t.Errorf("Copy Proxy Command = %+v, want KeepOpen on macOS", copyProxy)
+	// Without a badge or its place, the patched view leaves out the check column and lines
+	// the item up with Settings.
+	if runtime.GOOS == "darwin" && (!copyProxy.KeepOpen || copyProxy.Badge != "" || copyProxy.BadgeAlign != "") {
+		t.Errorf("Copy Proxy Command = %+v, want KeepOpen and no badge on macOS", copyProxy)
 	}
 	if items[10].Label != "Check for Updates" || items[10].Icon == nil {
 		t.Errorf("item 10 = %+v, want Check for Updates with an icon", items[10])

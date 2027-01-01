@@ -292,42 +292,56 @@ func (a *app) isFastestArea(row int) bool { return row == len(a.serverItems) }
 func (a *app) fastestArea(p palette) {
 	c := ui.Current()
 	// The margins undo the list's padding, as the group headers' do.
-	ui.Column().Style(style.Margin(0, -tw(1.5), 0, -tw(1)), style.NoShrink(true)).Children(func() {
-		ui.Box().Style(style.Height(1), style.Background(p.borderSubtle), style.NoShrink(true))
-		ui.Column().Style(style.Padding(fastestAreaPad), style.Gap(fastestAreaGap), style.NoShrink(true)).Children(func() {
-			// Only starting and ending change the slot; results update the text in it.
-			var control ui.Element
-			byKeyboard := false
-			ui.DynamicOn(func() bool {
-				a.uiLatency.Get()
-				byKeyboard = ui.Untrack(control.FocusVisible) // before the control goes
-				return a.fastest != nil
-			}, func(running bool) {
-				if running {
-					control = a.fastestProgress(p)
-				} else {
-					control = thinIconButton("fastest-start", iconZap, "Use the Fastest Server", p).Style(style.Width(style.Fill)).OnClick(a.useFastest)
-				}
-				// The keyboard stays in the area when one control replaces the other.
-				if byKeyboard {
-					control.AutoFocus()
-				}
-			})
-			note := func() fastestNote { a.uiLatency.Get(); return a.fastestNote }
-			// Said once, as it comes: not again whenever the area scrolls back into view.
-			ui.Watch(note, func(n, _ fastestNote) { c.Announce(n.text()) })
-			ui.DynamicOn(note, func(n fastestNote) {
-				text, color := "Tests every server, so it can take a while", p.muted
-				if n.title != "" {
-					text = n.text()
-				}
-				if n.problem {
-					color = p.errorC
-				}
-				label(text, sizeCaption, fastestLineHeight, 400, color).Style(style.TextAlign(style.Center))
-			})
+	listEndArea(p, style.Margin(0, -tw(1.5), 0, -tw(1)), func() {
+		// Only starting and ending change the slot; results update the text in it.
+		var control ui.Element
+		byKeyboard := false
+		ui.DynamicOn(func() bool {
+			a.uiLatency.Get()
+			byKeyboard = ui.Untrack(control.FocusVisible) // before the control goes
+			return a.fastest != nil
+		}, func(running bool) {
+			if running {
+				control = a.fastestProgress(p)
+			} else {
+				control = listEndButton("fastest-start", iconZap, "Use the Fastest Server", p).OnClick(a.useFastest)
+			}
+			// The keyboard stays in the area when one control replaces the other.
+			if byKeyboard {
+				control.AutoFocus()
+			}
+		})
+		note := func() fastestNote { a.uiLatency.Get(); return a.fastestNote }
+		// Said once, as it comes: not again whenever the area scrolls back into view.
+		ui.Watch(note, func(n, _ fastestNote) { c.Announce(n.text()) })
+		ui.DynamicOn(note, func(n fastestNote) {
+			text, color := "Tests every server, so it can take a while", p.muted
+			if n.title != "" {
+				text = n.text()
+			}
+			if n.problem {
+				color = p.errorC
+			}
+			listEndLine(text, color)
 		})
 	})
+}
+
+// listEndArea is what a list of servers offers after its last row: a divider over a button
+// and a line about it. margin undoes the list's own padding.
+func listEndArea(p palette, margin style.Attr, build func()) {
+	ui.Column().Style(margin, style.NoShrink(true)).Children(func() {
+		ui.Box().Style(style.Height(1), style.Background(p.borderSubtle), style.NoShrink(true))
+		ui.Column().Style(style.Padding(fastestAreaPad), style.Gap(fastestAreaGap), style.NoShrink(true)).Children(build)
+	})
+}
+
+func listEndButton(key string, icon *ui.SVG, text string, p palette) ui.Element {
+	return thinIconButton(key, icon, text, p).Style(style.Width(style.Fill))
+}
+
+func listEndLine(text string, color style.Color) {
+	label(text, sizeCaption, fastestLineHeight, 400, color).Style(style.TextAlign(style.Center))
 }
 
 // fastestProgress counts the servers heard about, and returns the button that stops.

@@ -28,9 +28,21 @@ func (a *app) subscriptionDetailsKey() subscriptionDetailsKey {
 		sub:       a.selectedSubscription(),
 		active:    active,
 		hasActive: hasActive,
-		err:       a.subscriptionPage.err,
+		err:       a.subscriptionError(a.selectedSubscription()),
 		movable:   a.movableServers,
 	}
+}
+
+// subscriptionError is what the page says went wrong. A refresh under way will tell anew, so
+// what the last one said is gone as it starts.
+func (a *app) subscriptionError(s *pb.Subscription) string {
+	if a.subscriptionPage.err != "" {
+		return a.subscriptionPage.err
+	}
+	if s.GetLastError() == "" || a.subscriptionRefreshing[s.GetId()] {
+		return ""
+	}
+	return failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
 }
 
 func (a *app) subscriptionDetailsView(p palette) {
@@ -66,10 +78,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 			ui.Column().Label("Subscription server group").Style(style.Radius(cardRadius), style.Background(p.card), style.BorderWidth(1), style.BorderColor(p.borderDefault), style.Overflow(style.Clip), style.Grow(1), style.Basis(0), style.MinHeight(0)).Children(func() {
 				configs, notes := s.GetConfigs(), importNotes(s)
 				servers := max(1, len(configs))
-				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
+				rows := servers + len(notes)
 				if s.CustomConfigOrder {
-					a.resetServerOrder(p)
+					rows++ // the way back to the provider's order ends the list
 				}
+				a.groupHeader(p, s.Id, subscriptionName(s), len(configs), false, "Subscription server header", nil, nil)
 				cardDivider(p)
 				a.reorderSubscriptionServers(p, s)
 				a.subscriptionNodes.Menu = a.serverRowMenu(func(i int) (serverKey, *pb.SubscriptionConfig) {
@@ -88,6 +101,9 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					if n := i - servers; n >= 0 && n < len(notes) {
 						return fmt.Sprintf("note-%d", n)
 					}
+					if i == servers+len(notes) {
+						return "reset-server-order"
+					}
 					return nil
 				}
 				a.subscriptionNodes.Label = func(i int) string {
@@ -96,7 +112,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 					}
 					return ""
 				}
-				containListScroll(indexedList(&a.subscriptionNodes, servers+len(notes), func(i int) {
+				containListScroll(indexedList(&a.subscriptionNodes, rows, func(i int) {
+					if i == servers+len(notes) {
+						a.resetServerOrder(p)
+						return
+					}
 					if i >= servers {
 						importNoteRow(p, notes[i-servers])
 						return
@@ -117,11 +137,14 @@ func (a *app) subscriptionDetailsBody(p palette) {
 // resetServerOrder undoes the order the person gave the servers. It is there only while
 // there is one.
 func (a *app) resetServerOrder(p palette) {
-	ui.Row().Style(style.Padding(0, tw(2), tw(1), tw(3)), style.NoShrink(true)).Children(func() {
-		textAction(p, "reset-server-order", "Reset to the provider's order", false).OnClick(func() {
-			defer a.refreshUI()
-			a.subscriptionAction("reset-order", nil)
+	listEndArea(p, style.Margin(0, -6, -6), func() {
+		ui.DynamicOn(binding(a, func() bool { return a.subscriptionPage.busy }), func(busy bool) {
+			listEndButton("reset-server-order", iconUndo, "Reset to the provider's order", p).Disabled(busy).OnClick(func() {
+				defer a.refreshUI()
+				a.subscriptionAction("reset-order", nil)
+			})
 		})
+		listEndLine("You arranged these servers yourself", p.muted)
 	})
 }
 
@@ -169,14 +192,7 @@ func (a *app) subscriptionOverview(p palette, s *pb.Subscription) {
 				label(text, sizeCaption, 15, 400, p.text).Style(style.MaxLines(3), style.Grow(1), style.Basis(0), style.MinWidth(0))
 			})
 		}
-		message := ""
-		if s.LastError != "" {
-			message = failure.RefreshHint(errors.New(s.LastError), len(s.GetConfigs()) > 0)
-		}
-		if a.subscriptionPage.err != "" {
-			message = a.subscriptionPage.err
-		}
-		if message != "" {
+		if message := a.subscriptionError(s); message != "" {
 			ui.Column().Style(style.NoShrink(true), style.MinWidth(0), style.Gap(3)).Children(func() {
 				ui.Column().Style(style.Gap(4), style.Padding(8), style.Radius(cardRadius), style.Background(p.errorSurface), style.NoShrink(true)).Children(func() {
 					ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
