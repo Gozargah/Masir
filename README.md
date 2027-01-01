@@ -291,8 +291,7 @@ masir settings reset mixedPort
 | `alwaysOnProxy` | `off` | Keep the proxy port up even while masir is off |
 | `dohDns` | `https://1.1.1.1/dns-query` | DNS over HTTPS, reached through the proxy |
 | `dnsServers` | `1.1.1.1, 8.8.8.8` | Plain DNS. Only used to resolve the names of proxy servers, directly; every other lookup goes to `dohDns` |
-| `tunDns` | empty | Deprecated: the TUN advertises Masir's loopback resolver |
-| `gateway` | `10.10.20.1/24` | IPv4 range for the TUN interface |
+| `gateway` | `198.18.0.1/30` | IPv4 range for the TUN interface |
 | `subInterval` | `720` | Minutes between background subscription refreshes (5 to 43200) |
 | `logLevel` | `warning` | Xray's own log level: `debug`, `info`, `warning`, `error`, or `none`; `masir logs` shows these |
 | `analytics` | `on` | Send anonymous usage and error events to PostHog, through your selected server only, once the first-run notice has been shown |

@@ -212,6 +212,9 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 			} else {
 				label(hint, sizeCaption, 14.85, 400, p.muted)
 			}
+			if key == "analytics" {
+				analyticsDetails(p)
+			}
 		})
 	})
 }
@@ -223,12 +226,12 @@ type choice struct{ value, label string }
 
 var (
 	defaultGatewayChoices = []choice{
-		{"10.10.20.1/24", "10.10.20.1/24"},
-		{"10.10.10.1/24", "10.10.10.1/24"},
-		{"10.0.0.1/24", "10.0.0.1/24"},
-		{"172.19.0.1/24", "172.19.0.1/24"},
-		{"192.168.127.1/24", "192.168.127.1/24"},
-		{"198.18.0.1/24", "198.18.0.1/24"},
+		{defaultGateway, defaultGateway},
+		{"172.19.0.1/30", "172.19.0.1/30"},
+		{"192.168.127.1/30", "192.168.127.1/30"},
+		{"10.10.10.1/30", "10.10.10.1/30"},
+		{"10.0.0.1/30", "10.0.0.1/30"},
+		{"10.10.20.1/24", "10.10.20.1/24"}, // the default until 198.18.0.1/30
 	}
 	defaultIntervalChoices = []choice{
 		{"15", "Every 15 minutes"},
@@ -253,8 +256,9 @@ var (
 	}
 )
 
-// gatewayChoices is the addresses v1 offered, plus this version's default. The current
-// value is kept as an option of its own when it came from the command line.
+// gatewayChoices is the default address, others for a network that uses it, and the earlier
+// default. The current value is kept as an option of its own when it is none of them: it came
+// from the command line, or from a version that offered others.
 func gatewayChoices(current string) []choice {
 	for _, o := range defaultGatewayChoices {
 		if o.value == current {
@@ -445,9 +449,6 @@ func (a *app) dnsSection(p palette) {
 			cardDivider(p)
 			a.settingField(p, "dns", "Bootstrap DNS", "Plain DNS for proxy server names, sent direct. Separate addresses with commas.",
 				"1.1.1.1, 8.8.8.8", &a.dns, a.saveBootstrapDNS)
-			cardDivider(p)
-			a.settingField(p, "tundns", "TUN DNS", "Deprecated: the tunnel advertises Masir's loopback resolver.",
-				"Ignored", &a.tunDNS, a.saveTunDNS)
 		})
 	})
 }
@@ -511,9 +512,7 @@ func (a *app) loggingSection(p palette) {
 func (a *app) privacySection(p palette) {
 	titled(p, "PRIVACY", nil, func() {
 		cardBox(p, func() {
-			a.settingToggle(p, "analytics", "Anonymous Analytics",
-				"Sends anonymous usage and crash data to help improve Masir. It never includes addresses, names, or the sites you visit.",
-				a.analyticsOn(), a.setAnalytics)
+			a.settingToggle(p, "analytics", "Anonymous Analytics", analyticsHint, a.analyticsOn(), a.setAnalytics)
 			a.analyticsPendingWarning(p, true)
 		})
 	})

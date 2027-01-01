@@ -1317,22 +1317,23 @@ func (*RestartResponse) Descriptor() ([]byte, []int) {
 // Xray runs while power or always_on_proxy is on. The proxy inbound runs whenever
 // Xray does; the TUN only while power and tun are on and the daemon is root.
 type Settings struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Power              bool                   `protobuf:"varint,1,opt,name=power,proto3" json:"power,omitempty"`
-	Tun                bool                   `protobuf:"varint,2,opt,name=tun,proto3" json:"tun,omitempty"`
-	AlwaysOnProxy      bool                   `protobuf:"varint,3,opt,name=always_on_proxy,json=alwaysOnProxy,proto3" json:"always_on_proxy,omitempty"`
-	Fallback           Fallback               `protobuf:"varint,4,opt,name=fallback,proto3,enum=masir.daemon.v1.Fallback" json:"fallback,omitempty"`
-	AllowLan           bool                   `protobuf:"varint,5,opt,name=allow_lan,json=allowLan,proto3" json:"allow_lan,omitempty"`                                                    // proxy listens on all interfaces, not just this machine
-	ProxyPort          uint32                 `protobuf:"varint,6,opt,name=proxy_port,json=proxyPort,proto3" json:"proxy_port,omitempty"`                                                 // mixed SOCKS5 + HTTP; default 7890
-	DohDns             string                 `protobuf:"bytes,7,opt,name=doh_dns,json=dohDns,proto3" json:"doh_dns,omitempty"`                                                           // DNS for everything except proxy server names; goes through the proxy
-	DnsServers         []string               `protobuf:"bytes,8,rep,name=dns_servers,json=dnsServers,proto3" json:"dns_servers,omitempty"`                                               // plain DNS (IPs) for proxy server names; goes direct
-	TunDns             []string               `protobuf:"bytes,9,rep,name=tun_dns,json=tunDns,proto3" json:"tun_dns,omitempty"`                                                           // DNS the TUN interface advertises; empty means dns_servers
-	TunGateway         string                 `protobuf:"bytes,10,opt,name=tun_gateway,json=tunGateway,proto3" json:"tun_gateway,omitempty"`                                              // IPv4 CIDR for the TUN interface
-	SubIntervalMinutes uint32                 `protobuf:"varint,11,opt,name=sub_interval_minutes,json=subIntervalMinutes,proto3" json:"sub_interval_minutes,omitempty"`                   // background subscription refresh; a subscription's own interval wins
-	XrayLogLevel       string                 `protobuf:"bytes,12,opt,name=xray_log_level,json=xrayLogLevel,proto3" json:"xray_log_level,omitempty"`                                      // debug, info, warning, error, or none; default warning
-	Analytics          bool                   `protobuf:"varint,13,opt,name=analytics,proto3" json:"analytics,omitempty"`                                                                 // send anonymous usage/error events to PostHog
-	RulesEnabled       bool                   `protobuf:"varint,14,opt,name=rules_enabled,json=rulesEnabled,proto3" json:"rules_enabled,omitempty"`                                       // false runs without the user's rules; each rule keeps its own disabled flag
-	UpdateChannel      UpdateChannel          `protobuf:"varint,15,opt,name=update_channel,json=updateChannel,proto3,enum=masir.daemon.v1.UpdateChannel" json:"update_channel,omitempty"` // release channel for masir updates (default stable)
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Power         bool                   `protobuf:"varint,1,opt,name=power,proto3" json:"power,omitempty"`
+	Tun           bool                   `protobuf:"varint,2,opt,name=tun,proto3" json:"tun,omitempty"`
+	AlwaysOnProxy bool                   `protobuf:"varint,3,opt,name=always_on_proxy,json=alwaysOnProxy,proto3" json:"always_on_proxy,omitempty"`
+	Fallback      Fallback               `protobuf:"varint,4,opt,name=fallback,proto3,enum=masir.daemon.v1.Fallback" json:"fallback,omitempty"`
+	AllowLan      bool                   `protobuf:"varint,5,opt,name=allow_lan,json=allowLan,proto3" json:"allow_lan,omitempty"`      // proxy listens on all interfaces, not just this machine
+	ProxyPort     uint32                 `protobuf:"varint,6,opt,name=proxy_port,json=proxyPort,proto3" json:"proxy_port,omitempty"`   // mixed SOCKS5 + HTTP; default 7890
+	DohDns        string                 `protobuf:"bytes,7,opt,name=doh_dns,json=dohDns,proto3" json:"doh_dns,omitempty"`             // DNS for everything except proxy server names; goes through the proxy
+	DnsServers    []string               `protobuf:"bytes,8,rep,name=dns_servers,json=dnsServers,proto3" json:"dns_servers,omitempty"` // plain DNS (IPs) for proxy server names; goes direct
+	// Deprecated: Marked as deprecated in masir/daemon/v1/daemon.proto.
+	TunDns             []string      `protobuf:"bytes,9,rep,name=tun_dns,json=tunDns,proto3" json:"tun_dns,omitempty"`                                                           // never set: the TUN always uses the daemon's own resolver
+	TunGateway         string        `protobuf:"bytes,10,opt,name=tun_gateway,json=tunGateway,proto3" json:"tun_gateway,omitempty"`                                              // IPv4 CIDR for the TUN interface
+	SubIntervalMinutes uint32        `protobuf:"varint,11,opt,name=sub_interval_minutes,json=subIntervalMinutes,proto3" json:"sub_interval_minutes,omitempty"`                   // background subscription refresh; a subscription's own interval wins
+	XrayLogLevel       string        `protobuf:"bytes,12,opt,name=xray_log_level,json=xrayLogLevel,proto3" json:"xray_log_level,omitempty"`                                      // debug, info, warning, error, or none; default warning
+	Analytics          bool          `protobuf:"varint,13,opt,name=analytics,proto3" json:"analytics,omitempty"`                                                                 // send anonymous usage/error events to PostHog
+	RulesEnabled       bool          `protobuf:"varint,14,opt,name=rules_enabled,json=rulesEnabled,proto3" json:"rules_enabled,omitempty"`                                       // false runs without the user's rules; each rule keeps its own disabled flag
+	UpdateChannel      UpdateChannel `protobuf:"varint,15,opt,name=update_channel,json=updateChannel,proto3,enum=masir.daemon.v1.UpdateChannel" json:"update_channel,omitempty"` // release channel for masir updates (default stable)
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1423,6 +1424,7 @@ func (x *Settings) GetDnsServers() []string {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in masir/daemon/v1/daemon.proto.
 func (x *Settings) GetTunDns() []string {
 	if x != nil {
 		return x.TunDns
@@ -1607,19 +1609,20 @@ func (x *StringList) GetValues() []string {
 // Unset fields are left alone. Power, tun and fallback have their own RPCs because
 // they carry preconditions.
 type UpdateSettingsRequest struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	AlwaysOnProxy      *bool                  `protobuf:"varint,1,opt,name=always_on_proxy,json=alwaysOnProxy,proto3,oneof" json:"always_on_proxy,omitempty"`
-	AllowLan           *bool                  `protobuf:"varint,2,opt,name=allow_lan,json=allowLan,proto3,oneof" json:"allow_lan,omitempty"`
-	ProxyPort          *uint32                `protobuf:"varint,3,opt,name=proxy_port,json=proxyPort,proto3,oneof" json:"proxy_port,omitempty"`
-	DohDns             *string                `protobuf:"bytes,4,opt,name=doh_dns,json=dohDns,proto3,oneof" json:"doh_dns,omitempty"`
-	DnsServers         *StringList            `protobuf:"bytes,5,opt,name=dns_servers,json=dnsServers,proto3" json:"dns_servers,omitempty"`
-	TunDns             *StringList            `protobuf:"bytes,6,opt,name=tun_dns,json=tunDns,proto3" json:"tun_dns,omitempty"`
-	TunGateway         *string                `protobuf:"bytes,7,opt,name=tun_gateway,json=tunGateway,proto3,oneof" json:"tun_gateway,omitempty"`
-	SubIntervalMinutes *uint32                `protobuf:"varint,8,opt,name=sub_interval_minutes,json=subIntervalMinutes,proto3,oneof" json:"sub_interval_minutes,omitempty"`                    // 5 to 43200
-	XrayLogLevel       *string                `protobuf:"bytes,9,opt,name=xray_log_level,json=xrayLogLevel,proto3,oneof" json:"xray_log_level,omitempty"`                                       // debug, info, warning, error, or none
-	Analytics          *bool                  `protobuf:"varint,10,opt,name=analytics,proto3,oneof" json:"analytics,omitempty"`                                                                 // anonymous usage/error events
-	RulesEnabled       *bool                  `protobuf:"varint,11,opt,name=rules_enabled,json=rulesEnabled,proto3,oneof" json:"rules_enabled,omitempty"`                                       // false runs without the user's rules, keeping them saved
-	UpdateChannel      *UpdateChannel         `protobuf:"varint,12,opt,name=update_channel,json=updateChannel,proto3,enum=masir.daemon.v1.UpdateChannel,oneof" json:"update_channel,omitempty"` // stable or beta release channel
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	AlwaysOnProxy *bool                  `protobuf:"varint,1,opt,name=always_on_proxy,json=alwaysOnProxy,proto3,oneof" json:"always_on_proxy,omitempty"`
+	AllowLan      *bool                  `protobuf:"varint,2,opt,name=allow_lan,json=allowLan,proto3,oneof" json:"allow_lan,omitempty"`
+	ProxyPort     *uint32                `protobuf:"varint,3,opt,name=proxy_port,json=proxyPort,proto3,oneof" json:"proxy_port,omitempty"`
+	DohDns        *string                `protobuf:"bytes,4,opt,name=doh_dns,json=dohDns,proto3,oneof" json:"doh_dns,omitempty"`
+	DnsServers    *StringList            `protobuf:"bytes,5,opt,name=dns_servers,json=dnsServers,proto3" json:"dns_servers,omitempty"`
+	// Deprecated: Marked as deprecated in masir/daemon/v1/daemon.proto.
+	TunDns             *StringList    `protobuf:"bytes,6,opt,name=tun_dns,json=tunDns,proto3" json:"tun_dns,omitempty"` // ignored, as older clients may send it
+	TunGateway         *string        `protobuf:"bytes,7,opt,name=tun_gateway,json=tunGateway,proto3,oneof" json:"tun_gateway,omitempty"`
+	SubIntervalMinutes *uint32        `protobuf:"varint,8,opt,name=sub_interval_minutes,json=subIntervalMinutes,proto3,oneof" json:"sub_interval_minutes,omitempty"`                    // 5 to 43200
+	XrayLogLevel       *string        `protobuf:"bytes,9,opt,name=xray_log_level,json=xrayLogLevel,proto3,oneof" json:"xray_log_level,omitempty"`                                       // debug, info, warning, error, or none
+	Analytics          *bool          `protobuf:"varint,10,opt,name=analytics,proto3,oneof" json:"analytics,omitempty"`                                                                 // anonymous usage/error events
+	RulesEnabled       *bool          `protobuf:"varint,11,opt,name=rules_enabled,json=rulesEnabled,proto3,oneof" json:"rules_enabled,omitempty"`                                       // false runs without the user's rules, keeping them saved
+	UpdateChannel      *UpdateChannel `protobuf:"varint,12,opt,name=update_channel,json=updateChannel,proto3,enum=masir.daemon.v1.UpdateChannel,oneof" json:"update_channel,omitempty"` // stable or beta release channel
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -1689,6 +1692,7 @@ func (x *UpdateSettingsRequest) GetDnsServers() *StringList {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in masir/daemon/v1/daemon.proto.
 func (x *UpdateSettingsRequest) GetTunDns() *StringList {
 	if x != nil {
 		return x.TunDns
@@ -8573,7 +8577,7 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\x0fShutdownRequest\"\x12\n" +
 	"\x10ShutdownResponse\"\x10\n" +
 	"\x0eRestartRequest\"\x11\n" +
-	"\x0fRestartResponse\"\xa3\x04\n" +
+	"\x0fRestartResponse\"\xa7\x04\n" +
 	"\bSettings\x12\x14\n" +
 	"\x05power\x18\x01 \x01(\bR\x05power\x12\x10\n" +
 	"\x03tun\x18\x02 \x01(\bR\x03tun\x12&\n" +
@@ -8584,8 +8588,8 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"proxy_port\x18\x06 \x01(\rR\tproxyPort\x12\x17\n" +
 	"\adoh_dns\x18\a \x01(\tR\x06dohDns\x12\x1f\n" +
 	"\vdns_servers\x18\b \x03(\tR\n" +
-	"dnsServers\x12\x17\n" +
-	"\atun_dns\x18\t \x03(\tR\x06tunDns\x12\x1f\n" +
+	"dnsServers\x12\x1b\n" +
+	"\atun_dns\x18\t \x03(\tB\x02\x18\x01R\x06tunDns\x12\x1f\n" +
 	"\vtun_gateway\x18\n" +
 	" \x01(\tR\n" +
 	"tunGateway\x120\n" +
@@ -8600,7 +8604,7 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"\bdefaults\x18\x02 \x01(\v2\x19.masir.daemon.v1.SettingsR\bdefaults\"$\n" +
 	"\n" +
 	"StringList\x12\x16\n" +
-	"\x06values\x18\x01 \x03(\tR\x06values\"\xe9\x05\n" +
+	"\x06values\x18\x01 \x03(\tR\x06values\"\xed\x05\n" +
 	"\x15UpdateSettingsRequest\x12+\n" +
 	"\x0falways_on_proxy\x18\x01 \x01(\bH\x00R\ralwaysOnProxy\x88\x01\x01\x12 \n" +
 	"\tallow_lan\x18\x02 \x01(\bH\x01R\ballowLan\x88\x01\x01\x12\"\n" +
@@ -8608,8 +8612,8 @@ const file_masir_daemon_v1_daemon_proto_rawDesc = "" +
 	"proxy_port\x18\x03 \x01(\rH\x02R\tproxyPort\x88\x01\x01\x12\x1c\n" +
 	"\adoh_dns\x18\x04 \x01(\tH\x03R\x06dohDns\x88\x01\x01\x12<\n" +
 	"\vdns_servers\x18\x05 \x01(\v2\x1b.masir.daemon.v1.StringListR\n" +
-	"dnsServers\x124\n" +
-	"\atun_dns\x18\x06 \x01(\v2\x1b.masir.daemon.v1.StringListR\x06tunDns\x12$\n" +
+	"dnsServers\x128\n" +
+	"\atun_dns\x18\x06 \x01(\v2\x1b.masir.daemon.v1.StringListB\x02\x18\x01R\x06tunDns\x12$\n" +
 	"\vtun_gateway\x18\a \x01(\tH\x04R\n" +
 	"tunGateway\x88\x01\x01\x125\n" +
 	"\x14sub_interval_minutes\x18\b \x01(\rH\x05R\x12subIntervalMinutes\x88\x01\x01\x12)\n" +

@@ -573,6 +573,14 @@ func TestSnapshots(t *testing.T) {
 			tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 1600)
 			tt.Advance(100 * time.Millisecond)
 		}},
+		{"settings-privacy", true, func(a *app, tt *ui.Tester) {
+			_ = tt.Click("Settings")
+			tt.Advance(time.Second)
+			tt.Resize(float32(panelWidth), float32(settingsHeight))
+			tt.Frame()
+			tt.Scroll(ui.Point{X: panelWidth / 2, Y: settingsHeight / 2}, 0, 900)
+			tt.Advance(100 * time.Millisecond)
+		}},
 		{"settings-footer-light", false, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("Settings")
 			tt.Advance(time.Second)

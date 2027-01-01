@@ -27,7 +27,7 @@ import (
 // that save them, and the login and port actions. settings_view.go draws the page.
 
 // defaultGateway is the tunnel's out-of-the-box address, as the daemon defines it.
-const defaultGateway = "10.10.20.1/24"
+const defaultGateway = "198.18.0.1/30"
 
 // enterSettings refreshes what the settings page shows as it opens.
 func (a *app) enterSettings() {
@@ -46,7 +46,6 @@ func (a *app) syncTextSettings(s *pb.Settings) {
 	}
 	a.portText, a.portErr = fmt.Sprint(s.GetProxyPort()), ""
 	a.dns = textSetting{text: strings.Join(s.GetDnsServers(), ", ")}
-	a.tunDNS = textSetting{text: strings.Join(s.GetTunDns(), ", ")}
 }
 
 // markAnalyticsNotice records that the app has shown the analytics notice, as the
@@ -155,24 +154,6 @@ func (a *app) saveBootstrapDNS(text string) {
 	a.applyTextSetting(&a.dns, strings.Join(saved, ", "), &pb.UpdateSettingsRequest{DnsServers: &pb.StringList{Values: list}})
 }
 
-// saveTunDNS keeps the deprecated tunDns setting; the tunnel advertises
-// Masir's loopback resolver regardless of its value.
-func (a *app) saveTunDNS(text string) {
-	a.tunDNS.edited, a.tunDNS.err = false, ""
-	list, err := parseIPList(text)
-	if err != nil {
-		a.tunDNS.err = invalidDNSText
-		a.tunDNS.text = strings.Join(a.status.GetSettings().GetTunDns(), ", ")
-		return
-	}
-	a.tunDNS.text = strings.Join(list, ", ")
-	saved := a.status.GetSettings().GetTunDns()
-	if sameList(list, saved) {
-		return
-	}
-	a.applyTextSetting(&a.tunDNS, strings.Join(saved, ", "), &pb.UpdateSettingsRequest{TunDns: &pb.StringList{Values: list}})
-}
-
 // parseIPList reads a comma- or space-separated list of IP addresses.
 func parseIPList(text string) ([]string, error) {
 	var out []string
@@ -223,7 +204,6 @@ func (a *app) restoreDefaults() {
 			ProxyPort:          proto.Uint32(d.GetProxyPort()),
 			DohDns:             proto.String(d.GetDohDns()),
 			DnsServers:         &pb.StringList{Values: append([]string(nil), d.GetDnsServers()...)},
-			TunDns:             &pb.StringList{Values: append([]string(nil), d.GetTunDns()...)},
 			TunGateway:         proto.String(d.GetTunGateway()),
 			SubIntervalMinutes: proto.Uint32(d.GetSubIntervalMinutes()),
 			XrayLogLevel:       proto.String(d.GetXrayLogLevel()),
@@ -232,7 +212,6 @@ func (a *app) restoreDefaults() {
 			a.mutate("Couldn't restore the defaults: ", func() {
 				a.portText, a.portEdited, a.portErr = fmt.Sprint(d.GetProxyPort()), false, ""
 				a.dns.text, a.dns.err = strings.Join(d.GetDnsServers(), ", "), ""
-				a.tunDNS.text, a.tunDNS.err = strings.Join(d.GetTunDns(), ", "), ""
 				a.notifySuccess("Settings restored to their defaults")
 			}, nil, func(ctx context.Context) error {
 				_, err := a.d.UpdateSettings(ctx, req)

@@ -55,7 +55,7 @@ func TestSettingsShowsTheSettingsFields(t *testing.T) {
 	for _, want := range []string{
 		"ADVANCED", "Always-on Proxy Port", "Port Number", "Share on the Network", "Open at Login",
 		"Connect on Launch", "Disconnect on Quit", "Refresh Subscriptions",
-		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS", "TUN DNS",
+		"DNS & GATEWAY", "TUN Gateway", "DNS over HTTPS", "Bootstrap DNS",
 		"LOGGING", "Xray Log Level", "Follow the Log", logFollowCommand, "Xray Config", "Open",
 		"TROUBLESHOOTING", "Check for Problems",
 		"PRIVACY", "Anonymous Analytics",
@@ -255,12 +255,14 @@ func TestDoHChoicesKeepACustomValue(t *testing.T) {
 	}
 }
 
-// The gateway choices are the ones v1 offered, and a value set from the command line is
-// kept as an option so opening the row doesn't lose it.
+// The gateway choices start with the default and still offer the earlier one. A value set from
+// the command line is kept as an option so opening the row doesn't lose it.
 func TestGatewayChoicesKeepACustomValue(t *testing.T) {
-	got := gatewayChoices("10.10.20.1/24")
-	if len(got) != 6 || got[0].value != "10.10.20.1/24" {
-		t.Fatalf("default choices = %+v", got)
+	for _, current := range []string{defaultGateway, "10.10.20.1/24"} {
+		got := gatewayChoices(current)
+		if len(got) != 6 || got[0].value != defaultGateway || got[5].value != "10.10.20.1/24" {
+			t.Fatalf("choices for %s = %+v", current, got)
+		}
 	}
 	custom := gatewayChoices("10.55.0.1/24")
 	if custom[0].value != "10.55.0.1/24" {
@@ -342,13 +344,6 @@ func TestSettingsFieldsSaveAndRecover(t *testing.T) {
 	if !f.called("dns 9.9.9.9,1.1.1.1") {
 		t.Fatalf("calls = %v", f.calls)
 	}
-
-	f.status.Settings.TunDns = []string{"9.9.9.9"}
-	a.syncTextSettings(f.status.Settings)
-	a.saveTunDNS("")
-	if !f.called("tun dns ") {
-		t.Fatalf("clearing the tunnel DNS wasn't sent: %v", f.calls)
-	}
 }
 
 // Restore Defaults puts the daemon's defaults back, and leaves power and the privacy
@@ -409,8 +404,8 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 	}
 	for _, want := range []string{
 		"always on off", "lan off", "port 7890",
-		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8", "tun dns ",
-		"gateway 10.10.20.1/24", "interval 720", "log level warning",
+		"doh https://1.1.1.1/dns-query", "dns 1.1.1.1,8.8.8.8",
+		"gateway 198.18.0.1/30", "interval 720", "log level warning",
 	} {
 		if !f.called(want) {
 			t.Errorf("no %q in %v", want, f.calls)

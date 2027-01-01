@@ -270,7 +270,7 @@ message Settings {
   uint32 proxy_port = 6;        // mixed SOCKS5 + HTTP; default 7890
   string doh_dns = 7;           // DNS for everything except proxy server names; goes through the proxy
   repeated string dns_servers = 8; // plain DNS (IPs) for proxy server names; goes direct
-  repeated string tun_dns = 9;     // DNS the TUN interface advertises; empty means dns_servers
+  repeated string tun_dns = 9 [deprecated = true]; // never set: the TUN always uses the daemon's own resolver
   string tun_gateway = 10;         // IPv4 CIDR for the TUN interface
   uint32 sub_interval_minutes = 11; // background subscription refresh; a subscription's own interval wins
   string xray_log_level = 12;       // debug, info, warning, error, or none; default warning
@@ -295,7 +295,7 @@ message UpdateSettingsRequest {
   optional uint32 proxy_port = 3;
   optional string doh_dns = 4;
   StringList dns_servers = 5;
-  StringList tun_dns = 6;
+  StringList tun_dns = 6 [deprecated = true]; // ignored, as older clients may send it
   optional string tun_gateway = 7;
   optional uint32 sub_interval_minutes = 8; // 5 to 43200
   optional string xray_log_level = 9;       // debug, info, warning, error, or none

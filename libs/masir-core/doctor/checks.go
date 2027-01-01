@@ -623,8 +623,8 @@ func checkRouting(ctx context.Context, env Env) Result {
 
 // interfaceFor finds the network interface carrying ip. It looks at the
 // interface's own addresses first, then at point-to-point peers: macOS gives the
-// TUN its local address plus the gateway as the peer (utunN inet 10.10.20.2 -->
-// 10.10.20.1), and the peer is not part of net.Interface.Addrs.
+// TUN its local address plus the gateway as the peer (utunN inet 198.18.0.2 -->
+// 198.18.0.1), and the peer is not part of net.Interface.Addrs.
 func interfaceFor(ip string) (string, error) {
 	target := net.ParseIP(ip)
 	ifaces, err := net.Interfaces()

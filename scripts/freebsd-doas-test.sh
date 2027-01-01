@@ -138,7 +138,7 @@ leftovers() { # words
 			ok "$rule: a killed daemon's leftovers, without a terminal: masir says what to do" || bad "$rule: leftovers without a terminal: exit $code: $(said)"
 	fi
 	typed 'masir disconnect'
-	[ "$code" = 0 ] && [ "$(prompts)" = "$asks" ] && says "Name lookups use the network's own DNS again" && { [ -z "${1:-}" ] || says "$1"; } && ! grep -q '^nameserver 10.10.20.1' /etc/resolv.conf &&
+	[ "$code" = 0 ] && [ "$(prompts)" = "$asks" ] && says "Name lookups use the network's own DNS again" && { [ -z "${1:-}" ] || says "$1"; } && ! grep -q '^nameserver 198.18.0.1' /etc/resolv.conf &&
 		ok "$rule: masir disconnect removes them" || bad "$rule: leftovers: exit $code, $(prompts) prompts: $(said)"
 	typed 'masir daemon stop'
 	within 10 none_left || bad "$rule: a daemon stays"
@@ -287,7 +287,7 @@ for rule in "a new account, sudo alone" "a new account, doas is there"; do
 	explained 'masir daemon cleanup' 'masir daemon cleanup'
 	quiet 'masir daemon stop'
 	timeout --foreground -k 5 60 env -i HOME=/root PATH="$PATH" "$m" daemon cleanup >"$out" 2>&1 </dev/null
-	grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && bad "$rule: leftovers stay: $(said)" || ok "$rule: root's command removes them"
+	grep -q '^nameserver 198.18.0.1' /etc/resolv.conf && bad "$rule: leftovers stay: $(said)" || ok "$rule: root's command removes them"
 	lectured || bad "$rule: sudo has no lecture any more, so this proved nothing: $(said)"
 	chmod 4755 "$doas_bin"
 done

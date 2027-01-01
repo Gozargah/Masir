@@ -31,7 +31,6 @@ type Settings struct {
 	ProxyPort     int      `json:"proxyPort"`
 	DoHDNS        string   `json:"dohDns"`
 	DNSServers    []string `json:"dnsServers"`
-	TunDNS        []string `json:"tunDns"`
 	TunGateway    string   `json:"tunGateway"`
 	// SubIntervalMinutes is how often subscriptions refresh in the background, unless a
 	// subscription sets its own interval.
@@ -68,13 +67,18 @@ func ValidSubInterval(minutes int) error {
 // is selected; with no selection the composer still has to use direct. The proxy only
 // listens on this machine, and only while masir is on: sharing it with the network or
 // keeping it up when masir is off are choices the user makes.
+//
+// The tunnel's address comes from a range reserved for benchmarks (RFC 2544), which no home,
+// office or Docker network should be using, and holds just the two addresses Masir needs: the
+// gateway and the DNS endpoint after it. It applies where no settings were saved yet; a saved
+// address stays, since it may be one the person chose.
 func DefaultSettings() Settings {
 	return Settings{
 		Fallback:   FallbackProxy,
 		ProxyPort:  7890,
 		DoHDNS:     "https://1.1.1.1/dns-query",
 		DNSServers: []string{"1.1.1.1", "8.8.8.8"},
-		TunGateway: "10.10.20.1/24",
+		TunGateway: "198.18.0.1/30",
 
 		SubIntervalMinutes: 12 * 60,
 		XrayLogLevel:       "warning",
@@ -133,11 +137,9 @@ func (s Settings) Validate() error {
 	if len(s.DNSServers) == 0 {
 		return fmt.Errorf("at least one dns server is required: %w", ErrInvalid)
 	}
-	for _, list := range [][]string{s.DNSServers, s.TunDNS} {
-		for _, ip := range list {
-			if net.ParseIP(ip) == nil {
-				return fmt.Errorf("dns server %q must be an IP: %w", ip, ErrInvalid)
-			}
+	for _, ip := range s.DNSServers {
+		if net.ParseIP(ip) == nil {
+			return fmt.Errorf("dns server %q must be an IP: %w", ip, ErrInvalid)
 		}
 	}
 	if ip, _, err := net.ParseCIDR(s.TunGateway); err != nil || ip.To4() == nil {

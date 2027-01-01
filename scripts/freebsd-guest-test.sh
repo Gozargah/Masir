@@ -186,14 +186,14 @@ masir connect --yes --no-check >/dev/null
 pkill -9 -F /var/run/masird.pid
 pkill -9 -f 'masir/masir daemon run'
 sleep 1
-grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "a killed daemon leaves the system's resolver" || bad "nothing was left, so this proves nothing: $(tr '\n' ' ' </etc/resolv.conf)"
+grep -q '^nameserver 198.18.0.1' /etc/resolv.conf && ok "a killed daemon leaves the system's resolver" || bad "nothing was left, so this proves nothing: $(tr '\n' ' ' </etc/resolv.conf)"
 masir status --no-check >"$work/status"
 grep -q "names don't resolve" "$work/status" && ok "status says so" || bad "status: $(tail -4 "$work/status" | tr '\n' ' ')"
 masir status --json | grep -q '"leftover":{"dns":true' && ok "status --json says so" || bad "status --json: $(masir status --json | head -c 300)"
 masir doctor | sed 's/│//g' | tr -s ' \n' ' ' >"$work/doctor" # it wraps its lines
 grep -q "names don't resolve" "$work/doctor" && grep -q 'masir disconnect' "$work/doctor" && ok "doctor says so, and how to repair it" || bad "doctor: $(tail -6 "$work/doctor" | tr '\n' ' ')"
 masir disconnect >"$work/off"
-grep -q "Name lookups use the network's own DNS again" "$work/off" && ! grep -q '^nameserver 10.10.20.1' /etc/resolv.conf && ok "disconnect repairs it" || bad "disconnect: $(tr '\n' ' ' <"$work/off")"
+grep -q "Name lookups use the network's own DNS again" "$work/off" && ! grep -q '^nameserver 198.18.0.1' /etc/resolv.conf && ok "disconnect repairs it" || bad "disconnect: $(tr '\n' ' ' <"$work/off")"
 clean "after that"
 [ "$u" != root ] || ! cat "$work/status" "$work/doctor" "$work/off" | grep -iE 'sudo|doas|password' || bad "root reads about sudo, doas or a password"
 service masird onestart >/dev/null 2>&1

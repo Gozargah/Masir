@@ -347,7 +347,7 @@ func TestBuildInbounds(t *testing.T) {
 	if dns, _ := json.Marshal(settings["dns"]); string(dns) != `["`+localdns.Address()+`"]` {
 		t.Errorf("tun dns should be the local resolver, got %s", dns)
 	}
-	if gw, _ := json.Marshal(settings["gateway"]); string(gw) != `["10.10.20.1/24","fd00::1/64"]` {
+	if gw, _ := json.Marshal(settings["gateway"]); string(gw) != `["198.18.0.1/30","fd00::1/64"]` {
 		t.Errorf("tun gateway should include ipv4 and ipv6, got %s", gw)
 	}
 
@@ -1465,9 +1465,9 @@ func TestTunWithoutIPv6(t *testing.T) {
 	for _, tc := range []struct {
 		setting, gateway string
 	}{
-		{"", `["10.10.20.1/24"]`}, // ipv6.disable=1: the kernel has no such setting
-		{"1\n", `["10.10.20.1/24"]`},
-		{"0\n", `["10.10.20.1/24","fd00::1/64"]`},
+		{"", `["198.18.0.1/30"]`}, // ipv6.disable=1: the kernel has no such setting
+		{"1\n", `["198.18.0.1/30"]`},
+		{"0\n", `["198.18.0.1/30","fd00::1/64"]`},
 	} {
 		if tc.setting != "" {
 			if err := os.WriteFile(ipv6Setting, []byte(tc.setting), 0o600); err != nil {

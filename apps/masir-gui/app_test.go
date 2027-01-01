@@ -185,9 +185,6 @@ func (f *fakeDaemon) UpdateSettings(_ context.Context, r *pb.UpdateSettingsReque
 	if r.DnsServers != nil {
 		f.log("dns " + strings.Join(r.DnsServers.Values, ","))
 	}
-	if r.TunDns != nil {
-		f.log("tun dns " + strings.Join(r.TunDns.Values, ","))
-	}
 	if r.TunGateway != nil {
 		f.log("gateway " + *r.TunGateway)
 	}
@@ -238,7 +235,7 @@ func (f *fakeDaemon) GetSettings(context.Context, *pb.GetSettingsRequest, ...grp
 		ProxyPort:          7890,
 		DohDns:             "https://1.1.1.1/dns-query",
 		DnsServers:         []string{"1.1.1.1", "8.8.8.8"},
-		TunGateway:         "10.10.20.1/24",
+		TunGateway:         "198.18.0.1/30",
 		SubIntervalMinutes: 12 * 60,
 		XrayLogLevel:       "warning",
 		Analytics:          true,

@@ -51,7 +51,7 @@ App rules work, by name, path and folder. The daemon looks up a connection's pro
 
 ### DNS
 
-The daemon hands the tunnel's address (`10.10.20.1`) to `resolvconf`, exclusively, and takes it
+The daemon hands the tunnel's address (`198.18.0.1`) to `resolvconf`, exclusively, and takes it
 back on disconnect. A hand-written `/etc/resolv.conf` comes back too. There is no loopback
 listener, as Linux and macOS have.
 

@@ -151,9 +151,6 @@ func completeSettingKeys(_ *cobra.Command, args []string, _ string) ([]string, c
 	}
 	var out []string
 	for _, s := range settingsTable {
-		if s.deprecated {
-			continue
-		}
 		out = append(out, s.key+"\t"+s.desc)
 	}
 	return out, cobra.ShellCompDirectiveNoFileComp

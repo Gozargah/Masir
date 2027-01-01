@@ -40,9 +40,6 @@ func (s *Server) UpdateSettings(ctx context.Context, req *pb.UpdateSettingsReque
 		if req.DnsServers != nil {
 			set.DNSServers = req.DnsServers.Values
 		}
-		if req.TunDns != nil {
-			set.TunDNS = req.TunDns.Values
-		}
 		if req.TunGateway != nil {
 			set.TunGateway = *req.TunGateway
 		}
@@ -254,7 +251,6 @@ func toPBSettings(s store.Settings) *pb.Settings {
 		ProxyPort:     uint32(s.ProxyPort),
 		DohDns:        s.DoHDNS,
 		DnsServers:    s.DNSServers,
-		TunDns:        s.TunDNS,
 		TunGateway:    s.TunGateway,
 
 		SubIntervalMinutes: uint32(s.SubIntervalMinutes),

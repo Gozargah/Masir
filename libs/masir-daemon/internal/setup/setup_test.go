@@ -19,10 +19,10 @@ import (
 // The names and values are written in one place and read in another.
 func TestEverySettingIsReadAsItIsWritten(t *testing.T) {
 	want := store.Settings{Fallback: store.FallbackDirect, ProxyPort: 7000, RulesEnabled: false, AllowLAN: true, AlwaysOnProxy: true,
-		SubIntervalMinutes: 55, DoHDNS: "https://dns.example/q", DNSServers: []string{"9.9.9.9", "1.0.0.1"}, TunDNS: []string{"8.8.4.4"},
+		SubIntervalMinutes: 55, DoHDNS: "https://dns.example/q", DNSServers: []string{"9.9.9.9", "1.0.0.1"},
 		XrayLogLevel: "debug", Analytics: false, TunGateway: "10.9.9.1/24", UpdateChannel: store.UpdateChannelBeta}
 	written := setupfile.SettingsOf(&pb.Settings{Fallback: pb.Fallback_FALLBACK_DIRECT, ProxyPort: 7000, AllowLan: true, AlwaysOnProxy: true,
-		SubIntervalMinutes: 55, DohDns: "https://dns.example/q", DnsServers: want.DNSServers, TunDns: want.TunDNS,
+		SubIntervalMinutes: 55, DohDns: "https://dns.example/q", DnsServers: want.DNSServers,
 		XrayLogLevel: "debug", TunGateway: "10.9.9.1/24", UpdateChannel: pb.UpdateChannel_UPDATE_CHANNEL_BETA})
 	f := &setupfile.File{Version: 1, Settings: map[string]json.RawMessage{}}
 	for _, s := range written {
@@ -48,6 +48,17 @@ func TestEverySettingIsReadAsItIsWritten(t *testing.T) {
 	// `masir connect` decides.
 	if n := reflect.TypeFor[store.Settings]().NumField(); n != len(settings)+2 {
 		t.Errorf("%d settings are saved, and a setup file has %d", n, len(settings))
+	}
+}
+
+func TestAFileWithTheRetiredTunDNSStillApplies(t *testing.T) {
+	f, err := setupfile.Parse([]byte(`{"version":1,"settings":{"tunDns":["8.8.4.4"],"mixedPort":7000}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, problems := Read(t.Context(), f, nil)
+	if len(problems) > 0 || len(w.settings) != 1 || w.settings["mixedPort"] != "7000" {
+		t.Errorf("read %v, %q", w.settings, problems)
 	}
 }
 

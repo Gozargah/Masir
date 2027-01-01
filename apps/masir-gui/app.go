@@ -189,7 +189,6 @@ type app struct {
 	portEdited   bool   // the port field has been typed in
 	portErr      string // why the last port wasn't saved, until the next edit
 	dns          textSetting
-	tunDNS       textSetting
 	noticeMarked bool // the analytics notice has been shown and marked
 	restoreAsked bool // Restore Defaults waits for a confirmation, since restoreAt
 	restoreAt    time.Time

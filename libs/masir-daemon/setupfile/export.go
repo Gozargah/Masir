@@ -38,7 +38,6 @@ func SettingsOf(s *pb.Settings) []Setting {
 		{"subInterval", s.GetSubIntervalMinutes()},
 		{"dohDns", s.GetDohDns()},
 		{"dnsServers", list(s.GetDnsServers())},
-		{"tunDns", list(s.GetTunDns())},
 		{"logLevel", cmp.Or(s.GetXrayLogLevel(), "warning")},
 		{"analytics", s.GetAnalytics()},
 		{"gateway", s.GetTunGateway()},
@@ -94,7 +93,7 @@ func Export(ctx context.Context, c pb.DaemonServiceClient, allSettings bool) (f 
 			return nil, nil, err
 		}
 		def, _ := json.Marshal(defaults[i].Value)
-		if string(raw) == string(def) && (!allSettings || s.Key == "tunDns") { // deprecated: only what is set
+		if string(raw) == string(def) && !allSettings {
 			continue
 		}
 		f.Settings[s.Key] = raw
