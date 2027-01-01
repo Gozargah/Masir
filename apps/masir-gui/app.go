@@ -287,7 +287,8 @@ type app struct {
 	measuredOpen section            // the section that was open when mainHeight was measured
 	choosingElse bool               // the choices under "Everything else" are open
 	elseHeight   float32            // how tall they are when fully open
-	elseBase     float32            // the main page's height without them, as last measured at rest
+	elseBase     float32            // the main page's height without them, as last measured at rest; 0 while a list moves
+	rulesBase    float32            // the open rules without them, as last measured with them at rest
 	baseHeight   float32            // the main page's height with both lists closed
 	savedHeight  float32            // the base height last written to heightFile
 	heightFile   string             // where the drawn height is remembered across launches

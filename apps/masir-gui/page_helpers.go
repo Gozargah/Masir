@@ -302,14 +302,17 @@ func (a *app) accordion(key string, open bool, fn func()) {
 		ui.Watch(innerSize.Get, func(v, _ ui.Size) {
 			if v.Height > 0 {
 				a.natural[key] = v.Height
+				if key == "rules" && a.motion.elsePicker.settled() {
+					a.rulesBase = v.Height - a.motion.elsePicker.x*a.elseHeight
+				}
 			}
 		})
 		host.Style(s.Height(func() float64 {
 			f := progress()
-			if f >= 1 {
-				return float64(innerSize.Get().Height)
+			if size := innerSize.Get(); f >= 1 && (key != "rules" || a.motion.elsePicker.settled()) {
+				return float64(size.Height)
 			}
-			return float64(f * a.naturalHeight(key))
+			return float64(f * a.openHeight(key))
 		}), s.Opacity(func() float64 { return float64(progress()) }))
 	})
 }

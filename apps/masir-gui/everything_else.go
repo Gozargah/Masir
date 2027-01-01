@@ -146,7 +146,7 @@ func (a *app) elseChoice(p palette, f pb.Fallback, name, detail string, icon *ui
 		}))
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			label(name, sizeSubhead, 16, 600, p.text)
-			label(detail, sizeCaption, 15, 400, p.muted).Style(style.SingleLine(true))
+			label(detail, sizeCaption, 15, 400, p.muted)
 		})
 		ui.Box().Style(style.Width(16), style.Height(16), style.Radius(8), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Dynamic(func() style.Attr {
 			if picked() {

@@ -41,7 +41,10 @@ func (a *app) mainView(p palette) {
 		ui.Watch(col.Size().Get, func(size, prev ui.Size) {
 			if size.Height > 0 {
 				a.mainHeight, a.measuredOpen = size.Height, a.open
-				if a.motion.elsePicker.settled() {
+				switch {
+				case !a.motion.listsSettled():
+					a.elseBase = 0 // of a list on its way, and wrong once that is there
+				case a.motion.elsePicker.settled():
 					a.elseBase = size.Height - a.motion.elsePicker.x*a.elseHeight
 				}
 				a.measuredStar = a.starPromptInLayout()

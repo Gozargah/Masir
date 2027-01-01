@@ -173,3 +173,56 @@ func TestClosingTheRulesClosesTheChoices(t *testing.T) {
 		t.Fatal("the choices stayed open")
 	}
 }
+
+// Whenever the choices open or close, also while the rules are still on their way, the window
+// is as tall as the page drawn in it: neither cuts the footer off nor runs ahead of it.
+func TestChoicesMovingWithTheRulesKeepTheWindowExact(t *testing.T) {
+	const frame = 16 * time.Millisecond
+	follow := func(t *testing.T, what string, a *app, tt *ui.Tester, asked *float32) {
+		t.Helper()
+		for i := range 80 {
+			*asked = 0
+			tt.Advance(frame)
+			if *asked > 0 && abs32(*asked-a.mainHeight) > 0.5 {
+				t.Fatalf("%s, frame %d: the window is %v, the page %v", what, i, *asked, a.mainHeight)
+			}
+		}
+		if !a.motion.settled() {
+			t.Fatalf("%s: still moving", what)
+		}
+	}
+	during := 0
+	for wait := range 16 {
+		a := newTestApp(ukServers())
+		tt := tester(a)
+		tt.Resize(float32(panelWidth), 900)
+		tt.Frame()
+		a.motion.instant = false
+		var asked float32
+		a.onHeight, a.frameSize = func(h float32) { asked = h }, true
+		if err := tt.Click("RULES"); err != nil {
+			t.Fatal(err)
+		}
+		for range wait {
+			tt.Advance(frame)
+		}
+		moving := !a.motion.listsSettled()
+		if tt.Click("Everything else") != nil {
+			continue // not unfolded far enough to be clicked
+		}
+		if moving {
+			during++
+		}
+		follow(t, "opening", a, tt, &asked)
+		if !a.choosingElse {
+			t.Fatalf("after %d frames the choices didn't open", wait)
+		}
+		if err := tt.Click("RULES"); err != nil {
+			t.Fatal(err)
+		}
+		follow(t, "closing both", a, tt, &asked)
+	}
+	if during == 0 {
+		t.Fatal("no click came while the rules were moving")
+	}
+}
