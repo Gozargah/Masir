@@ -212,6 +212,9 @@ func (a *app) settingToggle(p palette, key, title, hint string, on bool, set fun
 			} else {
 				label(hint, sizeCaption, 14.85, 400, p.muted)
 			}
+			if key == "analytics" {
+				analyticsDetails(p)
+			}
 		})
 	})
 }
@@ -509,9 +512,7 @@ func (a *app) loggingSection(p palette) {
 func (a *app) privacySection(p palette) {
 	titled(p, "PRIVACY", nil, func() {
 		cardBox(p, func() {
-			a.settingToggle(p, "analytics", "Anonymous Analytics",
-				"Sends anonymous usage and crash data to help improve Masir. It never includes addresses, names, or the sites you visit.",
-				a.analyticsOn(), a.setAnalytics)
+			a.settingToggle(p, "analytics", "Anonymous Analytics", analyticsHint, a.analyticsOn(), a.setAnalytics)
 			a.analyticsPendingWarning(p, true)
 		})
 	})

@@ -237,6 +237,18 @@ func (a *app) onboardingService(p palette) {
 	})
 }
 
+// What Settings says about analytics, and the walkthrough, whose last step has room for two
+// lines. docs/telemetry.md, which analyticsDetails opens, lists all that is sent: what these
+// promise has to be true there.
+const (
+	analyticsHint      = "Share anonymous usage and error reports to help fix problems. Never includes the sites you visit or any personal data."
+	analyticsShortHint = "Share anonymous usage and error reports. Never the sites you visit or personal data."
+)
+
+func analyticsDetails(p palette) {
+	ui.Link("What is sent ↗", docsTelemetryURL).Style(style.FontSize(sizeCaption), style.FixedLineHeight(15), style.FontWeight(500), style.TextColor(p.accent))
+}
+
 func (a *app) onboardingAnalytics(p palette) {
 	ui.Column().Style(style.Padding(7, 12), style.Gap(3)).Children(func() {
 		ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
@@ -246,8 +258,8 @@ func (a *app) onboardingAnalytics(p palette) {
 				a.refreshUI()
 			}, binding(a, a.analyticsOn))
 		})
-		label("Help improve Masir with anonymous usage and error reports. No sites or IPs.", sizeCaption, 15, 400, p.muted)
-		ui.Link("What is sent ↗", docsTelemetryURL).Style(style.FontSize(sizeCaption), style.FixedLineHeight(15), style.FontWeight(500), style.TextColor(p.accent))
+		label(analyticsShortHint, sizeCaption, 15, 400, p.muted)
+		analyticsDetails(p)
 		a.analyticsPendingWarning(p, false)
 	})
 }
