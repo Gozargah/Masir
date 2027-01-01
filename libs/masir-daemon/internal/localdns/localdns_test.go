@@ -185,6 +185,11 @@ func TestEndpoint(t *testing.T) {
 	if err != nil || got != "10.10.20.2:53" {
 		t.Fatalf("Endpoint = %q, %v", got, err)
 	}
+	// A /30 is the smallest network with room for both, and the default.
+	got, err = Endpoint("198.18.0.1/30")
+	if err != nil || got != "198.18.0.2:53" {
+		t.Fatalf("Endpoint of a /30 = %q, %v", got, err)
+	}
 	if _, err := Endpoint("10.10.20.1/32"); err == nil {
 		t.Fatal("expected error for /32 gateway")
 	}

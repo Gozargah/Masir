@@ -3,7 +3,7 @@
 Masir runs a loopback DNS listener at `127.0.0.1:53`. The privileged daemon sets
 enabled physical network services in the current network location to use that
 listener while Masir's TUN runs. The listener forwards every query to the TUN
-DNS endpoint derived from the TUN gateway (`10.10.20.1/24` -> `10.10.20.2:53`),
+DNS endpoint derived from the TUN gateway (`198.18.0.1/30` -> `198.18.0.2:53`),
 where Xray's `dns-out` applies the DoH-over-proxy and IPv4-only policy.
 
 A loopback resolver is also what lets Masir coexist with Tailscale. Tailscale's
@@ -149,7 +149,7 @@ The policy itself lives in Xray's shared DNS outbound (`dnsOutbound` in
 
 Use `scutil --dns` to inspect the effective resolver configuration. Capture UDP and
 TCP port 53 on the current physical interface and Masir's actual utun interface.
-Compare `dig @127.0.0.1 example.com`, `dig @10.10.20.2 example.com`,
+Compare `dig @127.0.0.1 example.com`, `dig @198.18.0.2 example.com`,
 `dig +tcp ...`, and a fresh lookup through `dns-sd -G v4v6 <hostname>` or an
 application using the system resolver. Cached answers produce no packets. Verify
 Xray's logs show `dns-out` and the intended DoH proxy route. With Tailscale

@@ -107,7 +107,7 @@ var settingsTable = []setting{
 		get: func(s *pb.Settings) string { return s.GetTunGateway() },
 		validate: func(v string) error {
 			if ip, _, err := net.ParseCIDR(v); err != nil || ip.To4() == nil {
-				return fail("enter an IPv4 CIDR, like 10.10.20.1/24")
+				return fail("enter an IPv4 CIDR, like 198.18.0.1/30")
 			}
 			return nil
 		},

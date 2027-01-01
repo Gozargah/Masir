@@ -68,13 +68,18 @@ func ValidSubInterval(minutes int) error {
 // is selected; with no selection the composer still has to use direct. The proxy only
 // listens on this machine, and only while masir is on: sharing it with the network or
 // keeping it up when masir is off are choices the user makes.
+//
+// The tunnel's address comes from a range reserved for benchmarks (RFC 2544), which no home,
+// office or Docker network should be using, and holds just the two addresses Masir needs: the
+// gateway and the DNS endpoint after it. It applies where no settings were saved yet; a saved
+// address stays, since it may be one the person chose.
 func DefaultSettings() Settings {
 	return Settings{
 		Fallback:   FallbackProxy,
 		ProxyPort:  7890,
 		DoHDNS:     "https://1.1.1.1/dns-query",
 		DNSServers: []string{"1.1.1.1", "8.8.8.8"},
-		TunGateway: "10.10.20.1/24",
+		TunGateway: "198.18.0.1/30",
 
 		SubIntervalMinutes: 12 * 60,
 		XrayLogLevel:       "warning",

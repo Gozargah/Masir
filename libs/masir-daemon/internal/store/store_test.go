@@ -382,6 +382,27 @@ func TestSettingsFromBeforeTheRulesSwitchKeepRulesOn(t *testing.T) {
 	}
 }
 
+// The default tunnel address has changed before: that is for settings not saved yet, never for
+// an address in the file.
+func TestASavedGatewayOutlivesAChangeOfTheDefault(t *testing.T) {
+	dir := t.TempDir()
+	for saved, want := range map[string]string{
+		`{"tunGateway":"10.10.20.1/24"}`: "10.10.20.1/24",
+		`{"proxyPort":7000}`:             DefaultSettings().TunGateway,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, settingsFile), []byte(saved), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		st, err := Load(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Settings.TunGateway != want {
+			t.Errorf("%s: gateway = %s, want %s", saved, st.Settings.TunGateway, want)
+		}
+	}
+}
+
 func TestAlterRuleKeepsWhatHappensWhenThePinIsGone(t *testing.T) {
 	yes, no := true, false
 	pin := Target{Kind: TargetConfig, SubscriptionID: "s", ConfigID: "a"}

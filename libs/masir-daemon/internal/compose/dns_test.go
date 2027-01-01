@@ -180,7 +180,7 @@ func TestOtherDNSQueriesUseDoHThroughTheSelectedServer(t *testing.T) {
 	}
 	ask := func(t *testing.T, inst *xray.Core, network string, qtype uint16) *dns.Msg {
 		t.Helper()
-		conn, err := inst.Dial(context.Background(), network, "10.10.20.2:53")
+		conn, err := inst.Dial(context.Background(), network, "198.18.0.2:53")
 		if err != nil {
 			t.Fatal(err)
 		}

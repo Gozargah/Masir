@@ -27,7 +27,7 @@ import (
 // that save them, and the login and port actions. settings_view.go draws the page.
 
 // defaultGateway is the tunnel's out-of-the-box address, as the daemon defines it.
-const defaultGateway = "10.10.20.1/24"
+const defaultGateway = "198.18.0.1/30"
 
 // enterSettings refreshes what the settings page shows as it opens.
 func (a *app) enterSettings() {

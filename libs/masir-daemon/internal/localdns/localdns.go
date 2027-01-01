@@ -26,7 +26,7 @@ func Address() string { return corelocaldns.Address() }
 func ListenAddress() string { return corelocaldns.ListenAddress() }
 
 // Endpoint returns the DNS endpoint inside Xray's TUN for gateway, the TUN's
-// gateway address plus one (e.g. 10.10.20.1/24 -> 10.10.20.2:53).
+// gateway address plus one (e.g. 198.18.0.1/30 -> 198.18.0.2:53).
 func Endpoint(gateway string) (string, error) {
 	prefix, err := netip.ParsePrefix(gateway)
 	if err != nil || !prefix.Addr().Is4() {
