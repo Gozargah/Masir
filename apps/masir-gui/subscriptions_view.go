@@ -266,6 +266,8 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			}
 			if action == "edit" && a.path == editSubscriptionPath {
 				a.goBack()
+			} else if action == "reset-order" {
+				a.notifyBriefly("Order reset") // the rows that moved may be out of sight
 			} else if action == "remove" {
 				a.removeFavouritesForSubscription(id)
 				for a.path != mainPath && a.router.CanGoBack() {

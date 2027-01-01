@@ -507,6 +507,14 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	if _, ok := tt.Find(reset); ok {
 		t.Fatal("a reset is still offered")
 	}
+	if !tt.HasText("Order reset") {
+		t.Fatalf("nothing says it was reset: %q", a.notices)
+	}
+	tt.MoveTo(ui.Point{X: 2, Y: 2})
+	tt.Advance(1300 * time.Millisecond)
+	if tt.HasText("Order reset") || len(a.notices) != 0 {
+		t.Fatalf("the confirmation stays: %q", a.notices)
+	}
 }
 
 // A provider that doesn't answer keeps a refresh going for a minute and more. The order can be
@@ -625,7 +633,7 @@ func TestAResetWaitsForAServerMove(t *testing.T) {
 		if want := []string{"a:a4>a1", "a:a3>a4", "a:reset", "a:a2>a1"}; !slices.Equal(d.moves, want) {
 			t.Fatalf("sent %q, want %q", d.moves, want)
 		}
-		if shownServers(a) != want || a.subscriptionPage.busy || len(a.notices) != 0 || len(a.serverOrders) != 0 {
+		if shownServers(a) != want || a.subscriptionPage.busy || !slices.Equal(a.notices, []string{"Order reset"}) || len(a.serverOrders) != 0 {
 			t.Fatalf("servers = %s, want %s; notices %q, still waiting for %v", shownServers(a), want, a.notices, a.serverOrders)
 		}
 	}

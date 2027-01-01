@@ -11,6 +11,7 @@ import (
 // notice is one message in a.notices, which holds the ids in the order they were raised.
 type notice struct {
 	title, hint, kind string
+	timeout           time.Duration // in place of the kind's, if set
 	// rev changes each time the message is raised, so a repeat shows anew.
 	rev uint64
 	// sent names the toast showing it, or 0. A toast that was replaced must not take
@@ -34,6 +35,11 @@ func (a *app) notify(message string)        { a.queueNotice(message, "info") }
 func (a *app) notifyError(message string)   { a.queueNotice(message, "error") }
 func (a *app) notifyWarning(message string) { a.queueNotice(message, "warning") }
 func (a *app) notifySuccess(message string) { a.queueNotice(message, "success") }
+
+// notifyBriefly confirms a click whose result may be out of sight, in a word or two.
+func (a *app) notifyBriefly(message string) {
+	a.raiseNotice(message, notice{title: message, kind: "success", timeout: 1200 * time.Millisecond})
+}
 
 func (a *app) queueNotice(message, kind string) {
 	a.raiseNotice(message, notice{title: message, kind: kind})
@@ -152,7 +158,11 @@ func (a *app) watchNotices() {
 			sent := a.noticeSeq
 			n.sent = sent
 			c.CloseToast(id) // a repeat goes last, where the newest shows
-			c.AddToast(ui.Toast{ID: id, Title: n.title, Description: n.hint, Type: n.kind, Timeout: noticeTimeout(n.kind), OnClose: func() {
+			timeout := n.timeout
+			if timeout == 0 {
+				timeout = noticeTimeout(n.kind)
+			}
+			c.AddToast(ui.Toast{ID: id, Title: n.title, Description: n.hint, Type: n.kind, Timeout: timeout, OnClose: func() {
 				if now := a.noticeByID[id]; now == nil || now.sent != sent {
 					return
 				}

@@ -306,6 +306,12 @@ func TestSnapshots(t *testing.T) {
 		{"subscription-details-order-light", false, subscriptionServersOrderSnapshot},
 		{"subscription-details-reset-dark", true, subscriptionResetSnapshot},
 		{"subscription-details-reset-light", false, subscriptionResetSnapshot},
+		{"subscription-order-reset", true, func(a *app, tt *ui.Tester) {
+			a.openSubscription("s1")
+			tt.Frame()
+			a.raiseNotice("Order reset", notice{title: "Order reset", kind: "success", timeout: time.Minute})
+			tt.Frame()
+		}},
 		{"subscriptions-refresh-failed", true, func(a *app, tt *ui.Tester) {
 			a.openPage(subscriptionsPath)
 			tt.Frame()
