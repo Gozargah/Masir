@@ -25,26 +25,38 @@ func (a *app) settingsView(p palette) {
 				a.troubleshootingSection(p)
 				a.privacySection(p)
 				a.systemSection(p)
-				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true)).Children(func() {
-					ui.Row().Style(style.Justify(style.SpaceBetween), style.Align(style.Start), style.Width(style.Fill), style.Gap(tw(0.5)), style.Grow(1)).Children(func() {
-						ui.Column().Style(style.Gap(tw(0.2))).Children(func() {
-							label("Masir GUI "+versionLabel(a.version), sizeSubhead, 18, 500, p.text)
-							ui.Row().Style(style.Gap(tw(2))).Children(func() {
-								ui.Link("GitHub ↗", repoURL).Style(style.FontSize(10), style.FixedLineHeight(13), style.FontWeight(400), style.TextColor(p.accent))
+				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+					ui.Column().Style(style.Width(style.Fill), style.Gap(tw(0.5))).Children(func() {
+						line := func(build func()) {
+							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(tw(2))).Children(build)
+						}
+						version := func(text func() string) ui.Element {
+							return ui.Text(func() string { a.uiRevision.Get(); a.uiStatus.Get(); return text() }).Style(style.SingleLine(true), style.MinWidth(0), style.Shrink(1))
+						}
+						line(func() {
+							for _, text := range []func() string{
+								func() string { return "GUI " + versionLabel(a.version) },
+								func() string { return "Daemon " + versionLabel(a.status.GetVersion()) },
+							} {
+								version(text).Style(style.FontSize(sizeCaption), style.FixedLineHeight(16), style.FontWeight(500), style.TextColor(p.text))
+							}
+						})
+						line(func() {
+							version(func() string {
+								if v := a.status.GetXrayVersion(); v != "" {
+									return "Xray " + versionLabel(v)
+								}
+								return "" // unknown until the daemon has answered
+							}).Style(style.FontSize(sizeMicro), style.FixedLineHeight(14), style.TextColor(p.muted))
+							ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+								ui.Link("GitHub ↗", repoURL).Style(style.FontSize(sizeMicro), style.FixedLineHeight(14), style.FontWeight(400), style.TextColor(p.accent))
+								label("·", sizeMicro, 14, 400, p.muted).Role(ui.RoleNone)
 								licenses := ui.ButtonBase().Key("licenses").Label("Licenses").Style(style.Padding(0), style.Cursor(style.CursorPointer))
-								licenses.Children(func() { label("Licenses", 10, 13, 400, p.accent) })
+								licenses.Children(func() { label("Licenses", sizeMicro, 14, 400, p.accent) })
 								licenses.OnClick(func() {
 									defer a.refreshUI()
 									a.openLicenses()
 								})
-							})
-						})
-						ui.Dynamic(func() {
-							a.uiRevision.Get()
-							a.uiStatus.Get()
-							ui.Column().Style(style.Gap(tw(0.5))).Children(func() {
-								mono("Daemon: "+versionLabel(a.status.GetVersion()), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
-								mono("xray: v"+a.status.GetXrayVersion(), sizeMicro, 13, 400, p.muted).Style(style.MaxLines(2))
 							})
 						})
 					})
@@ -55,7 +67,7 @@ func (a *app) settingsView(p palette) {
 					})
 				})
 				ui.Column().Style(style.Padding(0, 0, tw(4))).Children(func() {
-					button("quit", "Quit Masir", false, false, false, p).OnClick(func() {
+					thinButton("quit", "Quit Masir", false, false, false, p).OnClick(func() {
 						defer a.refreshUI()
 						quit()
 					})
