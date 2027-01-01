@@ -26,7 +26,8 @@ func (a *app) settingsView(p palette) {
 				a.privacySection(p)
 				a.systemSection(p)
 				ui.Column().Key("app").Style(style.Gap(tw(3)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-					ui.Column().Style(style.Width(style.Fill), style.Gap(tw(0.5))).Children(func() {
+					// Inset a little: text at the very edge looks wider than the cards, whose corners are round.
+					ui.Column().Style(style.Width(style.Fill), style.Padding(0, tw(1)), style.Gap(tw(0.5))).Children(func() {
 						line := func(build func()) {
 							ui.Row().Style(style.Width(style.Fill), style.Justify(style.SpaceBetween), style.Align(style.Center), style.Gap(tw(2))).Children(build)
 						}
