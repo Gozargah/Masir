@@ -68,7 +68,8 @@ between machines. Without a `subscription` it is one of your own `servers`. When
 servers there have the same name, `number` picks one: `1` is the first in
 the provider's own order.
 
-A field masir doesn't know is an error, so a typing mistake can't leave something out.
+A field masir doesn't know is an error, so a typing mistake can't leave something out. The
+one exception is the setting `tunDns`, which older versions exported: it did nothing, and is ignored.
 
 ### What isn't in it
 
