@@ -316,7 +316,8 @@ subscriptions while smoke-testing unless that is the change under test.
   under itself. What is left: a confirmation nothing else gives (2 s, a pill) and a problem
   (4 s or 6 s). Toasts stay above the page's footer (`toastInset`). `a.notices` outlives the
   window, so `shell.stop` drops what was seen; a problem raised while the panel is closed
-  waits for the next open.
+  waits for the next open. A change of page takes its toasts down (`leaveNotices`): raise one
+  for the page that opens after `goBack` or `openPage`, not before.
 - **Inputs belong inside their box.** Build a container, then create its input inside
   `box.Children(func() { ... })`. An input created just before `box.Children` is a sibling
   of the box, so its text is positioned somewhere else. This has bitten the port field and

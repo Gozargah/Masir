@@ -678,19 +678,19 @@ func (a *app) importServers(doc string) {
 				}
 				return
 			}
-			if res.GetSkipped() > 0 {
+			if same {
+				a.configText = ""
+				a.query, a.open = "", sectionServers
+				a.showLocalServers(res.GetSubscriptionId())
+				a.goBack()
+			}
+			if res.GetSkipped() > 0 { // after the page changed, which takes toasts with it
 				n := len(res.GetConfigs())
 				msg := fmt.Sprintf("%d servers added to My Servers", n)
 				if n == 1 {
 					msg = "Server added to My Servers"
 				}
 				a.notifyWarning(fmt.Sprintf("%s. %d skipped because Xray can't use them.", msg, res.GetSkipped()))
-			}
-			if same {
-				a.configText = ""
-				a.query, a.open = "", sectionServers
-				a.showLocalServers(res.GetSubscriptionId())
-				a.goBack()
 			}
 			a.refreshLists()
 		})

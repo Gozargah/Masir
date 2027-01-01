@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -327,47 +328,95 @@ func (a *app) savedLatencies(parent context.Context, id string) map[string]*pb.L
 
 // Refresh state is per subscription, so cards and Details share progress without
 // coupling background completions to whichever page is currently open.
-func (a *app) refreshSubscription(id string) {
-	if a.subscriptionRefreshing[id] || (a.subscriptionPage.id == id && a.subscriptionPage.busy) {
-		return
-	}
+func (a *app) refreshSubscription(id string) { a.refreshSubscriptions(id) }
+
+// refreshSubscriptions refreshes those that aren't being refreshed already. What fails is
+// reported once, when all have answered.
+func (a *app) refreshSubscriptions(ids ...string) {
 	if a.subscriptionRefreshing == nil {
 		a.subscriptionRefreshing = make(map[string]bool)
 	}
-	a.subscriptionRefreshing[id] = true
-	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
-		_, err := a.d.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id})
-		a.postUI(func() {
-			delete(a.subscriptionRefreshing, id)
-			a.refreshLists() // failed fetches also change last_error and checked_at
-			if a.subscriptionPage.id == id && a.path == subscriptionDetailsPath {
-				st := &a.subscriptionPage
-				st.err = ""
-				st.refreshFailed = err != nil
-				if err != nil {
-					sub := a.selectedSubscription()
-					st.refreshCheckedAt = sub.GetCheckedAtMs()
-					recordFailure("Refresh subscription", err.Error())
-					st.err = failure.RefreshHint(err, len(sub.GetConfigs()) > 0)
+	var started []string
+	for _, id := range ids {
+		if a.subscriptionRefreshing[id] || (a.subscriptionPage.id == id && a.subscriptionPage.busy) {
+			continue
+		}
+		a.subscriptionRefreshing[id] = true
+		started = append(started, id)
+	}
+	left := len(started)
+	var failed []failedRefresh
+	for _, id := range started {
+		a.async(func() {
+			ctx, cancel := rpc()
+			defer cancel()
+			_, err := a.d.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id})
+			a.postUI(func() {
+				sub := a.subscriptionByID(id) // nil if it was removed meanwhile, which says enough
+				delete(a.subscriptionRefreshing, id)
+				a.refreshLists() // failed fetches also change last_error and checked_at
+				if hint := a.refreshAnswered(id, err); hint != "" && sub != nil {
+					failed = append(failed, failedRefresh{id, subscriptionName(sub), hint})
 				}
-				return
-			}
-			if err != nil {
-				recordFailure("Refresh subscription", err.Error())
-				saved := false
-				for _, sub := range a.subscriptions.subscriptions {
-					if sub.Id == id {
-						saved = len(sub.GetConfigs()) > 0
-						break
-					}
+				if left--; left == 0 {
+					a.reportFailedRefreshes(failed)
 				}
-				hint := failure.RefreshHint(err, saved)
-				a.actionErrorFor("refresh-"+id+"-"+hint, "Couldn't refresh the subscription", hint)
-			}
+			})
 		})
-	})
+	}
+}
+
+// failedRefresh is a subscription that couldn't be refreshed, and why.
+type failedRefresh struct{ id, name, hint string }
+
+// refreshAnswered takes the daemon's answer. It returns why a refresh failed, unless the
+// page of that subscription is open, which says so itself.
+func (a *app) refreshAnswered(id string, err error) (hint string) {
+	sub := a.subscriptionByID(id)
+	if err != nil {
+		recordFailure("Refresh subscription", err.Error())
+		hint = failure.RefreshHint(err, len(sub.GetConfigs()) > 0)
+	}
+	if a.subscriptionPage.id != id || a.path != subscriptionDetailsPath {
+		return hint
+	}
+	st := &a.subscriptionPage
+	st.err, st.refreshFailed = hint, err != nil
+	if err != nil {
+		st.refreshCheckedAt = sub.GetCheckedAtMs()
+	}
+	return ""
+}
+
+// reportFailedRefreshes names the subscriptions in one toast.
+func (a *app) reportFailedRefreshes(failed []failedRefresh) {
+	switch len(failed) {
+	case 0:
+		return
+	case 1:
+		f := failed[0]
+		a.actionErrorFor("refresh-"+f.id+"-"+f.hint, "Couldn't refresh "+f.name, f.hint)
+		return
+	}
+	const named = 3 // more would fill the panel
+	names, hint := "", failed[0].hint
+	for i, f := range failed {
+		if f.hint != hint {
+			hint = "Open one to see why."
+		}
+		switch {
+		case i == 0:
+			names = f.name
+		case i < named && i < len(failed)-1:
+			names += ", " + f.name
+		case i < named:
+			names += " and " + f.name
+		}
+	}
+	if more := len(failed) - named; more > 0 {
+		names += fmt.Sprintf(" and %d more", more)
+	}
+	a.actionErrorFor("refresh-several", fmt.Sprintf("Couldn't refresh %d subscriptions", len(failed)), names+". "+hint)
 }
 
 func (a *app) addSubscription() {

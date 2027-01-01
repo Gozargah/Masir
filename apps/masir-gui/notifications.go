@@ -105,6 +105,22 @@ func (a *app) forgetSeenNotices() {
 	bump(a.uiNotices)
 }
 
+// leaveNotices takes down the toasts of the page being left, so a message for the page that
+// opens is raised after the change. A problem raised while the panel is hidden hasn't shown
+// yet, and waits for it to open.
+func (a *app) leaveNotices() {
+	shown := false
+	for _, id := range slices.Clone(a.notices) {
+		if a.noticeByID[id].sent != 0 {
+			a.dropNotice(id)
+			shown = true
+		}
+	}
+	if shown {
+		bump(a.uiNotices)
+	}
+}
+
 // watchNotices keeps the window's toasts the same as a.notices. While the panel is hidden
 // it shows none: their time would pass with nobody looking.
 func (a *app) watchNotices() {

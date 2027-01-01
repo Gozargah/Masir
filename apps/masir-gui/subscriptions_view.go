@@ -153,9 +153,11 @@ func (a *app) subscriptionsBody(p palette) {
 			a.pageHeader(p, "Subscriptions", func() {
 				iconButton("subscriptions-refresh-all", iconRefresh, "Refresh all subscriptions", p, iconSM, variantGhost, 16).OnClick(func() {
 					defer a.refreshUI()
-					for _, sub := range subs {
-						a.refreshSubscription(sub.Id)
+					ids := make([]string, len(subs))
+					for i, sub := range subs {
+						ids[i] = sub.Id
 					}
+					a.refreshSubscriptions(ids...)
 				})
 			}, add)
 		})
