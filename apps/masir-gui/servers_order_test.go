@@ -509,6 +509,29 @@ func TestSubscriptionPageReordersAndResets(t *testing.T) {
 	}
 }
 
+// A provider that doesn't answer keeps a refresh going for a minute and more. The order can be
+// reset meanwhile: a click that did nothing looked like a broken button.
+func TestResetDuringARefresh(t *testing.T) {
+	a, d, tt := orderedServers(t)
+	a.openSubscription("a")
+	tt.Frame()
+	a.moveOrder(a.serverOrder("a"), orderMove{[]string{"a4"}, "a1"})
+	tt.Frame()
+	async := a.async
+	var refresh func()
+	a.async = func(fn func()) { refresh = fn }
+	a.refreshSubscription("a")
+	a.async = async
+	tt.Frame()
+	click(t, tt, "Reset to the provider's order")
+	if want := []string{"a:a4>a1", "a:reset"}; !slices.Equal(d.moves, want) || !a.subscriptionRefreshing["a"] {
+		t.Fatalf("sent %q, want %q; refreshing %v", d.moves, want, a.subscriptionRefreshing)
+	}
+	if want := "a1 a2 a3 a4 m1 m2 b1 b2 b3"; shownServers(a) != want || a.subscriptionPage.busy || refresh == nil {
+		t.Fatalf("servers = %s, want %s", shownServers(a), want)
+	}
+}
+
 // The reset ends the list, as the fastest server's button does on the main page: a long list
 // starts with its servers, and shows all of it when scrolled down.
 func TestResetEndsALongList(t *testing.T) {

@@ -126,9 +126,11 @@ func (a *app) subscriptionDetailsBody(p palette) {
 // there is one.
 func (a *app) resetServerOrder(p palette) {
 	listEndArea(p, style.Margin(0, -6, -6), func() {
-		listEndButton("reset-server-order", iconUndo, "Reset to the provider's order", p).OnClick(func() {
-			defer a.refreshUI()
-			a.subscriptionAction("reset-order", nil)
+		ui.DynamicOn(binding(a, func() bool { return a.subscriptionPage.busy }), func(busy bool) {
+			listEndButton("reset-server-order", iconUndo, "Reset to the provider's order", p).Disabled(busy).OnClick(func() {
+				defer a.refreshUI()
+				a.subscriptionAction("reset-order", nil)
+			})
 		})
 		listEndLine("You arranged these servers yourself", p.muted)
 	})

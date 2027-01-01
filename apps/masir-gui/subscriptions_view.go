@@ -205,7 +205,9 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		return
 	}
 	st := &a.subscriptionPage
-	if st.busy || a.subscriptionRefreshing[st.id] {
+	// The order is beside the servers, so a refresh, which can take a minute, doesn't hold a
+	// reset up.
+	if st.busy || (a.subscriptionRefreshing[st.id] && action != "reset-order") {
 		return
 	}
 	id, session, nav := st.id, st.session, a.navRev
