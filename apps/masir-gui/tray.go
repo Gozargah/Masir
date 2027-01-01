@@ -14,8 +14,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-
-	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 // trayLit is what the icon and the tooltip show: like the header, the person's choice
@@ -240,7 +238,7 @@ func (a *app) trayMenuState() string {
 		active = k.sub + "/" + k.cfg
 	}
 	f := a.trayFooterState()
-	return fmt.Sprintf("%s|%s|%s|%s|%t|%d|%d|%d", active, f.columnsSubtitle(), f.tone, a.trayNotice, a.starHistory.Starred, a.favouritesRev, a.serverRowsRev, a.fallback())
+	return fmt.Sprintf("%s|%s|%s|%s|%t|%d|%d|%d|%s", active, f.columnsSubtitle(), f.tone, a.trayNotice, a.starHistory.Starred, a.favouritesRev, a.serverRowsRev, a.fallback(), a.elseName())
 }
 
 // syncTrayMenu refreshes the native menu on screen, or rebuilds the persistent Linux one.
@@ -257,19 +255,19 @@ func (a *app) syncTrayMenu() {
 }
 
 func (a *app) tooltip() string {
-	mode := "Tunnel"
-	if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
-		mode = "Direct"
+	if !a.trayLit() {
+		return "Masir: Disconnected"
 	}
-	if a.trayLit() {
-		s := fmt.Sprintf("Masir: Connected · %s", mode)
-		if srv, ok := a.active(); ok {
-			_, name, _ := serverDisplay(srv)
-			s += " (" + name + ")"
+	text := "Masir: Connected"
+	if s, ok := a.active(); ok {
+		if _, title, _ := serverDisplay(s); title != "" {
+			text += " · " + title
 		}
-		return s
 	}
-	return "Masir: Disconnected · " + mode
+	if a.elseDirect() { // the proxy goes without saying, as in the panel
+		text += " · " + a.elseName() + ": " + elseGoesDirect
+	}
+	return text
 }
 
 // trayGreen is the logo while masir is on, the same green as the status dot.

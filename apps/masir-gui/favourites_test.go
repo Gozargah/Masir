@@ -606,8 +606,8 @@ func TestTrayMenuShowsFirstFiveFavouritesGroup(t *testing.T) {
 	if totalFavs != 12 || visibleFavs != 5 {
 		t.Fatalf("favourite items = %d (visible %d), want 12 rows with 5 visible", totalFavs, visibleFavs)
 	}
-	if items[17].Type != mygo.MenuItemSeparator || !items[18].Disabled || items[19].Label != "Tunnel" || items[20].Label != "Direct" {
-		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Tunnel/Direct", items[17:21])
+	if items[17].Type != mygo.MenuItemSeparator || !items[18].Disabled || items[19].Label != "Proxy" || items[20].Label != "Direct" {
+		t.Fatalf("after favourites = %+v, want separator, routing heading and flat Proxy/Direct", items[17:21])
 	}
 	if items[21].Type != mygo.MenuItemSeparator {
 		t.Fatalf("want separator after routing choices: %+v", items[21])

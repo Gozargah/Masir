@@ -285,6 +285,9 @@ type app struct {
 	measuredStar bool               // mainHeight includes the optional star row
 	mainHeight   float32            // the main page's height as last measured
 	measuredOpen section            // the section that was open when mainHeight was measured
+	choosingElse bool               // the choices under "Everything else" are open
+	elseHeight   float32            // how tall they are when fully open
+	elseBase     float32            // the main page's height without them, as last measured at rest
 	baseHeight   float32            // the main page's height with both lists closed
 	savedHeight  float32            // the base height last written to heightFile
 	heightFile   string             // where the drawn height is remembered across launches

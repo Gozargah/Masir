@@ -519,7 +519,7 @@ func TestServersAreNotCalledMissingWhileTheyLoad(t *testing.T) {
 			release := held(a)
 			a.refreshLists()
 			tt := tester(a)
-			if tt.HasText("No Servers Yet") || !tt.HasText("Tunnel") {
+			if tt.HasText("No Servers Yet") || !tt.HasText("RULES") {
 				t.Fatalf("while loading: %q", tt.Texts())
 			}
 			loading := a.mainHeight
@@ -691,7 +691,7 @@ func TestTheListsAreFetchedAgainAfterTheDaemonWasGone(t *testing.T) {
 func TestMainPanelShowsTheServerAndRules(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)
-	for _, want := range []string{"Disconnected", "Ready to connect", "Tunnel", "Direct", "Traffic uses the tunnel unless a rule matches.", ltr("United Kingdom"), ltr("marzban • England"), "2,048", "ms", "RULES", "rules", "Masir v0.1.0"} {
+	for _, want := range []string{"Disconnected", "Ready to connect", ltr("United Kingdom"), ltr("marzban • England"), "2,048", "ms", "RULES", "Masir v0.1.0"} {
 		if !tt.HasText(want) {
 			t.Errorf("no %q in %q", want, tt.Texts())
 		}
@@ -724,14 +724,24 @@ func TestPowerSwitchIsOffWithoutServers(t *testing.T) {
 	}
 }
 
-func TestModeSwitchesFallback(t *testing.T) {
+func TestEverythingElseSwitchesFallback(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	tt := tester(a)
-	if err := tt.Click("Direct"); err != nil {
-		t.Fatal(err)
-	}
+	pickElse(t, tt, "Direct")
 	if !f.called("fallback FALLBACK_DIRECT") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if a.choosingElse {
+		t.Fatal("the choices stayed open after one was picked")
+	}
+	calls := len(f.calls)
+	pickElse(t, tt, "Direct")
+	if len(f.calls) != calls {
+		t.Fatalf("picking what is picked asked the daemon: %v", f.calls[calls:])
+	}
+	pickElse(t, tt, "Proxy")
+	if !f.called("fallback FALLBACK_PROXY") {
 		t.Fatalf("calls = %v", f.calls)
 	}
 }
@@ -753,7 +763,7 @@ func TestPickingAServer(t *testing.T) {
 	}
 }
 
-func TestRulesListAndSwitch(t *testing.T) {
+func TestRulesListShowsTheRules(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	tt := tester(a)
@@ -761,10 +771,6 @@ func TestRulesListAndSwitch(t *testing.T) {
 	tt.Advance(time.Second)
 	if !tt.HasText("google +1") || !tt.HasText("bank.test") {
 		t.Fatalf("texts = %q", tt.Texts())
-	}
-	_ = tt.Click("Use rules")
-	if !f.called("rules enabled off") {
-		t.Fatalf("calls = %v", f.calls)
 	}
 }
 
@@ -1014,7 +1020,7 @@ func TestSearchFieldsTakeTheKeyboardAsTheirListsOpen(t *testing.T) {
 	tt.Advance(time.Second)
 	_ = tt.Click("RULES")
 	tt.Advance(time.Second)
-	if !tt.Focused("Search rules...") {
+	if !tt.Focused("Search rules…") {
 		t.Fatal("the rules search didn't get the keyboard")
 	}
 }
@@ -1113,12 +1119,11 @@ func held(a *app) (release func()) {
 func TestModeChangeShowsBeforeTheDaemonAnswers(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
-	release := held(a)
 	tt := tester(a)
-	if err := tt.Click("Direct"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("Traffic goes direct unless a rule matches.") {
+	openElse(t, tt)
+	release := held(a)
+	pickElse(t, tt, "Direct")
+	if !elsePicked(tt, "Direct") {
 		t.Fatalf("the change isn't showing: %q", tt.Texts())
 	}
 	if f.called("fallback FALLBACK_DIRECT") {
@@ -1126,7 +1131,7 @@ func TestModeChangeShowsBeforeTheDaemonAnswers(t *testing.T) {
 	}
 	release()
 	tt.Frame()
-	if !f.called("fallback FALLBACK_DIRECT") || !tt.HasText("Traffic goes direct unless a rule matches.") {
+	if !f.called("fallback FALLBACK_DIRECT") || !elsePicked(tt, "Direct") {
 		t.Fatalf("calls = %v, texts = %q", f.calls, tt.Texts())
 	}
 }
@@ -1135,15 +1140,16 @@ func TestRefusedModeChangeGoesBackAndSaysWhy(t *testing.T) {
 	f := ukServers()
 	f.failFallback = errFake
 	a := newTestApp(f)
-	release := held(a)
 	tt := tester(a)
-	_ = tt.Click("Direct")
-	if !tt.HasText("Traffic goes direct unless a rule matches.") {
+	openElse(t, tt)
+	release := held(a)
+	pickElse(t, tt, "Direct")
+	if !elsePicked(tt, "Direct") {
 		t.Fatal("the change isn't showing first")
 	}
 	release()
 	tt.Frame()
-	if !tt.HasText("Traffic uses the tunnel unless a rule matches.") || tt.HasText("Traffic goes direct unless a rule matches.") {
+	if !elsePicked(tt, "Proxy") {
 		t.Fatalf("it didn't go back: %q", tt.Texts())
 	}
 	if !(tt.HasText("Couldn't change the mode") && tt.HasText("Try again in a moment.")) { // the retained toast is visible
@@ -1214,7 +1220,7 @@ func TestRemovedRuleLeavesAtOnceAndReturnsIfRefused(t *testing.T) {
 	tt.Advance(confirmGuard)
 	_ = tt.Click("Remove")
 	tt.Advance(time.Second)
-	if tt.HasText(ltr("bank.test")) || !tt.HasText("rules") {
+	if tt.HasText(ltr("bank.test")) || !tt.HasText("RULES") {
 		t.Fatalf("the rule is still listed: %q", tt.Texts())
 	}
 	release()

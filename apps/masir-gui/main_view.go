@@ -9,8 +9,6 @@ import (
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 func mainPageGap() float32 { return tw(2.5) }
@@ -34,7 +32,6 @@ func (a *app) mainView(p palette) {
 				case serversFailed:
 					a.loadFailedState(p)
 				default:
-					a.modeSection(p)
 					a.routingCard(p)
 				}
 			})
@@ -44,6 +41,9 @@ func (a *app) mainView(p palette) {
 		ui.Watch(col.Size().Get, func(size, prev ui.Size) {
 			if size.Height > 0 {
 				a.mainHeight, a.measuredOpen = size.Height, a.open
+				if a.motion.elsePicker.settled() {
+					a.elseBase = size.Height - a.motion.elsePicker.x*a.elseHeight
+				}
 				a.measuredStar = a.starPromptInLayout()
 				if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
 					a.baseHeight = size.Height
@@ -359,48 +359,6 @@ func mainNotice(p palette, icon *ui.SVG, color, surface style.Color, title, deta
 	})
 }
 
-// ---- mode ----
-
-// modeIndex is the default route as the segmented control's position: the
-// raised background springs to that index.
-func (a *app) modeIndex() float32 {
-	if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
-		return 1
-	}
-	return 0
-}
-
-func (a *app) modeSection(p palette) {
-	mode := ui.NewSignal(int(a.modeIndex()))
-	ui.Watch(binding(a, func() float32 { return a.modeIndex() }), func(v, _ float32) {
-		mode.Set(int(v))
-		a.animateNext()
-	})
-	ui.Column().Style(style.Gap(tw(1.5))).Children(func() {
-		segmented("mode", []string{"Tunnel", "Direct"}, mode, p, frameBinding(a, func() float32 {
-			return a.motion.mode.x
-		}), func(next int) {
-			defer a.refreshUI()
-			if next == 0 {
-				a.setFallback(pb.Fallback_FALLBACK_PROXY)
-			} else {
-				a.setFallback(pb.Fallback_FALLBACK_DIRECT)
-			}
-		})
-		ui.Dynamic(func() {
-			a.uiRevision.Get()
-			a.uiStatus.Get()
-			text := "Traffic uses the tunnel unless a rule matches."
-			if a.modeIndex() == 1 {
-				text = "Traffic goes direct unless a rule matches."
-			}
-			ui.Row().Style(style.Align(style.Center), style.Gap(4), style.PaddingEnd(tw(1))).Children(func() {
-				label(text, sizeCaption, 15, 400, p.muted).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
-			})
-		})
-	})
-}
-
 func (a *app) subscriptionsButton(p palette) {
 	iconButton("manage-subscriptions", iconLayers, "Subscriptions", p, iconSM, variantGhost, 15).OnClick(func() {
 		defer a.refreshUI()
@@ -437,6 +395,7 @@ func (a *app) onSectionClosed(s section) {
 		a.lastServerQuery = ""
 		a.saveGUISettingsDebounced()
 	case sectionRules:
+		a.choosingElse = false
 		a.ruleScrollRestored = false
 		a.lastRuleTop = -1
 		a.lastRuleEnd = -1

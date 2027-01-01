@@ -354,10 +354,15 @@ subscriptions while smoke-testing unless that is the change under test.
   MyGo), and by hand a drag in a `make gui-dev` window shows it. A row's child must not take
   `OnPointer`, which stops a drag that starts there; its context menu goes in
   `listState.Menu`. A list under a search offers no drag: what is between two rows isn't shown.
-  A list with other rows in it, as headers or the hint under the rules, sets
+  A list with other rows in it, as headers, sets
   `listState.Group`, so a row is dropped only in its own group;
   `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
   `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
+- **"Everything else" is the last rule, and no rule.** It shows the daemon's fallback under the
+  rules (`everything_else.go`), outside the list, so it can't be dragged or removed and stays in
+  view. The rules list is shorter by its height (`maxRuleListHeight`), so the panel is as tall
+  with either list open. The header mentions it only when it goes direct;
+  otherwise it shows what the rules are about (`rule_icons.go`).
 - **A provider's list keeps the provider's order.** The order a person gives the servers of
   a subscription is saved beside it (`order.json`) and laid over what the daemon lists
   (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go

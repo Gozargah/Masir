@@ -47,21 +47,15 @@ func (f *featureDaemon) TestLatency(_ context.Context, r *pb.TestLatencyRequest,
 func TestSingleRoutingControlAndCompactActions(t *testing.T) {
 	a := newTestApp(ukServers())
 	tt := tester(a)
-	for _, want := range []string{"Tunnel", "Direct", "Traffic uses the tunnel unless a rule matches.", "Test connection", "Subscriptions"} {
+	for _, want := range []string{"Test connection", "Subscriptions"} {
 		if !tt.HasText(want) {
 			t.Errorf("missing %q: %q", want, tt.Texts())
 		}
 	}
-	for _, text := range []string{"Proxy only", "Default route", "Tunnel: Off", "Daemon uptime:"} {
+	for _, text := range []string{"Proxy only", "Default route", "Tunnel: Off", "Daemon uptime:", "Everything else"} {
 		if tt.HasText(text) {
 			t.Errorf("unexpected %q", text)
 		}
-	}
-	if err := tt.Click("Direct"); err != nil {
-		t.Fatal(err)
-	}
-	if !tt.HasText("Traffic goes direct unless a rule matches.") {
-		t.Fatal("direct caption missing")
 	}
 }
 
@@ -613,69 +607,4 @@ func TestHeaderResultExpiresWithoutInput(t *testing.T) {
 	if !tt.HasText("00:01:28") {
 		t.Fatalf("timer stopped ticking: %v", tt.Texts())
 	}
-}
-
-// The raised background of the default-route control slides between the two
-// options instead of jumping with the label.
-func TestModeIndicatorSlidesBetweenTunnelAndDirect(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.motion.instant = false
-	a.motion.mode = spring{x: a.modeIndex(), target: a.modeIndex()}
-	tt := tester(a)
-	tt.Resize(float32(panelWidth), 900)
-	tt.Frame()
-	step := func() bool {
-		moved := false
-		for i := 0; i < 60; i++ {
-			tt.Advance(8 * time.Millisecond)
-			tt.Frame()
-			x := a.motion.mode.x
-			if x > 0.01 && x < 0.99 {
-				moved = true
-			}
-			if x == 1 || x == 0 {
-				break
-			}
-		}
-		return moved
-	}
-	if err := tt.Click("Direct"); err != nil {
-		t.Fatal(err)
-	}
-	if !step() {
-		t.Fatalf("the mode background jumped to Direct at %v", a.motion.mode.x)
-	}
-	if a.motion.mode.x != 1 {
-		t.Fatalf("the mode background rested at %v, want Direct", a.motion.mode.x)
-	}
-	if err := tt.Click("Tunnel"); err != nil {
-		t.Fatal(err)
-	}
-	if !step() {
-		t.Fatalf("the mode background jumped back to Tunnel at %v", a.motion.mode.x)
-	}
-	if a.motion.mode.x != 0 {
-		t.Fatalf("the mode background rested at %v, want Tunnel", a.motion.mode.x)
-	}
-}
-
-// A mode change that arrives only in the status stream must still start the
-// frame loop, or the label moves while the pill stays on the old option.
-func TestModeIndicatorFollowsAStatusOnlyChange(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.motion.instant = false
-	a.motion.mode = spring{}
-	tt := tester(a)
-	tt.Resize(float32(panelWidth), 900)
-	tt.Frame()
-	a.status.Settings.Fallback = pb.Fallback_FALLBACK_DIRECT
-	a.refreshStatus()
-	for i := 0; i < 80; i++ {
-		tt.Advance(8 * time.Millisecond)
-		tt.Frame()
-		if a.motion.mode.x == 1 {
-			return
-		}
-	}
-	t.Fatalf("the mode pill stayed at %v after a status-only change", a.motion.mode.x)
 }

@@ -21,7 +21,7 @@ func b2f(b bool) float32 {
 func (a *app) aimMotion() {
 	c := ui.Current()
 	pageTarget := b2f(!pageOf(a.path).main)
-	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, a.modeIndex())
+	changed := a.motion.aim(b2f(a.open == sectionServers), b2f(a.open == sectionRules), pageTarget, b2f(a.choosingElse))
 	now := c.Now()
 	first := a.lastMotion.IsZero() || now.After(a.lastMotion)
 	if first {
@@ -133,7 +133,7 @@ func (a *app) willMove() bool {
 	return a.motion.servers.x != b2f(a.open == sectionServers) ||
 		a.motion.rules.x != b2f(a.open == sectionRules) ||
 		a.motion.page.x != b2f(!pageOf(a.path).main) || !a.motion.detail.settled() ||
-		a.motion.mode.x != a.modeIndex()
+		a.motion.elsePicker.x != b2f(a.choosingElse)
 }
 
 // windowHeight is the window's height for the springs as they are: the main page with its
@@ -147,7 +147,10 @@ func (a *app) windowHeight() float32 {
 	// Moving between pages doesn't invalidate the main page's measurement.
 	// Only an expanding or collapsing list needs an interpolated height.
 	main := a.mainHeight
-	if main <= 0 || !a.motion.listsSettled() {
+	if !a.motion.elsePicker.settled() && a.elseBase > 0 {
+		main = a.elseBase + a.motion.elsePicker.x*a.elseHeight
+	}
+	if a.mainHeight <= 0 || !a.motion.listsSettled() {
 		main = a.mainBaseHeight() + a.motion.servers.x*a.naturalHeight("servers") + a.motion.rules.x*a.naturalHeight("rules")
 	}
 	return main + (a.subHeight()-main)*a.motion.page.x
@@ -182,7 +185,7 @@ func (a *app) naturalHeight(key string) float32 {
 		return 46 + min(maxMainListHeight, h)
 	default:
 		rows := float32(len(a.rules.rules))
-		return 46 + min(maxMainListHeight, rows*42+rulesHintHeight+8)
+		return 46 + min(maxRuleListHeight, rows*42+8) + everythingElseHeight
 	}
 }
 

@@ -114,10 +114,10 @@ func TestRulesAreOneListInTheOrderTheyAreChecked(t *testing.T) {
 	if want := []string{"ports", "bank", "music", "iran", "shop"}; !reflect.DeepEqual(listed(t, a, tt), want) {
 		t.Fatalf("rows = %q", listed(t, a, tt))
 	}
-	// What the order means is said once, after the last rule, and no row has a number.
-	hint, ok := tt.Find(rulesHint)
-	if last, _ := tt.Find(ltr("shop.test")); !ok || hint.Y < last.Y+last.H {
-		t.Fatalf("the hint is at %v, the last rule at %v: %q", hint, last, tt.Texts())
+	// What no rule matched comes after the last rule, and no row has a number.
+	rest, ok := tt.Find("Everything else")
+	if last, _ := tt.Find(ltr("shop.test")); !ok || rest.Y < last.Y+last.H {
+		t.Fatalf("everything else is at %v, the last rule at %v: %q", rest, last, tt.Texts())
 	}
 	if slices.Contains(tt.Texts(), "1") {
 		t.Fatalf("a row has a number: %q", tt.Texts())
@@ -481,20 +481,20 @@ func TestOldFoldedRuleSectionsAreIgnored(t *testing.T) {
 	}
 }
 
-// The hint is a row of the list and no rule: it can't be dragged, and a rule dropped below
-// it is the last one.
-func TestTheHintAfterTheRulesIsNoRule(t *testing.T) {
+// What no rule matched is no rule of the list: it can't be dragged, and a rule dropped below it
+// is the last one.
+func TestEverythingElseStaysLast(t *testing.T) {
 	a, d, tt := orderedRules(t)
-	dragOnto(t, tt, rulesHint, ltr("bank.test"), false)
+	dragOnto(t, tt, "Everything else", ltr("bank.test"), false)
 	if len(d.moves) != 0 || shownRules(a) != "ports bank music iran shop" {
-		t.Fatalf("dragging the hint: moves %q, order %s", d.moves, shownRules(a))
+		t.Fatalf("dragging everything else: moves %q, order %s", d.moves, shownRules(a))
 	}
-	dragOnto(t, tt, ltr("bank.test"), rulesHint, true)
+	dragOnto(t, tt, ltr("bank.test"), "Everything else", true)
 	if want := []string{"bank>"}; !reflect.DeepEqual(d.moves, want) || shownRules(a) != "ports music iran shop bank" {
-		t.Fatalf("a rule dropped below the hint: moves %q, order %s", d.moves, shownRules(a))
+		t.Fatalf("a rule dropped below it: moves %q, order %s", d.moves, shownRules(a))
 	}
-	hint, _ := tt.Find(rulesHint)
-	if last, ok := tt.Find(ltr("bank.test")); !ok || hint.Y < last.Y+last.H {
-		t.Fatalf("the hint is at %v, the last rule at %v", hint, last)
+	rest, _ := tt.Find("Everything else")
+	if last, ok := tt.Find(ltr("bank.test")); !ok || rest.Y < last.Y+last.H {
+		t.Fatalf("everything else is at %v, the last rule at %v", rest, last)
 	}
 }
