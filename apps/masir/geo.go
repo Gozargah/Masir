@@ -17,6 +17,8 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -323,7 +325,7 @@ func runningProcesses() []string {
 	if runtime.GOOS == "darwin" {
 		args = []string{"-axco", "comm="}
 	}
-	out, err := exec.Command("ps", args...).Output()
+	out, err := command.Output(appCtx, limits.Local, exec.Command("ps", args...))
 	if err != nil {
 		return nil
 	}

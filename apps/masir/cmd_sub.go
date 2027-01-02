@@ -356,11 +356,6 @@ func cmdSubUpdate(a args) error {
 // refresh does: a direct fetch, a retry through the proxy, and parsing.
 const subUpdateTimeout = 2 * time.Minute
 
-// subTestTimeout bounds one subscription's probe run. The daemon uses up to
-// eight isolated helpers; each config gets two attempts capped at eight seconds.
-// Very large subscriptions can exhaust this budget when most nodes time out.
-const subTestTimeout = 10 * time.Minute
-
 // testAge renders how old a verdict is, only when old enough to matter; a fresh
 // result carries no suffix.
 func testAge(testedAtMs int64) string {
@@ -419,6 +414,7 @@ func cmdSubTest(a args) error {
 	}
 	rows := []verdict{}
 	var failed error // the first failure
+	var run probeRun
 	for _, s := range targets {
 		if appCtx.Err() != nil {
 			break
@@ -438,8 +434,8 @@ func cmdSubTest(a args) error {
 			fmt.Printf("\n%s %s %s\n", ui.Green("●"), ui.Bold(ui.Visual(s.sub.Name)),
 				ui.Dim(fmt.Sprintf("%d node%s", len(s.configs), plural(len(s.configs)))))
 		}
-		ctx, cancel := context.WithTimeout(appCtx, subTestTimeout)
-		err := probe(ctx, c, s.sub.Id, nil, func(cfgID string, l *pb.LatencyResult) {
+		// No limit on the whole: a large subscription takes as long as it takes.
+		err := probe(appCtx, c, &run, s.sub.Id, nil, func(cfgID string, l *pb.LatencyResult) {
 			rawName, protoName, visName := cfgID, "", cfgID
 			if entry, ok := byID[cfgID]; ok {
 				rawName, protoName, visName = entry.cfg.Name, entry.cfg.Protocol, entry.visName
@@ -460,8 +456,16 @@ func cmdSubTest(a args) error {
 			}
 			fmt.Println(line)
 		})
-		cancel()
 		if appCtx.Err() != nil {
+			break
+		}
+		if errors.Is(err, errTestStopped) {
+			// The daemon says nothing more, so the other subscriptions aren't asked either.
+			cliDiagnostic("Test subscription", err)
+			failed = errTestStopped
+			if !asJSON {
+				ui.Error(fmt.Sprintf("%s: %s", ui.Visual(s.sub.Name), errTestStopped.headline))
+			}
 			break
 		}
 		if err != nil {

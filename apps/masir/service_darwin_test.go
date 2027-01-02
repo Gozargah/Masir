@@ -69,7 +69,7 @@ func TestInstallServiceRemovesDefinitionWhenBootstrapFails(t *testing.T) {
 	})
 	path := filepath.Join(t.TempDir(), "com.masir.masird.plist")
 	darwinDefinitionPath = func() string { return path }
-	darwinBootout = func() {}
+	darwinBootout = func() error { return nil }
 	darwinClearXattr = func(string) {}
 	darwinBootstrap = func() error { return errors.New("bootstrap failed") }
 
@@ -92,7 +92,7 @@ func TestInstallServiceRestoresPreviousDefinitionWhenBootstrapFails(t *testing.T
 		t.Fatal(err)
 	}
 	darwinDefinitionPath = func() string { return path }
-	darwinBootout = func() {}
+	darwinBootout = func() error { return nil }
 	darwinClearXattr = func(string) {}
 	calls := 0
 	darwinBootstrap = func() error {
@@ -125,9 +125,9 @@ func TestApplyServiceDefinitionRestoresPreviousDefinitionOnFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	darwinDefinitionPath = func() string { return path }
-	darwinBootout = func() {}
+	darwinBootout = func() error { return nil }
 	darwinClearXattr = func(string) {}
-	darwinServiceRunning = func() bool { return true }
+	darwinServiceRunning = func() (bool, error) { return true, nil }
 	calls := 0
 	darwinBootstrap = func() error {
 		calls++
@@ -159,9 +159,9 @@ func TestApplyServiceDefinitionReportsRestoreFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	darwinDefinitionPath = func() string { return path }
-	darwinBootout = func() {}
+	darwinBootout = func() error { return nil }
 	darwinClearXattr = func(string) {}
-	darwinServiceRunning = func() bool { return true }
+	darwinServiceRunning = func() (bool, error) { return true, nil }
 	darwinBootstrap = func() error { return errors.New("new definition failed") }
 	darwinRestoreBootstrap = func() error { return errors.New("old service refused to load") }
 
@@ -200,7 +200,7 @@ func TestInstallServiceRestoresPreviousServiceWhenAppCtxCanceled(t *testing.T) {
 			cancel()
 			appCtx = canceled
 			darwinDefinitionPath = func() string { return path }
-			darwinBootout = func() {}
+			darwinBootout = func() error { return nil }
 			darwinClearXattr = func(string) {}
 			darwinBootstrap = bootstrap // initial load sees the canceled appCtx
 			darwinRestoreBootstrap = oldRestore

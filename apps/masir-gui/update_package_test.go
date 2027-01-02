@@ -44,7 +44,7 @@ func packageApp(t *testing.T, block installBlock) (*app, *fakeDaemon, *pkgFake) 
 	p := &pkgFake{cache: t.TempDir()}
 	saved := []any{detectInstallBlock, fetchPackage, helperTrusted, installPackage, packageCacheDir, relaunchApp, reconcileUpdatedService, appUpdatesEnabled, daemonWaitTimeout}
 	t.Cleanup(func() {
-		detectInstallBlock = saved[0].(func() installBlock)
+		detectInstallBlock = saved[0].(func() (installBlock, bool))
 		fetchPackage = saved[1].(func(context.Context, packageFetch, func(int64, int64)) (packageFiles, error))
 		helperTrusted = saved[2].(func() (string, error))
 		installPackage = saved[3].(func(string, packageFiles, int, func()) error)
@@ -56,7 +56,7 @@ func packageApp(t *testing.T, block installBlock) (*app, *fakeDaemon, *pkgFake) 
 	})
 	daemonWaitTimeout = time.Second
 	appUpdatesEnabled = func() bool { return false }
-	detectInstallBlock = func() installBlock { return block }
+	detectInstallBlock = func() (installBlock, bool) { return block, true }
 	packageCacheDir = func() (string, error) { return p.cache, nil }
 	relaunchApp = func() { p.relaunches++ }
 	reconcileUpdatedService = func() error {

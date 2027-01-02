@@ -168,14 +168,33 @@ func TestInstallBlockOf(t *testing.T) {
 	if err := os.WriteFile(f, nil, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if b := installBlockOf(f); b != blockNone {
+	if b, known := installBlockOf(f); b != blockNone || !known {
 		t.Errorf("temp file: %d", b)
 	}
 	const installed = "/opt/masir-desktop/masir-desktop"
 	if _, err := os.Stat(installed); err != nil {
 		t.Skip("no installed package")
 	}
-	if b := installBlockOf(installed); b != blockPackageDeb && b != blockPackageRpm {
+	if b, _ := installBlockOf(installed); b != blockPackageDeb && b != blockPackageRpm {
 		t.Errorf("installed app: %d", b)
 	}
+}
+
+// A package manager that waits on its database says nothing, which is not "not a package".
+func TestInstallBlockOfWhenThePackageManagerNeverAnswers(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"dpkg-query", "rpm"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\ntrap '' TERM INT HUP\nexec /bin/sleep 600\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir)
+	limit := packageQueryLimit
+	t.Cleanup(func() { packageQueryLimit = limit })
+	packageQueryLimit = time.Second
+	soon(t, func() {
+		if _, known := installBlockOf(filepath.Join(dir, "masir-desktop")); known {
+			t.Error("an unanswered question was taken for an answer")
+		}
+	})
 }

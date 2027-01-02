@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -54,8 +55,17 @@ func openFile(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := shellExecute(0, nil, p, nil, nil, windows.SW_SHOWNORMAL); err != nil {
-		return fmt.Errorf("ShellExecute: %w", err)
+	// The shell can't be told to give up: a call that doesn't return is left behind.
+	done := make(chan error, 1)
+	execute := shellExecute
+	go func() { done <- execute(0, nil, p, nil, nil, windows.SW_SHOWNORMAL) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("ShellExecute: %w", err)
+		}
+		return nil
+	case <-time.After(openLimit):
+		return errors.New("couldn't open it: Windows didn't answer")
 	}
-	return nil
 }

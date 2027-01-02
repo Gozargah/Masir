@@ -16,6 +16,9 @@ import (
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
+
+	helper "github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 )
 
 // On FreeBSD, Xray's TUN points the system's resolver at itself through resolvconf(8) and
@@ -184,8 +187,12 @@ func tunnelsUp() bool {
 	})
 }
 
+// commandLimit bounds one of these commands: resolvconf waits for its lock, and the daemon's
+// start and stop wait for all of them.
+var commandLimit = limits.Local
+
 func command(ctx context.Context, name string, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	out, err := helper.CombinedOutput(ctx, commandLimit, exec.Command(name, args...))
 	if err != nil {
 		return "", fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}

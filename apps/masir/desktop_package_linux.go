@@ -21,6 +21,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	masird "github.com/Gozargah/Masir/libs/masir-daemon"
@@ -368,7 +370,10 @@ func queryInstalledPackage(format string) (version string, complete bool, err er
 	} else {
 		cmd = rootCommand("/usr/bin/rpm", "-q", "--queryformat", "%{VERSION}", "masir-desktop")
 	}
-	b, err := cmd.Output()
+	b, err := packageOutput(cmd)
+	if errors.Is(err, command.ErrNoAnswer) { // its database is locked, or worse: not "not installed"
+		return "", false, fmt.Errorf("ask %s which masir-desktop is installed: %w", filepath.Base(cmd.Path), err)
+	}
 	if err != nil {
 		return "", false, fmt.Errorf("masir-desktop isn't installed as a %s: %w", format, err)
 	}
@@ -399,7 +404,7 @@ func readPackageMetadata(format, path string) (name, version string, err error) 
 	} else {
 		cmd = rootCommand("/usr/bin/rpm", "-qp", "--queryformat", "%{NAME}\n%{VERSION}", path)
 	}
-	b, err := cmd.Output()
+	b, err := packageOutput(cmd)
 	if err != nil {
 		return "", "", fmt.Errorf("read the package: %w", err)
 	}
@@ -463,7 +468,13 @@ func restartInstalledService() error {
 		return err
 	}
 	argv := s.TryRestart()
-	if out, err := rootCommand(argv[0], argv[1:]...).CombinedOutput(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	out, err := command.CombinedOutput(ctx, service.CommandLimit, rootCommand(argv[0], argv[1:]...))
+	if errors.Is(err, command.ErrNoAnswer) {
+		err = service.ErrNoAnswer
+	}
+	if err != nil {
 		return fmt.Errorf("restart the service: %w: %s", err, lastLine(string(out)))
 	}
 	return nil
@@ -478,7 +489,7 @@ func queryInstalledDesktopVersion() (string, error) {
 }
 
 func binaryVersion(path, emptyMsg string) (string, error) {
-	b, err := rootCommand(path, "--version").Output()
+	b, err := packageOutput(rootCommand(path, "--version"))
 	if err != nil {
 		return "", err
 	}
@@ -487,6 +498,15 @@ func binaryVersion(path, emptyMsg string) (string, error) {
 		return "", errors.New(emptyMsg)
 	}
 	return fields[2], nil
+}
+
+// packageReadLimit bounds a command that only reads about a package. Tests shorten it.
+var packageReadLimit = limits.Local
+
+// packageOutput runs such a command. The package manager's own run has no limit: it changes
+// the system, and ending it midway leaves the package half installed.
+func packageOutput(cmd *exec.Cmd) ([]byte, error) {
+	return command.Output(appCtx, packageReadLimit, cmd)
 }
 
 // execBundled runs the package's (new) CLI. Its output is buffered, then copied to

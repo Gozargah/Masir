@@ -406,13 +406,8 @@ func watchStatusTarget(t pb.UpdateTarget) error {
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(appCtx)
+	stream, res, cancel, err := firstUpdate(c, t)
 	defer cancel()
-	stream, err := c.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: t})
-	if err != nil {
-		return err
-	}
-	res, err := stream.Recv()
 	if err != nil {
 		if appCtx.Err() != nil {
 			return appCtx.Err()
@@ -473,13 +468,8 @@ func currentJob(t pb.UpdateTarget) (*pb.UpdateJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := rpc()
+	_, res, cancel, err := firstUpdate(c, t)
 	defer cancel()
-	stream, err := c.WatchUpdate(ctx, &pb.WatchUpdateRequest{Target: t})
-	if err != nil {
-		return nil, err
-	}
-	res, err := stream.Recv()
 	if err != nil {
 		return nil, err
 	}
@@ -502,11 +492,12 @@ func watchUpdate(target pb.UpdateTarget) error {
 	if err != nil {
 		return err
 	}
-	stream, err := c.WatchUpdate(appCtx, &pb.WatchUpdateRequest{Target: target})
-	if err != nil {
+	stream, res, cancel, err := firstUpdate(c, target)
+	defer cancel()
+	if errors.Is(err, errDaemonSilent) || stream == nil {
 		return err
 	}
-	return followUpdateStream(target, stream, nil)
+	return followUpdateStream(target, &readAgain{DaemonService_WatchUpdateClient: stream, res: res, err: err}, nil)
 }
 
 func followUpdateStream(target pb.UpdateTarget, stream pb.DaemonService_WatchUpdateClient, initial *pb.UpdateJob) error {
@@ -818,8 +809,12 @@ func serviceNeedsRoot(job *pb.UpdateJob) bool {
 	if elevated() || job.StagedDir == "" || !serviceIsInstalled() {
 		return false
 	}
-	_, stale := staleServiceCopy(job)
-	return stale || serviceUnitIsStale(servedUser(""))
+	if _, stale := staleServiceCopy(job); stale {
+		return true
+	}
+	// Not knowing counts as stale: the step run as root looks again, and asks no second time.
+	stale, err := serviceUnitIsStale(servedUser(""))
+	return stale || err != nil
 }
 
 // selfUpdateHint leaves one copyable command when masir can't finish by itself.

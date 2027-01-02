@@ -14,8 +14,8 @@ import (
 // different one, so a release that changes it applies after the update instead of at
 // some later reinstall. It asks for permission only when the definition changed.
 func applyServiceUnit() error {
-	if !serviceDefinitionStale() {
-		return nil
+	if stale, err := serviceDefinitionStale(); err != nil || !stale {
+		return err
 	}
 	abs, err := filepath.Abs(service.BinaryPath())
 	if err != nil {

@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -94,9 +96,9 @@ func startElevatedDaemon(user string, idle bool, log *os.File) error {
 	return nil
 }
 
-// elevate re-runs masir with args as Administrator: Windows shows its permission
-// prompt. ShellExecute can't wait for the elevated process, so that process writes its
-// outcome to a file (see --elevated-result) and this waits for the file.
+// elevate re-runs masir with args as Administrator: Windows shows its permission prompt,
+// which has no limit. The elevated process writes its outcome to a file (see
+// --elevated-result), and this waits for the process and then reads it.
 var elevate = func(args ...string) error {
 	exe, err := self()
 	if err != nil {
@@ -106,35 +108,82 @@ var elevate = func(args ...string) error {
 	os.Remove(result)
 	defer os.Remove(result)
 
+	limit := elevatedLimit
+	if slices.Contains(args, "import-desktop") {
+		limit = importLimit
+	}
 	args = append(args, "--elevated-result", result)
 	quoted := make([]string, len(args))
 	for i, a := range args {
 		quoted[i] = windows.EscapeArg(a)
 	}
-	verb, _ := windows.UTF16PtrFromString("runas")
-	file, _ := windows.UTF16PtrFromString(exe)
-	params, _ := windows.UTF16PtrFromString(strings.Join(quoted, " "))
-	if err := windows.ShellExecute(0, verb, file, params, nil, windows.SW_HIDE); err != nil {
+	process, err := runElevated(exe, strings.Join(quoted, " "))
+	if err != nil {
 		if errors.Is(err, windows.ERROR_CANCELLED) {
 			return coded(exitAuthorizationCancelled, fail("Administrator permission was declined"))
 		}
 		return fmt.Errorf("run as Administrator: %w", err)
 	}
-
-	deadline := time.Now().Add(10 * time.Minute)
-	for time.Now().Before(deadline) {
-		if appCtx.Err() != nil {
-			return appCtx.Err()
-		}
-		if b, err := os.ReadFile(result); err == nil {
-			if msg := strings.TrimSpace(string(b)); msg != "ok" {
-				return errors.New(msg)
-			}
-			return nil
-		}
-		time.Sleep(200 * time.Millisecond)
+	if process != 0 {
+		defer windows.CloseHandle(process)
 	}
-	return fail("the elevated masir didn't finish")
+	return awaitElevated(appCtx, limit, result, func(wait time.Duration) (bool, error) {
+		if process == 0 { // Windows named no process: the file is all there is to go by
+			time.Sleep(wait)
+			_, err := os.Stat(result)
+			return err == nil, nil
+		}
+		event, err := windows.WaitForSingleObject(process, uint32(wait.Milliseconds()))
+		if err != nil {
+			return false, fmt.Errorf("wait for the administrator helper: %w", err)
+		}
+		return event == windows.WAIT_OBJECT_0, nil
+	})
+}
+
+// shellExecuteInfo is SHELLEXECUTEINFOW.
+type shellExecuteInfo struct {
+	size          uint32
+	mask          uint32
+	window        windows.Handle
+	verb          *uint16
+	file          *uint16
+	parameters    *uint16
+	directory     *uint16
+	show          int32
+	instance      windows.Handle
+	idList        uintptr
+	class         *uint16
+	classKey      windows.Handle
+	hotKey        uint32
+	iconOrMonitor windows.Handle
+	process       windows.Handle
+}
+
+var shellExecuteEx = windows.NewLazySystemDLL("shell32.dll").NewProc("ShellExecuteExW")
+
+// runElevated is ShellExecute with the "runas" verb that also hands back the process it
+// started, for the caller to close. It returns once the permission prompt is answered.
+func runElevated(file, parameters string) (windows.Handle, error) {
+	const (
+		keepProcess = 0x40  // SEE_MASK_NOCLOSEPROCESS
+		noAsync     = 0x100 // SEE_MASK_NOASYNC: this thread has no message loop
+	)
+	verb, _ := windows.UTF16PtrFromString("runas")
+	path, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		return 0, err
+	}
+	params, err := windows.UTF16PtrFromString(parameters)
+	if err != nil {
+		return 0, err
+	}
+	info := shellExecuteInfo{mask: keepProcess | noAsync, verb: verb, file: path, parameters: params, show: windows.SW_HIDE}
+	info.size = uint32(unsafe.Sizeof(info))
+	if ok, _, err := shellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); ok == 0 {
+		return 0, err
+	}
+	return info.process, nil
 }
 
 // currentUser is who the service should serve: this account's SID.

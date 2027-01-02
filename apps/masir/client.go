@@ -158,6 +158,10 @@ func call[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, erro
 	return callOnce(fn)
 }
 
+// noServiceAnswer is what a person reads when a command of the service manager was ended at
+// its limit. The app shows the same, from these words in what this masir printed.
+const noServiceAnswer = "The system's service manager didn't answer."
+
 // errorReason is the masir ErrorInfo reason on a status error, e.g. "ROOT_REQUIRED".
 func errorReason(err error) string { return client.ErrorReason(err) }
 
@@ -190,6 +194,9 @@ func specializedDescribe(err error) bool {
 	if errors.As(err, &se) {
 		return true
 	}
+	if errors.Is(err, service.ErrNoAnswer) {
+		return true
+	}
 	st, ok := status.FromError(err)
 	if !ok {
 		return false
@@ -210,6 +217,9 @@ func describe(err error) (string, advice) {
 	var se *client.StartError
 	if errors.As(err, &se) {
 		return se.Error(), startAdvice(se)
+	}
+	if errors.Is(err, service.ErrNoAnswer) { // however it was wrapped on the way
+		return noServiceAnswer, advice{}
 	}
 	var own ownError
 	if errors.As(err, &own) && err.Error() == own.Error() { // nothing was wrapped around it

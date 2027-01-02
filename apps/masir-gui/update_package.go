@@ -64,15 +64,17 @@ func defaultPackageCacheDir() (string, error) {
 	return filepath.Join(dir, "updates"), nil
 }
 
-// detectPackageInstall runs once at launch. Only an app MyGo can't update looks further,
+// detectPackageInstall runs at launch, and again if the package manager didn't answer then
+// (askAgainWhatWasUnknown). Only an app MyGo can't update looks further,
 // so macOS, Windows and writable portable installs never enter the package flow.
 func (a *app) detectPackageInstall() {
 	a.async(func() {
-		block := blockNone
+		block, known := blockNone, true
 		if !appUpdatesEnabled() {
-			block = detectInstallBlock()
+			block, known = detectInstallBlock()
 		}
 		a.postUI(func() {
+			a.installUnknown = !known
 			a.updates.state.block = block
 			if a.updates.state.phase == updateIdle && a.hasUpdate() {
 				a.updates.state.phase = updateAvailable

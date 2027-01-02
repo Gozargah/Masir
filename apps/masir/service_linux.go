@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -8,7 +9,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 )
 
@@ -131,10 +135,17 @@ func withLinuxRollbackError(cause, rollbackErr error) error {
 // whether the service was started again, whatever else failed.
 func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linuxServiceState, restoreEnabled bool) (back bool, err error) {
 	var errs []error
-	try := func(what string, argv []string) {
-		if err := s.do(argv); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+	silent := false // a manager that stopped answering isn't asked again; the files still go back
+	try := func(what string, argv []string) bool {
+		if silent {
+			return false
 		}
+		err := s.do(argv)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", what, err))
+			silent = errors.Is(err, service.ErrNoAnswer)
+		}
+		return err == nil
 	}
 	reload := func() { try("reload "+s.Name(), s.Reload()) }
 	if hadOld {
@@ -157,11 +168,7 @@ func (s linuxService) rollback(path string, old []byte, hadOld bool, prior linux
 		reload()
 	}
 	if prior.active {
-		if err := s.do(s.Restart()); err != nil {
-			errs = append(errs, fmt.Errorf("restart the previous service: %w", err))
-		} else {
-			back = true
-		}
+		back = try("restart the previous service", s.Restart())
 	}
 	return back, errors.Join(errs...)
 }
@@ -292,6 +299,9 @@ func uninstallService() error {
 // stays while the service runs: without it nothing could stop the service any more.
 func (s linuxService) uninstall(path string) error {
 	stopErr := s.quietly(s.Stop())
+	if errors.Is(stopErr, service.ErrNoAnswer) { // it may be running: Active couldn't say either
+		return fmt.Errorf("the masir service didn't stop: %w", stopErr)
+	}
 	_ = s.quietly(s.Disable())
 	if stopErr != nil && s.Active() {
 		return fmt.Errorf("the masir service didn't stop: %w", stopErr)
@@ -301,7 +311,7 @@ func (s linuxService) uninstall(path string) error {
 	}
 	// Drop the fcontext rule labelServiceBinary added; best effort — semanage may be
 	// absent, and the rule names a path this removal is about to empty anyway.
-	_ = exec.Command("semanage", "fcontext", "-d", service.BinaryPath()).Run()
+	_ = command.Run(context.Background(), limits.Action, exec.Command("semanage", "fcontext", "-d", service.BinaryPath()))
 	return s.do(s.Reload())
 }
 
@@ -310,8 +320,9 @@ func (s linuxService) quietly(argv []string) error {
 	if len(argv) == 0 {
 		return nil
 	}
-	if out, err := exec.Command(argv[0], argv[1:]...).CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: %w: %s", argv[0], err, lastLine(string(out)))
+	var out strings.Builder
+	if err := service.Run(context.Background(), &out, &out, argv...); err != nil {
+		return fmt.Errorf("%s: %w: %s", argv[0], err, lastLine(out.String()))
 	}
 	return nil
 }

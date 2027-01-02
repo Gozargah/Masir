@@ -166,11 +166,7 @@ func (a *app) onboardingTerminal(p palette) {
 				return onboardingIconButton("onboarding-cli-copy", icon, title, p)
 			})
 			onboardingIconButton("onboarding-cli-terminal", iconTerminal, "Open in Terminal", p).OnClick(func() {
-				a.async(func() {
-					if err := openTerminalIn(onboardingCLICommand); err != nil {
-						a.postUI(func() { a.fail("Couldn't open a terminal: ", err) })
-					}
-				})
+				a.openTerminal(onboardingCLICommand)
 			})
 		})
 	})

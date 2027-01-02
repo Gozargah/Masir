@@ -2,29 +2,41 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strconv"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 )
 
 func hostService() rcService {
 	return rcService{
-		path:    service.DefinitionPath(),
-		run:     runQuietly,
-		ok:      func(name string, args ...string) bool { return exec.Command(name, args...).Run() == nil },
-		running: func() bool { return service.RCRunning(context.Background()) },
+		path: service.DefinitionPath(),
+		run:  runQuietly,
+		// The one question is whether rc.conf turns the service on. Without an answer it is
+		// yes: a change that is undone must not take that line away.
+		ok: func(name string, args ...string) bool {
+			err := command.Run(context.Background(), limits.Local, exec.Command(name, args...))
+			return err == nil || errors.Is(err, command.ErrNoAnswer)
+		},
+		running: func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), limits.Local)
+			defer cancel()
+			return service.RCRunning(ctx)
+		},
 	}
 }
 
 // runQuietly keeps what rc(8) says about stopping and starting out of masir's own output,
 // unless it failed.
 func runQuietly(name string, args ...string) error {
-	out, err := exec.Command(name, args...).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	var out strings.Builder
+	if err := service.Run(context.Background(), &out, &out, append([]string{name}, args...)...); err != nil {
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(out.String()))
 	}
 	return nil
 }

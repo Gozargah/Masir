@@ -16,7 +16,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	corelocaldns "github.com/Gozargah/Masir/libs/masir-core/localdns"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
@@ -516,7 +518,7 @@ func CheckTunRoute(ctx context.Context, name, server string) error {
 	if strings.TrimSpace(name) == "" {
 		return errors.New("TUN interface name is empty")
 	}
-	out, err := exec.CommandContext(ctx, "ip", "-4", "route", "get", server).CombinedOutput()
+	out, err := command.CombinedOutput(ctx, limits.Local, exec.Command("ip", "-4", "route", "get", server))
 	if err != nil {
 		return fmt.Errorf("route to TUN DNS %s: %w: %s", server, err, strings.TrimSpace(string(out)))
 	}

@@ -148,6 +148,7 @@ type app struct {
 	awaySince    time.Time
 	awayTimer    *time.Timer
 	latencyTests int // subscriptions still being measured because the person asked
+	testRuns     []*latencyRun
 
 	// What the person is doing.
 	path                   pagePath
@@ -224,6 +225,8 @@ type app struct {
 	loginChecked       bool
 	loginChecking      bool
 	loginGen           uint64
+	loginAsking        bool // a call to the system is still out
+	loginUnknown       bool // the system didn't say in time
 	loginNeedsApproval bool // the system has the item but needs the person to allow it
 
 	// GUI settings.
@@ -257,6 +260,10 @@ type app struct {
 	cli         cliStatus
 	cliChecked  bool
 	cliFile     string // where the automatic install records done or off
+
+	// A program didn't say in time: asked again at the next look (askAgainWhatWasUnknown).
+	installUnknown bool // whether a package manager owns this app
+	unitUnknown    bool // whether the service's definition is current
 
 	trafficCancel context.CancelFunc
 	since         time.Time // when masir last turned on, as far as this app saw

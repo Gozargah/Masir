@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -428,6 +429,7 @@ func (a *app) checkForUpdateOnForeground() {
 	// update job whose start never passed through the GUI, and to retry a watch stream
 	// that previously reported itself unsupported.
 	a.ensureUpdateWatch(true)
+	a.askAgainWhatWasUnknown()
 	if !a.updates.state.lastForeground.IsZero() && time.Since(a.updates.state.lastForeground) < updateForegroundEvery {
 		return
 	}
@@ -1887,6 +1889,7 @@ func (a *app) followDaemonRestart(version string, request bool) {
 		if !packageRestart {
 			if err := reconcileUpdatedService(); err != nil {
 				log.Printf("service definition: %v", err)
+				a.postUI(func() { a.unitUnknown = errors.Is(err, command.ErrNoAnswer) })
 			}
 		}
 		a.postUI(func() {

@@ -241,6 +241,8 @@ func cmdLogs(a args) error {
 	replaySeen := map[string]int{}
 	var streamCancel context.CancelFunc = func() {}
 	var legacyPending map[string]int
+	// Set while the history is on its way: see startStreamWithin.
+	var historyRead func() error
 
 	var ticker *time.Ticker
 	var tick <-chan time.Time
@@ -316,9 +318,12 @@ func cmdLogs(a args) error {
 		if follow && !markerSupported {
 			// Older daemons don't send a replay marker: collect the history to its
 			// explicit EOF, then follow with at most one replayed entry to skip.
-			sctx, scancel := context.WithCancel(ctx)
+			sctx, started, scancel := startStreamWithin(ctx)
 			stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: false, MinLevel: level})
 			if err != nil {
+				if silent := started(); silent != nil {
+					err = silent
+				}
 				scancel()
 				return false, err
 			}
@@ -339,6 +344,7 @@ func cmdLogs(a args) error {
 					snapshot = append(snapshot, e)
 				}
 			}
+			silent := started() // what did come is shown all the same
 			scancel()
 			seen := map[string]int{}
 			var fresh []*pb.LogEntry
@@ -352,7 +358,10 @@ func cmdLogs(a args) error {
 			if err := processHistory(fresh, !live); err != nil {
 				return false, err
 			}
-			sctx, scancel = context.WithCancel(ctx)
+			if silent != nil && ctx.Err() == nil {
+				return false, silent
+			}
+			sctx, scancel = context.WithCancel(ctx) // what is followed has no limit
 			stream, err = c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: true, Lines: 0, MinLevel: level})
 			if err != nil {
 				scancel()
@@ -371,12 +380,17 @@ func cmdLogs(a args) error {
 			return true, nil
 		}
 
-		sctx, scancel := context.WithCancel(ctx)
+		// Either the history ends the stream, or a marker ends the history.
+		sctx, started, scancel := startStreamWithin(ctx)
 		stream, err := c.StreamLogs(sctx, &pb.StreamLogsRequest{Follow: follow, MinLevel: level, ReplayMarker: markerSupported})
 		if err != nil {
+			if silent := started(); silent != nil {
+				err = silent
+			}
 			scancel()
 			return false, err
 		}
+		historyRead = started
 		attached, replaying = true, markerSupported
 		legacyPending = nil
 		replaySeen = map[string]int{}
@@ -434,6 +448,13 @@ func cmdLogs(a args) error {
 			if r.gen != gen {
 				continue
 			}
+			// A history that didn't all come is shown as far as it got. The first one also
+			// ends the command; a later one is asked for again.
+			first := !live
+			var silent error
+			if (r.done || r.replay) && historyRead != nil {
+				silent, historyRead = historyRead(), nil
+			}
 			if r.done {
 				attached = false
 				replaying = false
@@ -442,6 +463,9 @@ func cmdLogs(a args) error {
 					return err
 				}
 				daemonHistory = nil
+				if silent != nil && (first || !follow) && ctx.Err() == nil {
+					return silent
+				}
 				if !follow {
 					if r.err != nil && !errors.Is(r.err, io.EOF) && ctx.Err() == nil {
 						return r.err

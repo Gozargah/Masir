@@ -46,6 +46,9 @@ var sshAbove = func() (ssh bool, connection string) {
 	for pid := os.Getppid(); pid > 1; {
 		p, ok := processAt(pid)
 		if !ok {
+			// A system that doesn't say is taken for a remote one: a tunnel on trial costs a
+			// confirmation, and one that isn't can cost the machine.
+			ssh = ssh || p.unanswered
 			break
 		}
 		if p.sshConnection != "" {
@@ -66,6 +69,7 @@ type process struct {
 	parent        int
 	ssh           bool // sshd's variables are in its environment, when that can be read
 	sshConnection string
+	unanswered    bool // the system gave no answer about it, which is not that it is gone
 }
 
 // replies watches whether what this system sends still reaches the person.

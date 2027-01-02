@@ -3,19 +3,20 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 )
 
 type ruleApp struct {
@@ -85,6 +86,9 @@ func (a *app) loadRuleApps() {
 			a.ruleApps.loading = false
 			if err != nil && a.ruleApps.err == "" {
 				a.ruleApps.err = reportError("List apps", err, "couldn't load apps. Add a path manually")
+				if errors.Is(err, errNotAllApps) { // what did come is listed
+					a.ruleApps.err = errNotAllApps.Error()
+				}
 			}
 			a.filterRuleApps()
 		})
@@ -419,12 +423,48 @@ func discoverRuleApps() ([]ruleApp, error) {
 	if !mygo.App.IsReady() {
 		return nil, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), ruleAppsLimit)
 	defer cancel()
+	return listRuleApps(ctx)
+}
+
+var (
+	// ruleAppsLimit bounds the whole listing. Tests shorten it.
+	ruleAppsLimit = limits.Local
+	// Where the applications come from, so that tests can stand in for the system.
+	installedApps = func() ([]mygo.InstalledApp, error) { return mygo.Shell.InstalledApps() }
+	observedApps  = appresolve.ObservedApps
+	runningApps   = runningRuleApps
+
+	errNotAllApps = errors.New("Couldn't list all apps.")
+)
+
+// beforeEnd is what call returns, unless ctx ends first: some of these calls can't be told to
+// stop, and are left behind.
+func beforeEnd[T any](ctx context.Context, call func() T) (T, bool) {
+	done := make(chan T, 1)
+	go func() { done <- call() }()
+	select {
+	case v := <-done:
+		return v, true
+	case <-ctx.Done():
+		var none T
+		return none, false
+	}
+}
+
+// listRuleApps gathers what it can until ctx ends.
+func listRuleApps(ctx context.Context) ([]ruleApp, error) {
+	type apps struct {
+		list []mygo.InstalledApp
+		err  error
+	}
 	var installed []mygo.InstalledApp
 	var err error
 	if runtime.GOOS != "windows" {
-		installed, err = mygo.Shell.InstalledApps()
+		list := installedApps
+		got, _ := beforeEnd(ctx, func() apps { l, e := list(); return apps{l, e} })
+		installed, err = got.list, got.err
 	}
 	var out []ruleApp
 	if runtime.GOOS == "windows" {
@@ -459,7 +499,7 @@ ConvertTo-Json -InputObject @($desktop+$packaged) -Compress`).Output()
 		// app itself: its cgroup says which executable it really is.
 		var observed map[appresolve.Scope][]string
 		if runtime.GOOS == "linux" {
-			observed = appresolve.ObservedApps()
+			observed, _ = beforeEnd(ctx, observedApps)
 		}
 		for _, v := range installed {
 			path := v.Path
@@ -475,11 +515,19 @@ ConvertTo-Json -InputObject @($desktop+$packaged) -Compress`).Output()
 			out = append(out, ruleApp{Name: v.Name, Path: path, Icon: v.Path})
 		}
 	}
-	running, runErr := runningRuleApps(ctx)
-	if runErr != nil && err == nil {
+	type processes struct {
+		list []ruleApp
+		err  error
+	}
+	list := runningApps
+	got, _ := beforeEnd(ctx, func() processes { l, e := list(ctx); return processes{l, e} })
+	if got.err != nil && err == nil {
 		err = fmt.Errorf("Couldn't list running apps; installed apps and manual picking are still available.")
 	}
-	return mergeInstalledRuleApps(out, running, runtime.GOOS), err
+	if ctx.Err() != nil {
+		err = errNotAllApps
+	}
+	return mergeInstalledRuleApps(out, got.list, runtime.GOOS), err
 }
 
 // Process enumeration only annotates installed launchers. A service or helper can

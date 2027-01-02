@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"strings"
 
+	helper "github.com/Gozargah/Masir/libs/masir-core/command"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
@@ -92,7 +93,7 @@ func (m *Manager) Stop() { m.release() }
 func (m *Manager) Leave(server string) error {
 	cmd := exec.Command("resolvconf", "-a", handoverEntry, "-x")
 	cmd.Stdin = strings.NewReader("nameserver " + server + "\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := helper.CombinedOutput(context.Background(), commandLimit, cmd); err != nil {
 		return fmt.Errorf("resolvconf -a %s: %w: %s", handoverEntry, err, strings.TrimSpace(string(out)))
 	}
 	return nil

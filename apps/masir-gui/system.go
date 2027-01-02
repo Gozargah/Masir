@@ -9,6 +9,7 @@ import (
 
 	"github.com/Gozargah/Masir/libs/masir-core/analytics"
 	"github.com/Gozargah/Masir/libs/masir-core/invitation"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
@@ -16,6 +17,27 @@ const (
 	repoURL          = invitation.Repository
 	docsTelemetryURL = "https://github.com/Gozargah/Masir/blob/master/docs/telemetry.md"
 )
+
+// openLimit bounds handing a file or a settings page to the system. Tests shorten it.
+var openLimit = limits.Local
+
+// openTerminal and showLoginItems wait for the system off the UI thread.
+func (a *app) openTerminal(cmd string) {
+	open := openTerminalIn
+	a.async(func() {
+		if err := open(cmd); err != nil {
+			a.postUI(func() { a.fail("Couldn't open a terminal: ", err) })
+		}
+	})
+}
+
+func (a *app) showLoginItems() {
+	a.async(func() {
+		if err := openLoginItems(); err != nil {
+			a.postUI(func() { a.fail("Couldn't open Login Items: ", err) })
+		}
+	})
+}
 
 // System hooks the pages use; tests replace them.
 var (

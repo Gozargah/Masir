@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 )
 
@@ -64,9 +66,10 @@ func newManager(k kernel) *Manager {
 		hold:   holdTables,
 		proc:   "/proc",
 		run: func(ctx context.Context, stdin, name string, args ...string) ([]byte, error) {
-			cmd := exec.CommandContext(ctx, name, args...)
+			cmd := exec.Command(name, args...)
 			cmd.Stdin = strings.NewReader(stdin)
-			return cmd.CombinedOutput()
+			// nft takes a change whole or not at all, so one that is ended left nothing half done.
+			return command.CombinedOutput(ctx, limits.Action, cmd)
 		},
 	}
 }

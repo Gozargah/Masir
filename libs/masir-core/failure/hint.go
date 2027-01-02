@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -31,6 +32,10 @@ func errorHint(err error, fallback string) string {
 	code := status.Code(err)
 	msg := strings.ToLower(err.Error())
 	switch {
+	// Before what the words around it would suggest: a permission prompt that was answered
+	// ends with the same text when the command behind it failed.
+	case errors.Is(err, service.ErrNoAnswer) || strings.Contains(msg, service.ErrNoAnswer.Error()):
+		return service.ErrNoAnswer.Error()
 	case code == codes.Unavailable && strings.Contains(status.Convert(err).Message(), "connection error"):
 		return "Masir lost contact with the background service. Try again in a moment"
 	case code == codes.Unimplemented:

@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -195,6 +198,7 @@ type prober struct {
 	sem    chan struct{}
 	wg     sync.WaitGroup
 
+	run       probeRun // the rows' tests, which queue for the same workers
 	mu        sync.Mutex
 	inflight  map[string]inflight
 	results   map[string]string // last result shown per row
@@ -301,14 +305,18 @@ func (p *prober) startLocked(v string) {
 		sub, cfg := splitKey(v)
 		var text string
 		var responded bool
-		err := probe(ctx, p.c, sub, []string{cfg}, func(_ string, l *pb.LatencyResult) {
+		err := probe(ctx, p.c, &p.run, sub, []string{cfg}, func(_ string, l *pb.LatencyResult) {
 			text = latencyText(l)
 			responded = l != nil && l.Error == ""
 		})
 		if ctx.Err() != nil {
 			return // scrolled away, retested, or the app is quitting
 		}
-		if err != nil && text == "" {
+		switch {
+		case text != "":
+		case errors.Is(err, errTestStopped):
+			text = ui.Red("no answer")
+		case err != nil:
 			text = ui.Red("error")
 		}
 		p.mu.Lock()
@@ -334,11 +342,58 @@ func (p *prober) stopLocked(v string) {
 	p.picker.SetSuffix(v, p.results[v], false)
 }
 
-// probe latency-tests configs of one subscription, reporting each as it finishes.
-func probe(ctx context.Context, c pb.DaemonServiceClient, subID string, cfgIDs []string, report func(cfgID string, l *pb.LatencyResult)) error {
+// errTestStopped ends latency tests that made no progress.
+var errTestStopped = &userError{headline: "The test stopped answering.",
+	advice: advice{"View diagnostics:", []string{"masir logs"}}}
+
+// probeStallLimit is how long latency tests may bring no result at all. Tests shorten it.
+var probeStallLimit = limits.Stall
+
+// probeRun is the progress of latency tests that run side by side. The daemon runs a few at a
+// time for everyone who asks, so a test that waits its turn isn't stalled while others come
+// back.
+type probeRun struct{ last atomic.Int64 } // when a result last came, in Unix nanoseconds
+
+// watch returns a context that ends with errTestStopped as its cause once no test of the run
+// has had a result for probeStallLimit, counted from now at the earliest. A run has no limit
+// as a whole.
+func (r *probeRun) watch(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	limit := probeStallLimit
+	t := time.NewTimer(limit)
+	go func() {
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+			idle := time.Since(time.Unix(0, r.last.Load()))
+			if idle >= limit {
+				cancel(errTestStopped)
+				return
+			}
+			t.Reset(limit - idle)
+		}
+	}()
+	return ctx, func() { cancel(nil) }
+}
+
+// probe latency-tests configs of one subscription, reporting each as it finishes. run is what
+// it shares its stall limit with.
+func probe(ctx context.Context, c pb.DaemonServiceClient, run *probeRun, subID string, cfgIDs []string, report func(cfgID string, l *pb.LatencyResult)) error {
+	ctx, stop := run.watch(ctx)
+	defer stop()
+	stopped := func(err error) error {
+		if context.Cause(ctx) == errTestStopped {
+			return errTestStopped
+		}
+		return err
+	}
 	stream, err := c.TestSubscriptionLatency(ctx, &pb.TestSubscriptionLatencyRequest{SubscriptionId: subID, ConfigIds: cfgIDs})
 	if err != nil {
-		return err
+		return stopped(err)
 	}
 	for {
 		res, err := stream.Recv()
@@ -346,8 +401,9 @@ func probe(ctx context.Context, c pb.DaemonServiceClient, subID string, cfgIDs [
 			return nil
 		}
 		if err != nil {
-			return err
+			return stopped(err)
 		}
+		run.last.Store(time.Now().UnixNano())
 		report(res.ConfigId, res.Result)
 	}
 }

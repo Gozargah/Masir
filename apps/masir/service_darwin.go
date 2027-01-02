@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 )
 
@@ -62,7 +65,14 @@ func applyServiceDefinition(path, text string, _ bool) error {
 	if hadOld && string(old) == text {
 		return nil
 	}
-	priorRunning := hadOld && darwinServiceRunning()
+	priorRunning := false
+	if hadOld {
+		// Asked before anything changes: no answer is not "it isn't running".
+		var err error
+		if priorRunning, err = darwinServiceRunning(); err != nil {
+			return err
+		}
+	}
 	if err := writeFileAtomicDarwin(path, []byte(text), 0o644); err != nil {
 		return err
 	}
@@ -70,7 +80,9 @@ func applyServiceDefinition(path, text string, _ bool) error {
 	darwinClearXattr(path)
 	// bootout waits for launchd to release the label and bootstrap retries error 5:
 	// launchctl returns while the old daemon is still exiting.
-	darwinBootout()
+	if err := darwinBootout(); err != nil {
+		return putBackDarwinDefinition(path, old, hadOld, err)
+	}
 	if err := darwinBootstrap(); err != nil {
 		restoreErr := restoreDarwinServiceDefinition(path, old, hadOld, priorRunning)
 		if restoreErr != nil {
@@ -105,10 +117,12 @@ var (
 	defaultDarwinBootstrap = bootstrap
 	darwinBootstrap        = defaultDarwinBootstrap
 	darwinBootout          = bootout
-	darwinClearXattr       = func(path string) { _ = exec.Command("xattr", "-c", path).Run() }
-	darwinServiceRunning   = func() bool {
-		out, err := exec.Command("launchctl", "print", "system/"+service.Label).Output()
-		return err == nil && strings.Contains(string(out), "state = running")
+	darwinClearXattr       = func(path string) {
+		_ = command.Run(context.Background(), limits.Action, exec.Command("xattr", "-c", path))
+	}
+	darwinServiceRunning = func() (bool, error) {
+		out, loaded, err := launchdPrint(context.Background())
+		return loaded && strings.Contains(out, "state = running"), err
 	}
 	// Rollback must not depend on the canceled app context that ended the install.
 	// Tests that replace darwinBootstrap still intercept both attempts.
@@ -122,10 +136,26 @@ var (
 	}
 )
 
+// putBackDarwinDefinition restores the definition that was there, or removes the new one,
+// when launchd couldn't unload the job: it is asked for nothing more, and cause is why.
+func putBackDarwinDefinition(path string, old []byte, hadOld bool, cause error) error {
+	var err error
+	if hadOld {
+		err = writeFileAtomicDarwin(path, old, 0o644)
+		darwinClearXattr(path)
+	} else if err = os.Remove(path); errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w (restoring the previous service failed: %v)", cause, err)
+	}
+	return cause
+}
+
 // restoreDarwinServiceDefinition removes a failed new plist or restores the previous
 // one. When bootOld is set it reloads the old service with a fresh bootstrap context.
 func restoreDarwinServiceDefinition(path string, old []byte, hadOld, bootOld bool) error {
-	darwinBootout()
+	unloaded := darwinBootout()
 	if !hadOld {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove the failed service definition: %w", err)
@@ -138,6 +168,9 @@ func restoreDarwinServiceDefinition(path string, old []byte, hadOld, bootOld boo
 	}
 	darwinClearXattr(path)
 	if bootOld {
+		if errors.Is(unloaded, service.ErrNoAnswer) { // loading it would wait for the same silence
+			return fmt.Errorf("reload the previous service: %w", unloaded)
+		}
 		if err := darwinRestoreBootstrap(); err != nil {
 			return fmt.Errorf("reload the previous service: %w", err)
 		}
@@ -162,7 +195,9 @@ func installService(bin, user string) error {
 	// A provenance xattr on a file written from a sandboxed or copied context makes
 	// launchd refuse the job with "Bootstrap failed: 5: Input/output error".
 	darwinClearXattr(path)
-	darwinBootout() // replace an earlier install
+	if err := darwinBootout(); err != nil { // replace an earlier install
+		return putBackDarwinDefinition(path, old, hadOld, err)
+	}
 	if err := darwinBootstrap(); err != nil {
 		// An installed-but-unloaded plist would make service.Installed() true and
 		// `daemon start` try to kickstart a job launchd doesn't know. Restore the
@@ -176,26 +211,39 @@ func installService(bin, user string) error {
 	return nil
 }
 
+// launchdPrint is what launchd says about the job, and whether it has the job loaded. The
+// error says that launchd gave no answer, which is not that the job isn't there.
+func launchdPrint(ctx context.Context) (said string, loaded bool, err error) {
+	var out strings.Builder
+	err = service.Run(ctx, &out, io.Discard, "launchctl", "print", "system/"+service.Label)
+	if errors.Is(err, service.ErrNoAnswer) || errors.Is(err, context.Canceled) {
+		return "", false, err
+	}
+	return out.String(), err == nil, nil
+}
+
 // bootout unloads the service and waits until launchd has really let go of it:
 // launchctl returns while the old daemon is still exiting, and a bootstrap in that
 // window fails with error 5 (Input/output error).
-func bootout() {
-	target := "system/" + service.Label
-	if exec.Command("launchctl", "print", target).Run() != nil {
-		return // not loaded
+func bootout() error {
+	if _, loaded, err := launchdPrint(context.Background()); err != nil || !loaded {
+		return err
 	}
-	_ = exec.Command("launchctl", "bootout", target).Run()
+	err := service.Run(context.Background(), io.Discard, io.Discard, "launchctl", "bootout", "system/"+service.Label)
+	if errors.Is(err, service.ErrNoAnswer) || errors.Is(err, context.Canceled) {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(appCtx, 15*time.Second)
 	defer cancel()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if exec.Command("launchctl", "print", target).Run() != nil {
-			return
+		if _, loaded, err := launchdPrint(context.Background()); err != nil || !loaded {
+			return err
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-tick.C:
 		}
 	}
@@ -206,13 +254,14 @@ func bootout() {
 func bootstrap() error { return bootstrapWith(appCtx) }
 
 func bootstrapWith(ctx context.Context) error {
-	var out []byte
+	var out strings.Builder
 	var err error
 	for i := 0; i < 20; i++ {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		out, err = exec.Command("launchctl", "bootstrap", "system", darwinDefinitionPath()).CombinedOutput()
+		out.Reset()
+		err = service.Run(ctx, &out, &out, "launchctl", "bootstrap", "system", darwinDefinitionPath())
 		var exit *exec.ExitError
 		if err == nil || !errors.As(err, &exit) || exit.ExitCode() != 5 {
 			break
@@ -225,14 +274,20 @@ func bootstrapWith(ctx context.Context) error {
 		case <-t.C:
 		}
 	}
+	if errors.Is(err, service.ErrNoAnswer) || errors.Is(err, context.Canceled) {
+		return fmt.Errorf("launchctl bootstrap: %w", err)
+	}
 	if err != nil {
-		return fmt.Errorf("launchctl bootstrap: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("launchctl bootstrap: %s", strings.TrimSpace(out.String()))
 	}
 	return nil
 }
 
 func uninstallService() error {
-	bootout()
+	// The definition stays when launchd doesn't answer: the job may still be loaded.
+	if err := bootout(); err != nil {
+		return err
+	}
 	if err := os.Remove(service.DefinitionPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}

@@ -111,8 +111,11 @@ func (a *app) advancedSection(p palette) {
 			a.settingToggle(p, "login", "Open at Login", "Start Masir in the "+trayLocation()+" when you sign in.", login, func(on bool) {
 				a.setLoginEnabled(on)
 			}, func() string {
-				if a.loginNeedsApproval {
+				switch {
+				case a.loginNeedsApproval:
 					return "Allow Masir in Login Items to start at login."
+				case a.loginUnknown:
+					return "Couldn't check whether Masir opens at login."
 				}
 				return ""
 			})
@@ -123,9 +126,7 @@ func (a *app) advancedSection(p palette) {
 					ui.Row().Style(style.Padding(0, tw(3), tw(2.5))).Children(func() {
 						button("login-items", "Open Login Items", false, false, false, p).OnClick(func() {
 							defer a.refreshUI()
-							if err := openLoginItems(); err != nil {
-								a.fail("Couldn't open Login Items: ", err)
-							}
+							a.showLoginItems()
 						})
 					})
 				}
@@ -163,6 +164,8 @@ func (a *app) connectOnLaunchHint() string {
 	switch {
 	case !st.GetServiceInstalled():
 		return "Install the Background Service below to connect automatically when Masir opens."
+	case a.loginUnknown:
+		return "Couldn't check whether Masir opens at login."
 	case !a.loginOn:
 		return "Turn on Open at Login above to connect automatically when Masir opens."
 	case !st.GetServiceEnabled():
@@ -478,10 +481,7 @@ func (a *app) loggingSection(p palette) {
 				ui.Column().Style(style.Margin(4, 0, 0)).Children(func() {
 					commandRow(p, "log", logFollowCommand, "Copy the log command", func() {
 						iconButton("log-terminal", iconTerminal, "Open in Terminal", p, iconSM, variantSubtle, 13).OnClick(func() {
-							defer a.refreshUI()
-							if err := openTerminalIn(logFollowCommand); err != nil {
-								a.fail("Couldn't open a terminal: ", err)
-							}
+							a.openTerminal(logFollowCommand)
 						})
 					})
 				})
@@ -595,9 +595,7 @@ func (a *app) systemSectionBody(p palette) {
 						if runtime.GOOS == "darwin" && !st.GetServiceEnabled() {
 							thinButton("service-login-items", "Open Login Items", false, false, false, p).OnClick(func() {
 								defer a.refreshUI()
-								if err := openLoginItems(); err != nil {
-									a.fail("Couldn't open Login Items: ", err)
-								}
+								a.showLoginItems()
 							})
 						}
 						thinButton("service-remove", "Remove Service", false, serviceBlocked, a.serviceBusy, p).OnClick(func() {
