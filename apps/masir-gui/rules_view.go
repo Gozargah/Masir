@@ -98,7 +98,7 @@ func (a *app) rulesHeaderEnd(p palette) {
 }
 
 func (a *app) rulesPanel(p palette) {
-	panelBar(p, func() { searchInput("rule-search", &a.ruleQuery, "Search rules…", p, a) }, func() {
+	panelBar(p, func() { searchInput("rule-search", &a.ruleQuery, "Search or add a rule…", p, a, a.ruleSearchKey) }, func() {
 		iconButton("rule-add", iconPlus, "Add rule", p, iconMD, variantSubtle, 12).OnClick(func() {
 			defer a.refreshUI()
 			a.newRule()
@@ -117,6 +117,7 @@ type ruleListKey struct {
 	pending uint64
 	subs    uint64
 	query   string
+	finds   uint64
 	movable bool
 }
 
@@ -124,11 +125,13 @@ func (a *app) ruleListKey() ruleListKey {
 	a.uiRevision.Get()
 	a.uiRules.Get()
 	a.uiSubs.Get()
+	a.uiIcons.Get() // and the names of apps
 	return ruleListKey{
 		rules:   a.rulesRev,
 		pending: a.rulePendingRev,
 		subs:    a.subsRev,
 		query:   a.ruleQuery,
+		finds:   a.ruleFinds().rev,
 		movable: a.movableRules,
 	}
 }
@@ -141,10 +144,13 @@ func (a *app) rulesPanelRows(p palette) {
 		a.ruleQuery = ""
 		a.rememberListScroll(sectionRules)
 		a.ruleQuery = saved
-		// Filtered rows must not move the saved unfiltered scroll state.
+	}
+	ruleQueryCleared := a.ruleQuery == "" && a.lastRuleQuery != ""
+	if a.ruleQuery != "" && a.ruleQuery != a.lastRuleQuery {
+		// The likeliest are at the top. This leaves the scroll state of the whole list alone.
 		a.rulesList.ScrollTo(0, style.Start)
 	}
-	count := len(a.ruleList())
+	a.lastRuleQuery = a.ruleQuery
 
 	// The list builds only the rows it shows. Scrolling it closes an open row and menu.
 
@@ -162,11 +168,22 @@ func (a *app) rulesPanelRows(p palette) {
 		if i < 0 || i >= len(items) {
 			return ""
 		}
-		return a.metaFor(items[i].rule).info.title
+		switch it := items[i]; {
+		case it.offer != nil:
+			return it.offer.title
+		case it.rule != nil:
+			return a.metaFor(it.rule).info.title
+		default:
+			return it.heading
+		}
+	}
+	a.rulesList.Header = nil
+	if len(items) > 0 && items[0].heading != "" {
+		a.rulesList.Header = func(i int) bool { return items[i].heading != "" }
 	}
 	a.reorderRules(p, items)
 	a.rulesList.Menu = func(i int, at ui.Point) {
-		if i >= len(items) {
+		if i >= len(items) || items[i].rule == nil {
 			return
 		}
 		tag := items[i].rule.RuleTag
@@ -176,32 +193,20 @@ func (a *app) rulesPanelRows(p palette) {
 			sw.loop.Start()
 		}
 	}
-	height := a.ruleListH
-	if height <= 0 {
-		height = maxRuleListHeight
-	}
-	if len(items) == 0 {
-		msg := "No rules configured."
-		if count > 0 {
-			msg = "No matching rules found."
-		}
-		empty := ui.Column().Key("rule-empty").Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			label(msg, sizeSubhead, 18, 400, p.muted).Style(style.TextAlign(style.Center))
-			if count == 0 {
-				ui.Show(binding(a, a.elseDirect), func() {
-					label("Nothing uses the proxy until you add one.", sizeCaption, 15, 400, p.degraded).Style(style.TextAlign(style.Center))
-				})
-			}
-		})
-		if count > 0 {
-			empty.Style(style.Height(height)) // keep the open list's height while a search narrows it
-		} else {
-			empty.Style(style.Padding(10, 0))
-		}
+	searching := strings.TrimSpace(a.ruleQuery) != ""
+	if len(items) == 0 && searching {
+		a.nothingFoundView(p)
 		return
 	}
-	ruleQueryCleared := a.ruleQuery == "" && a.lastRuleQuery != ""
-	a.lastRuleQuery = a.ruleQuery
+	if len(items) == 0 {
+		ui.Column().Key("rule-empty").Style(style.Align(style.Center), style.Justify(style.Center), style.Padding(10, 0)).Children(func() {
+			label("No rules configured.", sizeSubhead, 18, 400, p.muted).Style(style.TextAlign(style.Center))
+			ui.Show(binding(a, a.elseDirect), func() {
+				label("Nothing uses the proxy until you add one.", sizeCaption, 15, 400, p.degraded).Style(style.TextAlign(style.Center))
+			})
+		})
+		return
+	}
 	if a.open == sectionRules && (!a.ruleScrollRestored || ruleQueryCleared) && len(items) > 0 {
 		target := a.findRuleScrollRow(items, a.ruleScrollKey, a.ruleScrollRow)
 		a.rulesList.restorePosition(target)
@@ -210,9 +215,16 @@ func (a *app) rulesPanelRows(p palette) {
 		a.lastRuleEnd = target
 	}
 	list := containListScroll(indexedList(&a.rulesList, len(items), func(i int) {
-		a.ruleRow(p, items[i])
+		switch it := items[i]; {
+		case it.offer != nil:
+			a.offerRow(p, i, *it.offer)
+		case it.rule != nil:
+			a.ruleRow(p, it)
+		default:
+			ruleFindHeading(p, it.heading)
+		}
 	})).Style(style.Padding(0, tw(1.5), tw(1), tw(1)), style.Gap(tw(1.5)), style.NoShrink(true))
-	if a.ruleQuery == "" {
+	if !searching {
 		list.Style(style.MaxHeight(maxRuleListHeight))
 		ui.Watch(list.Size().Get, func(v, _ ui.Size) {
 			if v.Height > 0 {
@@ -220,7 +232,9 @@ func (a *app) rulesPanelRows(p palette) {
 			}
 		})
 	} else {
-		list.Style(style.Height(height))
+		// As tall as it gets, whatever is found: the window keeps its size while somebody types,
+		// and a short list has room for what it could have.
+		list.Style(style.Height(maxRuleListHeight))
 	}
 	presented := false
 	ui.OnFrame(func(ui.Frame) bool { presented = true; return false })
@@ -260,8 +274,13 @@ func (a *app) rulesPanelRows(p palette) {
 }
 
 // cachedRuleListItems reuses the built rule list items when neither rules, search
-// nor optimistic rule overrides have changed.
+// nor optimistic rule overrides have changed. What a search finds is kept by the search, as
+// it also depends on the apps and lists.
 func (a *app) cachedRuleListItems() []ruleListItem {
+	if strings.TrimSpace(a.ruleQuery) != "" {
+		a.cachedRuleQuery = a.ruleQuery
+		return a.ruleFinds().items
+	}
 	pendingEmpty := len(a.pend.ruleEnabled) == 0 && len(a.pend.ruleRemoved) == 0
 	if pendingEmpty && a.ruleItems != nil && a.cachedRuleRev == a.rulesRev &&
 		a.cachedRuleQuery == a.ruleQuery &&
@@ -314,6 +333,7 @@ func (a *app) ruleRow(p palette, it ruleListItem) {
 	sw.loop = loop
 
 	box := ui.Box().Key("rule-"+r.RuleTag).Style(style.MinHeight(tw(10)), style.Radius(tw(2)), style.Overflow(style.Clip), style.NoShrink(true))
+	a.lightAdded(p, box, r.RuleTag)
 	box.Children(func() {
 		ui.Show(func() bool { tick.Get(); return sw.x != 0 }, func() {
 			ui.DynamicOn(binding(a, func() bool { return sw.confirmRemove }), func(bool) { a.swipeButtons(p, r, sw) })
@@ -321,7 +341,7 @@ func (a *app) ruleRow(p palette, it ruleListItem) {
 		row := ui.Row().Key("rule-row").Style(style.Padding(tw(1.5), tw(1), tw(1.5), tw(1.5)), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
 		row.Style(style.X(func() float64 { tick.Get(); return float64(sw.x) }))
 		a.rowSurface(row, "rule:"+r.RuleTag, style.Color{}, p, func() bool {
-			return a.menu.open && a.menu.config == nil && a.menu.tag == r.RuleTag
+			return a.menu.open && a.menu.config == nil && a.menu.tag == r.RuleTag || a.ruleFind.at == ruleItemKey(it)
 		})
 		if r.Disabled {
 			row.Style(style.Opacity(0.5))
@@ -366,11 +386,21 @@ func (a *app) ruleContent(p palette, it ruleListItem) {
 	info := a.metaFor(r).info
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
 		iconTile(p, func() { a.rulePicture(p, info, tw(7), 18) })
-		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			ui.DynamicOn(func() string { return a.ruleTitle(info) }, func(title string) { ltrLabel(title, sizeBody, 18, 500, p.text) })
-			if info.summary != "" {
-				mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
-			}
+		title := func() ui.Element {
+			return ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				ui.DynamicOn(func() string { return a.ruleTitle(info) }, func(title string) { ltrLabel(title, sizeBody, 18, 500, p.text) })
+				if info.summary != "" {
+					mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
+				}
+			})
+		}
+		if it.note == "" {
+			title().Style(style.Grow(1), style.Basis(0))
+			return
+		}
+		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
+			title()
+			label(it.note, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true))
 		})
 	})
 	a.ruleDestinationBadge(p, r)
@@ -523,7 +553,13 @@ func (a *app) pinnedServer(ref string) (flag, name string) {
 }
 
 func ruleItemKey(it ruleListItem) string {
-	return "r:" + it.rule.RuleTag
+	switch {
+	case it.offer != nil:
+		return offerItemKey(*it.offer)
+	case it.rule != nil:
+		return "r:" + it.rule.RuleTag
+	}
+	return "h:" + it.heading
 }
 
 func (a *app) findRuleScrollRow(items []ruleListItem, key string, savedRow int) int {

@@ -419,6 +419,9 @@ func (a *app) toggle(s section) {
 		}
 		a.clearSearch(a.open)
 		a.open = s
+		if s == sectionRules {
+			a.loadRuleCatalogs()
+		}
 	}
 	// The window takes the list's height as it unfolds, and gives it back as it folds: it
 	// is one resize with the list's movement, not one after it.

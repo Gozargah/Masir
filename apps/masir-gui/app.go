@@ -297,7 +297,7 @@ type app struct {
 	askedHeight  float32            // the height last given to the window, so data arriving at rest resizes it once
 	natural      map[string]float32 // the height each list has when fully open
 	serverListH  float32            // the server list's height with no search, so filtering keeps it
-	ruleListH    float32            // the rules list's height with no search, so filtering keeps it
+	ruleListH    float32            // the rules list's height with no search
 	pend         pending            // changes shown ahead of the daemon
 
 	// sizeEveryFrame says a frame drawn by a resize is told by resizing, so the window
@@ -322,6 +322,8 @@ type app struct {
 	cachedRuleQuery string
 	cachedRulePend  uint64
 	cachedRuleSrc   []*pb.RoutingRule
+	ruleFind        ruleFind  // what the search found; rule_suggest.go
+	ruleCatalogsAt  time.Time // when the apps and lists for it were last asked for
 	lastRuleTop     int
 	lastRuleEnd     int
 	serversList     listState

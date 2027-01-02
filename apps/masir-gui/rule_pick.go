@@ -194,7 +194,9 @@ func (a *app) geoOptions(key string) []ruleGeoOption {
 	}
 	if st.short == nil {
 		for _, code := range popularCodes(key) {
-			st.short = append(st.short, geoCatalogOption(key, code, 0))
+			v := geoCatalogOption(key, code, 0)
+			v.popular = true
+			st.short = append(st.short, v)
 		}
 	}
 	return st.short
@@ -265,9 +267,8 @@ func (a *app) findLists(key, text string) ([]ruleGeoOption, string) {
 		}
 		return 2
 	}
-	popular := popularCodes(key)
 	slices.SortStableFunc(out, func(a, b ruleGeoOption) int {
-		return cmp.Or(rank(a)-rank(b), b2i(slices.Contains(popular, b.code))-b2i(slices.Contains(popular, a.code)))
+		return cmp.Or(rank(a)-rank(b), b2i(b.popular)-b2i(a.popular))
 	})
 	return out, q
 }

@@ -580,6 +580,7 @@ func TestSnapshots(t *testing.T) {
 	}
 
 	shots = append(shots, ruleShots()...)
+	shots = append(shots, suggestShots()...)
 	for _, dark := range []bool{true, false} {
 		themeName := "light"
 		if dark {

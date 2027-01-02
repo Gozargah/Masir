@@ -12,6 +12,7 @@ import (
 
 type ruleGeoOption struct {
 	code, title, titleKey, flag, search, count string
+	popular                                    bool
 }
 
 // ruleGeoState is what is known of the lists of websites, or of addresses.
@@ -107,13 +108,16 @@ func (a *app) loadRuleGeoFor(key string) {
 		var all []ruleGeoOption
 		known := map[string]bool{}
 		if err == nil && res != nil {
+			popular := popularCodes(key)
 			for _, cat := range res.Categories {
 				code := strings.ToLower(strings.TrimSpace(cat.Code))
 				if code == "" || known[code] {
 					continue
 				}
 				known[code] = true
-				all = append(all, geoCatalogOption(key, code, cat.Entries))
+				v := geoCatalogOption(key, code, cat.Entries)
+				v.popular = slices.Contains(popular, code)
+				all = append(all, v)
 			}
 			slices.SortFunc(all, func(a, b ruleGeoOption) int {
 				if title := strings.Compare(a.titleKey, b.titleKey); title != 0 {

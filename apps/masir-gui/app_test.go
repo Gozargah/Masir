@@ -911,26 +911,6 @@ func TestServerListKeepsItsHeightWhenSearching(t *testing.T) {
 	}
 }
 
-func TestRulesListKeepsItsHeightWhenSearching(t *testing.T) {
-	a, _, tt := openRules(t)
-	if a.ruleListH <= 0 {
-		t.Fatalf("the open rules list was not measured: %v", a.ruleListH)
-	}
-	before, ok := tt.Find("Masir v0.1.0")
-	if !ok {
-		t.Fatalf("no footer: %q", tt.Texts())
-	}
-	tt.Type("no-such-rule")
-	tt.Frame()
-	after, ok := tt.Find("Masir v0.1.0")
-	if !ok {
-		t.Fatalf("no footer after searching: %q", tt.Texts())
-	}
-	if d := before.Y - after.Y; d > 1 || d < -1 {
-		t.Fatalf("the rules list changed height while searching: footer at %v then %v", before.Y, after.Y)
-	}
-}
-
 func TestFlagOf(t *testing.T) {
 	flag, rest := flagOf("🇬🇧 United Kingdom")
 	if flag != "🇬🇧" || rest != "United Kingdom" {
@@ -1020,7 +1000,7 @@ func TestSearchFieldsTakeTheKeyboardAsTheirListsOpen(t *testing.T) {
 	tt.Advance(time.Second)
 	_ = tt.Click("RULES")
 	tt.Advance(time.Second)
-	if !tt.Focused("Search rules…") {
+	if !tt.Focused("Search or add a rule…") {
 		t.Fatal("the rules search didn't get the keyboard")
 	}
 }

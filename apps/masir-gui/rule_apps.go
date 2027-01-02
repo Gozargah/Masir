@@ -19,6 +19,7 @@ import (
 type ruleApp struct {
 	Name, Path, Icon string
 	nameLower        string
+	fileLower        string // the name of its file, which can be another
 	searchLower      string
 	Running          bool
 }
@@ -26,6 +27,9 @@ type ruleApp struct {
 func (v ruleApp) withSearch() ruleApp {
 	if v.nameLower == "" {
 		v.nameLower = strings.ToLower(v.Name)
+	}
+	if v.fileLower == "" {
+		v.fileLower = strings.ToLower(fallbackName(v.Path))
 	}
 	if v.searchLower == "" {
 		v.searchLower = strings.ToLower(v.Name + " " + v.Path)
