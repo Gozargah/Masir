@@ -309,7 +309,7 @@ masir settings reset mixedPort
 | `masir doctor [--json] [--all]` | Read-only health checks that name the cause and the fix |
 | `masir use [id\|name] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
-| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `move`, `reset-order`, `update`, `rm`, `test` |
+| `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `move`, `reset-order`, `update`, `rm`, `test`. A provider has 30 seconds to answer, directly or through the proxy; after that nothing is added or changed |
 | `masir server` | Your own servers: `add` them from share links, a file (`--file`) or stdin (`-`), `share`, `copy`, `rename`, `edit`, `rm`, `list`. `move` puts any server above or below the others of its subscription |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |

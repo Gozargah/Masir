@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -18,6 +19,7 @@ type subscriptionPageState struct {
 	session                 *int
 	id, name, url, interval string
 	removing, busy          bool
+	call                    *fetchCall // the save under way
 	editHeight              float32
 	err                     string
 	refreshFailed           bool
@@ -205,13 +207,18 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		return
 	}
 	st := &a.subscriptionPage
-	// The order is beside the servers, so a refresh, which can take a minute, doesn't hold a
+	// The order is beside the servers, so a refresh, which can take a while, doesn't hold a
 	// reset up.
 	if st.busy || (a.subscriptionRefreshing[st.id] && action != "reset-order") {
 		return
 	}
 	id, session, nav := st.id, st.session, a.navRev
 	st.busy, st.err, st.refreshFailed = true, "", false
+	var call *fetchCall
+	if action == "edit" {
+		call = newFetchCall(limits.Action)
+		st.call = call
+	}
 	if action == "remove" {
 		a.subscriptionOrder.removing(id)
 	}
@@ -221,7 +228,7 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 		var err error
 		switch action {
 		case "edit":
-			_, err = a.d.AlterSubscription(ctx, req)
+			_, err = a.d.AlterSubscription(call.ctx, req)
 		case "remove":
 			_, err = a.d.RemoveSubscription(ctx, &pb.RemoveSubscriptionRequest{Id: id})
 		case "reset-order":
@@ -236,9 +243,16 @@ func (a *app) subscriptionAction(action string, req *pb.AlterSubscriptionRequest
 			}
 			// Refresh even on failure: a failed fetch changes checked_at and last_error.
 			a.refreshLists()
+			if call != nil {
+				cancelled := call.cancelled()
+				call.cancel()
+				if cancelled {
+					return // the page is the person's again
+				}
+			}
 			same := a.subscriptionPage.id == id && a.subscriptionPage.session == session
 			if same {
-				a.subscriptionPage.busy = false
+				a.subscriptionPage.busy, a.subscriptionPage.call = false, nil
 			}
 			if !same || a.navRev != nav {
 				if err != nil {
@@ -350,7 +364,11 @@ func (a *app) subscriptionCard(p palette, s *pb.Subscription) {
 					ui.Box().Style(style.Height(0.5), style.Background(p.borderSubtle))
 					ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween), style.Gap(6)).Children(func() {
 						label(subscriptionUpdated(s.UpdatedAtMs, now), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.Grow(1), style.Basis(0), style.MinWidth(0))
-						label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
+						if a.subscriptionRefreshing[s.Id] {
+							a.cancelRefreshButton(p, s, 16)
+						} else {
+							label(subscriptionRefreshInterval(s), sizeMicro, 14, 400, p.tertiary).Style(style.SingleLine(true), style.NoShrink(true))
+						}
 						a.subscriptionRefreshButton(p, s)
 					})
 				})
@@ -489,6 +507,16 @@ func (a *app) subscriptionRefreshButton(p palette, s *pb.Subscription) ui.Elemen
 		}
 	})
 	return b
+}
+
+// cancelRefreshButton is there while the subscription is being refreshed.
+func (a *app) cancelRefreshButton(p palette, s *pb.Subscription, height float32) {
+	b := ui.ButtonBase().Key("cancel-refresh-"+s.Id).Label("Cancel refresh of "+subscriptionName(s)).Style(style.Height(height), style.Padding(0, 6), style.Radius(4), style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true), style.Cursor(style.CursorPointer), style.Hover(style.Background(p.cardActive)))
+	b.Children(func() { label("Cancel", sizeMicro, 14, 500, p.accent).Style(style.SingleLine(true)) })
+	b.OnClick(func() {
+		defer a.refreshUI()
+		a.cancelRefresh(s.Id)
+	})
 }
 
 func nodeCount(n uint32) string {

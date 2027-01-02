@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -52,13 +57,22 @@ func validCustomInterval(minutes uint32) error {
 	return nil
 }
 
+// fetchStatus is toStatus for a call that fetches: silent is what a person reads when the
+// provider didn't answer in time.
+func fetchStatus(err error, silent string) error {
+	if errors.Is(err, subs.ErrSilent) {
+		return status.Error(codes.DeadlineExceeded, silent)
+	}
+	return toStatus(err)
+}
+
 func (s *Server) AddSubscription(ctx context.Context, req *pb.AddSubscriptionRequest) (*pb.AddSubscriptionResponse, error) {
 	if err := validCustomInterval(req.CustomUpdateIntervalMinutes); err != nil {
 		return nil, err
 	}
 	sub, err := s.subs.Add(ctx, req.Url, req.Name, req.CustomUpdateIntervalMinutes)
 	if err != nil {
-		return nil, toStatus(err)
+		return nil, fetchStatus(err, failure.NothingAdded)
 	}
 	s.refreshSubscriptionCounts()
 	s.track("subscription_added", map[string]any{
@@ -75,7 +89,7 @@ func (s *Server) AlterSubscription(ctx context.Context, req *pb.AlterSubscriptio
 	}
 	sub, err := s.subs.Alter(ctx, req.Id, req.Name, req.Url, req.CustomUpdateIntervalMinutes)
 	if err != nil {
-		return nil, toStatus(err)
+		return nil, fetchStatus(err, failure.AddressSilent)
 	}
 	s.Log("info", "subscription altered: "+sub.Name)
 	s.refreshSubscriptionCounts()
@@ -141,7 +155,7 @@ func (s *Server) ResetConfigOrder(_ context.Context, req *pb.ResetConfigOrderReq
 func (s *Server) UpdateSubscription(ctx context.Context, req *pb.UpdateSubscriptionRequest) (*pb.UpdateSubscriptionResponse, error) {
 	sub, err := s.subs.Update(ctx, req.Id)
 	if err != nil {
-		return nil, toStatus(err)
+		return nil, fetchStatus(err, failure.ProviderSilent)
 	}
 	s.refreshSubscriptionCounts()
 	return &pb.UpdateSubscriptionResponse{Subscription: s.toPBSubscription(sub)}, nil

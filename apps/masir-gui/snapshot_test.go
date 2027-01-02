@@ -567,6 +567,23 @@ func TestSnapshots(t *testing.T) {
 			tt.Advance(100 * time.Millisecond)
 		}},
 		{"add-dark", true, func(a *app, tt *ui.Tester) { a.openPage(addSubscriptionPath) }},
+		{"add-importing-dark", true, importingSnapshot},
+		{"add-importing-light", false, importingSnapshot},
+		{"add-timeout", true, func(a *app, tt *ui.Tester) {
+			a.subURL = "https://provider.example/sub"
+			a.subError = "The provider didn't answer in 30 seconds. Nothing was added."
+			a.openPage(addSubscriptionPath)
+		}},
+		{"subscription-edit-saving", true, func(a *app, tt *ui.Tester) {
+			a.openSubscription("s1")
+			a.openSubscriptionEdit()
+			a.subscriptionPage.url, a.subscriptionPage.busy = "https://provider.example/new", true
+			a.refreshUI()
+		}},
+		{"subscription-details-refreshing", true, func(a *app, tt *ui.Tester) {
+			a.subscriptionRefreshing = map[string]bool{"s1": true}
+			a.openSubscription("s1")
+		}},
 		{"troubleshooting-healthy-dark", true, troubleshootingSnapshot(true, nil)},
 		{"troubleshooting-healthy-light", false, troubleshootingSnapshot(true, nil)},
 		{"troubleshooting-off-dark", true, troubleshootingSnapshot(false, offResults)},
@@ -1092,4 +1109,10 @@ func withRulePictures(a *app) {
 	a.apps.known["/Applications/Spotify.app/"] = &appMeta{name: "Spotify", icon: picture(color.NRGBA{30, 215, 96, 255}, 6)}
 	a.rulesRev++
 	a.refreshUI()
+}
+
+func importingSnapshot(a *app, _ *ui.Tester) {
+	a.localServers, a.subBusy = true, true
+	a.subURL = "https://provider.example/sub"
+	a.openPage(addSubscriptionPath)
 }

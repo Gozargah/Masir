@@ -368,6 +368,12 @@ subscriptions while smoke-testing unless that is the change under test.
   (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go
   by the provider's list, so a move of a row can't change what runs. Don't look servers up
   in the arranged list. My Servers has no provider: its own list is reordered.
+- **A fetch of a subscription has one limit, and the daemon holds it.** `download`
+  (`subs/manager.go`) asks directly and, side by side, through the proxy, all within
+  `limits.Action`; a client waits `limits.Grace` longer so the daemon's words
+  (`failure/silent.go`) are what a person reads. It works under the request's context, so a
+  client's Cancel ends it. Nothing between a save and its answer may wait for `s.mu`, events
+  included (`stateForEvent`), or what was saved is reported as failed.
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

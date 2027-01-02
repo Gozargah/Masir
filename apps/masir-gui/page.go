@@ -180,6 +180,9 @@ func (a *app) syncPage() {
 	}
 	a.navRev++
 	a.stopFastest()
+	if a.path == addSubscriptionPath {
+		a.cancelImport() // closing the panel, which comes through resetRouter, doesn't
+	}
 	a.closeMenu()
 	a.leaveNotices()
 	a.fromHeight = a.windowHeight()

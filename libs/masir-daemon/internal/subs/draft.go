@@ -25,8 +25,6 @@ func (m *Manager) Fetch(ctx context.Context, rawURL string) (*Fetched, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
-	defer cancel()
 	f, configs, err := m.download(ctx, u)
 	if err != nil {
 		return nil, err

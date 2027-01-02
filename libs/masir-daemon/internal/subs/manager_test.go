@@ -465,9 +465,9 @@ func TestUpdateRejectsSuccessfulResultAfterDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousTimeout := refreshTimeout
-	refreshTimeout = 10 * time.Millisecond
-	t.Cleanup(func() { refreshTimeout = previousTimeout })
+	previousTimeout := fetchTimeout
+	fetchTimeout = 10 * time.Millisecond
+	t.Cleanup(func() { fetchTimeout = previousTimeout })
 	m.direct = &http.Client{Transport: lateSubscriptionTransport{body: ssLink()}}
 	applied := false
 	m.OnChange = func(context.Context) { applied = true }
@@ -475,14 +475,14 @@ func TestUpdateRejectsSuccessfulResultAfterDeadline(t *testing.T) {
 	m.now = func() time.Time { return later }
 
 	_, err = m.Update(context.Background(), s.ID)
-	if !errors.Is(err, ErrFetch) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+	if !errors.Is(err, ErrFetch) || !errors.Is(err, ErrSilent) {
 		t.Fatalf("update = %v, want a fetch timeout", err)
 	}
 	after, err := m.Get(s.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(after.LastError, context.DeadlineExceeded.Error()) || !after.CheckedAt.Equal(later) ||
+	if !strings.Contains(after.LastError, "didn't answer in 30 seconds") || !after.CheckedAt.Equal(later) ||
 		!after.UpdatedAt.Equal(s.UpdatedAt) || len(after.Configs) != 1 || after.Configs[0].ID != s.Configs[0].ID {
 		t.Fatalf("late result did not preserve the subscription: %+v", after)
 	}
@@ -509,9 +509,9 @@ func TestDiagnosticDelayDoesNotRejectInBudgetProxyFetch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	previousTimeout := refreshTimeout
-	refreshTimeout = 300 * time.Millisecond
-	t.Cleanup(func() { refreshTimeout = previousTimeout })
+	previousTimeout := fetchTimeout
+	fetchTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { fetchTimeout = previousTimeout })
 	diagnostics := 0
 	m.Diagnostic = func(_ context.Context, level, action string, _ error) {
 		if level != "warn" || action != "Direct subscription fetch failed, recovered via proxy" {
@@ -536,9 +536,9 @@ func TestDiagnosticDelayDoesNotRejectInBudgetProxyFetch(t *testing.T) {
 }
 
 func TestUpdateTimeoutKeepsExistingConfigs(t *testing.T) {
-	previousTimeout := refreshTimeout
-	refreshTimeout = 100 * time.Millisecond
-	t.Cleanup(func() { refreshTimeout = previousTimeout })
+	previousTimeout := fetchTimeout
+	fetchTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { fetchTimeout = previousTimeout })
 
 	for _, viaProxy := range []bool{false, true} {
 		t.Run(fmt.Sprintf("viaProxy=%v", viaProxy), func(t *testing.T) {
@@ -578,7 +578,9 @@ func TestUpdateTimeoutKeepsExistingConfigs(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			_, err = m.Update(ctx, s.ID)
-			if !errors.Is(err, ErrFetch) || !strings.Contains(err.Error(), context.DeadlineExceeded.Error()) {
+			// What the provider did say, one way, is worth more than that it was silent the other.
+			if !errors.Is(err, ErrFetch) || errors.Is(err, ErrSilent) == viaProxy ||
+				(viaProxy && !strings.Contains(err.Error(), "provider returned 502 Bad Gateway; via proxy: no answer in time")) {
 				t.Fatalf("update = %v, want a fetch timeout", err)
 			}
 			if ctx.Err() != nil {
@@ -618,9 +620,9 @@ func TestFetchRetriesThroughProxy(t *testing.T) {
 
 // A blocked provider often accepts the connection, or drops it, and never answers.
 func TestUpdateFallsBackToTheProxyWhenTheDirectRouteHangs(t *testing.T) {
-	previousTimeout, previousDirect := refreshTimeout, directTimeout
-	refreshTimeout, directTimeout = 3*time.Second, 50*time.Millisecond
-	t.Cleanup(func() { refreshTimeout, directTimeout = previousTimeout, previousDirect })
+	previousTimeout, previousDirect := fetchTimeout, directTimeout
+	fetchTimeout, directTimeout = 3*time.Second, 50*time.Millisecond
+	t.Cleanup(func() { fetchTimeout, directTimeout = previousTimeout, previousDirect })
 
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -667,7 +669,7 @@ func TestSlowProviderIsNotCutShortWithoutAProxy(t *testing.T) {
 
 // A subscription whose servers have all expired is the one that most needs its refresh,
 // and then the proxy runs but reaches nothing.
-func TestSlowProviderIsAskedAgainWhenTheProxyFails(t *testing.T) {
+func TestSlowProviderIsWaitedForWhenTheProxyFails(t *testing.T) {
 	previousDirect := directTimeout
 	directTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { directTimeout = previousDirect })
@@ -1282,9 +1284,9 @@ func TestBackgroundRefreshIsParallelWithATimeoutEach(t *testing.T) {
 	}
 	hang.Store(true)
 
-	previousTimeout := refreshTimeout
-	refreshTimeout = 2 * time.Second
-	t.Cleanup(func() { refreshTimeout = previousTimeout })
+	previousTimeout := fetchTimeout
+	fetchTimeout = 2 * time.Second
+	t.Cleanup(func() { fetchTimeout = previousTimeout })
 	later := time.Now().Add(13 * time.Hour) // everything is due
 	m.now = func() time.Time { return later }
 

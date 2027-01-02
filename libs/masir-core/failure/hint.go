@@ -30,6 +30,9 @@ func skippedHint(msg string) string {
 func errorHint(err error, fallback string) string {
 	code := status.Code(err)
 	msg := strings.ToLower(err.Error())
+	if hint := silentHint(msg); hint != "" {
+		return hint
+	}
 	switch {
 	case code == codes.Unavailable && strings.Contains(status.Convert(err).Message(), "connection error"):
 		return "Masir lost contact with the background service. Try again in a moment"

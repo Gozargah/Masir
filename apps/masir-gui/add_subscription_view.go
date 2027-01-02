@@ -93,9 +93,17 @@ func (a *app) subscriptionSection(p palette, titled bool) {
 			if a.subBusy {
 				text = "Importing & Parsing..."
 			}
-			designButton("import", text, true, strings.TrimSpace(a.subURL) == "" || a.configBusy, a.subBusy, p, inputHeight, sizeSubhead, 12, inputRadius).OnClick(func() {
-				defer a.refreshUI()
-				a.addSubscription()
+			ui.Row().Style(style.Gap(tw(1.5)), style.NoShrink(true)).Children(func() {
+				designButton("import", text, true, strings.TrimSpace(a.subURL) == "" || a.configBusy, a.subBusy, p, inputHeight, sizeSubhead, 12, inputRadius).Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).OnClick(func() {
+					defer a.refreshUI()
+					a.addSubscription()
+				})
+				if a.subBusy {
+					designButton("cancel-import", "Cancel", false, false, false, p, inputHeight, sizeSubhead, 12, inputRadius).OnClick(func() {
+						defer a.refreshUI()
+						a.cancelImport()
+					})
+				}
 			})
 		})
 		a.addError(p, "Subscription import error", func() string { return a.subError })

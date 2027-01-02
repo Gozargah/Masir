@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -67,12 +69,16 @@ func cmdSubEdit(a args) error {
 	if req.Url != nil { // the new address is fetched before it is saved
 		sp = ui.Spin(fmt.Sprintf("Fetching %q from its new address", ui.Visual(s.sub.Name)))
 	}
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterSubscriptionResponse, error) {
+	res, err := callLimited(limits.Action, func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterSubscriptionResponse, error) {
 		return c.AlterSubscription(ctx, req)
 	})
 	if err != nil {
 		if sp != nil {
-			failWith(sp, "Couldn't change the subscription. ", &userError{headline: subscriptionFailure(err), note: "It still uses its old address.", cause: err})
+			note := "It still uses its old address."
+			if strings.Contains(err.Error(), failure.AddressSilent) {
+				note = "" // which says so
+			}
+			failWith(sp, "Couldn't change the subscription. ", &userError{headline: subscriptionFailure(err), note: note, cause: err})
 			return errReported
 		}
 		return err

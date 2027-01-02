@@ -18,6 +18,7 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-daemon/setupfile"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -25,6 +26,10 @@ import (
 // applyTimeout leaves the daemon time for each subscription: directly, then through the
 // proxy, and once more for a server that one doesn't have yet.
 const applyTimeout = 3 * time.Minute
+
+// applyNotice is when apply says that it is still at work: by then the providers have
+// answered or the daemon has given them up. A variable for tests.
+var applyNotice = 2 * limits.Action
 
 // applyResult is what apply did, for --json.
 type applyResult struct {
@@ -58,7 +63,21 @@ func cmdApply(a args) error {
 	if !asJSON { // a provider can take a while to answer
 		sp = ui.Spin("Checking the setup")
 	}
+	notice := time.AfterFunc(applyNotice, func() {
+		text := "Still applying the setup"
+		if dry {
+			text = "Still checking the setup"
+		}
+		switch {
+		case asJSON:
+		case ui.Animated():
+			sp.Message(text)
+		default: // such a spinner shows only the outcome
+			fmt.Fprintln(os.Stderr, text+"…")
+		}
+	})
 	res, err := c.ApplySetup(ctx, &pb.ApplySetupRequest{Setup: raw, DryRun: dry, Prune: prune})
+	notice.Stop()
 	sp.Clear()
 	if err != nil {
 		return applyFailure(err, dry)

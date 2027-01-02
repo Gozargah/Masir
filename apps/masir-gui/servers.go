@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -336,6 +337,9 @@ func (a *app) refreshSubscriptions(ids ...string) {
 	if a.subscriptionRefreshing == nil {
 		a.subscriptionRefreshing = make(map[string]bool)
 	}
+	if a.refreshCalls == nil {
+		a.refreshCalls = make(map[string]*fetchCall)
+	}
 	var started []string
 	for _, id := range ids {
 		if a.subscriptionRefreshing[id] || (a.subscriptionPage.id == id && a.subscriptionPage.busy) {
@@ -350,15 +354,22 @@ func (a *app) refreshSubscriptions(ids ...string) {
 	left := len(started)
 	var failed []failedRefresh
 	for _, id := range started {
+		call := newFetchCall(limits.Action)
+		a.refreshCalls[id] = call
 		a.async(func() {
-			ctx, cancel := rpc()
-			defer cancel()
-			_, err := a.d.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id})
+			_, err := a.d.UpdateSubscription(call.ctx, &pb.UpdateSubscriptionRequest{Id: id})
 			a.postUI(func() {
 				sub := a.subscriptionByID(id) // nil if it was removed meanwhile, which says enough
-				delete(a.subscriptionRefreshing, id)
+				cancelled := call.cancelled()
+				call.cancel()
+				if a.refreshCalls[id] == call { // and not one that was started after a cancel
+					delete(a.refreshCalls, id)
+					delete(a.subscriptionRefreshing, id)
+				}
 				a.refreshLists() // failed fetches also change last_error and checked_at
-				if hint := a.refreshAnswered(id, err); hint != "" && sub != nil {
+				if cancelled {
+					// The person knows.
+				} else if hint := a.refreshAnswered(id, err); hint != "" && sub != nil {
 					failed = append(failed, failedRefresh{id, subscriptionName(sub), hint})
 				}
 				if left--; left == 0 {
@@ -444,18 +455,26 @@ func (a *app) addSubscription() {
 		return
 	}
 	nav := a.navRev
-	a.subBusy, a.subError = true, ""
+	call := newFetchCall(limits.Action)
+	a.subBusy, a.subCall, a.subError = true, call, ""
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
-		res, err := a.d.AddSubscription(ctx, &pb.AddSubscriptionRequest{
+		res, err := a.d.AddSubscription(call.ctx, &pb.AddSubscriptionRequest{
 			Url:                         url,
 			Name:                        name,
 			CustomUpdateIntervalMinutes: interval,
 		})
 		a.postUI(func() {
-			a.subBusy = false
+			cancelled, outOfTime := call.cancelled(), call.outOfTime()
+			call.cancel()
+			if cancelled {
+				a.refreshLists() // it may have been saved just before
+				return
+			}
+			a.subBusy, a.subCall = false, nil
 			same := a.navRev == nav && a.path == addSubscriptionPath
+			if outOfTime {
+				a.refreshLists() // nobody said that it isn't saved
+			}
 			if err != nil {
 				hint := reportError("Add subscription", err, "check the subscription link and try again")
 				if same {

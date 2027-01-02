@@ -19,6 +19,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -160,7 +162,7 @@ func cmdServerAdd(a args) error {
 	if !asJSON {
 		return addServers(text, a.str("name"))
 	}
-	res, err := importServers(text, a.str("name"), true)
+	res, err := importServers(text, a.str("name"))
 	if err != nil {
 		return err
 	}
@@ -174,12 +176,8 @@ func cmdServerAdd(a args) error {
 	}{added, res.Skipped})
 }
 
-func importServers(text, name string, asJSON bool) (*pb.ImportLocalConfigsResponse, error) {
-	rpcCall := call[*pb.ImportLocalConfigsResponse]
-	if asJSON {
-		rpcCall = callOnce[*pb.ImportLocalConfigsResponse]
-	}
-	res, err := rpcCall(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.ImportLocalConfigsResponse, error) {
+func importServers(text, name string) (*pb.ImportLocalConfigsResponse, error) {
+	res, err := callLimited(limits.Links, func(ctx context.Context, c pb.DaemonServiceClient) (*pb.ImportLocalConfigsResponse, error) {
 		return c.ImportLocalConfigs(ctx, &pb.ImportLocalConfigsRequest{Text: text, Name: name})
 	})
 	if status.Code(err) == codes.InvalidArgument {
@@ -187,12 +185,16 @@ func importServers(text, name string, asJSON bool) (*pb.ImportLocalConfigsRespon
 		return nil, &userError{headline: "masir can't use this server.",
 			details: "Links that work start with vless://, vmess://, trojan://, ss://, socks:// or hysteria2://.\nXray JSON works too: masir server add --file config.json"}
 	}
+	if status.Code(err) == codes.DeadlineExceeded { // the daemon's limit, or ours after it
+		cliDiagnostic("Add a server", err)
+		return nil, &userError{headline: sentence(failure.LinksUnread), cause: err}
+	}
 	return res, err
 }
 
 // addServers saves the servers in text, and offers to use a single one.
 func addServers(text, name string) error {
-	res, err := importServers(text, name, false)
+	res, err := importServers(text, name)
 	if err != nil {
 		return err
 	}

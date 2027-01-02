@@ -492,8 +492,9 @@ func TestManualCheckRunsOnceTheChannelIsSaved(t *testing.T) {
 	}
 }
 
-// The form is gone by then, so its own error line can't say it.
-func TestImportFailureAfterLeavingThePageIsTold(t *testing.T) {
+// The form is gone by then, so its own error line can't say it. Closing the panel leaves an
+// import running, unlike leaving the page, which cancels it.
+func TestImportFailureAfterThePageIsGoneIsTold(t *testing.T) {
 	f := ukServers()
 	f.failAdd = errors.New("network timeout")
 	a := newTestApp(f)
@@ -501,7 +502,7 @@ func TestImportFailureAfterLeavingThePageIsTold(t *testing.T) {
 	a.openPage(addSubscriptionPath)
 	a.subURL = "https://example.com/sub"
 	a.addSubscription()
-	a.goBack()
+	a.resetForOpen()
 	release()
 	if len(a.notices) != 1 || !strings.HasPrefix(a.notices[0], "Couldn't add the subscription") {
 		t.Fatalf("notices = %q", a.notices)

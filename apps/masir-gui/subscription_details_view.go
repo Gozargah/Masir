@@ -320,11 +320,12 @@ func (a *app) subscriptionHeaderRefresh(p palette, s *pb.Subscription) {
 }
 
 type subscriptionDetailsFooterKey struct {
-	id       string
-	updated  int64
-	name     string
-	busy     bool
-	removing bool
+	id         string
+	updated    int64
+	name       string
+	busy       bool
+	refreshing bool
+	removing   bool
 }
 
 func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
@@ -333,11 +334,12 @@ func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
 		a.uiSubs.Get()
 		st := &a.subscriptionPage
 		return subscriptionDetailsFooterKey{
-			id:       s.Id,
-			updated:  s.UpdatedAtMs,
-			name:     subscriptionName(s),
-			busy:     st.busy || a.subscriptionRefreshing[s.Id],
-			removing: st.removing,
+			id:         s.Id,
+			updated:    s.UpdatedAtMs,
+			name:       subscriptionName(s),
+			busy:       st.busy || a.subscriptionRefreshing[s.Id],
+			refreshing: a.subscriptionRefreshing[s.Id],
+			removing:   st.removing,
 		}
 	}, func(k subscriptionDetailsFooterKey) {
 		st := &a.subscriptionPage
@@ -349,7 +351,9 @@ func (a *app) subscriptionDetailsFooter(p palette, s *pb.Subscription) {
 					label("Last refreshed", sizeMicro, 12, 500, p.muted).Style(style.SingleLine(true))
 					label(refreshTime(s.UpdatedAtMs), sizeCaption, 15, 400, p.text).Style(style.SingleLine(true))
 				})
-				if !st.removing {
+				if k.refreshing {
+					a.cancelRefreshButton(p, s, 22)
+				} else if !st.removing {
 					b := ui.ButtonBase().Key("remove-subscription").Label("Remove").Style(style.Height(22), style.Padding(0, 8), style.Gap(3), style.Radius(5), style.Align(style.Center), style.Justify(style.Center), style.Cursor(style.CursorPointer), style.NoShrink(true))
 					b.Style(style.Hover(style.Background(p.errorSurface)))
 					if busy {

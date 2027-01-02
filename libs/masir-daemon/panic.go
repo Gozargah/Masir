@@ -24,7 +24,8 @@ const panicGrace = 10 * time.Second
 // handler on its own goroutine, where a panic would end the process with nothing recorded.
 // Answering with an error and carrying on is no better: the handler may have left a lock
 // held or the state half changed. So the panic is recorded and the daemon stops with an
-// error, which makes the service manager start it again.
+// error, which makes the service manager start it again. Work that goes on after its call
+// was answered, and the scheduled refreshes, come here too: they take the same locks.
 type panicGuard struct {
 	daemon *server.Server
 	failed chan error // the first panic, for serve
@@ -56,6 +57,11 @@ func (g *panicGuard) stream(srv any, ss grpc.ServerStream, info *grpc.StreamServ
 		}
 	}()
 	return handler(srv, ss)
+}
+
+// background is fail for work that no call waits for.
+func (g *panicGuard) background(ctx context.Context, where string, value any) {
+	_ = g.fail(ctx, where, value)
 }
 
 // fail records the panic and tells serve to stop. It is called while recovering, so the

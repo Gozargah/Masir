@@ -4,8 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/subs"
@@ -38,18 +42,30 @@ func CheckLocalConfig(c subs.Config, privileged bool) error {
 }
 
 // linkTimeout bounds the conversion of share links, which runs on text from anywhere.
-const linkTimeout = 15 * time.Second
+// A variable for tests.
+var linkTimeout = limits.Links
+
+// linkStatus is toStatus for a conversion that may have reached linkTimeout.
+func linkStatus(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return status.Error(codes.DeadlineExceeded, failure.LinksUnread)
+	}
+	return toStatus(err)
+}
 
 func (s *Server) ImportLocalConfigs(ctx context.Context, req *pb.ImportLocalConfigsRequest) (*pb.ImportLocalConfigsResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, linkTimeout)
 	defer cancel()
 	parsed, skipped, err := subs.ParseLocal(ctx, []byte(req.Text))
 	if err != nil {
-		return nil, toStatus(err)
+		return nil, linkStatus(err)
 	}
 	configs := parsed[:0]
 	var refused error
 	for _, c := range parsed {
+		if err := ctx.Err(); err != nil {
+			return nil, linkStatus(err)
+		}
 		if err := s.checkLocalConfig(c); err != nil {
 			if refused == nil {
 				refused = err
@@ -64,6 +80,9 @@ func (s *Server) ImportLocalConfigs(ctx context.Context, req *pb.ImportLocalConf
 	}
 	if len(configs) == 1 && subs.CleanText(req.Name) != "" {
 		configs[0].Name = subs.CleanText(req.Name)
+	}
+	if err := ctx.Err(); err != nil { // the client may have gone, and would call it a failure
+		return nil, linkStatus(err)
 	}
 	added, err := s.subs.AddLocal(configs)
 	if err != nil {

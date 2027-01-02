@@ -70,11 +70,16 @@ const smallSetup = `{"version":1,"settings":{"mixedPort":7891}}`
 
 func runSetup(t *testing.T, d *setupDaemon, argv ...string) (out, diagnostic string, code int) {
 	t.Helper()
+	return runJSONCommand(t, d, append([]string{"apply", setupFile(t)}, argv...)...)
+}
+
+func setupFile(t *testing.T) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "setup.json")
 	if err := os.WriteFile(path, []byte(smallSetup), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return runJSONCommand(t, d, append([]string{"apply", path}, argv...)...)
+	return path
 }
 
 func exported(t *testing.T, d *setupDaemon, argv ...string) string {

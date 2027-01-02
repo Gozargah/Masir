@@ -61,6 +61,7 @@ type Server struct {
 	nextProbe uint64
 
 	analytics    *analytics.Client
+	lastEvent    atomic.Pointer[eventState] // for an event while mu is taken
 	connectivity connectivityMetrics
 
 	logs    *hub
@@ -117,6 +118,8 @@ type Server struct {
 	stopped  chan struct{}
 
 	holdTraffic func() // see HoldTrafficWith; nil when there is no tunnel to hold it for
+	// onPanic is what PanicsTo set.
+	onPanic func(ctx context.Context, where string, value any)
 
 	geoMu    sync.RWMutex
 	geoCache map[string]geoCacheEntry
@@ -188,6 +191,7 @@ func (s *Server) Boot(ctx context.Context, dir string) error {
 	m.Log = s.Log
 	m.OnChange = s.subscriptionsChanged
 	m.OnRefresh = s.subscriptionsRefreshed
+	m.OnPanic = s.onPanic
 	m.ProbeDNS = s.probeDNS
 	m.BuildProbeProfile = func(c subs.Config) ([]byte, error) {
 		state := store.State{Settings: store.DefaultSettings()}
@@ -291,6 +295,10 @@ var trafficHeld = hold.Active
 // restarts into a new version. It is called right before the tunnel goes down, and returns
 // once it is safe to do that. Call it before Boot.
 func (s *Server) HoldTrafficWith(f func()) { s.holdTraffic = f }
+
+// PanicsTo sets what ends the daemon after a panic in work on subscriptions that no handler
+// waits for. It is called while recovering. Call it before Boot.
+func (s *Server) PanicsTo(f func(ctx context.Context, where string, value any)) { s.onPanic = f }
 
 // BeginShutdown tears down what the daemon serves and tells its clients to go: every
 // stream ends, so a graceful stop can finish. Shutdown uses it after saying why; a

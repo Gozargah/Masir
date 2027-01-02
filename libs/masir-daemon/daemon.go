@@ -227,6 +227,8 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 			panic(r)
 		}
 	}()
+	guard := newPanicGuard(daemon)
+	daemon.PanicsTo(guard.background)
 	stage = "boot"
 	if err := daemon.Boot(ctx, dir); err != nil {
 		lis.Close()
@@ -234,7 +236,6 @@ func run(parent context.Context, userFlag string, idle bool) (restart, stillIdle
 	}
 	ready = true
 
-	guard := newPanicGuard(daemon)
 	log.Printf("serving %s (uid %d, root: %v) on %s", id.Name, id.UID, id.Privileged, sock)
 	return serve(ctx, daemon, guard, newGRPCServer(daemon, guard), lis)
 }
