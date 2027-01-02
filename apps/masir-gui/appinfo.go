@@ -30,6 +30,7 @@ type appInfos struct {
 	queue   []string
 	queued  map[string]bool
 	loading bool
+	renamed uint64 // counts the names that weren't the file's
 }
 
 func newAppInfos() *appInfos {
@@ -100,8 +101,9 @@ func (in *appInfos) work(async func(func()), done func()) {
 
 			in.mu.Lock()
 			if m := in.known[path]; m != nil {
-				if name != "" {
+				if name != "" && name != m.name {
 					m.name = name
+					in.renamed++
 				}
 				m.icon = icon
 			}

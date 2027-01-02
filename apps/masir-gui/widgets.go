@@ -294,9 +294,12 @@ func formatMs(ms int64) string {
 // button once there is some; it has no box of its own.
 func searchInput(key string, value *string, placeholder string, p palette, args ...any) {
 	var owner *app
+	var keys func(ui.TextKey) bool
 	autofocus := true
 	for _, arg := range args {
 		switch v := arg.(type) {
+		case func(ui.TextKey) bool:
+			keys = v
 		case bool:
 			autofocus = v
 		case *app:
@@ -315,6 +318,9 @@ func searchInput(key string, value *string, placeholder string, p palette, args 
 				owner.refreshUI()
 			}
 		})
+		if keys != nil {
+			input.OnTextKey(keys)
+		}
 		in := input.Key(key+"-input").Label(placeholder).Style(style.PlaceholderColor(p.muted), style.Grow(1), style.MinWidth(0), style.FontSize(sizeCaption), style.TextColor(p.text))
 		if autofocus {
 			in.AutoFocus(ui.FocusOptions{PreventScroll: true})

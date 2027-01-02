@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -43,7 +44,13 @@ func wordsOf(r *pb.RoutingRule, st *rulePageState, info info) ruleWords {
 		}
 	}
 	if len(w.ports) == 0 {
-		names = append(names, info.title)
+		title := info.title
+		if i := strings.LastIndex(title, " +"); i > 0 {
+			if _, err := strconv.Atoi(title[i+2:]); err == nil {
+				title = title[:i] // "a.test +4" has nothing to do with 4
+			}
+		}
+		names = append(names, title)
 	}
 	w.names = strings.ToLower(strings.Join(names, "\n"))
 	w.made = madeName(w.tag, r)
@@ -142,4 +149,11 @@ func (in *appInfos) nameOf(path string) string {
 		return m.name
 	}
 	return ""
+}
+
+// names counts the names that came in, so a search knows when to look again.
+func (in *appInfos) names() uint64 {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	return in.renamed
 }

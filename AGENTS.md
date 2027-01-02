@@ -365,6 +365,14 @@ subscriptions while smoke-testing unless that is the change under test.
   `ruleKinds` has the one set of names for conditions. A country is two rules, because websites and
   addresses in one rule would both have to match: they go through `AddRules`, both or neither.
   Another part of the app opens a rule it knows something about with `newRuleAbout`.
+- **The search of the rules also offers rules to add.** `ruleFinds` (`rule_suggest.go`) works out
+  what is found when something it depends on changes, never for a frame: new input to it goes
+  in `ruleFindKey`, or the list shows what was found before. What is typed is read by the
+  editor's own readers (`rule_words.go`), and apps and lists are the editor's, loaded as the
+  rules open (`loadRuleCatalogs`). Offers already shown keep their place while more arrive, so
+  nothing moves under the pointer. Nothing is offered that a rule takes (`rule_covers.go`),
+  nothing guesses a ".com", and no destination is chosen for the person. Under a search the
+  list is always `maxRuleListHeight`, so the window keeps its height while somebody types.
 - **"Everything else" is the last rule, and no rule.** It shows the daemon's fallback under the
   rules (`everything_else.go`), outside the list, so it can't be dragged or removed and stays in
   view. The rules list is shorter by its height (`maxRuleListHeight`), so the panel is as tall

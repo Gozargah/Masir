@@ -71,6 +71,7 @@ func TestSearchFindsAnAppByItsOwnName(t *testing.T) {
 		t.Fatal("found before the name is known")
 	}
 	a.apps.known["/Applications/Spotify.app/"] = &appMeta{name: "Spotify Music"}
+	a.apps.renamed++
 	if items := a.ruleListItems(); len(items) != 1 || items[0].rule.RuleTag != "r3" {
 		t.Fatalf("%+v", items)
 	}

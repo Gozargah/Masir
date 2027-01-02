@@ -185,15 +185,20 @@ type ruleMeta struct {
 	json              string
 	info              info
 	words             ruleWords
+	reach             ruleReach
 }
 
 func (m ruleMeta) matches(r *pb.RoutingRule) bool {
 	return m.tag == r.RuleTag && m.target == r.Target && m.name == r.TargetName && m.json == r.RuleJson
 }
 
-// ruleListItem is one row of the rules list.
+// ruleListItem is one row of the rules list: a rule, or under a search also a heading or a
+// rule that could be added.
 type ruleListItem struct {
-	rule *pb.RoutingRule
+	rule    *pb.RoutingRule
+	note    string // under a rule's title: it covers what was typed
+	heading string
+	offer   *ruleOffer
 }
 
 func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
@@ -205,6 +210,7 @@ func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
 		json:   r.RuleJson,
 		info:   inf,
 		words:  wordsOf(r, &st, inf),
+		reach:  reachOf(&st),
 	}
 }
 
@@ -244,16 +250,16 @@ func (a *app) prefetchAppIcons() {
 	}
 }
 
-// ruleListItems are the rows for the rules matching the search, in the order they are
-// checked.
+// ruleListItems are the rows of the list: the rules in the order they are checked, or what
+// the search finds.
 func (a *app) ruleListItems() []ruleListItem {
-	word := searchedWord(a.ruleQuery)
+	if strings.TrimSpace(a.ruleQuery) != "" {
+		return a.ruleFinds().items
+	}
 	rules := a.ruleList()
-	items := make([]ruleListItem, 0, len(rules))
-	for _, r := range rules {
-		if word == "" || a.ruleFound(r, word) {
-			items = append(items, ruleListItem{rule: r})
-		}
+	items := make([]ruleListItem, len(rules))
+	for i, r := range rules {
+		items[i].rule = r
 	}
 	return items
 }
