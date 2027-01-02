@@ -7,6 +7,11 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
+	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
 func isConnectionDrop(err error) bool {
@@ -19,12 +24,47 @@ const (
 	rpcRetryWait = 50 * time.Millisecond
 )
 
+// followChange is the context of a change made through callRPC, which has no app to ask; main
+// sets it to the app's own (app.followed).
+var followChange = func() (context.Context, func()) { return context.WithCancel(context.Background()) }
+
+// callRPC is one call with the limit of its kind, which all its attempts share. A change the
+// daemon applies has none (see client.Applies). A call that may take longer, as one that
+// fetches, sets its own deadline and goes through callRPCContext.
 func callRPC[T any](call func(context.Context) (T, error)) (T, error) {
-	return retryRPC(context.Background(), func() (T, error) {
-		ctx, cancel := rpc()
-		defer cancel()
-		return call(ctx)
-	})
+	var reply T
+	if client.Applies(reply) {
+		ctx, done := followChange()
+		defer done()
+		return callRPCContext(ctx, call)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), callLimit(reply))
+	defer cancel()
+	res, err := callRPCContext(ctx, call)
+	if err != nil && ctx.Err() != nil {
+		err = client.Busy() // this limit ran out, and not one of the daemon's
+	}
+	return res, err
+}
+
+// Limits of callRPC; tests shorten them.
+var (
+	readLimit   = limits.Local
+	actionLimit = limits.Action
+)
+
+// callLimit is how long a call that answers with reply, which may be a nil pointer, may take.
+func callLimit(reply any) time.Duration {
+	if _, ok := reply.(*pb.CheckUpdateResponse); ok {
+		return rpcTimeout // it asks the release feed
+	}
+	if m, ok := reply.(proto.Message); ok {
+		name := string(m.ProtoReflect().Descriptor().Name())
+		if strings.HasPrefix(name, "Get") || strings.HasPrefix(name, "List") {
+			return readLimit
+		}
+	}
+	return actionLimit
 }
 
 // callRPCContext shares the caller's deadline across all attempts.

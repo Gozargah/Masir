@@ -121,6 +121,11 @@ type app struct {
 	localProxy      localProxy // where the app updater's requests go while it runs
 	refreshRev      uint64
 	listRefresh     uint64
+	lateChanges     int // changes the daemon has worked on for longer than limits.Action
+	daemonState     daemonState
+	answersCancel   context.CancelFunc
+	answersNow      chan struct{} // asks the daemon again without waiting for the next time
+	rulesLoaded     bool
 	down, up        uint64 // bytes per second
 
 	// Connect on Launch is a one-shot decision for this process. The lists must have
@@ -355,6 +360,7 @@ type app struct {
 func newApp(d pb.DaemonServiceClient, binary string) *app {
 	a := &app{
 		uiRevision:     ui.NewSignal(uint64(0)),
+		answersNow:     make(chan struct{}, 1),
 		uiFrame:        ui.NewSignal(uint64(0)),
 		uiStatus:       ui.NewSignal(uint64(0)),
 		uiClock:        ui.NewSignal(uint64(0)),
@@ -428,7 +434,8 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 	return a
 }
 
-// rpcTimeout bounds one daemon call; fetching a subscription can take a while.
+// rpcTimeout bounds a call that fetches something, as a subscription, for the callers that
+// haven't a limit of their own yet. Everything else goes through callRPC or app.followed.
 const rpcTimeout = 90 * time.Second
 
 func rpc() (context.Context, context.CancelFunc) {
@@ -476,8 +483,9 @@ func (a *app) applyStatus(st *pb.Status) {
 		// Really gone, not just between two tries: the same error later is news again.
 		a.dismissed = ""
 	}
+	silent := a.daemonState != daemonAnswers
 	defer func() {
-		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
+		if silent || previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
 			a.refreshStatus()
 		}
 	}()
@@ -486,6 +494,7 @@ func (a *app) applyStatus(st *pb.Status) {
 	previousConnection := a.connectionIdentity()
 	a.reachable = true
 	a.clearStartError()
+	a.daemonState = daemonAnswers
 	a.status = st
 	a.localProxy.follow(st) // before observeUpdates, which may ask the app feed
 	if previousConnection != a.connectionIdentity() {
@@ -537,6 +546,7 @@ func (a *app) setUnreachable() {
 	a.connection.checked = false
 	a.connection.generation++
 	a.reachable = false
+	a.daemonState = daemonAnswers // gone, which the page says in its own way
 	a.localProxy.follow(nil)
 	a.refreshRev = 0 // what changes until the next status isn't announced; fetch the lists then
 	a.trackStarConnection()
@@ -558,12 +568,15 @@ func (a *app) refreshLists() {
 	a.listsLoading = true
 	prevMetas := maps.Clone(a.rulesMetas)
 	a.async(func() {
-		ctx, cancel := rpc()
+		ctx, cancel := context.WithTimeout(context.Background(), readLimit)
 		defer cancel()
 		subsRes, err := callRPCContext(ctx, func(ctx context.Context) (*pb.ListSubscriptionsResponse, error) {
 			return a.d.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{IncludeConfigs: true})
 		})
 		if err != nil {
+			if ctx.Err() != nil && a.listsAgain(refresh) {
+				return
+			}
 			recordFailure("Load the server list", err.Error())
 			a.post(func() {
 				if refresh == a.listRefresh {
@@ -618,7 +631,9 @@ func (a *app) refreshLists() {
 		var rules []*pb.RoutingRule
 		var metas map[string]ruleMeta
 		if rerr != nil {
-			recordFailure("Load the rules", rerr.Error())
+			if ctx.Err() == nil || a.lateRead(refresh) == daemonSilent {
+				recordFailure("Load the rules", rerr.Error())
+			}
 		} else {
 			rules = rulesRes.GetRules()
 			metas = make(map[string]ruleMeta, len(rules))
@@ -727,6 +742,10 @@ func (a *app) refreshLists() {
 				bump(a.uiSubs)
 			}
 			if rerr == nil {
+				if !a.rulesLoaded {
+					a.rulesLoaded = true
+					bump(a.uiRules)
+				}
 				if movable := rulesRes.GetSupportsMovingRules(); a.movableRules != movable {
 					a.movableRules = movable
 					bump(a.uiRules)

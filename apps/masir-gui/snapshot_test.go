@@ -844,6 +844,41 @@ func TestSnapshots(t *testing.T) {
 			}})
 		}
 	}
+	// A daemon that takes long, or doesn't answer: the page keeps its shape for each notice.
+	connected := func(a *app) {
+		a.status.Settings.Power, a.status.XrayRunning = true, true
+		a.since = time.Now().Add(-time.Hour)
+	}
+	for name, do := range map[string]func(a *app, tt *ui.Tester){
+		"connect": func(a *app, _ *ui.Tester) {
+			a.pend.power.set(true)
+			a.busy, a.powerSlow, a.lateChanges = "Connecting…", true, 1
+		},
+		"server": func(a *app, _ *ui.Tester) { connected(a); a.lateChanges = 1 },
+		"rule": func(a *app, _ *ui.Tester) {
+			a.newRule()
+			a.rulePage.name, a.rulePage.busy, a.lateChanges = "work", true, 1
+		},
+		"setting": func(a *app, tt *ui.Tester) { _ = tt.Click("Settings"); a.lateChanges = 1 },
+		"busy":    func(a *app, _ *ui.Tester) { connected(a); a.daemonState = daemonBusy },
+		"silent":  func(a *app, _ *ui.Tester) { connected(a); a.daemonState = daemonSilent },
+		"no-lists": func(a *app, _ *ui.Tester) {
+			a.subscriptions.servers, a.listsLoaded, a.listsFailed = nil, false, true
+			a.daemonState = daemonSilent
+			bump(a.uiSubs)
+		},
+	} {
+		for _, dark := range []bool{true, false} {
+			shots = append(shots, struct {
+				name string
+				dark bool
+				do   func(*app, *ui.Tester)
+			}{"slow-daemon-" + name + "-" + map[bool]string{true: "dark", false: "light"}[dark], dark, func(a *app, tt *ui.Tester) {
+				do(a, tt)
+				a.refreshUI()
+			}})
+		}
+	}
 	for _, s := range shots {
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10

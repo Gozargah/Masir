@@ -231,8 +231,8 @@ func (a *app) sendMove(o *orderedList) {
 	}
 	m := o.pending[0]
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
+		ctx, done := a.followed()
+		defer done()
 		err := o.send(ctx, m)
 		a.post(func() {
 			if o.reset != nil {

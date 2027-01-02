@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/client"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 // packaged makes the test binary look like a build from mygo build, which is
@@ -268,4 +270,30 @@ func TestQuittingDoesNotWaitForADaemonThatIsGone(t *testing.T) {
 	if took := time.Since(start); took >= quitTimeout {
 		t.Fatalf("the quit was held for %v", took)
 	}
+}
+
+// The app is gone before a busy daemon gets to the Off, which mustn't be dropped for it.
+func TestAQuitsOffIsMarkedAsTheLastWord(t *testing.T) {
+	packaged(t)
+	f := &lastWordDaemon{fakeDaemon: ukServers()}
+	f.status.Settings.Power = true
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	a.disconnectOnQuit()
+	a.powerClosed.Store(false)
+	a.setPower(false)
+	if len(f.marked) != 2 || !f.marked[0] || f.marked[1] {
+		t.Fatalf("marked = %v, want the quit's Off and not the switch's", f.marked)
+	}
+}
+
+type lastWordDaemon struct {
+	*fakeDaemon
+	marked []bool
+}
+
+func (f *lastWordDaemon) SetPower(ctx context.Context, r *pb.SetPowerRequest, _ ...grpc.CallOption) (*pb.SetPowerResponse, error) {
+	sent, _ := metadata.FromOutgoingContext(ctx)
+	f.marked = append(f.marked, client.IsLastWord(metadata.NewIncomingContext(ctx, sent)))
+	return &pb.SetPowerResponse{}, nil
 }

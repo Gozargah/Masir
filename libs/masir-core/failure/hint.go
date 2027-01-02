@@ -47,6 +47,8 @@ func errorHint(err error, fallback string) string {
 		return "Masir fetched the servers but couldn't save them. Check disk space and permissions"
 	case code == codes.PermissionDenied && verificationFailure(msg):
 		return "Masir couldn't verify the update. Try downloading it again"
+	case client.ErrorReason(err) == "BUSY":
+		return "Masir is busy. Try again"
 	case code == codes.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
 		return "the request timed out. Try again"
 	case code == codes.PermissionDenied || errors.Is(err, os.ErrPermission):

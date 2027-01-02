@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
 )
@@ -32,7 +33,14 @@ func (f *featureDaemon) SetTunEnabled(_ context.Context, r *pb.SetTunEnabledRequ
 	return &pb.SetTunEnabledResponse{}, f.tunErr
 }
 func (f *featureDaemon) TestLatency(_ context.Context, r *pb.TestLatencyRequest, _ ...grpc.CallOption) (*pb.TestLatencyResponse, error) {
-	f.probes = append(f.probes, r.XrayConfigJson)
+	// The two probes of a check run at once: the internet's goes first here, whoever was first.
+	f.mu.Lock()
+	if strings.Contains(r.XrayConfigJson, "freedom") {
+		f.probes = append([]string{r.XrayConfigJson}, f.probes...)
+	} else {
+		f.probes = append(f.probes, r.XrayConfigJson)
+	}
+	f.mu.Unlock()
 	err := f.probeErr
 	if err == nil {
 		if strings.Contains(r.XrayConfigJson, "freedom") {
@@ -606,5 +614,45 @@ func TestHeaderResultExpiresWithoutInput(t *testing.T) {
 	tt.Advance(time.Second)
 	if !tt.HasText("00:01:28") {
 		t.Fatalf("timer stopped ticking: %v", tt.Texts())
+	}
+}
+
+// bothProbes answers a probe once the other one came too.
+type bothProbes struct {
+	*featureDaemon
+	came chan context.Context
+	both chan struct{}
+}
+
+func (f bothProbes) TestLatency(ctx context.Context, r *pb.TestLatencyRequest, _ ...grpc.CallOption) (*pb.TestLatencyResponse, error) {
+	f.came <- ctx
+	select {
+	case <-f.both:
+		return &pb.TestLatencyResponse{LatencyMs: 42}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestBothProbesRunAtOnceInOneBudget(t *testing.T) {
+	f := bothProbes{&featureDaemon{fakeDaemon: ukServers()}, make(chan context.Context, 2), make(chan struct{})}
+	f.fakeDaemon.status.XrayRunning, f.fakeDaemon.status.ProxyRunning = true, true
+	f.fakeDaemon.status.ProxyAddress = "127.0.0.1:7890"
+	f.fakeDaemon.status.Settings.Power = true
+	a := newTestApp(f.fakeDaemon)
+	a.d = f
+	l := runBeside(t, a)
+	started := time.Now()
+	a.testConnection()
+	first, second := <-f.came, <-f.came // neither has an answer yet
+	one, ok := first.Deadline()
+	two, ok2 := second.Deadline()
+	if !ok || !ok2 || one != two || one.After(started.Add(limits.Action+time.Second)) {
+		t.Errorf("deadlines %v and %v, want one of %v for both", one, two, limits.Action)
+	}
+	close(f.both)
+	l.until("the result", func() bool { return a.connection.checked })
+	if !a.connection.internetOK || !a.connection.proxyOK {
+		t.Errorf("result = %+v", a.connection)
 	}
 }

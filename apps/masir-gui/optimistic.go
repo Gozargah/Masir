@@ -375,8 +375,8 @@ func (a *app) mutate(failPrefix string, settle, revert func(), call func(ctx con
 // person's latest choice; a refusal of one they have replaced is not news to them.
 func (a *app) mutateThen(failPrefix string, settle func(), revert func() bool, failed func(title string, err error), call func(ctx context.Context) error) {
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
+		ctx, done := a.followed()
+		defer done()
 		err := call(ctx)
 		a.postUI(func() {
 			if err != nil {
@@ -412,8 +412,8 @@ func choose[T comparable](a *app, o *opt[T], v T, failPrefix string, call func(c
 func sendChoice[T comparable](a *app, o *opt[T], failPrefix string, call func(ctx context.Context, v T) error) {
 	v, token := o.v, o.gen
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
+		ctx, done := a.followed()
+		defer done()
 		err := call(ctx, v)
 		a.postUI(func() {
 			if o.gen != token && (err != nil || o.v != v) {
