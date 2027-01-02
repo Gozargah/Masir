@@ -17,54 +17,16 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
+	"github.com/Gozargah/Masir/libs/masir-core/geolists"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
-)
-
-type geoEntry struct{ value, label string }
-
-// Common categories in the geo data masir installs from Loyalsoldier/v2ray-rules-dat:
-// geosite is the extended v2fly domain list, geoip has every country by its two-letter
-// code plus the service lists below. Anything else can still be typed.
-var (
-	siteCountries = []geoEntry{
-		{"geosite:category-ir", "🇮🇷 Iranian websites"},
-		{"geosite:category-ru", "🇷🇺 Russian websites"},
-		{"geosite:category-tm", "🇹🇲 Turkmen websites"},
-		{"geosite:cn", "🇨🇳 Chinese websites"},
-	}
-	siteServices = []geoEntry{
-		{"geosite:google", "Google"}, {"geosite:youtube", "YouTube"}, {"geosite:netflix", "Netflix"},
-		{"geosite:telegram", "Telegram"}, {"geosite:twitter", "X (Twitter)"}, {"geosite:facebook", "Facebook"},
-		{"geosite:instagram", "Instagram"}, {"geosite:whatsapp", "WhatsApp"}, {"geosite:openai", "OpenAI / ChatGPT"},
-		{"geosite:github", "GitHub"}, {"geosite:apple", "Apple"}, {"geosite:microsoft", "Microsoft"},
-		{"geosite:spotify", "Spotify"}, {"geosite:discord", "Discord"}, {"geosite:amazon", "Amazon"},
-		{"geosite:cloudflare", "Cloudflare"}, {"geosite:tiktok", "TikTok"},
-		{"geosite:category-ads-all", "Ads and trackers"}, {"geosite:private", "Local network names"},
-	}
-	ipCountries = []geoEntry{
-		{"geoip:ir", "🇮🇷 Iran"}, {"geoip:ru", "🇷🇺 Russia"}, {"geoip:cn", "🇨🇳 China"},
-		{"geoip:tm", "🇹🇲 Turkmenistan"}, {"geoip:pk", "🇵🇰 Pakistan"}, {"geoip:af", "🇦🇫 Afghanistan"},
-		{"geoip:by", "🇧🇾 Belarus"}, {"geoip:cu", "🇨🇺 Cuba"}, {"geoip:kp", "🇰🇵 North Korea"},
-		{"geoip:mm", "🇲🇲 Myanmar"}, {"geoip:sy", "🇸🇾 Syria"}, {"geoip:ve", "🇻🇪 Venezuela"},
-		{"geoip:tr", "🇹🇷 Turkey"}, {"geoip:us", "🇺🇸 United States"}, {"geoip:de", "🇩🇪 Germany"},
-		{"geoip:nl", "🇳🇱 Netherlands"}, {"geoip:gb", "🇬🇧 United Kingdom"}, {"geoip:fr", "🇫🇷 France"},
-		{"geoip:fi", "🇫🇮 Finland"}, {"geoip:se", "🇸🇪 Sweden"}, {"geoip:ae", "🇦🇪 United Arab Emirates"},
-		{"geoip:ca", "🇨🇦 Canada"}, {"geoip:jp", "🇯🇵 Japan"}, {"geoip:sg", "🇸🇬 Singapore"},
-	}
-	ipOther = []geoEntry{
-		{"geoip:private", "Private networks (LAN)"},
-		{"geoip:telegram", "Telegram servers"}, {"geoip:google", "Google"}, {"geoip:netflix", "Netflix"},
-		{"geoip:twitter", "X (Twitter)"}, {"geoip:facebook", "Facebook"}, {"geoip:cloudflare", "Cloudflare"},
-		{"geoip:cloudfront", "Amazon CloudFront"}, {"geoip:fastly", "Fastly"}, {"geoip:tor", "Tor relays"},
-	}
 )
 
 // friendlyCatalog maps known catalog geo entries to display labels for O(1) lookup.
 var friendlyCatalog = func() map[string]string {
-	m := make(map[string]string, len(siteCountries)+len(siteServices)+len(ipCountries)+len(ipOther))
-	for _, list := range [][]geoEntry{siteCountries, siteServices, ipCountries, ipOther} {
+	m := make(map[string]string, len(geolists.CountrySites)+len(geolists.ServiceSites)+len(geolists.CountryAddresses)+len(geolists.ServiceAddresses))
+	for _, list := range [][]geolists.List{geolists.CountrySites, geolists.ServiceSites, geolists.CountryAddresses, geolists.ServiceAddresses} {
 		for _, e := range list {
-			m[e.value] = e.label
+			m[e.Value] = e.Label
 		}
 	}
 	return m
@@ -119,14 +81,14 @@ func geoSource(kind pb.GeoKind) *ui.PickSource {
 	}}
 }
 
-func geoGroup(label string, entries []geoEntry) ui.PickGroup {
+func geoGroup(label string, entries []geolists.List) ui.PickGroup {
 	g := ui.PickGroup{Label: label}
 	for _, e := range entries {
-		search := e.value
-		if more := countrySearch(e.value); more != "" {
+		search := e.Value
+		if more := countrySearch(e.Value); more != "" {
 			search += " " + more
 		}
-		g.Items = append(g.Items, ui.PickItem{Value: e.value, Label: e.label, Hint: ui.Dim(e.value), Search: search})
+		g.Items = append(g.Items, ui.PickItem{Value: e.Value, Label: e.Label, Hint: ui.Dim(e.Value), Search: search})
 	}
 	return g
 }

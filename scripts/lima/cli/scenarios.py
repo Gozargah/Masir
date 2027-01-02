@@ -605,7 +605,7 @@ def r04(r):
 @scenario("R05", "rules", "Reorder rules, and turn them all off")
 def r05(r):
     r.fresh()
-    for name in ("a", "b", "c"):
+    for name in ("c", "b", "a"):  # a new rule goes first, so this lists them a, b, c
         r.quiet(f"masir rules add --domain {name}.com -o direct --name {name}")
     r.run("masir rules move c first", want="#1 of 3")
     r.run("masir rules move c 2", want="#2 of 3")

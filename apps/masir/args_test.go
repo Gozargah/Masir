@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+
+	"github.com/Gozargah/Masir/libs/masir-core/geolists"
 )
 
 // parse runs argv through cobra the way a command receives it.
@@ -110,26 +112,26 @@ var geoIPLists = []string{"cloudflare", "cloudfront", "facebook", "fastly", "goo
 var countryCode = regexp.MustCompile(`^[a-z]{2}$`)
 
 func TestSiteCountryCatalog(t *testing.T) {
-	for _, e := range siteCountries {
-		code := strings.TrimPrefix(e.value, "geosite:")
+	for _, e := range geolists.CountrySites {
+		code := strings.TrimPrefix(e.Value, "geosite:")
 		if addon, ok := strings.CutPrefix(code, "category-"); ok {
 			code = addon
 		}
 		if countryNames[normalizeCountryCode(code)] == "" {
-			t.Errorf("%s (%s) doesn't name a country", e.value, e.label)
+			t.Errorf("%s (%s) doesn't name a country", e.Value, e.Label)
 		}
 	}
 }
 
 func TestIPCatalogMatchesGeoData(t *testing.T) {
-	for _, e := range ipCountries {
-		if !countryCode.MatchString(strings.TrimPrefix(e.value, "geoip:")) {
-			t.Errorf("%s (%s) isn't a country code", e.value, e.label)
+	for _, e := range geolists.CountryAddresses {
+		if !countryCode.MatchString(strings.TrimPrefix(e.Value, "geoip:")) {
+			t.Errorf("%s (%s) isn't a country code", e.Value, e.Label)
 		}
 	}
-	for _, e := range ipOther {
-		if !slices.Contains(geoIPLists, strings.TrimPrefix(e.value, "geoip:")) {
-			t.Errorf("%s (%s) isn't in the installed geoip.dat", e.value, e.label)
+	for _, e := range geolists.ServiceAddresses {
+		if !slices.Contains(geoIPLists, strings.TrimPrefix(e.Value, "geoip:")) {
+			t.Errorf("%s (%s) isn't in the installed geoip.dat", e.Value, e.Label)
 		}
 	}
 }

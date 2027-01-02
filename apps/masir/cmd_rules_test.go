@@ -99,7 +99,12 @@ type addRulesDaemon struct {
 }
 
 func (f addRulesDaemon) AddRouting(_ context.Context, req *pb.AddRoutingRequest, _ ...grpc.CallOption) (*pb.AddRoutingResponse, error) {
-	f.rules = append(f.rules, &pb.RoutingRule{RuleTag: req.RuleTag, RuleJson: req.RuleJson, Target: req.Target})
+	r := &pb.RoutingRule{RuleTag: req.RuleTag, RuleJson: req.RuleJson, Target: req.Target}
+	if req.Prepend {
+		f.rules = append([]*pb.RoutingRule{r}, f.rules...)
+	} else {
+		f.rules = append(f.rules, r)
+	}
 	return &pb.AddRoutingResponse{}, nil
 }
 
@@ -141,7 +146,7 @@ func TestRulesAddNamesRulesAsTheAppDoes(t *testing.T) {
 			if out, err := captureCommandOutput(t, func() error { return executeCLI(context.Background(), argv) }); err != nil {
 				t.Fatalf("masir %s: %v\n%s", strings.Join(argv, " "), err, out)
 			}
-			if got := f.tags()[len(tc.Taken)]; got != tc.Name {
+			if got := f.tags()[0]; got != tc.Name {
 				t.Errorf("named %q, want %q", got, tc.Name)
 			}
 		})
@@ -164,7 +169,30 @@ func TestRulesCommandsTakeADerivedName(t *testing.T) {
 	run(add...)
 	run("rules", "edit", "telegram-proxy", "--rename", "chat")
 	run("rules", "remove", "chat")
-	if want := []string{"ads", "telegram-proxy-2"}; !slices.Equal(f.tags(), want) {
+	if want := []string{"telegram-proxy-2", "ads"}; !slices.Equal(f.tags(), want) {
+		t.Fatalf("rules %q, want %q", f.tags(), want)
+	}
+}
+
+// The first match wins, so a new rule goes before the others, where the app puts it too.
+// Behind one that matches the same traffic it would do nothing.
+func TestANewRuleGoesFirst(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("ads", "iran")}
+	useEditRulesDaemon(t, f)
+	cachedClient = addRulesDaemon{editRulesDaemon: f}
+	for _, argv := range [][]string{
+		{"rules", "add", "--domain", "bank.test", "-o", "direct", "--name", "bank"},
+		{"rules", "add", "--json", `{"port":"22"}`, "-o", "direct", "--name", "ssh"},
+	} {
+		out, err := captureCommandOutput(t, func() error { return executeCLI(context.Background(), argv) })
+		if err != nil {
+			t.Fatalf("masir %s: %v\n%s", strings.Join(argv, " "), err, out)
+		}
+		if !strings.Contains(out, "before the others") {
+			t.Errorf("masir %s doesn't say where the rule went: %q", strings.Join(argv, " "), out)
+		}
+	}
+	if want := []string{"ssh", "bank", "ads", "iran"}; !slices.Equal(f.tags(), want) {
 		t.Fatalf("rules %q, want %q", f.tags(), want)
 	}
 }

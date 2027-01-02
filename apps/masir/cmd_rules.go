@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/geolists"
 	"github.com/Gozargah/Masir/libs/masir-core/route"
 	"github.com/Gozargah/Masir/libs/masir-core/rulename"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -25,13 +26,13 @@ type matcherKind struct{ key, label, hint string }
 // The order the wizard offers them in, most used first.
 var matcherKinds = []matcherKind{
 	{"process", "Apps", "an app and all its helper processes"},
-	{"domain", "Websites", "domains, sites and services"},
-	{"ip", "IP addresses", "addresses, ranges and countries"},
-	{"port", "Ports", "destination ports"},
-	{"network", "Network", "TCP or UDP"},
-	{"protocol", "Protocol", "http, tls, quic, bittorrent"},
-	{"source", "Source IP", "which devices, when sharing over LAN"},
-	{"sourcePort", "Source port", "the connecting side's port"},
+	{"domain", "Websites", "a site, a service or a list"},
+	{"ip", "Addresses", "an IP, a range or a country's addresses"},
+	{"port", "Ports", "the port connected to"},
+	{"network", "TCP or UDP", "one of the two"},
+	{"protocol", "Kind of traffic", "HTTP, TLS, QUIC or BitTorrent"},
+	{"source", "From a device", "when you share masir on your network"},
+	{"sourcePort", "From a port", "the port on the connecting side"},
 }
 
 // listKeys hold arrays in xray's rule format; the rest are strings.
@@ -239,21 +240,21 @@ func pickMatcher(key string, current []string) ([]string, error) {
 			Context: appCtx,
 			Message: "Which websites?", Multi: true, Required: true, Initial: current,
 			AddCustom: true, Validate: validateDomain,
-			Groups: []ui.PickGroup{geoGroup("By country", siteCountries), geoGroup("Sites & services", siteServices)},
+			Groups: []ui.PickGroup{geoGroup("By country", geolists.CountrySites), geoGroup("Sites & services", geolists.ServiceSites)},
 			More:   geoSource(pb.GeoKind_GEO_KIND_SITE),
 		}).Run()
 	case "ip":
 		return ui.NewPicker(ui.PickParams{
 			Context: appCtx,
-			Message: "Which IP addresses?", Multi: true, Required: true, Initial: current,
+			Message: "Which addresses?", Multi: true, Required: true, Initial: current,
 			AddCustom: true, Validate: validateIP,
-			Groups: []ui.PickGroup{geoGroup("By country", ipCountries), geoGroup("Other", ipOther)},
+			Groups: []ui.PickGroup{geoGroup("By country", geolists.CountryAddresses), geoGroup("Other", geolists.ServiceAddresses)},
 			More:   geoSource(pb.GeoKind_GEO_KIND_IP),
 		}).Run()
 	case "port", "sourcePort":
 		label := "Ports (e.g. 443, 1000-2000)"
 		if key == "sourcePort" {
-			label = "Source ports (e.g. 5000-6000)"
+			label = "Ports on the connecting side (e.g. 5000-6000)"
 		}
 		v, err := ui.Text(label, strings.Join(current, ","), validatePorts)
 		return splitList(v), err
@@ -262,17 +263,17 @@ func pickMatcher(key string, current []string) ([]string, error) {
 		if cur == "" {
 			cur = "tcp,udp"
 		}
-		v, err := ui.Select("Which network?", []ui.Option[string]{
+		v, err := ui.Select("TCP, UDP or both?", []ui.Option[string]{
 			{Label: "TCP and UDP", Value: "tcp,udp"}, {Label: "TCP only", Value: "tcp"}, {Label: "UDP only", Value: "udp"},
 		}, cur)
 		return splitList(v), err
 	case "protocol":
-		return ui.MultiSelect("Which protocols? (detected from the traffic)", []ui.Option[string]{
+		return ui.MultiSelect("Which kinds of traffic?", []ui.Option[string]{
 			{Label: "http", Value: "http"}, {Label: "tls", Hint: "HTTPS and most encrypted traffic", Value: "tls"},
 			{Label: "quic", Hint: "HTTP/3", Value: "quic"}, {Label: "bittorrent", Value: "bittorrent"},
 		}, current, true)
 	case "source":
-		v, err := ui.Text("Source IPs or ranges (e.g. 192.168.1.20, 10.0.0.0/8)", strings.Join(current, ","), validateIPs)
+		v, err := ui.Text("Devices on your network, by address (e.g. 192.168.1.20, 192.168.1.0/24)", strings.Join(current, ","), validateIPs)
 		return splitList(v), err
 	}
 	return nil, fail("unknown matcher %q", key)
@@ -488,9 +489,11 @@ func cmdRulesAdd(a args) error {
 		return err
 	}
 
+	// A new rule goes first, as in the app: the first match wins, so behind the others it
+	// could do nothing. `rules move` takes it elsewhere.
 	sp := ui.Spin("Checking the rule with xray")
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddRoutingResponse, error) {
-		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target, WhenMissing: missing})
+		return c.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match.json(), Target: target, WhenMissing: missing, Prepend: true})
 	}); err != nil {
 		if cancelled(err) {
 			return err
@@ -507,7 +510,11 @@ func cmdRulesAdd(a args) error {
 			note = "saved while rules are disabled"
 		}
 	}
-	sp.Stop(ui.Visual(fmt.Sprintf("Rule %q %s %s added (%s)", name, ui.Dim("→"), targetText(target, "", false, all), note)))
+	added := "added"
+	if len(rules) > 0 {
+		added = "added before the others"
+	}
+	sp.Stop(ui.Visual(fmt.Sprintf("Rule %q %s %s %s (%s)", name, ui.Dim("→"), targetText(target, "", false, all), added, note)))
 	ui.Message(ui.Visual(ui.Tree(match.describe())))
 	if healthyForStar(st) && st.Settings.GetRulesEnabled() {
 		starWin(false)
