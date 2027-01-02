@@ -787,6 +787,13 @@ func TestFastestWaitsForTheServerList(t *testing.T) {
 			f.failLists = nil
 			a.refreshLists()
 			release()
+			if tc.failed {
+				// The notice took the card's place, and the open list went with its card.
+				if a.open != sectionNone {
+					t.Fatalf("the list marked open without its card is %v", a.open)
+				}
+				a.toggle(sectionServers)
+			}
 			tt.Advance(time.Second)
 			if _, ok := tt.Find(fastestLabel); !ok || tt.HasText(tc.text) {
 				t.Fatalf("once loaded: %q", tt.Texts())

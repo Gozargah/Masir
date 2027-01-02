@@ -129,7 +129,7 @@ func TestQuitHeightWinsOverAPendingWrite(t *testing.T) {
 	a.refreshUI()
 
 	a.rememberPanelHeight(300) // scheduled, not yet written
-	a.baseHeight = 310
+	a.closed[mainLook{}] = 310
 	a.refreshUI()
 	a.flushPanelHeight()
 	for _, fn := range pending {

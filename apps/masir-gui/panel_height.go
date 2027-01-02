@@ -2,7 +2,9 @@ package main
 
 // The panel remembers the height its closed main page drew, in app user data, so the
 // first open of the next launch starts at that height instead of a guess and shrinking a
-// frame later. Every later open in a process uses the height it drew itself.
+// frame later. Every later open in a process uses the height it drew itself. It is the
+// height of the plain page, with servers and nothing wrong: what a page with an error or
+// with no servers drew is kept for that page while the app runs, and never written here.
 
 import (
 	"log"
@@ -40,6 +42,7 @@ func (a *app) loadPanelHeight() {
 		return
 	}
 	a.baseHeight = float32(h)
+	a.closed[mainLook{}] = a.baseHeight
 	a.savedHeight = a.baseHeight
 }
 
@@ -64,16 +67,17 @@ func (a *app) rememberPanelHeight(h float32) {
 	})
 }
 
-// flushPanelHeight writes the last drawn height at quit, in case a scheduled write had
-// not run yet. A panel that never drew leaves the remembered height alone.
+// flushPanelHeight writes the plain page's last drawn height at quit, in case a scheduled
+// write had not run yet. A panel that never drew it leaves the remembered height alone.
 func (a *app) flushPanelHeight() {
-	if a.heightFile == "" || a.baseHeight <= 0 {
+	h := a.closed[mainLook{}]
+	if a.heightFile == "" || h <= 0 {
 		return
 	}
 	a.heightWrites.Add(1) // any write still in flight is stale now
 	a.heightMu.Lock()
 	defer a.heightMu.Unlock()
-	writePanelHeight(a.heightFile, a.baseHeight)
+	writePanelHeight(a.heightFile, h)
 }
 
 func writePanelHeight(path string, h float32) {

@@ -305,12 +305,30 @@ subscriptions while smoke-testing unless that is the change under test.
   `/usr/local/lib`, rather than changing it to root ownership.
   Do not remove a lowercase `masir` after copying `Masir`: the default APFS is
   case-insensitive and they are the same file.
-- **The panel sizes itself from what it drew.** `heightForOpen` uses the last real
-  `mainHeight`, or the closed-page height remembered in app data on the first open of a
-  process, so opening never resizes a frame later. `start()` resets to the main page
+- **The panel sizes itself from what it drew.** The main page's height depends on what it
+  shows, which changes while the panel is closed or on another page, so `heightForOpen`
+  uses the closed height remembered for the page's look now (`mainLook`: servers or a
+  notice, an error, warnings, the update control), and an estimate in `theme.go` for a look
+  never drawn. App data keeps only the plain page's. `start()` resets to the main page
   *before* it asks for the height. `settleHeight` resizes at rest when data (a status, a
-  banner, the update control) changes the drawn height. Do not call `ui.NewTester` in
+  banner, the update control) changes the drawn height. A measurement is recorded when a
+  size changes, so what is kept beside it (`measuredOpen`, `measuredStar`) can be stale
+  when the state changed and the size didn't: `confirmRest` takes the heights of a frame
+  laid out at rest as the truth, one frame later, and the frame loop runs that one frame
+  more. Don't decide a height from those marks alone, and add what changes the closed
+  page's height to `mainLook`. `panel_reopen_test.go` closes and opens the panel as both
+  shells do and compares the window with the layout. Do not call `ui.NewTester` in
   production to measure: it shapes text for another engine.
+- **A list is open only in its card.** The servers and the rules unfold in one card, which the
+  main page has only while it has servers to show (`serversState`); a notice takes its place
+  when the last subscription goes, the first list can't be loaded, or a daemon answers with
+  none. `keepOpenListInItsCard` runs after every change (`refreshUI`) and before a frame aims
+  the springs: without the card `a.open` is none and the lists' springs are at rest, or the
+  window grows for rows nobody sees. A list that was open is closed for good, with its
+  search and the choices under the rules; one asked for while there is no card (`a.open` set
+  on the way back from adding a first subscription) waits in `openAsked` and opens with the
+  card. Set `a.open` and let that function decide; don't read it to size anything before a
+  `refreshUI`. `open_list_test.go` takes the card away in each of those ways.
 - **A toast is the last resort.** The panel is small, so a result that already shows (a row,
   a badge, a spinner that stops, the footer) gets no toast, and a refused field says why
   under itself. What is left: a confirmation nothing else gives (a pill, 2 s, or

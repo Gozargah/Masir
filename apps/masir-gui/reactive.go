@@ -12,7 +12,10 @@ func (a *app) refreshUI() {
 	if a.launchConnectWaiting {
 		a.maybeConnectOnLaunch()
 	}
-	if a.frameLive && a.frameLoop != nil && a.willMove() {
+	// A list that lost its card is closed with no movement: the frames after this one
+	// confirm the height of the page without it (confirmRest).
+	closed := a.keepOpenListInItsCard()
+	if a.frameLive && a.frameLoop != nil && (closed || a.willMove()) {
 		a.frameLoop.Start()
 	}
 }

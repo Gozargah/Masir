@@ -49,11 +49,7 @@ func (a *app) mainView(p palette) {
 				}
 				a.measuredStar = a.starPromptInLayout()
 				if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
-					a.baseHeight = size.Height
-					if a.measuredStar {
-						a.baseHeight -= starPromptHeight + mainPageGap()
-					}
-					a.rememberPanelHeight(a.baseHeight)
+					a.recordClosedHeight(size.Height)
 				}
 				if pageOf(a.path).main {
 					a.settleHeight()
@@ -386,6 +382,56 @@ func (a *app) routingCard(p palette) {
 		a.rulesHeader(p)
 		a.accordion("rules", a.open == sectionRules, func() { a.rulesPanel(p) })
 	})
+}
+
+// keepOpenListInItsCard lets a list be marked open only while the page has the card it
+// unfolds in. That is the card of the servers and the rules, which the page has only while
+// it has servers to show (serversState): otherwise a notice is in its place, with no list
+// and no header to fold one with. A list still marked open then has its spring run and the
+// window grow for rows nobody sees, and come back once the page is measured.
+//
+// So without the card nothing is open and nothing is on its way, whichever page shows. A
+// list that was open in the card is closed as a click on its header closes it: its search,
+// its scroll position and the choices under the rules go with the rows, and it stays closed
+// when the servers come back, because a list unfolding then would move the window for
+// something nobody asked for just now. A list asked for while there is no card is another
+// matter: a first subscription is added, and its servers arrive a moment after the page
+// that added it asked to show them. That list opens with the card, if the panel is still
+// open then (resetForOpen forgets it).
+//
+// It runs after every change (refreshUI) and before a frame aims the springs, and reports
+// whether it changed anything.
+func (a *app) keepOpenListInItsCard() bool {
+	if a.serversState() == serversShown {
+		asked := a.open == sectionNone && a.openAsked != sectionNone
+		if asked {
+			a.open = a.openAsked
+		}
+		a.openAsked, a.openInCard = sectionNone, a.open
+		return asked
+	}
+	m := &a.motion
+	changed := a.open != sectionNone || a.choosingElse || m.servers != (spring{}) || m.rules != (spring{}) || m.elsePicker != (spring{})
+	switch a.open {
+	case sectionNone:
+	case a.openInCard:
+		a.onSectionClosed(a.open)
+		a.clearSearch(a.open)
+		if pageOf(a.path).main {
+			a.closeMenu() // of a row that went with the card
+		}
+	default:
+		a.openAsked = a.open
+	}
+	a.open, a.openInCard, a.choosingElse = sectionNone, sectionNone, false
+	// There is nothing to fold: the card went in one frame, and the window follows the page.
+	m.servers, m.rules, m.elsePicker = spring{}, spring{}, spring{}
+	if changed {
+		// The window may be wherever a list on its way had taken it, which is not what
+		// was last asked for at rest: the page's next measurement is asked for again.
+		a.askedHeight = 0
+	}
+	return changed
 }
 
 func (a *app) onSectionClosed(s section) {
