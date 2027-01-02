@@ -95,38 +95,60 @@ func (s *Server) DuplicateConfig(_ context.Context, req *pb.DuplicateConfigReque
 	return &pb.DuplicateConfigResponse{SubscriptionId: subs.LocalID, Config: s.toPBConfig(subs.LocalID, &added[0])}, nil
 }
 
-// AlterLocalConfig saves an edited server and, when it is in use, runs it. If Xray can't
-// run it, the previous version is put back and keeps running.
 func (s *Server) AlterLocalConfig(ctx context.Context, req *pb.AlterLocalConfigRequest) (*pb.AlterLocalConfigResponse, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	var raw []byte
 	if req.Json != nil {
 		raw = []byte(*req.Json)
 	}
-	prev, next, err := s.subs.EditLocal(req.ConfigId, req.Name, raw, req.ExpectedContentId)
+	c, err := s.alterConfig(ctx, subs.LocalID, req.ConfigId, req.Name, raw, req.ExpectedContentId)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.AlterLocalConfigResponse{Config: c}, nil
+}
+
+func (s *Server) AlterConfig(ctx context.Context, req *pb.AlterConfigRequest) (*pb.AlterConfigResponse, error) {
+	c, err := s.alterConfig(ctx, req.SubscriptionId, req.ConfigId, nil, []byte(req.Json), req.ExpectedContentId)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.AlterConfigResponse{Config: c}, nil
+}
+
+// alterConfig saves an edited server and, when it is in use, runs it. If Xray can't run it,
+// the previous version is put back and keeps running.
+func (s *Server) alterConfig(ctx context.Context, subID, configID string, name *string, raw []byte, expectedContentID string) (*pb.SubscriptionConfig, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	prev, next, err := s.subs.Edit(subID, configID, name, raw, expectedContentID)
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	apply := prev.ContentID() != next.ContentID()
-	if apply {
+	apply := false
+	if prev.ContentID() != next.ContentID() {
 		if err := s.checkLocalConfig(next); err != nil {
 			return nil, err
 		}
-		if apply, err = s.localConfigInUse(req.ConfigId); err != nil {
+		if apply, err = s.configInUse(subID, configID); err != nil {
+			return nil, toStatus(err)
+		}
+	}
+	if prev.Edited() && !next.Edited() && !apply { // the provider's version gets this one's id
+		if apply, err = s.configInUse(subID, prev.EditedFrom); err != nil {
 			return nil, toStatus(err)
 		}
 	}
 	if apply {
 		s.collectTrafficLocked(ctx)
 	}
-	if err := s.subs.ReplaceLocal(next); err != nil {
+	if err := s.subs.Replace(subID, prev, next); err != nil {
 		return nil, toStatus(err)
 	}
 	if apply {
 		if err := s.applyLockedWithCollection(ctx, s.state, true, false); err != nil {
-			if rerr := s.subs.ReplaceLocal(prev); rerr != nil {
+			// One that is gone by now has nothing to be put back.
+			if rerr := s.subs.Replace(subID, next, prev); rerr != nil && !errors.Is(rerr, subs.ErrChanged) && !errors.Is(rerr, subs.ErrNotFound) {
 				s.recordApplyFailureLocked(ctx, "Restore previous server", errors.Join(err, fmt.Errorf("restore server: %w", rerr)))
 				return nil, err
 			}
@@ -135,25 +157,29 @@ func (s *Server) AlterLocalConfig(ctx context.Context, req *pb.AlterLocalConfigR
 			}
 			return nil, err
 		}
-	} else if prev.Name != next.Name {
-		s.changes.notify() // status carries the selected server's name
+	} else {
+		s.changes.notify() // other clients list the server, and status carries the selected one's name
 	}
 	s.Log("info", "server changed: "+next.Name)
-	return &pb.AlterLocalConfigResponse{Config: s.toPBConfig(subs.LocalID, &next)}, nil
+	s.refreshSubscriptionCounts() // an edit can add one, or end
+	return s.toPBConfig(subID, &next), nil
 }
 
-// localConfigInUse reports whether what runs depends on a local server: the selection,
-// or a rule pinned to it. Expects s.mu held.
-func (s *Server) localConfigInUse(id string) (bool, error) {
+// configInUse reports whether what runs depends on a server: the selection, or a rule pinned
+// to it, or to one it stands in for. Expects s.mu held.
+func (s *Server) configInUse(subID, id string) (bool, error) {
 	a, err := s.subs.Active()
 	if err != nil {
 		return false, err
 	}
-	if a.SubscriptionID == subs.LocalID && a.ConfigID == id {
+	if a.SubscriptionID == subID && a.ConfigID == id {
 		return true, nil
 	}
 	for _, r := range s.state.Rules {
-		if r.Target.Kind == store.TargetConfig && r.Target.SubscriptionID == subs.LocalID && r.Target.ConfigID == id {
+		if r.Target.Kind != store.TargetConfig || r.Target.SubscriptionID != subID {
+			continue
+		}
+		if c, ok := s.resolveTarget(r.Target); ok && c.ID == id {
 			return true, nil
 		}
 	}
@@ -161,13 +187,27 @@ func (s *Server) localConfigInUse(id string) (bool, error) {
 }
 
 func (s *Server) RemoveLocalConfig(ctx context.Context, req *pb.RemoveLocalConfigRequest) (*pb.RemoveLocalConfigResponse, error) {
-	c, err := s.subs.RemoveLocal(ctx, req.ConfigId)
+	if err := s.removeConfig(ctx, subs.LocalID, req.ConfigId); err != nil {
+		return nil, err
+	}
+	return &pb.RemoveLocalConfigResponse{}, nil
+}
+
+func (s *Server) RemoveConfig(ctx context.Context, req *pb.RemoveConfigRequest) (*pb.RemoveConfigResponse, error) {
+	if err := s.removeConfig(ctx, req.SubscriptionId, req.ConfigId); err != nil {
+		return nil, err
+	}
+	return &pb.RemoveConfigResponse{}, nil
+}
+
+func (s *Server) removeConfig(ctx context.Context, subID, configID string) error {
+	c, err := s.subs.RemoveConfig(ctx, subID, configID)
 	if err != nil {
-		return nil, toStatus(err)
+		return toStatus(err)
 	}
 	s.Log("info", "server deleted: "+c.Name)
 	s.refreshSubscriptionCounts()
-	return &pb.RemoveLocalConfigResponse{}, nil
+	return nil
 }
 
 func (s *Server) GetConfigShareLink(ctx context.Context, req *pb.GetConfigShareLinkRequest) (*pb.GetConfigShareLinkResponse, error) {

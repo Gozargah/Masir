@@ -51,14 +51,6 @@ func TestAFailureAfterThePanelClosedIsReported(t *testing.T) {
 		}, func(a *app) { a.subscriptionAction("reset-order", nil) },
 			func(a *app) { a.openSubscription("a") },
 			func(a *app) (bool, string) { return a.subscriptionPage.busy, a.subscriptionPage.err }},
-		{"rename server", "Couldn't rename the server", func(t *testing.T) *app {
-			a, d, _ := newLocalApp(t, "Mine")
-			d.alterErr = errFake
-			a.openServerRename(serverKey{"local", "ownMine"})
-			return a
-		}, (*app).renameServer,
-			func(a *app) { a.openServerRename(serverKey{"local", "ownMine"}) },
-			func(a *app) (bool, string) { return a.serverRename.busy, a.serverRename.err }},
 	} {
 		for _, reopened := range []bool{false, true} {
 			t.Run(tc.name, func(t *testing.T) {

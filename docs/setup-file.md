@@ -80,6 +80,11 @@ one exception is the setting `tunDns`, which older versions exported: it did not
 - The order you gave the servers of a subscription. Your subscriptions and your own servers are
   in the file in your order, and a new machine lists them so. Applying a file never reorders
   those that are there already.
+- Your edited versions of a subscription's servers. Another machine gets the servers from the
+  provider, as they are there, so `via` and `active` name the provider's version where you use
+  your own. Export says so. Applying a file leaves your edited servers alone, and one that is
+  in use stays in use when the file names the server it was made from. To take an edited server
+  along, copy it to My Servers.
 - An active server that its subscription no longer has. Export says so.
 
 ## Applying it

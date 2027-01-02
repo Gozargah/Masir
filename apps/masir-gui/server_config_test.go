@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
+func TestServerContextMenuEditsOnlyItsJSON(t *testing.T) {
 	for _, page := range []string{"picker", "subscription", "target"} {
 		t.Run(page, func(t *testing.T) {
 			f := multiSubDaemon()
@@ -17,6 +17,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 			f.sourceConfigJSON = raw
 			f.subs[0].Configs[0].OutboundJson = `{"protocol":"freedom"}`
 			a := newTestApp(f)
+			a.editableServers, a.holdServerEdits = true, true
 			switch page {
 			case "picker":
 				a.open = sectionServers
@@ -30,9 +31,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 			openFileIn = func(path string) error { opened = path; return nil }
 			t.Cleanup(func() {
 				openFileIn = openFile
-				if opened != "" {
-					os.Remove(opened)
-				}
+				a.closeServerFiles()
 			})
 			tt := tester(a)
 			tt.Advance(time.Second)
@@ -47,7 +46,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 			if !a.menu.open || a.menu.config == nil {
 				t.Fatal("config menu did not open")
 			}
-			if err := tt.Click("Open JSON"); err != nil {
+			if err := tt.Click("Edit"); err != nil {
 				t.Fatal(err)
 			}
 			tt.Advance(time.Second)
@@ -73,36 +72,12 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Windows reports synthesized Unix bits; access is controlled by ACLs.
-			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o400 { // read-only: a provider's server isn't edited
+			if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 { // it holds credentials
 				t.Fatalf("permissions: %v", info.Mode())
 			}
 			if f.called("get config") {
 				t.Fatal("asked for the running config")
 			}
 		})
-	}
-}
-
-func TestServerContextMenuRequiresOriginalJSON(t *testing.T) {
-	a := newTestApp(multiSubDaemon())
-	a.open = sectionServers
-	a.refreshUI()
-	opened := false
-	openFileIn = func(string) error { opened = true; return nil }
-	t.Cleanup(func() { openFileIn = openFile })
-	tt := tester(a)
-	if err := tt.RightClick("Use United Kingdom"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(time.Second)
-	if err := tt.Click("Open JSON"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(time.Second)
-	if opened {
-		t.Fatal("opened a partial config without original JSON")
-	}
-	if !tt.HasText("Update the daemon and refresh this subscription to view its complete JSON config") {
-		t.Fatal("missing subscription refresh guidance")
 	}
 }

@@ -78,3 +78,29 @@ reordered itself. A move therefore composes and applies nothing.
 subscription last, until the person moves them. Earlier versions put My Servers after the
 subscriptions that were there and saved that by themselves: an order from them that is purely
 by age counts as never arranged, and My Servers is moved to the front once (`localPlaced`).
+
+## Editing a subscription's server
+
+The first edit makes two servers of one. The person's version keeps the ID, so the selection,
+rules, favourites, the place in the list and the last latency stay with it. The provider's
+version follows it under a new ID. Both are in the subscription's own file, and `editedFrom` in
+the person's has the ID of the provider's. Further edits change the person's version in place.
+
+A refresh matches the provider's servers among themselves and never touches an edited one,
+whatever the provider changed, renamed or dropped. The edited server stays right before the
+provider's version. When the provider drops that, the edited one stays behind the server it
+followed; when the provider lists it again, they are together again.
+
+An edited server is a server like any other for a latency test, for the fastest one and for
+running. Only looking a server up by name passes over it, because names there are the provider's:
+a rule pinned to a server that is gone, the replacement of a selected one, a setup file. The
+balancer of a balanced profile is inside that profile, so an edit of the profile has its own.
+
+Deleting an edited server, or saving the provider's own document in it, leaves the provider's
+version, which takes the ID back. What was chosen for the server then holds for that one. If the
+provider no longer has it, the server is gone, and a selected one runs on from its copy until
+another is chosen.
+
+A daemon from before this ignores `editedFrom`. It lists both servers and loses the mark when it
+next writes the file; its next refresh then drops the edited one as a server the provider doesn't
+have.

@@ -252,7 +252,7 @@ func TestMyServersIsFirstUntilItIsMoved(t *testing.T) {
 	wantOrder(t, m, "a b c My Servers")
 	mustMove(t, m, ids["b"], LocalID)
 	wantOrder(t, m, "a My Servers b c")
-	if _, err := m.RemoveLocal(context.Background(), own.ID); err != nil {
+	if _, err := m.RemoveConfig(context.Background(), LocalID, own.ID); err != nil {
 		t.Fatal(err)
 	}
 	wantOrder(t, m, "a b c")

@@ -157,7 +157,7 @@ func newCachedSub(fi os.FileInfo, s *Subscription) *cachedSub {
 		if _, exists := byID[c.ID]; !exists {
 			byID[c.ID] = i
 		}
-		if c.Name != "" {
+		if c.Name != "" && !c.Edited() {
 			if _, exists := byName[c.Name]; !exists {
 				byName[c.Name] = i
 			}
@@ -492,7 +492,8 @@ func (m *Manager) Remove(ctx context.Context, id string) error {
 }
 
 // Find returns the config with configID, or else one with the same name: the
-// provider rotated that server's settings, which changes its ID.
+// provider rotated that server's settings, which changes its ID. Only the provider's own
+// servers are found by name: one the person edited never stands in for another.
 func (m *Manager) Find(subID, configID, name string) (Config, bool) {
 	if !validID(subID) {
 		return Config{}, false
@@ -1037,9 +1038,10 @@ func activeContentID(a Active) string {
 // reconcileConfigIDs keeps the previous stable ID for a provider entry whose
 // settings rotated. Exact content, unique names, unique normalized endpoints,
 // and finally each duplicate name's order cover ordinary subscription updates
-// without tying identity to credentials or the contents of balanced profiles.
-func reconcileConfigIDs(old, next []Config) []Config {
-	if len(old) == 0 || len(next) == 0 {
+// without tying identity to credentials or the contents of balanced profiles. No new
+// entry gets an ID in taken.
+func reconcileConfigIDs(old, next []Config, taken ...string) []Config {
+	if (len(old) == 0 && len(taken) == 0) || len(next) == 0 {
 		return next
 	}
 	usedOld := make([]bool, len(old))
@@ -1152,7 +1154,10 @@ func reconcileConfigIDs(old, next []Config) []Config {
 	out := slices.Clone(next)
 	// Reserve every previous ID, including removed entries, so a fresh config
 	// whose content hash happens to equal an old ID cannot inherit saved references.
-	usedIDs := make(map[string]bool, len(old)+len(out))
+	usedIDs := make(map[string]bool, len(old)+len(taken)+len(out))
+	for _, id := range taken {
+		usedIDs[id] = true
+	}
 	for j := range old {
 		if old[j].ID != "" {
 			usedIDs[old[j].ID] = true
@@ -1171,27 +1176,28 @@ func reconcileConfigIDs(old, next []Config) []Config {
 		if id == "" {
 			id = configContentID(out[i])
 		}
-		if usedIDs[id] {
-			base := id
-			for salt := 1; ; salt++ {
-				raw, _ := json.Marshal(struct {
-					Base string
-					Salt int
-				}{base, salt})
-				id = configID(raw)
-				if !usedIDs[id] {
-					break
-				}
-			}
-		}
+		id = unusedID(id, usedIDs)
 		out[i].ID = id
 		usedIDs[id] = true
 	}
 	return out
 }
 
+// unusedID is id, or the first one derived from it that isn't used.
+func unusedID(id string, used map[string]bool) string {
+	for base, salt := id, 1; used[id]; salt++ {
+		raw, _ := json.Marshal(struct {
+			Base string
+			Salt int
+		}{base, salt})
+		id = configID(raw)
+	}
+	return id
+}
+
 // activeReplacement follows rotated settings without confusing servers that share a
-// display name. Ambiguous replacements keep the saved copy running.
+// display name. Ambiguous replacements keep the saved copy running. A server the person
+// edited replaces none.
 func activeReplacement(a Active, configs []Config) (Config, bool) {
 	old, ok := normalizedEndpoint(a.Outbound)
 	if !ok {
@@ -1200,7 +1206,7 @@ func activeReplacement(a Active, configs []Config) (Config, bool) {
 	address, port := serverAddress(old.Settings)
 	var named, matched []Config
 	for _, c := range configs {
-		if c.Name != a.Name {
+		if c.Name != a.Name || c.Edited() {
 			continue
 		}
 		named = append(named, c)
@@ -1344,16 +1350,18 @@ func wrapFetch(err error) error {
 }
 
 // applyFetch replaces the configs, preserving stable IDs and keeping latency results
-// only for configs whose settings did not change.
+// only for configs whose settings did not change. The provider's servers are matched among
+// themselves; those the person edited stay as they are.
 func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
-	configs = reconcileConfigIDs(s.Configs, configs)
-	if len(s.Configs) > 0 {
-		latencies := make(map[string]*Latency, len(s.Configs))
-		for i := range s.Configs {
-			if s.Configs[i].Latency != nil {
-				id := configContentID(s.Configs[i])
+	had, edited := providers(s.Configs)
+	configs = reconcileConfigIDs(had, configs, edited...)
+	if len(had) > 0 {
+		latencies := make(map[string]*Latency, len(had))
+		for i := range had {
+			if had[i].Latency != nil {
+				id := configContentID(had[i])
 				if _, exists := latencies[id]; !exists {
-					latencies[id] = s.Configs[i].Latency
+					latencies[id] = had[i].Latency
 				}
 			}
 		}
@@ -1365,7 +1373,7 @@ func (s *Subscription) applyFetch(f fetched, configs []Config, now time.Time) {
 			}
 		}
 	}
-	s.Configs = configs
+	s.Configs = withEdited(s.Configs, configs)
 	s.Skipped, s.SkippedCount = f.skipped.entries, f.skipped.count
 	s.Usage = f.usage
 	s.ProviderIntervalMinutes = uint32(f.interval / time.Minute)

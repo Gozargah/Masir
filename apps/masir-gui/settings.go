@@ -662,7 +662,7 @@ func (a *app) rememberUpdateChannel(ch pb.UpdateChannel) {
 	a.saveGUISettings()
 }
 
-// serverJSON is a server's complete document as it was imported.
+// serverJSON is a server's complete document, to edit.
 //
 // The importer accepts 10 MiB. Persistence can expand HTML characters sixfold;
 // 64 MiB covers the compact escaped source plus RPC overhead without re-encoding.
@@ -671,41 +671,6 @@ func (a *app) serverJSON(key serverKey) (string, error) {
 		return a.d.GetSubscriptionConfigJSON(ctx, &pb.GetSubscriptionConfigJSONRequest{SubscriptionId: key.sub, ConfigId: key.cfg}, grpc.MaxCallRecvMsgSize(64<<20))
 	})
 	return res.GetJson(), err
-}
-
-// fetchServerConfig opens a snapshot of a provider's server to look at. It is read-only,
-// so an editor says at once that changes to it go nowhere.
-func (a *app) fetchServerConfig(key serverKey) {
-	a.async(func() {
-		raw, err := a.serverJSON(key)
-		if err != nil {
-			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
-			return
-		}
-		if raw == "" {
-			a.postUI(func() {
-				a.notifyWarning("Update the daemon and refresh this subscription to view its complete JSON config")
-			})
-			return
-		}
-		doc, err := prettyServerJSON(raw)
-		if err != nil {
-			a.postUI(func() { a.fail("Couldn't read the config: ", err) })
-			return
-		}
-		path, err := writeServerDocument(doc)
-		if err != nil {
-			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
-			return
-		}
-		_ = os.Chmod(path, 0o400)
-		if err := openFileIn(path); err != nil {
-			os.Remove(path)
-			a.postUI(func() { a.fail("Couldn't open the config: ", err) })
-			return
-		}
-		removeAtQuit(path)
-	})
 }
 
 const noticesURL = repoURL + "/blob/master/apps/masir/THIRD_PARTY_NOTICES.txt"

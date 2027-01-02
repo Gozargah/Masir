@@ -51,7 +51,7 @@ func TestCompletions(t *testing.T) {
 		{[]string{"sub", "update", "--name", ""}, []string{"Work", "Mine"}, true},
 		{[]string{"server", "share", ""}, []string{"aaa", "bbb", "ccc"}, true},
 		{[]string{"server", "copy", ""}, []string{"aaa", "bbb", "ccc"}, true},
-		{[]string{"server", "edit", ""}, []string{"bbb", "ccc"}, true},
+		{[]string{"server", "edit", ""}, []string{"aaa", "bbb", "ccc"}, true},
 		{[]string{"server", "edit", "bbb", ""}, nil, true},
 		{[]string{"server", "rename", ""}, []string{"bbb", "ccc"}, true},
 		{[]string{"server", "rename", "bbb", ""}, nil, true},

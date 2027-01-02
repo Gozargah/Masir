@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"image"
 	"image/color"
 	"image/png"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -349,6 +351,11 @@ func TestSnapshots(t *testing.T) {
 		{"local-servers-menu-dark", true, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use Home VPS") }},
 		{"local-servers-menu-light", false, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use Home VPS") }},
 		{"provider-server-menu", true, func(a *app, tt *ui.Tester) { localServersSnapshot(a, tt, "Use 🇩🇪 Deutschland") }},
+		{"edited-server-rows-dark", true, func(a *app, tt *ui.Tester) { editedServerSnapshot(a, tt); tt.Advance(time.Second) }},
+		{"edited-server-rows-light", false, func(a *app, tt *ui.Tester) { editedServerSnapshot(a, tt); tt.Advance(time.Second) }},
+		{"edited-server-menu", true, func(a *app, tt *ui.Tester) {
+			localServersSnapshot(a, tt, editedServerSnapshot(a, tt))
+		}},
 		{"add-config-dark", true, func(a *app, tt *ui.Tester) {
 			a.localServers = true
 			a.openPage(addSubscriptionPath)
@@ -370,10 +377,6 @@ func TestSnapshots(t *testing.T) {
 		}},
 		{"removed-disconnected", true, func(a *app, tt *ui.Tester) { removeSelected(a, false) }},
 		{"removed-connected", true, func(a *app, tt *ui.Tester) { removeSelected(a, true) }},
-		{"server-rename", true, func(a *app, tt *ui.Tester) {
-			a.serverRename = serverRenameState{key: serverKey{"s1", "c1"}, name: "Home VPS"}
-			a.openPage(renameServerPath)
-		}},
 		{"main-light", false, func(a *app, tt *ui.Tester) {}},
 		{"main-dark", true, func(a *app, tt *ui.Tester) {}},
 		{"main-direct-dark", true, func(a *app, tt *ui.Tester) {
@@ -1070,6 +1073,37 @@ func localServersSnapshot(a *app, tt *ui.Tester, row string) {
 		panic(err)
 	}
 	tt.Advance(time.Second)
+}
+
+// editedServerSnapshot edits the first servers, one of them with a long name, and returns
+// the label of a row it marked.
+func editedServerSnapshot(a *app, tt *ui.Tester) string {
+	var servers []server
+	names := []string{"🇩🇪 Frankfurt with a name longer than its row has room for", "🇬🇧 London | Streaming and some more words behind it", ""}
+	for i, srv := range a.subscriptions.servers {
+		if i < len(names) {
+			theirs := srv
+			theirs.cfg = proto.Clone(srv.cfg).(*pb.SubscriptionConfig)
+			theirs.cfg.Id += "-theirs"
+			theirs.key.cfg = theirs.cfg.Id
+			cfg := proto.Clone(srv.cfg).(*pb.SubscriptionConfig)
+			cfg.Name, cfg.EditedFrom = cmp.Or(names[i], cfg.Name), theirs.cfg.Id
+			srv.cfg = cfg
+			srv.flag, srv.title, srv.detail = serverTitle(cfg.Name)
+			a.latency[srv.key], a.latency[theirs.key] = 1095, 210
+			servers = append(servers, srv, theirs)
+			a.subscriptions.byKey[srv.key], a.subscriptions.byKey[theirs.key] = srv, theirs
+			continue
+		}
+		servers = append(servers, srv)
+	}
+	a.subscriptions.servers = servers
+	a.serverRowsRev++
+	a.subsRev++
+	a.open = sectionServers
+	a.refreshUI()
+	tt.Frame()
+	return "Use " + servers[0].cfg.Name
 }
 
 // withRulePictures gives the rules a website's icon, which fills its square, and an

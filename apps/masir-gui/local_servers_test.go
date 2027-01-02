@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 )
 
 // localDaemon keeps a person's own servers beside multiSubDaemon's subscriptions.
@@ -22,11 +25,15 @@ type localDaemon struct {
 	link     string
 	imported *pb.ImportLocalConfigsResponse
 	altered  []*pb.AlterLocalConfigRequest
+	edited   []*pb.AlterConfigRequest
+	older    bool // than AlterConfig
+
+	removeErr error
 }
 
 func (d *localDaemon) ListSubscriptions(ctx context.Context, r *pb.ListSubscriptionsRequest, o ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
 	res, err := d.fakeDaemon.ListSubscriptions(ctx, r, o...)
-	res.SupportsLocalConfigs = true
+	res.SupportsLocalConfigs, res.SupportsEditingConfigs = true, !d.older
 	return res, err
 }
 
@@ -63,6 +70,55 @@ func (d *localDaemon) AlterLocalConfig(_ context.Context, r *pb.AlterLocalConfig
 		}
 	}
 	return nil, status.Error(codes.NotFound, "gone")
+}
+
+func (d *localDaemon) AlterConfig(_ context.Context, r *pb.AlterConfigRequest, _ ...grpc.CallOption) (*pb.AlterConfigResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.edited = append(d.edited, r)
+	if d.alterErr != nil {
+		return nil, d.alterErr
+	}
+	c := d.edit(r.SubscriptionId, r.ConfigId, "Edited")
+	if c == nil {
+		return nil, status.Error(codes.NotFound, "gone")
+	}
+	return &pb.AlterConfigResponse{Config: c}, nil
+}
+
+// edit gives a provider's server an edited version, as the daemon does at the first save.
+func (d *localDaemon) edit(sub, id, name string) *pb.SubscriptionConfig {
+	configs := slices.Clone(d.configs[sub])
+	i := slices.IndexFunc(configs, func(c *pb.SubscriptionConfig) bool { return c.Id == id })
+	if i < 0 {
+		return nil
+	}
+	theirs := configs[i]
+	c := proto.Clone(theirs).(*pb.SubscriptionConfig)
+	c.Name, c.ContentId, c.EditedFrom = name, c.ContentId+"+", cmp.Or(c.EditedFrom, id+"-theirs")
+	configs[i] = c
+	if theirs.EditedFrom == "" {
+		theirs = proto.Clone(theirs).(*pb.SubscriptionConfig)
+		theirs.Id = c.EditedFrom
+		configs = slices.Insert(configs, i+1, theirs)
+	}
+	d.configs[sub] = configs
+	return c
+}
+
+func (d *localDaemon) RemoveConfig(_ context.Context, r *pb.RemoveConfigRequest, _ ...grpc.CallOption) (*pb.RemoveConfigResponse, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.calls = append(d.calls, "delete "+r.SubscriptionId+"/"+r.ConfigId)
+	if d.removeErr != nil {
+		return nil, d.removeErr
+	}
+	configs := slices.Clone(d.configs[r.SubscriptionId])
+	i := slices.IndexFunc(configs, func(c *pb.SubscriptionConfig) bool { return c.Id == r.ConfigId && c.EditedFrom != "" })
+	theirs := proto.Clone(configs[i+1]).(*pb.SubscriptionConfig)
+	theirs.Id = r.ConfigId
+	d.configs[r.SubscriptionId] = slices.Replace(configs, i, i+2, theirs)
+	return &pb.RemoveConfigResponse{}, nil
 }
 
 func (d *localDaemon) RemoveLocalConfig(_ context.Context, r *pb.RemoveLocalConfigRequest, _ ...grpc.CallOption) (*pb.RemoveLocalConfigResponse, error) {
@@ -124,10 +180,7 @@ func openServerMenu(t *testing.T, a *app, row string) interface {
 func TestDuplicateThenEditSavesEveryChange(t *testing.T) {
 	a, d, opened := newLocalApp(t)
 	tt := openServerMenu(t, a, "United Kingdom")
-	if tt.HasText("Edit JSON") || tt.HasText("Delete") {
-		t.Fatal("a provider's server offers to be changed in place")
-	}
-	if err := tt.Click("Duplicate to My Servers"); err != nil {
+	if err := tt.Click("Copy to My Servers"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(time.Second)
@@ -136,7 +189,7 @@ func TestDuplicateThenEditSavesEveryChange(t *testing.T) {
 		t.Fatal("duplicating opened the editor")
 	}
 	tt = openServerMenu(t, a, "Copy")
-	if err := tt.Click("Edit JSON"); err != nil {
+	if err := tt.Click("Edit"); err != nil {
 		t.Fatal(err)
 	}
 	e := a.serverEdits[key]
@@ -216,6 +269,192 @@ func TestDuplicateThenEditSavesEveryChange(t *testing.T) {
 	}
 }
 
+func TestServerMenus(t *testing.T) {
+	all := []string{"Test Latency", "Add to Favourites", "Edit", "Copy to My Servers", "Duplicate", "Copy Share Link", "Delete", "Edit JSON", "Open JSON", "Rename"}
+	for _, tc := range []struct {
+		name, row string
+		old       bool // a daemon without My Servers
+		want      string
+	}{
+		{"own", "Mine", false, "Test Latency, Add to Favourites, Edit, Duplicate, Copy Share Link, Delete"},
+		{"a provider's", "United Kingdom", false, "Test Latency, Add to Favourites, Edit, Copy to My Servers, Copy Share Link"},
+		{"a provider's, edited", "My London", false, "Test Latency, Add to Favourites, Edit, Copy to My Servers, Copy Share Link, Delete"},
+		{"a provider's, with an old daemon", "United Kingdom", true, "Test Latency, Add to Favourites, Edit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, d, _ := newLocalApp(t, "Mine")
+			if tc.row == "My London" {
+				d.edit("s1", "c1", tc.row)
+				a.refreshLists()
+			}
+			if tc.old {
+				a = newTestApp(multiSubDaemon())
+				a.open = sectionServers
+				a.refreshUI()
+			}
+			tt := openServerMenu(t, a, tc.row)
+			var has []string
+			for _, item := range all {
+				if tt.HasText(item) {
+					has = append(has, item)
+				}
+			}
+			if got := strings.Join(has, ", "); got != tc.want {
+				t.Fatalf("menu: %s\nwant: %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEditingAProvidersServer(t *testing.T) {
+	a, d, opened := newLocalApp(t, "Mine")
+	key := serverKey{"s1", "c1"}
+	a.toggleFavourite(key)
+	if err := openServerMenu(t, a, "United Kingdom").Click("Edit"); err != nil {
+		t.Fatal(err)
+	}
+	e := a.serverEdits[key]
+	if e == nil || *opened != e.path || !d.called("config json s1/c1") {
+		t.Fatalf("edit = %+v, opened %q", e, *opened)
+	}
+	if fi, err := os.Stat(e.path); err != nil || fi.Mode().Perm()&0o200 == 0 {
+		t.Fatalf("the document can't be saved: %v, %v", fi, err)
+	}
+	from := e.content()
+	a.saveServerEdit(context.Background(), e, []byte(`{"a":1}`))
+	if len(d.altered) != 0 || len(d.edited) != 1 {
+		t.Fatalf("altered %v, edited %v", d.altered, d.edited)
+	}
+	if r := d.edited[0]; r.SubscriptionId != "s1" || r.ConfigId != "c1" || r.Json != `{"a":1}` || r.ExpectedContentId != from {
+		t.Fatalf("request = %v", r)
+	}
+	if got := a.subscriptions.byKey[key].cfg.GetName(); got != "Edited" || !a.isFavourite(key) || e.content() != from+"+" {
+		t.Fatalf("listed as %q, favourite %v, content %q", got, a.isFavourite(key), e.content())
+	}
+
+	// The provider's own version is right under it, and only the person's is marked.
+	if got := rowNames(a, "s1"); got != "Edited*, United Kingdom, England" {
+		t.Fatalf("listed: %s", got)
+	}
+
+	for _, tc := range []struct {
+		err     error
+		want    string
+		follows bool
+	}{
+		{status.Error(codes.InvalidArgument, "the JSON is incomplete: invalid argument"), "The JSON is incomplete. The last working version is still in use.", true},
+		{status.Error(codes.Aborted, "changed"), "or its provider changed it. Choose Edit again", false},
+		{status.Error(codes.NotFound, "gone"), "Its subscription doesn't have it any more.", false},
+	} {
+		a.editServer(key)
+		e := a.serverEdits[key]
+		a.notices, d.alterErr = nil, tc.err
+		a.saveServerEdit(context.Background(), e, []byte(`{"a":2}`))
+		if len(a.notices) != 1 || !strings.Contains(a.notices[0], tc.want) || !strings.Contains(a.notices[0], `Couldn't save "Edited"`) {
+			t.Errorf("notices = %q, want %q", a.notices, tc.want)
+		}
+		if follows := a.serverEdits[key] != nil; follows != tc.follows {
+			t.Errorf("%v: still followed = %v", tc.err, follows)
+		}
+	}
+}
+
+// rowNames are a subscription's servers as they are listed, an edited one with a star.
+func rowNames(a *app, sub string) string {
+	var names []string
+	for _, s := range a.subscriptions.servers {
+		if s.key.sub != sub {
+			continue
+		}
+		name := s.cfg.GetName()
+		if s.cfg.GetEditedFrom() != "" {
+			name += "*"
+		}
+		names = append(names, name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// An edit that changes nothing a row's text says still marks the row.
+func TestEditedServersAreMarked(t *testing.T) {
+	a, d, _ := newLocalApp(t)
+	tt := tester(a)
+	tt.Advance(time.Second)
+	if tt.HasText("Edited") {
+		t.Fatal("marked before any edit")
+	}
+	d.edit("s1", "c2", "England")
+	rev := a.serverRowsRev
+	a.refreshLists()
+	tt.Advance(time.Second)
+	if !tt.HasText("Edited") || a.serverRowsRev == rev {
+		t.Fatal("the edited server isn't marked")
+	}
+}
+
+func TestDeletingAnEditLeavesTheProvidersServer(t *testing.T) {
+	a, d, _ := newLocalApp(t, "Mine")
+	d.edit("s1", "c1", "My London")
+	a.refreshLists()
+	a.toggleFavourite(serverKey{"s1", "c1"})
+	a.editServer(serverKey{"s1", "c1"})
+	deleteIt := func() {
+		t.Helper()
+		tt := openServerMenu(t, a, "My London")
+		if err := tt.Click("Delete"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if d.called("delete s1/c1") {
+			t.Fatal("deleted without confirming")
+		}
+		if err := tt.Click("Confirm Delete"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.removeErr = status.Error(codes.Unavailable, "gone")
+	deleteIt()
+	if got := rowNames(a, "s1"); got != "My London*, United Kingdom, England" || len(a.notices) != 1 || a.serverEdits[serverKey{"s1", "c1"}] == nil {
+		t.Fatalf("after a refusal: %s, notices %q", got, a.notices)
+	}
+	d.calls, d.removeErr = nil, nil
+	deleteIt()
+	if got := rowNames(a, "s1"); got != "United Kingdom, England" || !a.isLocal("local") {
+		t.Fatalf("listed: %s", got)
+	}
+	// What the person chose for the server now holds for the provider's version.
+	if !a.isFavourite(serverKey{"s1", "c1"}) || len(a.serverEdits) != 0 {
+		t.Fatalf("favourite %v, still editing %v", a.isFavourite(serverKey{"s1", "c1"}), a.serverEdits)
+	}
+}
+
+// The app can be newer than the service. It says so before the person has typed anything.
+func TestAnOlderServiceCantEditAProvidersServer(t *testing.T) {
+	d := &localDaemon{fakeDaemon: multiSubDaemon(), older: true}
+	d.sourceConfigJSON = `{"tag":"Mine","protocol":"vless"}`
+	d.add("Mine")
+	a := newTestApp(d.fakeDaemon)
+	a.d, a.holdServerEdits = d, true
+	a.refreshLists()
+	var opened string
+	openFileIn = func(path string) error { opened = path; return nil }
+	t.Cleanup(func() { a.closeServerFiles(); openFileIn = openFile })
+	a.editServer(serverKey{"s1", "c1"})
+	if opened != "" || len(a.notices) != 1 || !strings.Contains(a.notices[0], "older than this app") || !strings.Contains(a.notices[0], "copy the server to My Servers") {
+		t.Fatalf("opened %q, notices %q", opened, a.notices)
+	}
+	a.editServer(serverKey{"local", "ownMine"})
+	if opened == "" || len(a.notices) != 1 {
+		t.Fatalf("an own server isn't edited as before: notices %q", a.notices)
+	}
+	// One without My Servers has nothing to copy to.
+	a.localServers, a.notices = false, nil
+	a.editServer(serverKey{"s1", "c1"})
+	if len(a.notices) != 1 || strings.Contains(a.notices[0], "My Servers") {
+		t.Fatalf("notices %q", a.notices)
+	}
+}
+
 func TestServerEditFollowsARealFile(t *testing.T) {
 	old := serverEditPoll
 	serverEditPoll = 5 * time.Millisecond
@@ -249,25 +488,9 @@ func TestServerEditFollowsARealFile(t *testing.T) {
 	}
 }
 
-func TestLocalServerMenuRenamesAndDeletes(t *testing.T) {
+func TestLocalServerMenuDeletes(t *testing.T) {
 	a, d, _ := newLocalApp(t, "Mine")
 	tt := openServerMenu(t, a, "Mine")
-	if tt.HasText("Open JSON") || !tt.HasText("Edit JSON") || !tt.HasText("Duplicate") {
-		t.Fatal("wrong menu for a local server")
-	}
-	if err := tt.Click("Rename"); err != nil {
-		t.Fatal(err)
-	}
-	if a.path != renameServerPath || a.serverRename.name != "Mine" {
-		t.Fatalf("rename page: %s %+v", a.path, a.serverRename)
-	}
-	a.serverRename.name = " Home "
-	a.renameServer()
-	if a.path != mainPath || len(d.altered) != 1 || d.altered[0].GetName() != "Home" || d.altered[0].Json != nil {
-		t.Fatalf("path %s, requests %v", a.path, d.altered)
-	}
-
-	tt = openServerMenu(t, a, "Home")
 	if err := tt.Click("Delete"); err != nil {
 		t.Fatal(err)
 	}
@@ -280,36 +503,6 @@ func TestLocalServerMenuRenamesAndDeletes(t *testing.T) {
 	}
 	if !d.called("delete ownMine") || a.isLocal("local") {
 		t.Fatal("not deleted")
-	}
-}
-
-// The panel can close on a rename that is still out. Its answer belongs to that page, not to
-// the one opened for the same server since.
-func TestALateRenameLeavesTheNextOneAlone(t *testing.T) {
-	a, d, _ := newLocalApp(t, "Mine")
-	key := serverKey{"local", "ownMine"}
-	var queued []func()
-	a.async = func(fn func()) { queued = append(queued, fn) }
-	rename := func(name string) (answer func()) {
-		a.openServerRename(key)
-		a.serverRename.name = name
-		a.renameServer()
-		return queued[len(queued)-1]
-	}
-	first := rename("First")
-	a.resetForOpen()
-	second := rename("Second")
-
-	first()
-	if !a.serverRename.busy {
-		t.Fatal("the first answer unlocked a rename that is still being saved")
-	}
-	second()
-	if a.serverRename.busy || a.path != mainPath {
-		t.Fatalf("the second answer left %s, busy %v", a.path, a.serverRename.busy)
-	}
-	if n := len(d.altered); n != 2 || d.altered[1].GetName() != "Second" {
-		t.Fatalf("requests %v", d.altered)
 	}
 }
 
@@ -357,8 +550,8 @@ func TestLocalServersStayOutOfSubscriptions(t *testing.T) {
 	old := newTestApp(multiSubDaemon())
 	old.open = sectionServers
 	old.refreshUI()
-	if menu := openServerMenu(t, old, "United Kingdom"); menu.HasText("Duplicate to My Servers") || !menu.HasText("Open JSON") {
-		t.Fatal("an older daemon was offered editing")
+	if menu := openServerMenu(t, old, "United Kingdom"); menu.HasText("Copy to My Servers") || menu.HasText("Copy Share Link") {
+		t.Fatal("an older daemon was asked for copies")
 	}
 	old.openPage(addSubscriptionPath)
 	form := tester(old)

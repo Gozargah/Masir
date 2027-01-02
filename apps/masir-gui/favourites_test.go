@@ -757,7 +757,7 @@ func TestMenusStayInsideThePanel(t *testing.T) {
 			t.Errorf("menu ends at %v, want %v", end, want)
 		}
 	}
-	for row, last := range map[string]string{"Use 🇩🇪 Deutschland": "Open JSON", "Use Home VPS": "Delete"} {
+	for row, last := range map[string]string{"Use 🇩🇪 Deutschland": "Copy Share Link", "Use Home VPS": "Delete"} {
 		t.Run(last, func(t *testing.T) {
 			a := newTestApp(ukServers())
 			tt := tester(a)

@@ -37,6 +37,10 @@ type Config struct {
 	Latency  *Latency         `json:"latency,omitempty"`
 	// Warning says which setting the import had to leave out, when that may break it.
 	Warning string `json:"warning,omitempty"`
+	// EditedFrom marks a server the person edited, in a provider's subscription: it is the ID
+	// of the provider's own version, which is listed after it unless the provider dropped it
+	// (edit.go).
+	EditedFrom string `json:"editedFrom,omitempty"`
 }
 
 type balancerSummary struct {

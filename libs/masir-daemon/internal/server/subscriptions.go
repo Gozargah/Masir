@@ -24,7 +24,7 @@ func (s *Server) ListSubscriptions(ctx context.Context, req *pb.ListSubscription
 	for i := range all {
 		out[i] = s.toPBSubscription(&all[i], req.IncludeConfigs)
 	}
-	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true, SupportsMovingSubscriptions: true, SupportsMovingConfigs: true}, nil
+	return &pb.ListSubscriptionsResponse{Subscriptions: out, FailedSubscriptionIds: failed, ReportsFailedSubscriptions: true, SupportsLocalConfigs: true, SupportsMovingSubscriptions: true, SupportsMovingConfigs: true, SupportsEditingConfigs: true}, nil
 }
 
 func (s *Server) GetSubscription(ctx context.Context, req *pb.GetSubscriptionRequest) (*pb.GetSubscriptionResponse, error) {
@@ -229,6 +229,7 @@ func (s *Server) toPBConfig(subID string, c *subs.Config) *pb.SubscriptionConfig
 		BalancerMembers:  members,
 		ContentId:        c.ContentID(),
 		Warning:          c.Warning,
+		EditedFrom:       c.EditedFrom,
 	}
 }
 
@@ -244,13 +245,14 @@ func (s *Server) GetSubscriptionConfigJSON(ctx context.Context, req *pb.GetSubsc
 	if err != nil {
 		return nil, toStatus(err)
 	}
-	if len(cfg.SourceJSON) == 0 {
-		return &pb.GetSubscriptionConfigJSONResponse{}, nil
+	doc, err := cfg.Document()
+	if err != nil {
+		return nil, toStatus(err)
 	}
 	// Remove store indentation without decoding numbers or changing source values.
 	// The inspection client allows the worst-case sixfold JSON escape expansion.
 	var compact bytes.Buffer
-	if err := json.Compact(&compact, cfg.SourceJSON); err != nil {
+	if err := json.Compact(&compact, doc); err != nil {
 		return nil, toStatus(err)
 	}
 	return &pb.GetSubscriptionConfigJSONResponse{Json: compact.String()}, nil

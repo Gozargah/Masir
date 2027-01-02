@@ -296,12 +296,15 @@ type Source struct {
 	Servers  []Entry
 }
 
-type Entry struct{ ID, Name string }
+// Entry is a server. EditedFrom is set for a person's version of a provider's server, which no
+// other machine has: it is the ID of the provider's.
+type Entry struct{ ID, Name, EditedFrom string }
 
 // Describe names a server in a way that means the same on another machine. It finds it as
 // the daemon does for a pinned rule: by its id, or else the provider's first one called
 // name, which is what it was called when it was chosen. ok is false for one that is gone:
-// its name is all that is left, and of a subscription that was removed only the id.
+// its name is all that is left, and of a subscription that was removed only the id. One that
+// the person edited is described as the provider's version of it.
 func Describe(sources []Source, subID, serverID, name string) (ref Ref, ok bool) {
 	ref = Ref{Subscription: subID, Server: name}
 	at := slices.IndexFunc(sources, func(s Source) bool { return s.ID == subID })
@@ -314,8 +317,15 @@ func Describe(sources []Source, subID, serverID, name string) (ref Ref, ok bool)
 		ref.Subscription = ""
 	}
 	i := slices.IndexFunc(from.Servers, func(e Entry) bool { return e.ID == serverID })
+	if i >= 0 && from.Servers[i].EditedFrom != "" {
+		edited := from.Servers[i]
+		if i = slices.IndexFunc(from.Servers, func(e Entry) bool { return e.ID == edited.EditedFrom }); i < 0 {
+			ref.Server = edited.Name // the provider has dropped it
+			return ref, false
+		}
+	}
 	if i < 0 && !from.Own && name != "" {
-		i = slices.IndexFunc(from.Servers, func(e Entry) bool { return e.Name == name })
+		i = slices.IndexFunc(from.Servers, func(e Entry) bool { return e.Name == name && e.EditedFrom == "" })
 	}
 	if i < 0 {
 		return ref, false
@@ -327,7 +337,7 @@ func Describe(sources []Source, subID, serverID, name string) (ref Ref, ok bool)
 			continue
 		}
 		for k, e := range s.Servers {
-			if e.Name != ref.Server {
+			if e.Name != ref.Server || e.EditedFrom != "" {
 				continue
 			}
 			if n++; j == at && k == i {

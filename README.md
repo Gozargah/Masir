@@ -310,7 +310,7 @@ masir settings reset mixedPort
 | `masir use [id\|name] [--fastest]` | Switch the active server |
 | `masir mode [proxy\|direct]` | Where traffic no rule matches goes |
 | `masir sub` | List subscriptions with traffic and expiry; `add`, `edit`, `move`, `reset-order`, `update`, `rm`, `test` |
-| `masir server` | Your own servers: `add` them from share links, a file (`--file`) or stdin (`-`), `share`, `copy`, `rename`, `edit`, `rm`, `list`. `move` puts any server above or below the others of its subscription |
+| `masir server` | Your own servers: `add` them from share links, a file (`--file`) or stdin (`-`), `rename`, `rm`. Any server: `list`, `share`, `copy` it into your own, `edit` its JSON, and `move` it above or below the others of its subscription. An edited server of a subscription is listed above the provider's own version and stays until you `rm` it |
 | `masir rules` | List rules; `add`, `edit`, `move`, `rm`, `test`, `check`, `enable`, `disable` (`--all` for every rule) |
 | `masir settings` | An interactive settings menu; `list`, `get`, `set`, `reset` |
 | `masir export [-o <file>] [--redact]` | Write the whole setup as one file |

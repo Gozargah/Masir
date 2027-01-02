@@ -403,11 +403,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 	ui.Column().Label(headerLabel).Style(style.Background(p.listHeader), style.NoShrink(true)).Children(func() {
 		ui.Row().Style(style.Padding(tw(0.75), tw(4), tw(0.75), tw(2)), style.Gap(tw(1.5)), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 			drawTitle := func() {
-				shown := title
-				if a.isLocal(id) {
-					shown += " (editable)"
-				}
-				label(strings.ToUpper(ltr(shown)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
+				label(strings.ToUpper(ltr(title)), sizeMicro, 18, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true), style.Grow(1), style.MinWidth(0))
 			}
 			n := fmt.Sprintf("%d nodes", countServers)
 			if countServers == 1 {
@@ -539,10 +535,27 @@ func serverIdentity(p palette, s server) {
 		iconTile(p, func() { flagElement(flag, 18) })
 		ui.Column().Style(style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
 			ltrLabel(title, sizeBody, 16, 600, p.text)
-			if detail != "" {
-				ltrLabel(detail, sizeCaption, 14, 400, p.muted)
+			edited := s.cfg.GetEditedFrom() != ""
+			if detail == "" && !edited {
+				return
 			}
+			ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.MinWidth(0)).Children(func() {
+				if edited {
+					editedBadge(p)
+				}
+				if detail != "" {
+					ltrLabel(detail, sizeCaption, 14, 400, p.muted).Style(style.MinWidth(0))
+				}
+			})
 		})
+	})
+}
+
+// editedBadge marks the person's version of a provider's server. It is under the name, not
+// beside it: a long name keeps its width, and the latency is the only badge on the right.
+func editedBadge(p palette) {
+	ui.Row().Style(style.Height(14), style.Padding(0, tw(1)), style.Radius(4), style.Background(p.pinnedSurface), style.NoShrink(true), style.Align(style.Center)).Children(func() {
+		label("Edited", sizeMicro, 12, 600, p.pinned).Style(style.SingleLine(true))
 	})
 }
 
@@ -557,7 +570,7 @@ func (a *app) serverRow(p palette) {
 			// Only the no-selection guidance depends on reachability.
 			return fmt.Sprint(a.serversUnknown(), len(a.subscriptions.servers))
 		}
-		return fmt.Sprint(srv.key, srv.cfg.Name, srv.subName, a.fallback(), a.status.GetActiveStale())
+		return fmt.Sprint(srv.key, srv.cfg.Name, srv.cfg.EditedFrom != "", srv.subName, a.fallback(), a.status.GetActiveStale())
 	}, func(string) {
 		s, ok := a.active()
 		row := ui.ButtonBase().Key("server-row").Style(style.Padding(tw(2.5), tw(3)), style.Gap(tw(2)), style.Cursor(style.CursorPointer), style.Align(style.Center), style.Justify(style.SpaceBetween), style.NoShrink(true))
@@ -590,6 +603,9 @@ func (a *app) serverRow(p palette) {
 						if a.fallback() == pb.Fallback_FALLBACK_DIRECT {
 							extra = "Proxy server"
 						}
+					}
+					if s.cfg.GetEditedFrom() != "" {
+						extra = "Edited • " + extra
 					}
 					subtitle = sub + " • " + extra
 					if sub == "" { // the lists are still loading

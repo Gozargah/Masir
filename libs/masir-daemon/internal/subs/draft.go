@@ -193,7 +193,7 @@ func (d *Draft) Find(subID, configID, name string) (Config, bool) {
 	if name == "" || s.Local() {
 		return Config{}, false
 	}
-	if i := slices.IndexFunc(s.Configs, func(c Config) bool { return c.Name == name }); i >= 0 {
+	if i := slices.IndexFunc(s.Configs, func(c Config) bool { return c.Name == name && !c.Edited() }); i >= 0 {
 		return s.Configs[i], true
 	}
 	return Config{}, false

@@ -186,6 +186,7 @@ func asInvalid(err error) error {
 // servers in one document, or c may have been saved before documents were kept; those
 // get a new document built from what c runs.
 func standalone(c Config) (Config, error) {
+	c.EditedFrom = ""
 	if len(c.SourceJSON) > 0 {
 		if own, err := parseEdited(c.SourceJSON); err == nil && own.ContentID() == c.ContentID() {
 			c.SourceRef = ""
@@ -497,76 +498,4 @@ func copyName(name string, taken []Config) string {
 		name = fmt.Sprintf("%s %d", base, n)
 	}
 	return name
-}
-
-// EditLocal works out a changed local server without saving it. It returns the server
-// as it is now too, so the caller can put it back.
-func (m *Manager) EditLocal(configID string, name *string, raw []byte, expectedContentID string) (prev, next Config, err error) {
-	if prev, err = m.Config(LocalID, configID); err != nil {
-		return Config{}, Config{}, err
-	}
-	if expectedContentID != "" && expectedContentID != prev.ContentID() {
-		return Config{}, Config{}, fmt.Errorf("%q %w", prev.Name, ErrChanged)
-	}
-	next = prev
-	if raw != nil {
-		if next, err = parseEdited(raw); err != nil {
-			return Config{}, Config{}, err
-		}
-		// The document names the server. One without a name keeps the name it had.
-		if sourceName(raw) == "" && prev.Name != fallbackName(prev) {
-			next.Name = prev.Name
-		}
-		next.ID = prev.ID
-		if next.ContentID() == prev.ContentID() {
-			next.Latency = prev.Latency
-		}
-	}
-	if name != nil {
-		if next.Name = CleanText(*name); next.Name == "" {
-			return Config{}, Config{}, fmt.Errorf("name can't be empty: %w", ErrInvalid)
-		}
-	}
-	return prev, withSourceName(next), nil
-}
-
-// ReplaceLocal saves c over the local server with its ID.
-func (m *Manager) ReplaceLocal(c Config) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	s, err := m.load(LocalID)
-	if err != nil {
-		return err
-	}
-	i := slices.IndexFunc(s.Configs, func(old Config) bool { return old.ID == c.ID })
-	if i < 0 {
-		return fmt.Errorf("config %q: %w", c.ID, ErrNotFound)
-	}
-	s.Configs[i] = c
-	return m.saveLocal(s)
-}
-
-// RemoveLocal deletes one of the user's servers. If it is selected it keeps running from
-// its copy, as when a subscription is removed.
-func (m *Manager) RemoveLocal(ctx context.Context, configID string) (Config, error) {
-	m.mu.Lock()
-	s, err := m.load(LocalID)
-	if err != nil {
-		m.mu.Unlock()
-		return Config{}, err
-	}
-	i := slices.IndexFunc(s.Configs, func(c Config) bool { return c.ID == configID })
-	if i < 0 {
-		m.mu.Unlock()
-		return Config{}, fmt.Errorf("config %q: %w", configID, ErrNotFound)
-	}
-	removed := s.Configs[i]
-	s.Configs = slices.Delete(s.Configs, i, i+1)
-	err = m.saveLocal(s)
-	m.mu.Unlock()
-	if err != nil {
-		return Config{}, err
-	}
-	m.changed(ctx)
-	return removed, nil
 }
