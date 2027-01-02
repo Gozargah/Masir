@@ -509,7 +509,11 @@ func rootCmd() *cobra.Command {
 	settings.Args = cobra.NoArgs
 	settings.RunE = runE(cmdSettings)
 
-	getConfig := leaf("get-config", "Print the Xray config masir runs", cmdGetConfig, cobra.NoArgs)
+	getConfig := leaf("get-config", "Print what masir runs as a config for your own Xray", cmdGetConfig, cobra.NoArgs,
+		flagSpec{names: []string{"raw"}, bool: true, help: "the config of masir's own Xray, with the parts only masir reads, for a bug report"})
+	getConfig.Example = "# Save it, and run it with your own Xray once masir is off\n" +
+		"masir get-config > config.json\n" +
+		"xray run -c config.json"
 	getConfig.Aliases = []string{"config"}
 
 	// Starting a daemon turns a saved tunnel on, as connecting does.

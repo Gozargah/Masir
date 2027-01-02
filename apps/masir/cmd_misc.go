@@ -13,6 +13,7 @@ import (
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
+	"github.com/Gozargah/Masir/libs/masir-core/stockxray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -72,7 +73,7 @@ func levelText(level string) string {
 
 const noConfigYet = "Xray isn't running, so there's no config yet."
 
-func cmdGetConfig(args) error {
+func cmdGetConfig(a args) error {
 	c, ok := runningDaemon() // none is started only to say that nothing runs
 	if !ok && serviceIsInstalled() {
 		return advised(noConfigYet, "The masir service is stopped. Start it with:", "masir daemon start")
@@ -89,11 +90,23 @@ func cmdGetConfig(args) error {
 	if res.Json == "" {
 		return advised(noConfigYet, "Start it with:", "masir connect")
 	}
-	var out bytes.Buffer
-	if json.Indent(&out, []byte(res.Json), "", "  ") != nil {
-		fmt.Println(res.Json)
+	if a.boolean("raw", false) {
+		var out bytes.Buffer
+		if json.Indent(&out, []byte(res.Json), "", "  ") != nil {
+			fmt.Println(res.Json)
+			return nil
+		}
+		fmt.Println(out.String())
 		return nil
 	}
-	fmt.Println(out.String())
+	config, err := stockxray.Export([]byte(res.Json), stockxray.Here())
+	if err != nil {
+		return fail("%v. `masir get-config --raw` prints it as it is", err)
+	}
+	fmt.Println(string(config.JSON))
+	// Never on stdout, which is often a file.
+	for _, note := range config.Notes {
+		fmt.Fprintln(os.Stderr, "note: "+ui.Visual(note))
+	}
 	return nil
 }

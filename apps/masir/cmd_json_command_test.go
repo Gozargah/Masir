@@ -19,6 +19,7 @@ type jsonCommandDaemon struct {
 	selectErr  error
 	selections int
 	testErrs   map[string]error // by subscription id
+	xrayConfig string           // empty while masir is off
 }
 
 func (f *jsonCommandDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest, ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
@@ -36,7 +37,7 @@ func (f *jsonCommandDaemon) GetActiveConfig(context.Context, *pb.GetActiveConfig
 }
 
 func (f *jsonCommandDaemon) GetXrayConfig(context.Context, *pb.GetXrayConfigRequest, ...grpc.CallOption) (*pb.GetXrayConfigResponse, error) {
-	return &pb.GetXrayConfigResponse{}, nil // masir is off
+	return &pb.GetXrayConfigResponse{Json: f.xrayConfig}, nil
 }
 
 // Exercise runE as well as the command: advice is rendered only when errors are
@@ -153,6 +154,34 @@ func TestAPipedFailureLeavesStdoutEmpty(t *testing.T) {
 				t.Errorf("%v: stderr lacks %q:\n%s", tt.argv, want, diagnostic)
 			}
 		}
+	}
+}
+
+// The config is for any Xray, and what it can't do is said where it doesn't end up in it.
+func TestGetConfigIsForAnyXray(t *testing.T) {
+	// The command looks for a daemon itself. Without these it finds the one of whoever runs
+	// the tests, and prints their servers.
+	oldAlive, oldDial := daemonAliveFn, daemonDial
+	t.Cleanup(func() { daemonAliveFn, daemonDial = oldAlive, oldDial })
+	f := &jsonCommandDaemon{xrayConfig: `{"inbounds":[{"tag":"masir-proxy","protocol":"mixed","port":1}],"outbounds":[{"tag":"direct","protocol":"freedom"}],` +
+		`"routing":{"balancers":[{"tag":"masir-fallback","selector":["direct"]}],"rules":[{"ruleTag":"masir-default-route","network":"tcp,udp","balancerTag":"masir-fallback"}]}}`}
+	daemonAliveFn = func() bool { return true }
+	daemonDial = func() (pb.DaemonServiceClient, error) { return f, nil }
+	out, diagnostic, code := runJSONCommand(t, f, "config")
+	if code != 0 || !json.Valid([]byte(out)) || strings.Contains(out, "masir") {
+		t.Errorf("exit %d, stdout = %s", code, out)
+	}
+	if !strings.Contains(diagnostic, "note: Turn masir off") {
+		t.Errorf("stderr = %q", diagnostic)
+	}
+	out, diagnostic, code = runJSONCommand(t, f, "get-config", "--raw")
+	if code != 0 || !strings.Contains(out, "masir-fallback") || diagnostic != "" {
+		t.Errorf("--raw: exit %d, stdout = %s, stderr = %q", code, out, diagnostic)
+	}
+	f.xrayConfig = `{"masirTomorrow":{}}`
+	out, diagnostic, code = runJSONCommand(t, f, "get-config")
+	if code != 1 || out != "" || !strings.Contains(diagnostic, "masirTomorrow") || !strings.Contains(diagnostic, "--raw") {
+		t.Errorf("a newer daemon: exit %d, stdout = %q, stderr = %q", code, out, diagnostic)
 	}
 }
 
