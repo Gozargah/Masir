@@ -240,7 +240,7 @@ func TestOnlyTheNameLeavesAndOnlyItsAddressesComeBack(t *testing.T) {
 
 func TestOnlyTheListedSystemsHaveAnException(t *testing.T) {
 	for goos, list := range names {
-		if goos != "darwin" && goos != "linux" {
+		if goos != "darwin" && goos != "linux" && goos != "windows" {
 			t.Errorf("%s has names, but its lookups weren't worked out: see docs/captive-portals.md", goos)
 		}
 		for _, name := range list {
@@ -260,13 +260,29 @@ func TestOnlyTheListedSystemsHaveAnException(t *testing.T) {
 	}
 }
 
+// loopbackName is lo, lo0 or Loopback Pseudo-Interface 1.
+func loopbackName(t *testing.T) string {
+	t.Helper()
+	all, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range all {
+		if i.Flags&net.FlagLoopback != 0 {
+			return i.Name
+		}
+	}
+	t.Fatal("no loopback interface")
+	return ""
+}
+
 // The whole way, over sockets: the system asks Masir's resolver, the tunnel is silent, and a
 // server on another interface is asked on a socket of its own.
 func TestTheCheckThroughTheResolver(t *testing.T) {
-	loopback := map[string]string{"darwin": "lo0", "linux": "lo"}[runtime.GOOS]
-	if loopback == "" {
+	if len(names[runtime.GOOS]) == 0 {
 		t.Skip("no exception on this system")
 	}
+	loopback := loopbackName(t)
 	if runtime.GOOS == "linux" && os.Getuid() != 0 {
 		t.Skip("only root can mark a socket")
 	}

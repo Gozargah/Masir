@@ -7,7 +7,8 @@ system's lookups go through the tunnel.
 
 Masir therefore lets one thing out: **when the tunnel is silent, the name that the system's own
 sign-in check asks for is looked up with the network's DNS server.** So the system notices the
-network. The sign-in itself may still need masir off; see [what is left](#what-is-left).
+network. On [Windows](#windows) this covers only a part of the check. The sign-in itself may still
+need masir off; see [what is left](#what-is-left).
 
 ## What leaves the tunnel
 
@@ -36,10 +37,12 @@ All of this has to hold (`libs/masir-daemon/internal/signin`, the one place that
 | | `static.redhat.com` | NetworkManager on RHEL, AlmaLinux and Rocky Linux; **also in the pages of Red Hat's websites** |
 | | `nmcheck.gnome.org` | GNOME's sign-in window |
 | | `capnet.elementary.io` | elementary's sign-in window |
+| Windows | `www.msftconnecttest.com` | the system's check, and the page that it opens in the browser ([Microsoft](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview)) |
 
 The question goes to the servers that the network gave by DHCP or in its router advertisements,
 on that network's interface. It is a new question with nothing in it but the name. Servers that
-somebody typed into the system's settings aren't asked on macOS. Of the answer Masir keeps the
+somebody typed into the system's settings aren't asked on macOS. On Windows they are, as Windows
+itself asks them for that adapter. Of the answer Masir keeps the
 addresses for this name, for five seconds, and drops those of this computer. If the tunnel sends
 something before that answer comes, the tunnel's counts.
 
@@ -100,7 +103,7 @@ enough for that.
 |---|---|---|---|
 | macOS | `http://captive.apple.com/hotspot-detect.html` | the resolver of that interface, which Masir set to its own | bound to the interface, so outside the tunnel |
 | Linux, NetworkManager | the address in its `[connectivity]` section, plain HTTP | systemd-resolved on that link, which the `masir_dns` table refuses; then the system's resolver, so Masir's | bound to the interface (`SO_BINDTODEVICE`), so outside the tunnel |
-| Windows | `http://www.msftconnecttest.com/connecttest.txt`, per interface | the adapter's own DNS server, which Xray's filter blocks, or Masir's | per interface |
+| Windows | `http://www.msftconnecttest.com/connecttest.txt`, per interface | on Masir's adapter Masir's resolver; on any other that adapter's own servers, which Xray's filter blocks | per interface: on Masir's adapter it goes into the tunnel, on any other outside |
 | FreeBSD | none | | |
 
 Where that comes from:
@@ -113,23 +116,88 @@ Where that comes from:
   falls back to the system's resolver after any error but `NoNameServers`. An older NetworkManager
   may not. A [strict reverse path filter](https://networkmanager.dev/docs/api/latest/NetworkManager.conf.html)
   (`rp_filter=1`) breaks this check with any tunnel.
-- Windows: [Microsoft](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview)
-  documents the request, and that it is made on each interface. How its name is looked up isn't.
+- Windows: see [below](#windows).
 
 On macOS and Linux a check often works without the exception, as long as Masir has any address for
 the name: the request leaves on the interface, and a network intercepts it whatever its address is.
 
-**Windows is unchanged.** Xray's filter keeps port 53 inside the tunnel for every program but
-Masir and can't tell names apart, so what Windows asks on the Wi-Fi adapter can't be let through
-by name. A rule in the Name Resolution Policy Table could send these names to Masir. It is a
-setting of the system that outlives a crash, and nobody has tested whether the check obeys it.
-
 With only the proxy on, Masir doesn't touch the system's DNS or routes, so nothing here applies.
+
+## Windows
+
+Nobody has tried any of this on a real Windows machine yet; the [steps](#on-windows) are below.
+
+Windows calls its check NCSI. What Microsoft documents:
+
+- It requests `http://www.msftconnecttest.com/connecttest.txt`
+  [on each interface](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview).
+  Any other content than the expected one means that the network wants a sign-in. That needs an
+  answer to the request, so a name that can't be looked up
+  [isn't a sign-in but "no internet"](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-frequently-asked-questions).
+- It looks the name up [only on the interface that it checks](https://learn.microsoft.com/en-us/windows/client-management/mdm/policy-csp-admx-ncsi),
+  unless the policy "Specify global DNS" is set.
+- It then opens
+  [`http://www.msftconnecttest.com/redirect`](https://learn.microsoft.com/en-us/troubleshoot/windows-client/networking/internet-explorer-edge-open-connect-corporate-public-network)
+  in the browser.
+
+What follows from that with the tunnel on. The filter is Xray's (`autoSystemWfpBlockLeak` in
+`internal/compose`) and keeps port 53 inside the tunnel for every program but Masir:
+
+| Lookup | Goes to | On a captive network |
+|---|---|---|
+| the check, on Masir's adapter | Masir's resolver, as that is this adapter's DNS server | **answered by the exception** |
+| the browser, for the page above | Masir's resolver | **answered by the exception** |
+| the check, on the Wi-Fi adapter | the Wi-Fi's DNS servers | blocked by the filter, so Windows makes no request there |
+
+So Windows can notice a network that answers every name with a private address: the check on Masir's
+adapter gets that address, the request goes directly as [local addresses](#what-is-left) do, and the
+sign-in page comes back. Whether Windows then opens the browser, for an adapter that isn't the
+Wi-Fi's, isn't documented. A network that tells the true address and only intercepts the request
+isn't noticed: from Masir's adapter the request goes into the tunnel.
+
+`dns.msftncsi.com`, which Windows 10 also looks up, isn't on the list. Its right answer alone can
+mean "internet" to Windows, and a sign-in is recognized by the request, not by this.
+
+### The rest of it, by a policy
+
+Microsoft's own switch for a computer with a filter like this one is the policy **"Specify global
+DNS"** (Computer Configuration > Administrative Templates > Network > Network Connectivity Status
+Indicator), since Windows 10 1709. Without the policy editor it is a value in the registry:
+
+```bat
+reg add HKLM\SOFTWARE\Policies\Microsoft\Windows\NetworkConnectivityStatusIndicator /v UseGlobalDNS /t REG_DWORD /d 1
+```
+
+After a restart the check on the Wi-Fi adapter should ask Masir's resolver too, so the exception
+answers it. Its request still leaves on the Wi-Fi adapter: that is what finds a sign-in page at any
+address, and it also happens **while the tunnel works**. The network then sees that plain request,
+as on macOS and Linux. Deleting the value undoes it.
+
+That the request stays on the Wi-Fi adapter, and that Windows reads the value when it starts or when
+its policies are refreshed, is read from the check's own program (`ncsi.dll` of Windows 10 and 11),
+not from documentation.
+
+Masir doesn't set this. Whoever runs the computer can.
+
+### Why Masir doesn't do more there
+
+A lookup on the Wi-Fi adapter would need one of these, and each breaks a rule that the exception
+has to keep:
+
+| Way | What it breaks |
+|---|---|
+| Masir sets the policy above | It stays after a crash. Windows notices it only when its policies are read again. It lets a request out with a working tunnel |
+| Masir's address as the DNS server of every adapter, as on macOS | It stays after a crash, and then the computer has no DNS without masir |
+| A rule in the Name Resolution Policy Table | It stays after a crash, and a lookup on one interface [fails with such a rule](https://github.com/OutlineFoundation/outline-apps/pull/2988) instead of following it |
+| Port 53 open on the Wi-Fi while the tunnel is silent | Every program's lookups leave, not only this name |
+| A filter that reads the name in the question | It takes a driver in the Windows kernel, which stays installed |
+| A connection policy of the filtering platform ([`FwpmConnectionPolicyAdd0`](https://learn.microsoft.com/en-us/windows/win32/api/fwpmu/nf-fwpmu-fwpmconnectionpolicyadd0)) | It can't name a name either, and nobody knows whether it moves a lookup that Windows bound to an interface |
 
 ## What a network can do with it
 
 - **Learn something?** That the check runs. The check's request is plain HTTP outside the tunnel on
-  macOS and Linux, so the network sees it anyway, and DHCP tells it the kind of device.
+  macOS and Linux, so the network sees it anyway, and DHCP tells it the kind of device. On Windows
+  the lookup is the only sign of it, unless the request goes to a private address.
 - **Lie?** The answer is used for five seconds, for this name alone. The check then asks the wrong
   address and the system says "no internet" or shows a page. On a censored network that can
   happen while the tunnel is down, as it would without masir. It can't while the tunnel works.
@@ -146,7 +214,7 @@ With only the proxy on, Masir doesn't touch the system's DNS or routes, so nothi
 
 After the detection comes the page, and its address is the network's choice:
 
-| The page is at | macOS | Linux |
+| The page is at | macOS | Linux, and Windows where it notices |
 |---|---|---|
 | a private address | works | works: local addresses go directly, unless a rule says otherwise |
 | a public address | works, as the window is bound to the interface | the browser's request goes into the tunnel and fails |
@@ -190,3 +258,37 @@ ip route replace blackhole SERVER_ADDRESS
 
 On a Mac, use a router or a phone that shows a sign-in page, and try one page with an address and
 one with a name.
+
+### On Windows
+
+CI's Windows machine runs the packages' tests, which read its adapters and ask a server on a bound
+socket. The rest needs a computer that nobody depends on, with Wi-Fi, and a second one or a router
+for the network. Try Windows 11, and Windows 10 if there is one.
+
+1. Make a network that answers every name with its own private address, and has a web server that
+   redirects every request to a page there. It blocks everything else. On a Linux machine that
+   shares a hotspot, `dnsmasq --address=/#/10.77.0.1`, a small web server and no forwarding do.
+2. Capture port 53 and port 80 on the Wi-Fi adapter (Wireshark), and open Event Viewer >
+   Applications and Services Logs > Microsoft > Windows > NCSI > Operational.
+3. On an ordinary network, turn the tunnel on and use the computer for a few minutes. Windows has to
+   say "Internet access", and the capture must not have a lookup, except of the proxy server's own
+   name and the DoH server's if they have one. Masir always looks those up directly.
+4. Move to the network from step 1. Within half a minute:
+   - the capture shows lookups of `www.msftconnecttest.com` and, apart from step 3's, **of no other
+     name**;
+   - masir's log says `system DNS: the tunnel is silent; the network's own DNS answered`;
+   - `Resolve-DnsName` fails for a name that wasn't looked up in the last day;
+   - `http://www.msftconnecttest.com/redirect` in a browser shows the page;
+   - write down which interface the NCSI log names, whether it has
+     `ActiveHttpProbeFailedHotspotDetected`, what the Wi-Fi's icon says and whether a browser opens.
+5. Let the network reach the internet again. The tunnel works within seconds, Windows says "Internet
+   access", and `www.msftconnecttest.com` doesn't show up in the capture after that.
+6. Repeat 4 with a network that answers names truthfully and only redirects port 80. By the above,
+   Windows doesn't notice it.
+7. Set [the policy](#the-rest-of-it-by-a-policy), restart Windows and repeat 3 to 6. Now Windows
+   should notice both networks on the Wi-Fi adapter. In step 3 the capture may have the request on
+   port 80, and still no lookup.
+8. Without the policy, repeat step 4, run `sc.exe config masir start= disabled` as administrator and
+   end `masir.exe` in Task Manager. `Get-DnsClientServerAddress` shows the same servers for the Wi-Fi
+   as before masir, and after joining the network again Windows opens the page as it does without
+   masir. `sc.exe config masir start= auto` brings the service back at the next start.

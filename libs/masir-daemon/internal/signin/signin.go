@@ -44,6 +44,11 @@ var names = map[string][]string{
 		"nmcheck.gnome.org.",    // also GNOME's sign-in window
 		"capnet.elementary.io.", // elementary's sign-in window
 	},
+	// Windows checks every adapter with that adapter's DNS servers, and only on Masir's own
+	// are those Masir's. The tunnel's filter stops the lookup on the others.
+	"windows": {
+		"www.msftconnecttest.com.",
+	},
 }
 
 const (

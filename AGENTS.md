@@ -188,8 +188,10 @@ subscriptions while smoke-testing unless that is the change under test.
   system's own check has, by its package or documentation, belong there: never a browser's, nor
   one that many pages load. Two serve websites too, by the owner's decision
   (`fedoraproject.org`, `static.redhat.com`). Never add another reason to ask, or a connection: a
-  working tunnel must not use it, and when in doubt the lookup fails as it would without it. See
-  `docs/captive-portals.md`.
+  working tunnel must not use it, and when in doubt the lookup fails as it would without it. On
+  Windows only the check on Masir's own adapter gets the answer, because the filter stops the
+  others' lookups: don't open port 53 for them, nor change a policy or an adapter's DNS, which a
+  crash would leave behind. See `docs/captive-portals.md`.
 - **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
   before the old daemon's goes away, so nothing leaves around the tunnel until the new one
   runs. Work that restarts the service for an update goes through `holdTrafficFn`
