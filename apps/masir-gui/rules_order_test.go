@@ -182,8 +182,8 @@ func TestARuleKeepsItsMenu(t *testing.T) {
 		t.Fatal("the menu acted on another rule")
 	}
 	click(t, tt, ltr("shop.test"))
-	if a.path != ruleDetailsPath || a.ruleReview.original != "shop" {
-		t.Fatalf("a click opened %q on %s", a.ruleReview.original, a.path)
+	if a.path != ruleEditPath || a.rulePage.original != "shop" {
+		t.Fatalf("a click opened %q on %s", a.rulePage.original, a.path)
 	}
 }
 
@@ -378,6 +378,16 @@ func TestRuleEditsKeepTheOrderOfAMove(t *testing.T) {
 	o.forget("gone")
 	if got := strings.Join(o.order(), " "); got != "new c a" {
 		t.Fatalf("after removing a rule: %s", got)
+	}
+}
+
+// A rule that gets another name keeps its place, and the moves that say its name.
+func TestARenamedRuleKeepsItsPlace(t *testing.T) {
+	o := orderedList{daemon: []string{"a", "b", "c"}, pending: []orderMove{{[]string{"c"}, "a"}}}
+	o.renamed("c", "x")
+	o.renamed("a", "y")
+	if m := o.pending[0]; !slices.Equal(o.daemon, []string{"y", "b", "x"}) || !slices.Equal(m.ids, []string{"x"}) || m.before != "y" {
+		t.Fatalf("order %v, moves %v", o.daemon, o.pending)
 	}
 }
 

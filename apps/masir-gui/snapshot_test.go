@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,70 +184,15 @@ func TestSnapshots(t *testing.T) {
 			tt.MoveTo(ui.Point{X: panelWidth - 5, Y: 200})
 		}},
 
-		{"rule-pinned-dark", true, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.target = "config:s1/c2"
-			a.refreshUI()
-		}},
-		{"rule-pinned-light", false, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.target = "config:s1/c2"
-			a.refreshUI()
-		}},
-		{"rule-pinned-choice", true, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.target = "config:s1/c2"
-			a.rulePage.expanded = "destination"
-			a.refreshUI()
-		}},
-		{"rule-server-gone", true, func(a *app, tt *ui.Tester) {
-			r := a.rules.rules[0]
-			r.Target, r.TargetName, r.FellBack, r.ResolvedOutboundTag = "config:s1/gone", "Berlin", true, "block"
-			a.openRule(r)
-		}},
 		{"rules-server-gone", false, func(a *app, tt *ui.Tester) {
 			r := a.rules.rules[0]
 			r.Target, r.TargetName, r.FellBack, r.ResolvedOutboundTag = "config:s1/gone", "Berlin", true, "block"
 			_ = tt.Click("RULES")
 		}},
-		{"rule-new-dark", true, func(a *app, tt *ui.Tester) { a.newRule() }},
-		{"rule-new-light", false, func(a *app, tt *ui.Tester) { a.newRule() }},
-		{"rule-edit-dark", true, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},
-		{"rule-edit-light", false, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},
-		{"rule-delete-confirmation", true, func(a *app, tt *ui.Tester) {
-			a.editRule(a.rules.rules[0])
-			a.rulePage.removing = true
-			a.refreshUI()
-		}},
 		{"rule-swipe-confirmation", true, func(a *app, tt *ui.Tester) {
 			_ = tt.Click("RULES")
 			sw := a.swipeFor("r1")
 			sw.x, sw.open, sw.confirmRemove = -swipeWidth, true, true
-		}},
-		{"rule-tooltip-dark", true, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},
-		{"rule-tooltip-light", false, func(a *app, tt *ui.Tester) { a.editRule(a.rules.rules[0]) }},
-		{"rule-details", true, func(a *app, tt *ui.Tester) { a.openRule(a.rules.rules[0]) }},
-		{"rule-condition", true, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.expanded = "domain"
-			a.refreshUI()
-			a.rulePage.domainMode = 1
-			a.refreshUI()
-			a.rulePage.values["domain"] = "domain:example.com\nfull:work.example.org"
-			a.refreshUI()
-		}},
-		{"rule-destination", true, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.expanded = "destination"
-			a.refreshUI()
-		}},
-		{"rule-apps", true, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.ruleApps = ruleAppState{selected: map[string]bool{"/Applications/Safari.app/": true}, all: []ruleApp{{Name: "Safari", Path: "/Applications/Safari.app/", Icon: "/Applications/Safari.app", Running: true}, {Name: "Terminal", Path: "/System/Applications/Utilities/Terminal.app/", Icon: "/System/Applications/Utilities/Terminal.app", Running: true}}}
-			a.refreshUI()
-			a.filterRuleApps()
-			a.rulePage.expanded = "process"
-			a.refreshUI()
 		}},
 		{"subscriptions-overview-dark", true, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
 		{"subscriptions-overview-light", false, func(a *app, tt *ui.Tester) { subscriptionSnapshotData(a); a.openPage(subscriptionsPath) }},
@@ -633,165 +579,7 @@ func TestSnapshots(t *testing.T) {
 		}},
 	}
 
-	for _, dark := range []bool{true, false} {
-		themeName := "light"
-		if dark {
-			themeName = "dark"
-		}
-		for _, d := range ruleConditions {
-			shots = append(shots, struct {
-				name string
-				dark bool
-				do   func(*app, *ui.Tester)
-			}{
-				"rule-expanded-" + d.key + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
-					a.newRule()
-					a.rulePage.more = true
-					a.refreshUI()
-					a.rulePage.expanded = d.key
-					a.refreshUI()
-					switch d.key {
-					case "domain":
-						a.rulePage.domainMode = 1
-						a.rulePage.values[d.key] = "domain:example.com\nfull:www.example.org"
-					case "ip":
-						a.rulePage.ipMode = 1
-						a.rulePage.values[d.key] = "1.1.1.1\n10.0.0.0/8"
-					case "source":
-						a.rulePage.values[d.key] = "192.168.1.0/24"
-					case "port", "sourcePort":
-						a.rulePage.values[d.key] = "443"
-					case "network":
-						a.rulePage.values[d.key] = "tcp"
-					case "protocol":
-						a.rulePage.values[d.key] = "tls"
-					case "process":
-						a.rulePage.values[d.key] = "/Applications/Safari.app/"
-						a.ruleApps = ruleAppState{selected: map[string]bool{"/Applications/Safari.app/": true}, all: []ruleApp{{Name: "Safari", Path: "/Applications/Safari.app/", Icon: "/Applications/Safari.app", Running: true}}}
-						a.filterRuleApps()
-					}
-					if d.key != "process" && d.key != "domain" {
-						tt.Resize(float32(panelWidth), float32(620))
-						tt.Frame()
-						tt.Advance(time.Second)
-						tt.Scroll(ui.Point{X: 285, Y: 420}, 0, 1000)
-						tt.Frame()
-					}
-				},
-			})
-		}
-		shots = append(shots, struct {
-			name string
-			dark bool
-			do   func(*app, *ui.Tester)
-		}{
-			"geoip-picker-" + themeName, dark, func(a *app, tt *ui.Tester) {
-				a.newRule()
-				a.rulePage.expanded = "ip"
-				a.refreshUI()
-				a.rulePage.values["ip"] = "geoip:ir\n1.1.1.1"
-				a.refreshUI()
-				a.ruleGeoIP = ruleGeoState{loaded: true, dirty: true, known: map[string]bool{}}
-				a.refreshUI()
-				for _, code := range []string{"ir", "cn", "de", "private", "telegram"} {
-					a.ruleGeoIP.all = append(a.ruleGeoIP.all, geoCatalogOption("ip", code, 240))
-					a.refreshUI()
-					a.ruleGeoIP.known[code] = true
-					a.refreshUI()
-				}
-			},
-		})
-		for _, view := range []string{"all", "search", "loading", "error"} {
-			shots = append(shots, struct {
-				name string
-				dark bool
-				do   func(*app, *ui.Tester)
-			}{"geo-picker-" + view + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
-				a.newRule()
-				a.rulePage.expanded, a.rulePage.domainMode = "domain", 0
-				a.refreshUI()
-				a.rulePage.values["domain"] = "geosite:category-ads-all\ngeosite:google"
-				a.refreshUI()
-				a.ruleGeo = ruleGeoState{loaded: true, dirty: true, known: map[string]bool{}}
-				a.refreshUI()
-				for _, code := range []string{"category-ads-all", "category-ai-!cn", "apple", "google", "ir", "netflix", "youtube"} {
-					a.ruleGeo.all = append(a.ruleGeo.all, geoWebsiteOption(code, 1200))
-					a.refreshUI()
-					a.ruleGeo.known[code] = true
-					a.refreshUI()
-				}
-				switch view {
-				case "search":
-					a.ruleGeo.query = "iran"
-				case "loading":
-					a.ruleGeo.all = nil
-					a.ruleGeo.loaded = false
-					a.ruleGeo.loading = true
-				case "error":
-					a.ruleGeo.all = nil
-					a.ruleGeo.err = "Couldn't load website lists. Try refreshing the list."
-				}
-				a.refreshUI()
-				tt.Resize(float32(panelWidth), float32(620))
-			}})
-		}
-		shots = append(shots, struct {
-			name string
-			dark bool
-			do   func(*app, *ui.Tester)
-		}{"rule-then-" + themeName, dark, func(a *app, tt *ui.Tester) {
-			a.newRule()
-			a.rulePage.expanded = "destination"
-			a.refreshUI()
-			tt.Resize(float32(panelWidth), float32(620))
-			tt.Frame()
-			tt.Advance(time.Second)
-			tt.Scroll(ui.Point{X: 285, Y: 420}, 0, 1000)
-			tt.Frame()
-		}})
-	}
-
-	for _, dark := range []bool{true, false} {
-		themeName := "light"
-		if dark {
-			themeName = "dark"
-		}
-		for _, mode := range []string{"apps", "selected", "manual", "search-empty", "loading", "error", "long-name"} {
-			shots = append(shots, struct {
-				name string
-				dark bool
-				do   func(*app, *ui.Tester)
-			}{"app-picker-" + mode + "-" + themeName, dark, func(a *app, tt *ui.Tester) {
-				a.newRule()
-				appPickerTestFixture(a)
-				a.ruleApps.all = append(a.ruleApps.all, ruleApp{Name: "Terminal", Path: "/System/Applications/Utilities/Terminal.app/", Icon: "/System/Applications/Utilities/Terminal.app", Running: true})
-				a.refreshUI()
-				a.rulePage.values["process"] = "/Applications/Browser.app/"
-				a.refreshUI()
-				a.syncRuleAppSelection()
-				switch mode {
-				case "selected":
-					a.addPickedRuleApps([]string{"/Tools/Worker"}, true)
-				case "manual":
-					a.ruleApps.tab = ruleAppsManual
-					a.rulePage.values["process"] += "\n/Tools/Worker/\nmy-worker"
-					a.syncRuleAppSelection()
-				case "search-empty":
-					a.ruleApps.query = "nothing-matches"
-				case "loading":
-					a.ruleApps.all = nil
-					a.ruleApps.loading = true
-				case "error":
-					a.ruleApps.all = nil
-					a.ruleApps.err = "Couldn't read installed applications. Choose an app or folder, or use Manual."
-				case "long-name":
-					a.ruleApps.all[0].Name = "An application with a very long name that must stay inside its row"
-				}
-				a.filterRuleApps()
-				a.refreshUI()
-			}})
-		}
-	}
+	shots = append(shots, ruleShots()...)
 	for _, dark := range []bool{true, false} {
 		themeName := "light"
 		if dark {
@@ -844,7 +632,11 @@ func TestSnapshots(t *testing.T) {
 			}})
 		}
 	}
+	only := os.Getenv("MASIR_SNAPSHOT_ONLY") // the start of a name, to draw a few
 	for _, s := range shots {
+		if !strings.HasPrefix(s.name, only) {
+			continue
+		}
 		a := newTestApp(ukServers())
 		a.down, a.up = 120<<10, 8<<10
 		a.refreshUI()
@@ -885,13 +677,6 @@ func TestSnapshots(t *testing.T) {
 		} else {
 			tt.Frame()
 			drain()
-		}
-		if s.name == "rule-tooltip-dark" || s.name == "rule-tooltip-light" {
-			if b, ok := tt.Find("Delete rule"); ok {
-				tt.MoveTo(ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2})
-				tt.Advance(time.Second)
-				drain()
-			}
 		}
 		tt.Frame()
 		drain()

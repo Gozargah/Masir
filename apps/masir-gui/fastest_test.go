@@ -1391,10 +1391,9 @@ func TestFastestIsOnlyInTheServerList(t *testing.T) {
 		test string
 	}{
 		"subscription page": {func(a *app) { a.openSubscription("s1") }, "Test all marzban configs"},
-		"rule destination": {func(a *app) {
+		"rule server": {func(a *app) {
 			a.newRule()
-			a.rulePage.expanded = "destination"
-			a.refreshUI()
+			a.openRulePage(ruleServerPath)
 		}, "Test all marzban configs"},
 	} {
 		t.Run(name, func(t *testing.T) {

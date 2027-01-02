@@ -52,9 +52,8 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		}
 	})
 
-	t.Run("saved from its details", func(t *testing.T) {
+	t.Run("a change saved", func(t *testing.T) {
 		a, f := newApp()
-		a.openRule(a.ruleByTag("r2"))
 		a.editRule(a.ruleByTag("r2"))
 		write(a)
 		release := held(a)
@@ -65,17 +64,8 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 			t.Fatal("the rule wasn't saved")
 		}
 		a.goBack()
-		if a.path != ruleDetailsPath || a.rulePage.busy {
+		if a.path != mainPath || a.rulePage.busy {
 			t.Fatalf("Back went to %s, busy %v", a.path, a.rulePage.busy)
-		}
-		if a.ruleReview.original != "r2" || a.rulePage.original != "r2" {
-			t.Fatalf("the details show %q and act on %q, want the saved rule", a.ruleReview.original, a.rulePage.original)
-		}
-		// The details stay: only the editor was left.
-		a.openPage(settingsPath)
-		a.goBack()
-		if a.path != ruleDetailsPath {
-			t.Fatalf("Back from Settings left the details for %s", a.path)
 		}
 	})
 
@@ -100,7 +90,6 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 
 	t.Run("removed after coming back", func(t *testing.T) {
 		a, _ := newApp()
-		a.openRule(a.ruleByTag("r2"))
 		a.editRule(a.ruleByTag("r2"))
 		release := held(a)
 		a.deleteSelectedRule()
@@ -142,7 +131,6 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 
 	t.Run("removed", func(t *testing.T) {
 		a, f := newApp()
-		a.openRule(a.ruleByTag("r2"))
 		a.editRule(a.ruleByTag("r2"))
 		release := held(a)
 		a.deleteSelectedRule()
@@ -151,7 +139,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		if !f.called("remove r2") || a.ruleByTag("r2") != nil {
 			t.Fatal("the rule wasn't removed")
 		}
-		// Neither the editor nor the details of a rule that is gone are worth returning to.
+		// The page of a rule that is gone isn't worth returning to.
 		a.goBack()
 		if a.path != mainPath {
 			t.Fatalf("Back went to %s, want the rules", a.path)
@@ -161,19 +149,19 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 	t.Run("removal failed", func(t *testing.T) {
 		a, f := newApp()
 		f.failRemove = errFake
-		a.openRule(a.ruleByTag("r2"))
+		a.editRule(a.ruleByTag("r2"))
 		release := held(a)
 		a.deleteSelectedRule()
 		a.openPage(settingsPath)
 		release()
 		if a.rulePage.busy {
-			t.Fatal("the details are still waiting for an answer that came")
+			t.Fatal("the page is still waiting for an answer that came")
 		}
 		if !noticed(a, "Couldn't remove the rule") {
 			t.Fatalf("no word of the failure on the page that is showing: %q", a.notices)
 		}
 		a.goBack()
-		if a.path != ruleDetailsPath || a.ruleByTag("r2") == nil {
+		if a.path != ruleEditPath || a.ruleByTag("r2") == nil {
 			t.Fatalf("Back went to %s", a.path)
 		}
 	})

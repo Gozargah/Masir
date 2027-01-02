@@ -338,32 +338,30 @@ func TestUpdateProgressDoesNotRemountTheUpdateControl(t *testing.T) {
 
 // Reading a long rule must survive a background revision and a status tick;
 // the details view used to rebuild its ScrollView and jump to the top.
-func TestRuleDetailsKeepsItsScrollAcrossRevisions(t *testing.T) {
+func TestTheRulePageKeepsItsScrollAcrossRevisions(t *testing.T) {
 	a := newTestApp(ukServers())
-	a.openRule(a.rules.rules[0])
+	a.editRule(a.rules.rules[0])
+	a.rulePage.add("port", "1", "2", "3", "4", "5", "6")
 	tt := tester(a)
-	tt.Resize(float32(panelWidth), 320)
+	tt.Resize(float32(panelWidth), 420)
 	tt.Advance(500 * time.Millisecond)
-	top, ok := tt.Find("MATCH WHEN")
+	top, ok := tt.Find("a.test")
 	if !ok {
-		t.Fatal("missing rule details content")
+		t.Fatal("missing the rule's entry")
 	}
-	tt.Scroll(ui.Point{X: panelWidth / 2, Y: 200}, 0, 150)
-	tt.Frame()
-	mark, ok := tt.Find("MATCH WHEN")
-	if !ok {
-		t.Fatal("missing rule details content after scrolling")
-	}
-	if mark.Y == top.Y {
-		t.Fatal("rule details did not scroll")
+	tt.Scroll(ui.Point{X: panelWidth / 2, Y: 100}, 0, 30)
+	tt.Advance(500 * time.Millisecond)
+	mark, ok := tt.Find("a.test")
+	if !ok || mark.Y == top.Y {
+		t.Fatalf("the page did not scroll: %v to %v", top, mark)
 	}
 	a.refreshUI()
 	tt.Frame()
 	a.refreshStatus()
 	tt.Frame()
-	after, ok := tt.Find("MATCH WHEN")
+	after, ok := tt.Find("a.test")
 	if !ok || after.Y != mark.Y {
-		t.Fatalf("details content moved from %.1f to %.1f", mark.Y, after.Y)
+		t.Fatalf("the entry moved from %.1f to %.1f", mark.Y, after.Y)
 	}
 }
 

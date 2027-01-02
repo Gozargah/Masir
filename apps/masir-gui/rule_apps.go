@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
-	s "github.com/egoist/mygo/style"
-	"github.com/egoist/mygo/ui"
 
 	"github.com/Gozargah/Masir/libs/masir-core/appresolve"
 )
@@ -35,161 +33,57 @@ func (v ruleApp) withSearch() ruleApp {
 	return v
 }
 
-const (
-	ruleAppsAll = iota
-	ruleAppsManual
-)
-
-const (
-	rulePickerListHeight float32 = 280
-	// rulePickerListInset is the list's horizontal padding. Group headers
-	// cancel it and add it back, so their strip reaches both edges while
-	// their text stays over the rows.
-	rulePickerListInset float32 = 6
-)
-
 const ruleAppLineBreakError = "Choose paths without line breaks. No paths were added."
 
-type ruleAppItem struct {
-	group         string
-	app           ruleApp
-	selectedGroup bool
-}
-
+// ruleAppState is the apps of this machine.
 type ruleAppState struct {
-	dirty                            bool
-	count                            int
-	all, filtered, chosen            []ruleApp
-	items                            []ruleAppItem
-	listHeight                       float32
-	query, lastQuery, err, lastMatch string
-	tab, lastTab                     int
-	loading, picking                 bool
-	list                             listState
-	selected                         map[string]bool
-	custom                           map[string]ruleApp
-	session                          *int
+	all              []ruleApp
+	rev              int // counts the lists
+	err              string
+	loading, picking bool
+	session          *int // the editor that asked
 }
 
+// matching are the apps whose name or path has q in it.
+func (st *ruleAppState) matching(q string) []ruleApp {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return st.all
+	}
+	var out []ruleApp
+	for _, v := range st.all {
+		if strings.Contains(v.searchLower, q) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// loadRuleApps lists the apps anew, as some may run now that didn't. The last list stays up
+// until then.
 func (a *app) loadRuleApps() {
 	token := new(int)
-	a.ruleApps = ruleAppState{loading: true, lastTab: -1, session: token, custom: map[string]ruleApp{}}
-	a.syncRuleAppSelection()
+	a.ruleApps = ruleAppState{all: a.ruleApps.all, rev: a.ruleApps.rev, loading: true, session: token}
 	a.async(func() {
 		apps, err := discoverRuleApps()
 		a.postUI(func() {
 			if a.ruleApps.session != token {
 				return
 			}
-			a.ruleApps.all = apps
-			a.ruleApps.loading = false
-			if err != nil && a.ruleApps.err == "" {
-				a.ruleApps.err = reportError("List apps", err, "couldn't load apps. Add a path manually")
+			st := &a.ruleApps
+			st.loading = false
+			if err != nil {
+				st.err = reportError("List apps", err, "couldn't list all of your apps. You can still paste a path")
 			}
-			a.filterRuleApps()
+			if err == nil || len(apps) > 0 {
+				st.all = apps
+			}
+			st.rev++
 		})
 	})
 }
 
-func (a *app) syncRuleAppSelection() {
-	st := &a.ruleApps
-	match := a.rulePage.values["process"]
-	if st.selected != nil && st.lastMatch == match {
-		return
-	}
-	entries := a.rulePage.entriesFor("process")
-	st.selected = make(map[string]bool, len(entries))
-	for _, path := range entries {
-		st.selected[path] = true
-	}
-	st.lastMatch = match
-	st.count = len(entries)
-	st.dirty = true
-}
-
-func (a *app) filterRuleApps() {
-	st := &a.ruleApps
-	resetScroll := st.query != st.lastQuery || st.tab != st.lastTab
-	st.filtered = nil
-	q := strings.ToLower(strings.TrimSpace(st.query))
-	known := map[string]bool{}
-	add := func(v ruleApp) {
-		if q == "" || strings.Contains(v.withSearch().searchLower, q) {
-			st.filtered = append(st.filtered, v)
-		}
-	}
-	st.chosen = nil
-	for _, v := range st.all {
-		known[v.Path] = true
-		add(v)
-		if st.selected[v.Path] {
-			st.chosen = append(st.chosen, v)
-		}
-	}
-	for path, on := range st.selected {
-		if !on || known[path] {
-			continue
-		}
-		v, ok := st.custom[path]
-		if !ok {
-			v = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}.withSearch()
-		}
-		st.chosen = append(st.chosen, v)
-	}
-	sortApps := func(a, b ruleApp) int {
-		al, bl := a.withSearch().nameLower, b.withSearch().nameLower
-		if n := strings.Compare(al, bl); n != 0 {
-			return n
-		}
-		return strings.Compare(a.Path, b.Path)
-	}
-	slices.SortFunc(st.filtered, sortApps)
-	slices.SortFunc(st.chosen, sortApps)
-	st.items = nil
-	height := float32(8)
-	if len(st.chosen) > 0 {
-		st.items = append(st.items, ruleAppItem{group: "Selected"})
-		height += 25
-		for _, v := range st.chosen {
-			st.items = append(st.items, ruleAppItem{app: v, selectedGroup: true})
-			height += 48
-		}
-	}
-	if len(st.filtered) > 0 {
-		st.items = append(st.items, ruleAppItem{group: "Apps"})
-		height += 25
-		for _, v := range st.filtered {
-			st.items = append(st.items, ruleAppItem{app: v})
-			height += 48
-		}
-	}
-	st.listHeight = height
-	st.lastQuery, st.lastTab = st.query, st.tab
-	st.dirty = false
-	if resetScroll {
-		st.list.ScrollTo(0, s.Start)
-	}
-	st.list.Key = func(i int) any {
-		if i < 0 || i >= len(st.items) {
-			return nil
-		}
-		v := st.items[i]
-		return fmt.Sprintf("%s/%t/%s", v.group, v.selectedGroup, v.app.Path)
-	}
-	st.list.Header = func(i int) bool { return i >= 0 && i < len(st.items) && st.items[i].group != "" }
-	st.list.Label = func(i int) string {
-		if i < 0 || i >= len(st.items) {
-			return ""
-		}
-		v := st.items[i]
-		if v.group != "" {
-			return v.group
-		}
-		return v.app.Name
-	}
-}
-
-// A selected path must fit on one line of the manual process editor.
+// A rule's entries are kept one a line, so a path has to fit on one.
 func (st *ruleAppState) checkSelectionPaths(paths ...string) bool {
 	for _, path := range paths {
 		if strings.ContainsAny(path, "\r\n") {
@@ -203,30 +97,24 @@ func (st *ruleAppState) checkSelectionPaths(paths ...string) bool {
 	return true
 }
 
+// addPickedRuleApps takes what was chosen in the system's dialog. A folder, and a Mac app,
+// ends in a slash: a rule on it covers the programs inside.
 func (a *app) addPickedRuleApps(paths []string, directory bool) {
 	st := &a.ruleApps
-	if a.rulePage.busy {
+	if a.rulePage.busy || len(paths) == 0 || !st.checkSelectionPaths(paths...) {
 		return
 	}
-	if !st.checkSelectionPaths(paths...) {
-		return
-	}
-	if st.custom == nil {
-		st.custom = map[string]ruleApp{}
-	}
-	for _, path := range paths {
+	for i, path := range paths {
 		if directory || strings.HasSuffix(path, ".app") {
-			path = strings.TrimRight(path, "/\\") + "/"
+			paths[i] = strings.TrimRight(path, "/\\") + "/"
 		}
-		st.selected[path] = true
-		st.custom[path] = ruleApp{Name: fallbackName(path), Path: path, Icon: strings.TrimSuffix(path, "/")}.withSearch()
 	}
-	if len(paths) > 0 {
-		st.tab = ruleAppsAll
-		st.query = ""
-		a.applyRuleApps()
+	a.rulePage.add("process", paths...)
+	if a.path == ruleAppPath {
+		a.backToRule()
 	}
 }
+
 func (a *app) pickRuleApp(directory bool) {
 	st := &a.ruleApps
 	if st.picking || a.rulePage.busy {
@@ -255,161 +143,11 @@ func (a *app) pickRuleApp(directory bool) {
 			}
 			st.picking = false
 			if err != nil {
-				st.err = reportError("Choose app", err, "couldn't open the picker. Enter the path manually")
+				st.err = reportError("Choose app", err, "couldn't open the picker. Paste the path instead")
 				return
 			}
 			a.addPickedRuleApps(paths, directory)
 		})
-	})
-}
-
-func (a *app) ruleAppsEditor(p palette) {
-	st := &a.ruleApps
-	a.syncRuleAppSelection()
-	ui.Column().Style(s.NoShrink(true)).Children(func() {
-		ui.Row().Style(s.Padding(6, 8), s.NoShrink(true)).Children(func() {
-			ui.Column().Style(s.Grow(1), s.Basis(0), s.MinWidth(0)).Children(func() {
-				scope := ruleSegments("app-scope", &st.tab, p, "Apps", "Manual")
-				scope.Disabled(binding(a, func() bool { return a.rulePage.busy }))
-				scope.OnChange(func() {
-					defer a.refreshUI()
-					a.rulePage.triggerReveal()
-				})
-			})
-		})
-		ui.DynamicOn(binding(a, func() int { return st.tab }), func(int) {
-			panelBar(p, func() {
-				if st.tab == ruleAppsManual {
-					label("Executable names and paths", sizeCaption, 16, 500, p.muted).Style(s.Grow(1))
-				} else {
-					searchInput("app-search", &st.query, "Search applications…", p, a)
-				}
-			}, func() {
-				ui.Row().Style(s.Gap(2)).Children(func() {
-					pick := iconButton("pick-executable", iconApp, "Choose application", p, iconMD, variantSubtle, 12)
-					pick.Disabled(binding(a, func() bool { return a.rulePage.busy }))
-					pick.OnClick(func() {
-						defer a.refreshUI()
-						if !st.picking {
-							a.pickRuleApp(false)
-						}
-					})
-					pickDir := iconButton("pick-directory", iconFolder, "Choose folder", p, iconMD, variantSubtle, 12)
-					pickDir.Disabled(binding(a, func() bool { return a.rulePage.busy }))
-					pickDir.OnClick(func() {
-						defer a.refreshUI()
-						if !st.picking {
-							a.pickRuleApp(true)
-						}
-					})
-				})
-			})
-			if st.tab == ruleAppsManual {
-				ui.Column().Style(s.Padding(8), s.Gap(6)).Children(func() {
-					label("One executable name or full path per line. End a folder path with / to include its applications.", sizeMicro, 15, 400, p.muted)
-					value := a.rulePage.values["process"]
-					paths := labeledInput(p, "process-paths", "Application paths", &value, "Any application", iconTerminal, p.muted, 180, nil, a).AutoFocus()
-					paths.Disabled(binding(a, func() bool { return a.rulePage.busy }))
-					paths.OnChange(func() { a.rulePage.values["process"] = value; a.syncRuleAppSelection(); a.refreshUI() })
-				})
-			} else {
-				ui.Dynamic(func() {
-					a.uiRevision.Get()
-					a.syncRuleAppSelection()
-					if st.query != st.lastQuery || st.tab != st.lastTab || st.dirty {
-						a.filterRuleApps()
-					}
-					if st.loading {
-						ui.Row().Style(s.Padding(10), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Spinner().Style(s.Width(12), s.Height(12))
-							label("Finding installed applications…", sizeCaption, 16, 400, p.muted)
-						})
-					}
-					if !st.loading && len(st.filtered) == 0 && st.err == "" {
-						message := "No installed applications found. Choose an app or folder, or use Manual."
-						switch {
-						case st.query != "":
-							message = "No matching applications."
-						}
-						label(message, sizeCaption, 16, 400, p.muted).Style(s.Padding(12, 10))
-					}
-					height := st.listHeight
-					if height <= 0 {
-						height = 8
-					}
-					containListScroll(indexedList(&st.list, len(st.items), func(i int) {
-						if i < 0 || i >= len(st.items) {
-							return
-						}
-						item := st.items[i]
-						if item.group != "" {
-							ui.Column().Style(s.Background(p.listHeader), s.Margin(0, -rulePickerListInset, 0, -rulePickerListInset)).Children(func() {
-								ui.Row().Label("Application group "+item.group).Style(s.Height(22), s.Padding(0, 2*rulePickerListInset), s.Align(s.Center)).Children(func() {
-									label(strings.ToUpper(item.group), sizeMicro, 14, 600, p.muted).Style(s.SingleLine(true))
-								})
-							})
-							return
-						}
-						a.ruleAppRow(p, item.app)
-					})).Label("Application choices").Style(s.Height(min(rulePickerListHeight, height)), s.NoShrink(true), s.Padding(0, rulePickerListInset, 4, rulePickerListInset), s.Gap(3)).ScrollbarInsets(s.Pad(0, 1, 0))
-				})
-			}
-			ui.Dynamic(func() {
-				a.uiRevision.Get()
-				a.syncRuleAppSelection()
-				if st.err != "" {
-					label(st.err, sizeCaption, 16, 400, p.errorC).Style(s.Padding(6, 10))
-				}
-				ruleSelectionStatusRow(p, "Application selection status", "clear-apps", "Clear application selection", "Any application", st.count, a.rulePage.busy, true, func() {
-					a.rulePage.values["process"] = ""
-					a.syncRuleAppSelection()
-				})
-			})
-		})
-
-	})
-}
-
-func (a *app) ruleAppRow(p palette, v ruleApp) {
-	st := &a.ruleApps
-	selected := ui.NewSignal(st.selected[v.Path])
-	row := ui.ToggleBase(selected).Key(v.Path).Label("Select "+v.Name).Disabled(binding(a, func() bool { return a.rulePage.busy })).Style(s.Padding(6), s.Gap(8), s.Radius(6), s.Align(s.Center), s.BorderWidth(1), s.BorderColor(s.Transparent), s.Cursor(s.CursorPointer))
-	row.Style(s.Dynamic(func() s.Attr {
-		if selected.Get() {
-			return s.Of(s.Background(p.accentSurface), s.BorderWidth(1), s.BorderColor(p.borderFocus))
-		}
-		return s.Hover(s.Background(p.cardHover))
-	}))
-	row.Children(func() {
-		ui.Dynamic(func() {
-			a.uiIcons.Get()
-			_, icon := a.apps.lookupRead(v.Icon, a.async, func() { a.post(func() { bump(a.uiIcons) }) })
-			iconTile(p, func() {
-				if icon != nil {
-					ui.Image(icon).Style(s.Width(tw(7)), s.Height(tw(7))).Style(s.Radius(4), s.Margin(-4, 0, -4, 0)).Label("Picker application icon")
-				} else {
-					ui.Icon(iconApp).Style(s.FontSize(14), s.TextColor(p.muted))
-				}
-			})
-			label(v.Name, sizeBody, 16, 500, p.text).Style(s.Grow(1), s.Basis(0), s.MinWidth(0), s.SingleLine(true))
-			if v.Running {
-				label("Running", sizeMicro, 14, 400, p.healthy).Label("Application is running").Style(s.NoShrink(true))
-			}
-			ui.Show(selected, func() { ui.Icon(iconCheck).Style(s.FontSize(12), s.TextColor(p.accent), s.NoShrink(true)) })
-		})
-	})
-	row.OnChange(func() {
-		defer a.refreshUI()
-		if a.rulePage.busy {
-			selected.Set(st.selected[v.Path])
-			return
-		}
-		if selected.Peek() && !st.checkSelectionPaths(v.Path) {
-			selected.Set(false)
-			return
-		}
-		st.selected[v.Path] = selected.Peek()
-		a.applyRuleApps()
 	})
 }
 
@@ -583,18 +321,4 @@ func desktopExecutable(path string, observed map[appresolve.Scope][]string) stri
 		return ""
 	}
 	return d.ResolveValue(observed)
-}
-
-func (a *app) applyRuleApps() {
-	var paths []string
-	for path, on := range a.ruleApps.selected {
-		if on {
-			paths = append(paths, path)
-		}
-	}
-	slices.Sort(paths)
-	a.rulePage.values["process"] = strings.Join(paths, "\n")
-	a.ruleApps.lastMatch = a.rulePage.values["process"]
-	a.ruleApps.count = len(paths)
-	a.ruleApps.dirty = true
 }

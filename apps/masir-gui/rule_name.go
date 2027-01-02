@@ -36,16 +36,48 @@ func (a *app) ruleNames() map[string]bool {
 	return names
 }
 
-// addNamedRule adds the rule under a name that isn't taken, and returns it. The list can be
-// behind the daemon's, as when the command line has just added a rule, and there is no
-// field in which to change a name that is refused: the next one is tried.
-func addNamedRule(ctx context.Context, d pb.DaemonServiceClient, match, where string, taken map[string]bool, req *pb.AddRoutingRequest) (string, error) {
+// addNamedRules adds the rules, in front of the others, and names them after what they match
+// and where they go. The app's list can be behind the daemon's, as when the
+// command line has just added a rule, and there is no field in which to change a name that
+// is refused: the next one is tried.
+func addNamedRules(ctx context.Context, d pb.DaemonServiceClient, where string, taken map[string]bool, rules []*pb.RoutingRule) error {
 	for tries := 1; ; tries++ {
-		req.RuleTag = rulename.New(match, where, func(name string) bool { return taken[name] })
-		_, err := d.AddRouting(ctx, req)
-		if status.Code(err) != codes.AlreadyExists || tries == 50 {
-			return req.RuleTag, err
+		given := map[string]bool{}
+		for _, r := range rules {
+			r.RuleTag = rulename.New(r.RuleJson, where, func(name string) bool { return taken[name] || given[name] })
+			given[r.RuleTag] = true
 		}
-		taken[req.RuleTag] = true
+		err := addRules(ctx, d, rules)
+		if status.Code(err) != codes.AlreadyExists || tries == 50 {
+			return err
+		}
+		if len(rules) == 1 {
+			taken[rules[0].RuleTag] = true
+			continue
+		}
+		// The answer doesn't say which of them it was.
+		list, listErr := d.ListRoutingRules(ctx, &pb.ListRoutingRulesRequest{})
+		if listErr != nil {
+			return err
+		}
+		for _, r := range list.Rules {
+			taken[r.RuleTag] = true
+		}
 	}
+}
+
+// addRules adds one rule with the request every daemon has, and several with the one that
+// adds all of them or none.
+func addRules(ctx context.Context, d pb.DaemonServiceClient, rules []*pb.RoutingRule) error {
+	if len(rules) == 1 {
+		r := rules[0]
+		_, err := d.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: r.RuleTag, RuleJson: r.RuleJson, Target: r.Target, WhenMissing: r.WhenMissing, Prepend: true})
+		return err
+	}
+	req := &pb.AddRulesRequest{Prepend: true}
+	for _, r := range rules {
+		req.Rules = append(req.Rules, &pb.NewRule{RuleTag: r.RuleTag, RuleJson: r.RuleJson, Target: r.Target, WhenMissing: r.WhenMissing})
+	}
+	_, err := d.AddRules(ctx, req)
+	return err
 }

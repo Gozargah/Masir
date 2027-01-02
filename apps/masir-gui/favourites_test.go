@@ -287,23 +287,21 @@ func TestUnfavouriteInsideGroupWaitsForNextRender(t *testing.T) {
 	}
 }
 
-// The shared target picker also carries the Favourites group without duplicate-key
+// The page that picks a rule's server also carries the Favourites group without duplicate-key
 // collisions between the starred row and its original group copy.
-func TestFavouriteGroupInRuleDestination(t *testing.T) {
+func TestFavouriteGroupForARulesServer(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
 	a.toggleFavourite(serverKey{"s1", "c2"})
 	a.newRule()
+	a.rulePage.target = "proxy"
+	a.openRulePage(ruleServerPath)
 	tt := tester(a)
 	tt.Resize(float32(panelWidth), 620)
 	tt.Frame()
-	if err := tt.Click("Choose destination"); err != nil {
-		t.Fatal(err)
-	}
 	tt.Frame()
-	tt.Frame()
-	if _, ok := tt.Find("Target server group Favourites"); !ok {
-		t.Fatalf("missing Favourites group in rule target picker: %q", tt.Texts())
+	if _, ok := tt.Find("Server group Favourites"); !ok {
+		t.Fatalf("missing Favourites group for a rule's server: %q", tt.Texts())
 	}
 }
 

@@ -121,6 +121,28 @@ func (o *orderedList) added(id string) {
 	}
 }
 
+// renamed keeps the order with an item that has another name now, in the moves on their way
+// too.
+func (o *orderedList) renamed(was, now string) {
+	rename := func(ids []string) []string {
+		ids = slices.Clone(ids)
+		for i, id := range ids {
+			if id == was {
+				ids[i] = now
+			}
+		}
+		return ids
+	}
+	o.daemon = rename(o.daemon)
+	for i, m := range o.pending {
+		m.ids = rename(m.ids)
+		if m.before == was {
+			m.before = now
+		}
+		o.pending[i] = m
+	}
+}
+
 // removing says that the daemon is asked to remove an item, and a.removalAnswered that it
 // answered. The moves that name the item stay as they were made until it is known to be
 // gone: the daemon may refuse, and by then it may have made some of them.

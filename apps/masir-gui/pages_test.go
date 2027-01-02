@@ -112,8 +112,8 @@ func TestEveryPageOpensAndReturns(t *testing.T) {
 				t.Fatalf("lastSub = %q, want %q, so the window can shrink from it", a.lastSub, pg.path)
 			}
 			wantHeight := pg.height
-			if pg.path == ruleEditPath {
-				wantHeight = a.rulePage.editHeight
+			if h := a.ruleHeight(pg.path); h != nil {
+				wantHeight = *h
 				if wantHeight <= 0 || wantHeight > pg.height {
 					t.Fatalf("invalid measured rule height %v", wantHeight)
 				}

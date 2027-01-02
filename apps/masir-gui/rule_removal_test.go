@@ -9,7 +9,6 @@ import (
 func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
-	a.openRule(a.ruleByTag("r2"))
 	a.editRule(a.ruleByTag("r2"))
 	a.rulePage.values["port"] = "1234"
 	a.refreshUI()
@@ -21,7 +20,7 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 		}
 		tt.Advance(time.Second)
 	}
-	click("Delete rule")
+	click("Remove rule")
 	if f.called("remove r2") || !tt.HasText("Remove") {
 		t.Fatal("delete did not ask about the original rule")
 	}
@@ -35,13 +34,13 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 	a.refreshUI()
 	tt.Advance(time.Second)
 	f.failRemove = errFake
-	click("Delete rule")
+	click("Remove rule")
 	click("Remove")
 	if a.rulePage.err == "" || a.rulePage.busy || a.rulePage.values["port"] != "1234" || a.path != ruleEditPath || a.ruleByTag("r2") == nil {
 		t.Fatal("failed deletion lost the editor or rule")
 	}
 	f.failRemove = nil
-	click("Delete rule")
+	click("Remove rule")
 	click("Remove")
 	if a.ruleByTag("r2") != nil || a.path != mainPath || f.count("remove r2") != 2 {
 		t.Fatal("confirmed deletion did not remove the original rule and leave its pages")
@@ -53,7 +52,7 @@ func TestNewRuleHasNoDeleteIcon(t *testing.T) {
 	a.newRule()
 	tt := tester(a)
 	tt.Frame()
-	if _, ok := tt.Find("Delete rule"); ok {
+	if _, ok := tt.Find("Remove rule"); ok {
 		t.Fatal("new rule has a delete action")
 	}
 }
@@ -134,33 +133,33 @@ func TestEditorRemoveConfirmationDoesNotMoveForm(t *testing.T) {
 	tt := tester(a)
 	tt.Frame()
 	tt.Frame()
-	before, ok := tt.Find("MATCH WHEN")
+	before, ok := tt.Find("ANY OF THESE WEBSITES")
 	if !ok {
 		t.Fatal("missing form heading")
 	}
-	trash, trashOK := tt.Find("Delete rule")
-	cancel, cancelOK := tt.Find("Cancel rule editing")
-	save, saveOK := tt.Find("Save rule changes")
+	trash, trashOK := tt.Find("Remove rule")
+	cancel, cancelOK := tt.Find("Cancel")
+	save, saveOK := tt.Find("Save rule")
 	if !trashOK || !cancelOK || !saveOK || abs32(trash.W-trash.H) > 0.01 || trash.X+trash.W >= cancel.X || trash.Y != cancel.Y {
 		t.Fatalf("trash must be square and beside Cancel: trash=%+v cancel=%+v", trash, cancel)
 	}
-	beforeHeight := a.rulePage.editHeight
-	if err := tt.Click("Delete rule"); err != nil {
+	beforeHeight := a.restHeight()
+	if err := tt.Click("Remove rule"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	tt.Frame()
-	after, ok := tt.Find("MATCH WHEN")
+	after, ok := tt.Find("ANY OF THESE WEBSITES")
 	if !ok {
 		t.Fatal("missing form heading after confirmation")
 	}
-	remove, removeOK := tt.Find("Confirm remove rule")
-	saveAfter, _ := tt.Find("Save rule changes")
-	if !removeOK || abs32(remove.W-save.W) > 0.01 || remove.H != cancel.H || saveAfter != save {
-		t.Fatalf("confirmation must fill the left half without moving Save: remove=%+v save=%+v after=%+v", remove, save, saveAfter)
+	remove, removeOK := tt.Find("Remove")
+	keep, keepOK := tt.Find("Keep rule")
+	if !removeOK || !keepOK || remove.X != trash.X || remove.Y != trash.Y || abs32(remove.W-keep.W) > 2.01 || abs32(keep.X+keep.W-save.X-save.W) > 0.01 {
+		t.Fatalf("the question must take the buttons' row: remove=%+v keep=%+v", remove, keep)
 	}
-	if abs32(before.Y-after.Y) > 0.01 || abs32(beforeHeight-a.rulePage.editHeight) > 0.01 {
-		t.Fatalf("confirmation moved form from y=%g to %g; page height %g to %g", before.Y, after.Y, beforeHeight, a.rulePage.editHeight)
+	if abs32(before.Y-after.Y) > 0.01 || abs32(beforeHeight-a.restHeight()) > 0.01 {
+		t.Fatalf("confirmation moved form from y=%g to %g; page height %g to %g", before.Y, after.Y, beforeHeight, a.restHeight())
 	}
 }
 
@@ -193,16 +192,10 @@ func TestADoubleClickDoesNotRemove(t *testing.T) {
 			}
 			tt.Advance(time.Second)
 		}},
-		{"editor", "Delete rule", "remove r1", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
+		{"editor", "Remove rule", "remove r1", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
 			f := ukServers()
 			a := newTestApp(f)
 			a.editRule(a.ruleByTag("r1"))
-			return a, f, tester(a)
-		}, nil},
-		{"details", "Remove rule", "remove r1", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {
-			f := ukServers()
-			a := newTestApp(f)
-			a.openRule(a.ruleByTag("r1"))
 			return a, f, tester(a)
 		}, nil},
 		{"server menu", "Delete", "delete ownMine", func(t *testing.T) (*app, *fakeDaemon, *ui.Tester) {

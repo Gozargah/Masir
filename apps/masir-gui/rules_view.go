@@ -354,7 +354,7 @@ func (a *app) ruleRow(p palette, it ruleListItem) {
 			if sw.open {
 				sw.close(c.Now())
 			} else {
-				a.openRule(r)
+				a.editRule(r)
 			}
 		})
 	})
@@ -475,9 +475,9 @@ func missingServerText(r *pb.RoutingRule) string {
 		name = "The pinned server"
 	}
 	if r.ResolvedOutboundTag == "block" {
-		return ltr(name) + " is no longer in its subscription, so this traffic is blocked. Edit the rule to pick another server."
+		return ltr(name) + " left its subscription, so this traffic is blocked."
 	}
-	return ltr(name) + " is no longer in its subscription, so this traffic uses your active server. Edit the rule to pick another server."
+	return ltr(name) + " left its subscription, so this traffic uses your active server."
 }
 
 // destinationBadge says where a rule's traffic goes.

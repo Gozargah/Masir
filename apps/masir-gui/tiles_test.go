@@ -59,36 +59,19 @@ func TestPickerAppIconMatchesRulesListAlignment(t *testing.T) {
 	}
 	a.apps.known[path] = &appMeta{name: "Example", icon: ui.NewBitmap(pixels)}
 	a.refreshUI()
-	a.ruleApps.selected = map[string]bool{}
-	a.refreshUI()
 	rule := &pb.RoutingRule{RuleTag: "example", RuleJson: `{"process":["/Example.app/"]}`, Target: "direct"}
 	tt := newTestUI(func() {
 		p := paletteFor()
 		ui.Column().Children(func() {
-			a.ruleAppRow(p, ruleApp{Name: "Example", Path: path, Icon: path})
+			row := a.pickRow(p, "process", "app", pickItem{value: path, title: "Example", pic: info{icon: iconApp, appPath: path}})
+			ui.Column().Style(s.Height(row.height)).Children(row.draw)
 			ui.Row().Label("Rule icon row").Style(s.Height(44), s.Align(s.Center)).Children(func() { a.ruleContent(p, ruleListItem{rule: rule}) })
 		})
 	}, 300, 120)
 	tt.Frame()
 	tt.Frame()
-	picker, ok := tt.Find("Picker application icon")
-	if !ok {
-		t.Fatal("missing picker bitmap")
-	}
-	reference, ok := tt.Find("Rule application icon")
-	if !ok {
-		t.Fatal("missing rule bitmap")
-	}
-	if picker.W != reference.W || picker.H != reference.H {
-		t.Fatalf("picker icon is %vx%v, rule icon is %vx%v", picker.W, picker.H, reference.W, reference.H)
-	}
-	row, _ := tt.Find("Select Example")
+	row, _ := tt.Find("Pick Example")
 	ruleRow, _ := tt.Find("Rule icon row")
-	pickerOffset := picker.Y + picker.H/2 - row.Y - row.H/2
-	referenceOffset := reference.Y + reference.H/2 - ruleRow.Y - ruleRow.H/2
-	if abs32(pickerOffset-referenceOffset) > 0.5 {
-		t.Fatalf("bitmap vertical offset: picker=%v rules=%v", pickerOffset, referenceOffset)
-	}
 	inkBounds := func(r ui.Rect) image.Rectangle {
 		bounds := image.Rectangle{Min: image.Pt(1000, 1000)}
 		for y := int(r.Y); y < int(r.Y+r.H); y++ {
@@ -116,5 +99,4 @@ func TestPickerAppIconMatchesRulesListAlignment(t *testing.T) {
 	if abs32(pickerCenter-ruleCenter) > 0.5 {
 		t.Fatalf("rendered icon offset: picker=%v rules=%v", pickerCenter, ruleCenter)
 	}
-
 }

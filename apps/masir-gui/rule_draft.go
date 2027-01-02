@@ -16,7 +16,7 @@ import (
 func (a *app) keepRuleDraft() {
 	editing := a.path == ruleEditPath || a.ruleCovered
 	a.ruleCovered = false
-	if !editing || a.rulePage.busy {
+	if st := &a.rulePage; !editing || st.busy || st.saved || st.removed {
 		return
 	}
 	if draft := a.rulePage.draft(); draft != nil {
@@ -29,19 +29,34 @@ func (st *rulePageState) draft() *rulePageState {
 	if st.invalid {
 		return nil
 	}
-	was := decodeRule(st.rule)
-	changed := st.target != was.target || st.missing != was.missing || strings.TrimSpace(st.entry) != ""
-	for _, d := range ruleConditions {
-		changed = changed || st.values[d.key] != was.values[d.key]
-	}
-	if !changed {
+	typed := st.pick.worthKeeping()
+	if !typed && !st.changed() {
 		return nil
 	}
-	return &rulePageState{
-		rule: st.rule, original: st.original,
-		target: st.target, missing: st.missing, values: maps.Clone(st.values),
-		entry: st.entry, expanded: st.expanded, more: st.more, domainMode: st.domainMode, ipMode: st.ipMode,
+	d := &rulePageState{
+		rule: st.rule, original: st.original, name: st.name,
+		target: st.target, pinned: st.pinned, missing: st.missing, values: maps.Clone(st.values),
+		lead: st.lead, country: st.country, half: st.half,
 	}
+	if typed {
+		d.pick = rulePickState{key: st.pick.key, text: st.pick.text}
+	}
+	return d
+}
+
+// worthKeeping reports whether the field of the page that was open holds something typed or
+// pasted for the rule. A word it only searched with isn't.
+func (pick *rulePickState) worthKeeping() bool {
+	text := strings.TrimSpace(pick.text)
+	switch pick.key {
+	case "process":
+		return strings.ContainsAny(text, `/\`)
+	case "domain", "ip":
+		return strings.ContainsAny(text, ".:/")
+	case "port", "source", "sourcePort":
+		return text != ""
+	}
+	return false
 }
 
 // takeRuleDraft returns the editor's state for r, or for a new rule when r is nil: the
@@ -56,12 +71,8 @@ func (a *app) takeRuleDraft(r *pb.RoutingRule) rulePageState {
 	if was := draft.rule; was.GetRuleJson() != r.GetRuleJson() || was.GetTarget() != r.GetTarget() || was.GetWhenMissing() != r.GetWhenMissing() {
 		return st
 	}
-	st.target, st.missing, st.values = draft.target, draft.missing, draft.values
-	st.more, st.domainMode, st.ipMode = draft.more, draft.domainMode, draft.ipMode
-	if strings.TrimSpace(draft.entry) != "" {
-		// Text that wasn't added yet is only visible in its own open condition.
-		st.entry, st.expanded = draft.entry, draft.expanded
-		st.triggerReveal()
-	}
+	st.name, st.target, st.pinned, st.missing, st.values = draft.name, draft.target, draft.pinned, draft.missing, draft.values
+	st.lead, st.country, st.half, st.pick = draft.lead, draft.country, draft.half, draft.pick
+	st.restored = true
 	return st
 }
