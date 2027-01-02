@@ -305,10 +305,10 @@ func (a *app) saveRule() {
 	reviewOriginal := a.ruleReview.original
 	// A new rule is named after what it matches and where it goes. A rule keeps its name
 	// through an edit: commands and setup files may say it.
-	var what, where string
+	var where string
 	var taken map[string]bool
 	if original == "" {
-		what, where, taken = ruleSubject(match), a.ruleWhere(target), a.ruleNames()
+		where, taken = a.ruleWhere(target), a.ruleNames()
 	}
 	page, session := a.path, a.ruleSession
 	st.busy, st.err = true, ""
@@ -318,7 +318,7 @@ func (a *app) saveRule() {
 		var err error
 		name := original
 		if original == "" {
-			name, err = addNamedRule(ctx, a.d, what, where, taken, &pb.AddRoutingRequest{RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
+			name, err = addNamedRule(ctx, a.d, match, where, taken, &pb.AddRoutingRequest{RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
 		} else {
 			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, RuleJson: &match, Target: &target, WhenMissing: missing})
 		}

@@ -1,13 +1,13 @@
 package main
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Gozargah/Masir/libs/masir-core/rulename"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -23,19 +23,7 @@ type info struct {
 // ruleInfo reads what a rule matches out of its xray match: its first process, domain,
 // address or port, or else its protocol, source or network. The rule's name is the title
 // only of one that matches none of those, as Xray JSON can.
-func ruleInfo(r *pb.RoutingRule) info { return describeRule(r, true) }
-
-// ruleSubject is what a rule with this match is named after: what its row shows, for the
-// first entry alone.
-func ruleSubject(match string) string {
-	return describeRule(&pb.RoutingRule{RuleJson: match}, false).title
-}
-
-var protocolNames = map[string]string{"http": "HTTP", "tls": "TLS", "quic": "QUIC", "bittorrent": "BitTorrent"}
-
-// describeRule is ruleInfo, with counted saying whether the title counts the other
-// entries, as in "example.com +2".
-func describeRule(r *pb.RoutingRule, counted bool) info {
+func ruleInfo(r *pb.RoutingRule) info {
 	out := info{title: r.RuleTag, icon: iconGlobe}
 	var m map[string]json.RawMessage
 	if json.Unmarshal([]byte(r.RuleJson), &m) != nil {
@@ -57,7 +45,7 @@ func describeRule(r *pb.RoutingRule, counted bool) info {
 		return nil
 	}
 	more := func(l []string) string {
-		if counted && len(l) > 1 {
+		if len(l) > 1 {
 			return fmt.Sprintf(" +%d", len(l)-1)
 		}
 		return ""
@@ -142,33 +130,26 @@ func describeRule(r *pb.RoutingRule, counted bool) info {
 	case m["protocol"] != nil:
 		if l := list("protocol"); len(l) > 0 {
 			out.icon = iconLayers
-			out.title = cmp.Or(protocolNames[l[0]], l[0]) + more(l)
+			out.title = rulename.Word("protocol", l[0]) + more(l)
 			break
 		}
 		fallthrough
 	case m["source"] != nil:
 		if l := list("source"); len(l) > 0 {
 			out.icon = iconLayers
-			first := l[0]
-			if title, _, _, ok := humanizeGeoIP(first); ok && strings.HasPrefix(first, "geoip:") {
-				first = title
-			}
-			out.title = "From " + first + more(l)
+			out.title = rulename.Word("source", l[0]) + more(l)
 			break
 		}
 		fallthrough
 	case m["sourcePort"] != nil:
 		if l := list("sourcePort"); len(l) > 0 {
 			out.icon = iconHash
-			out.title = "From port " + l[0] + more(l)
+			out.title = rulename.Word("sourcePort", l[0]) + more(l)
 			break
 		}
 		fallthrough
 	case m["network"] != nil:
 		if l := list("network"); len(l) > 0 {
-			if !counted {
-				l = l[:1]
-			}
 			out.icon, networkTitled = iconShuffle, true
 			out.title = strings.ToUpper(strings.Join(l, "/"))
 		}

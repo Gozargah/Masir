@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -57,29 +59,55 @@ func saveNewRule(t *testing.T, a *app, f *namingDaemon, key, value, target strin
 	return f.added[before].RuleTag
 }
 
-func TestNewRuleIsNamedAfterWhatItDoes(t *testing.T) {
-	a, f := newNamingApp(t)
-	server := a.subscriptions.servers[0]
-	for _, tc := range []struct{ key, value, target, want string }{
-		{"process", "/Applications/Telegram.app/", "proxy", "telegram-proxy"},
-		{"domain", "domain:example.com\ndomain:example.org", "direct", "example-com-direct"},
-		{"domain", "geosite:category-ir", "direct", "iran-websites-direct"},
-		{"ip", "geoip:ir", "block", "iran-block"},
-		{"port", "22", "outbound:lab", "22-lab"},
-		{"network", "udp", "block", "udp-block"},
-		{"protocol", "bittorrent", "block", "bittorrent-block"},
-		{"source", "192.168.1.20", "direct", "from-192-168-1-20-direct"},
-		{"sourcePort", "5000-6000", "direct", "from-port-5000-6000-direct"},
-		{"domain", "domain:pinned.test", "config:" + server.key.sub + "/" + server.key.cfg, ""},
-		{"domain", "domain:lost.test", "config:gone/gone", "lost-test-pinned"},
-	} {
-		got := saveNewRule(t, a, f, tc.key, tc.value, tc.target)
-		if tc.want != "" && got != tc.want {
-			t.Errorf("%s %q to %s is named %q, want %q", tc.key, tc.value, tc.target, got, tc.want)
-		}
-		if tc.want == "" && (!strings.HasPrefix(got, "pinned-test-") || got == "pinned-test-pinned") {
-			t.Errorf("a pinned rule is named %q, want it to name its server %q", got, server.cfg.Name)
-		}
+// The editor names each rule of the table as `masir rules add` does: the command line's
+// tests read it too.
+func TestTheEditorNamesRulesAsTheCommandLineDoes(t *testing.T) {
+	raw, err := os.ReadFile("../../libs/masir-core/rulename/testdata/names.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table []struct {
+		Rule, Target, Server, Name string
+		Match                      map[string]any
+		Taken                      []string
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range table {
+		t.Run(tc.Rule, func(t *testing.T) {
+			f := &namingDaemon{fakeDaemon: ukServers()}
+			f.rules = nil
+			for _, name := range tc.Taken {
+				f.rules = append(f.rules, &pb.RoutingRule{RuleTag: name, RuleJson: `{"port":"1"}`, Target: "direct"})
+			}
+			if tc.Server != "" {
+				f.configs["s1"][0].Name = tc.Server
+			}
+			a := newTestApp(f.fakeDaemon)
+			a.d = f
+			a.refreshUI()
+			a.newRule()
+			for key, value := range tc.Match {
+				if list, ok := value.([]any); ok {
+					lines := make([]string, len(list))
+					for i, v := range list {
+						lines[i] = v.(string)
+					}
+					a.rulePage.values[key] = strings.Join(lines, "\n")
+				} else {
+					a.rulePage.values[key] = value.(string)
+				}
+			}
+			a.rulePage.target = tc.Target
+			a.saveRule()
+			if a.rulePage.err != "" || len(f.added) != 1 {
+				t.Fatalf("not saved: %q", a.rulePage.err)
+			}
+			if got := f.added[0].RuleTag; got != tc.Name {
+				t.Errorf("named %q, want %q", got, tc.Name)
+			}
+		})
 	}
 }
 

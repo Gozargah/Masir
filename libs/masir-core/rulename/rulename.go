@@ -1,7 +1,7 @@
 // Package rulename makes up the name of a rule that nobody named. A rule's name is its
 // tag: the daemon tells rules apart by it, and `masir rules edit`, `move` and the rest take
-// it. The app and the command line both make it here, from what the rule matches and where
-// it goes, each with its own words for the two.
+// it. The app and the command line both call New, so one rule gets one name wherever it is
+// made. The app also titles its rules with the words here.
 package rulename
 
 import (
@@ -15,11 +15,16 @@ var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
 // longest is how much of the two a name keeps, before the number that tells twins apart.
 const longest = 40
 
-// New is the name of a rule that matches what and sends it to where: both in one word a
-// person can type, numbered when a rule has it already. The daemon refuses a name that is
+// New is the name of a rule that matches match, its Xray JSON, and sends it to where:
+// proxy, direct, block, outbound:<tag>, or the name of the server it is pinned to. A
+// "config:" target there says that the server's name isn't known. The name is one word a
+// person can type, numbered when a rule has it already: the daemon refuses a name that is
 // taken, and one starting with "masir-", which its own rules have.
-func New(what, where string, taken func(string) bool) string {
-	base := Slug(what + "-" + where)
+func New(match, where string, taken func(string) bool) string {
+	if strings.HasPrefix(where, "config:") {
+		where = "pinned"
+	}
+	base := Slug(subject(match) + "-" + strings.TrimPrefix(where, "outbound:"))
 	name := base
 	for i := 2; taken(name); i++ {
 		name = fmt.Sprintf("%s-%d", base, i)

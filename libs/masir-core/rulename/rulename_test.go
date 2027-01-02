@@ -1,19 +1,50 @@
 package rulename
 
 import (
+	"cmp"
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 )
 
-func TestNewNumbersTwins(t *testing.T) {
-	var have []string
-	taken := func(n string) bool { return slices.Contains(have, n) }
-	for _, want := range []string{"telegram-proxy", "telegram-proxy-2", "telegram-proxy-3"} {
-		if got := New("Telegram", "proxy", taken); got != want {
-			t.Fatalf("New = %q, want %q", got, want)
+// The app's and the command line's tests read the same table, and make each rule their own way.
+func TestNames(t *testing.T) {
+	raw, err := os.ReadFile("testdata/names.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table []struct {
+		Rule, Target, Server, Name string
+		Match                      json.RawMessage
+		Taken                      []string
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range table {
+		got := New(string(tc.Match), cmp.Or(tc.Server, tc.Target), func(n string) bool { return slices.Contains(tc.Taken, n) })
+		if got != tc.Name {
+			t.Errorf("%s is named %q, want %q", tc.Rule, got, tc.Name)
 		}
-		have = append(have, want)
+	}
+}
+
+// What only Xray JSON can write.
+func TestNamesOfRawRules(t *testing.T) {
+	for match, want := range map[string]string{
+		`{"port":443}`:                        "443-direct",
+		`{"domain":"x.com,example.com"}`:      "x-com-direct",
+		`{"process":["self/"]}`:               "direct",
+		`{"process":["/opt/tools/"]}`:         "tools-direct",
+		`{"domain":[""],"network":"tcp,udp"}`: "tcp-direct",
+		`{"attrs":{":method":"GET"}}`:         "rule-direct",
+		`not JSON`:                            "rule-direct",
+	} {
+		if got := New(match, "direct", func(string) bool { return false }); got != want {
+			t.Errorf("%s is named %q, want %q", match, got, want)
+		}
 	}
 }
 

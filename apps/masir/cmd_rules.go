@@ -138,15 +138,6 @@ func (m ruleMatch) describe() [][2]string {
 	return rows
 }
 
-func (m ruleMatch) firstFriendly() string {
-	for _, k := range matcherKinds {
-		if vals := m.values(k.key); len(vals) > 0 {
-			return ui.StripANSI(friendly(vals[0]))
-		}
-	}
-	return "rule"
-}
-
 // matchFromFlags applies matcher flags to m: replacing each given key, or adding to it
 // with appendMode.
 func matchFromFlags(a args, m ruleMatch, appendMode bool) (bool, error) {
@@ -490,7 +481,7 @@ func cmdRulesAdd(a args) error {
 	// changes it. The line that says the rule was added says it.
 	name := a.str("name")
 	if name == "" {
-		name = rulename.New(match.firstFriendly(), ui.StripANSI(targetWord(target, all)), func(n string) bool {
+		name = rulename.New(match.json(), ruleWhere(target, all), func(n string) bool {
 			return slices.ContainsFunc(rules, func(r *pb.RoutingRule) bool { return r.RuleTag == n })
 		})
 	} else if err := validateRuleName(rules, "")(name); err != nil {
@@ -863,14 +854,15 @@ func outboundText(tag string, st *pb.Status, all []subNodes) string {
 	return ui.Magenta(tag)
 }
 
-func targetWord(target string, all []subNodes) string {
-	if strings.HasPrefix(target, "config:") {
-		if _, cfg, ok := findNode(all, strings.TrimPrefix(target, "config:")); ok {
+// ruleWhere is where a new rule sends its traffic, as its name says it: the target, or the
+// name of the server it is pinned to.
+func ruleWhere(target string, all []subNodes) string {
+	if ref, ok := strings.CutPrefix(target, "config:"); ok {
+		if _, cfg, ok := findNode(all, ref); ok {
 			return cfg.Name
 		}
-		return "pinned"
 	}
-	return strings.TrimPrefix(target, "outbound:")
+	return target
 }
 
 func validateRuleName(rules []*pb.RoutingRule, self string) func(string) error {
