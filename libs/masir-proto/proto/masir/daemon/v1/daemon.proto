@@ -44,6 +44,9 @@ service DaemonService {
   // routing
   rpc ListRoutingRules(ListRoutingRulesRequest) returns (ListRoutingRulesResponse);
   rpc AddRouting(AddRoutingRequest) returns (AddRoutingResponse);
+  // AddRules adds several rules in one step: all of them, or none when one is refused. A
+  // country is two rules, its websites and its addresses, and half of it is not a country.
+  rpc AddRules(AddRulesRequest) returns (AddRulesResponse);
   rpc RemoveRouting(RemoveRoutingRequest) returns (RemoveRoutingResponse);
   rpc AlterRouting(AlterRoutingRequest) returns (AlterRoutingResponse);
   rpc MoveRouting(MoveRoutingRequest) returns (MoveRoutingResponse);
@@ -445,6 +448,23 @@ message AddRoutingRequest { string rule_json = 1; string rule_tag = 2; bool prep
   MissingServer when_missing = 5; // for a pinned config; unspecified blocks
 }
 message AddRoutingResponse {}
+
+// Puts the rules in as a block, in the order given, before every other rule or after them.
+// INVALID_ARGUMENT when there are none or one can't be built, and ALREADY_EXISTS when a tag
+// is taken or given twice; nothing is added then.
+message AddRulesRequest {
+  repeated NewRule rules = 1;
+  bool prepend = 2;
+}
+message AddRulesResponse {}
+
+// The fields mean what they do in AddRoutingRequest.
+message NewRule {
+  string rule_json = 1;
+  string rule_tag = 2;
+  string target = 3;
+  MissingServer when_missing = 4;
+}
 
 message RemoveRoutingRequest { string rule_tag = 1; }
 message RemoveRoutingResponse {}

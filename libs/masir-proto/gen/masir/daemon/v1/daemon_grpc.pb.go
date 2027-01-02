@@ -40,6 +40,7 @@ const (
 	DaemonService_EndTunTrial_FullMethodName               = "/masir.daemon.v1.DaemonService/EndTunTrial"
 	DaemonService_ListRoutingRules_FullMethodName          = "/masir.daemon.v1.DaemonService/ListRoutingRules"
 	DaemonService_AddRouting_FullMethodName                = "/masir.daemon.v1.DaemonService/AddRouting"
+	DaemonService_AddRules_FullMethodName                  = "/masir.daemon.v1.DaemonService/AddRules"
 	DaemonService_RemoveRouting_FullMethodName             = "/masir.daemon.v1.DaemonService/RemoveRouting"
 	DaemonService_AlterRouting_FullMethodName              = "/masir.daemon.v1.DaemonService/AlterRouting"
 	DaemonService_MoveRouting_FullMethodName               = "/masir.daemon.v1.DaemonService/MoveRouting"
@@ -131,6 +132,9 @@ type DaemonServiceClient interface {
 	// routing
 	ListRoutingRules(ctx context.Context, in *ListRoutingRulesRequest, opts ...grpc.CallOption) (*ListRoutingRulesResponse, error)
 	AddRouting(ctx context.Context, in *AddRoutingRequest, opts ...grpc.CallOption) (*AddRoutingResponse, error)
+	// AddRules adds several rules in one step: all of them, or none when one is refused. A
+	// country is two rules, its websites and its addresses, and half of it is not a country.
+	AddRules(ctx context.Context, in *AddRulesRequest, opts ...grpc.CallOption) (*AddRulesResponse, error)
 	RemoveRouting(ctx context.Context, in *RemoveRoutingRequest, opts ...grpc.CallOption) (*RemoveRoutingResponse, error)
 	AlterRouting(ctx context.Context, in *AlterRoutingRequest, opts ...grpc.CallOption) (*AlterRoutingResponse, error)
 	MoveRouting(ctx context.Context, in *MoveRoutingRequest, opts ...grpc.CallOption) (*MoveRoutingResponse, error)
@@ -461,6 +465,16 @@ func (c *daemonServiceClient) AddRouting(ctx context.Context, in *AddRoutingRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(AddRoutingResponse)
 	err := c.cc.Invoke(ctx, DaemonService_AddRouting_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) AddRules(ctx context.Context, in *AddRulesRequest, opts ...grpc.CallOption) (*AddRulesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AddRulesResponse)
+	err := c.cc.Invoke(ctx, DaemonService_AddRules_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -973,6 +987,9 @@ type DaemonServiceServer interface {
 	// routing
 	ListRoutingRules(context.Context, *ListRoutingRulesRequest) (*ListRoutingRulesResponse, error)
 	AddRouting(context.Context, *AddRoutingRequest) (*AddRoutingResponse, error)
+	// AddRules adds several rules in one step: all of them, or none when one is refused. A
+	// country is two rules, its websites and its addresses, and half of it is not a country.
+	AddRules(context.Context, *AddRulesRequest) (*AddRulesResponse, error)
 	RemoveRouting(context.Context, *RemoveRoutingRequest) (*RemoveRoutingResponse, error)
 	AlterRouting(context.Context, *AlterRoutingRequest) (*AlterRoutingResponse, error)
 	MoveRouting(context.Context, *MoveRoutingRequest) (*MoveRoutingResponse, error)
@@ -1134,6 +1151,9 @@ func (UnimplementedDaemonServiceServer) ListRoutingRules(context.Context, *ListR
 }
 func (UnimplementedDaemonServiceServer) AddRouting(context.Context, *AddRoutingRequest) (*AddRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AddRouting not implemented")
+}
+func (UnimplementedDaemonServiceServer) AddRules(context.Context, *AddRulesRequest) (*AddRulesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AddRules not implemented")
 }
 func (UnimplementedDaemonServiceServer) RemoveRouting(context.Context, *RemoveRoutingRequest) (*RemoveRoutingResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveRouting not implemented")
@@ -1641,6 +1661,24 @@ func _DaemonService_AddRouting_Handler(srv interface{}, ctx context.Context, dec
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).AddRouting(ctx, req.(*AddRoutingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_AddRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AddRulesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).AddRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_AddRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).AddRules(ctx, req.(*AddRulesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2490,6 +2528,10 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AddRouting",
 			Handler:    _DaemonService_AddRouting_Handler,
+		},
+		{
+			MethodName: "AddRules",
+			Handler:    _DaemonService_AddRules_Handler,
 		},
 		{
 			MethodName: "RemoveRouting",
