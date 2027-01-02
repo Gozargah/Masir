@@ -16,18 +16,6 @@ import (
 	"github.com/Gozargah/Masir/libs/masir-core/command"
 )
 
-// soon fails the test when call is still waiting long after its limit.
-func soon(t *testing.T, call func()) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() { defer close(done); call() }()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("still waiting for a program that never answers")
-	}
-}
-
 // A `sudo -n true` that hangs, as one does while DNS is down, counts as "it will ask".
 func TestASlowSudoDoesNotCountAsSilent(t *testing.T) {
 	stubRoot(t, false, "")

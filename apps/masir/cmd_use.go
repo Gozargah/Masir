@@ -143,6 +143,7 @@ func fastest(all []subNodes, quiet bool) (string, error) {
 		bestName string
 		firstErr error
 		wg       sync.WaitGroup
+		run      probeRun // one for all the subscriptions, which are tested at once
 	)
 	names := make(map[string]string, total)
 	for _, s := range all {
@@ -158,7 +159,7 @@ func fastest(all []subNodes, quiet bool) (string, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			err := probe(appCtx, c, s.sub.Id, ids, func(cfgID string, l *pb.LatencyResult) {
+			err := probe(appCtx, c, &run, s.sub.Id, ids, func(cfgID string, l *pb.LatencyResult) {
 				mu.Lock()
 				defer mu.Unlock()
 				done++
