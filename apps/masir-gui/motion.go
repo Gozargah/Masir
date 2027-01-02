@@ -232,29 +232,136 @@ func (a *app) subHeight() float32 {
 	return pageOf(a.lastSub).height
 }
 
-// heightForOpen is how tall the panel starts. It is the height the content actually had
-// the last time it was drawn, or, on the first open of a session, the height the previous
-// launch remembered. Opening therefore doesn't resize the panel a frame later. Building
-// the view in a headless tester here (as an earlier version did) measured with another
-// text engine and made the panel open at a height it never drew.
+// heightForOpen is how tall the panel starts: the height the closed main page had the last
+// time it showed what it shows now, so opening doesn't resize the panel a frame later. What
+// the page shows may have changed while the panel was closed or on another page (the first
+// subscription, an error, the update control), so one remembered height would be the height
+// of another page. Building the view in a headless tester here (as an earlier version did)
+// measured with another text engine and made the panel open at a height it never drew.
 func (a *app) heightForOpen() float32 {
 	if !pageOf(a.path).main {
 		return a.restHeight()
 	}
-	h := a.baseHeight
-	if a.mainHeight > 0 && a.open == a.measuredOpen {
-		h = a.mainHeight
-		if a.measuredStar {
-			h -= starPromptHeight + mainPageGap()
-		}
-	}
-	if h <= 0 {
-		h = defaultPanelHeight
-	}
+	h := a.closedHeight(a.mainLook())
 	if a.showStarPrompt() {
 		h += starPromptHeight + mainPageGap()
 	}
 	return h
+}
+
+// mainLook is what the main page shows that decides how tall it is with both lists closed.
+// Two pages with the same look are as tall as each other; the invitation to star is not in
+// it, because its height is known and added where it shows.
+type mainLook struct {
+	servers  serversState // the servers and rules, or a notice in their place
+	banner   string       // the error above them: its text is its number of lines
+	warnings int          // the warnings about the subscription in use
+	update   bool         // the footer holds the update control
+}
+
+func (a *app) mainLook() mainLook {
+	look := mainLook{servers: a.serversState(), update: a.showUpdateControl()}
+	if a.status != nil {
+		look.warnings = len(a.connectionHealth(nowTime()))
+	}
+	switch {
+	case !a.reachable && a.startError != "":
+		look.banner = "start: " + a.startError
+	case a.status != nil && a.status.LastError != a.dismissed:
+		look.banner = a.status.LastError
+	}
+	return look
+}
+
+// maxLooks is how many looks of the main page keep a height.
+const maxLooks = 32
+
+// closedHeight is how tall the main page is with both lists closed when it shows look: as
+// it measured the last time it did, else the nearest thing that is known. A look that has
+// never been drawn opens at an estimate, and the frame after its first takes the real one.
+func (a *app) closedHeight(look mainLook) float32 {
+	if h := a.closed[look]; h > 0 {
+		return h
+	}
+	// The same page without what is above and below it: nearer than another page.
+	if h := a.closed[mainLook{servers: look.servers}]; h > 0 {
+		return h
+	}
+	switch look.servers {
+	case serversNone:
+		return noServersPanelHeight
+	case serversFailed:
+		return listFailedPanelHeight
+	}
+	return defaultPanelHeight
+}
+
+// recordClosedHeight keeps the height the closed main page just drew, for the page that
+// drew it. Only the plain page is written to app data: the next launch opens on it unless
+// something is wrong, and a height of a page with an error would be no page's height then.
+func (a *app) recordClosedHeight(h float32) {
+	if a.measuredStar {
+		h -= starPromptHeight + mainPageGap()
+	}
+	look := a.mainLook()
+	if _, known := a.closed[look]; !known && len(a.closed) >= maxLooks {
+		// An error's text is part of a look, and a daemon can say a great many things.
+		for k := range a.closed {
+			if k != (mainLook{}) {
+				delete(a.closed, k)
+			}
+		}
+	}
+	a.baseHeight, a.closed[look] = h, h
+	if look == (mainLook{}) {
+		a.rememberPanelHeight(h)
+	}
+}
+
+// restState is what decides which layout the panel comes to rest in.
+type restState struct {
+	path     pagePath
+	open     section
+	choosing bool
+}
+
+func (a *app) restState() restState { return restState{a.path, a.open, a.choosingElse} }
+
+// atRest reports that nothing moves and nothing is about to: the frame drawn now is how
+// the page looks until something changes.
+func (a *app) atRest() bool {
+	return a.motion.settled() && !a.willMove() && !a.holdPage && !a.pinMotion
+}
+
+// noteRest records, once a frame's springs are aimed and stepped, whether that frame is
+// laid out at rest, for the frame after it.
+func (a *app) noteRest() {
+	a.restLaid, a.restIn = a.atRest(), a.restState()
+}
+
+// confirmRest runs as a frame begins. When the frame before it was laid out at rest, in the
+// state the panel is still in, what that frame measured is how the page looks at rest,
+// whatever was believed before: the window takes that height if it has another.
+//
+// A measurement is only recorded when a size changes, so on its own it can't tell that a
+// height it recorded earlier is also the height of the state the panel is in now: a list
+// marked open over a page that shows no list, or a window that opens again on the page it
+// was hidden with. The marks beside the measurement (measuredOpen, measuredStar) went stale
+// then, the height fell back to a remembered one, and the window kept it. A laid-out frame
+// at rest is the one thing that can't be stale.
+func (a *app) confirmRest() {
+	sure := a.restLaid && a.restIn == a.restState() && a.atRest()
+	a.restLaid, a.restSure = false, sure
+	if !sure {
+		return
+	}
+	if pageOf(a.path).main && a.mainHeight > 0 {
+		a.measuredOpen, a.measuredStar = a.open, a.showStarPrompt()
+		if a.open == sectionNone {
+			a.recordClosedHeight(a.mainHeight)
+		}
+	}
+	a.settleHeight()
 }
 
 // settleHeight gives the window the height the page just drew, when nothing is moving.

@@ -13,11 +13,15 @@ func (a *app) view() {
 	}
 	c.Root().Style(s.Background(s.Transparent))
 	a.aimMotion()
+	a.noteRest()
 	loop := ui.OnFrame(func(ui.Frame) bool {
 		a.syncPage()
+		a.confirmRest()
 		a.aimMotion()
+		a.noteRest()
 		a.uiFrame.Notify()
-		return a.willMove() || a.holdPage || a.pinMotion
+		// One frame more at rest: the next one takes the heights this one lays out.
+		return a.willMove() || a.holdPage || a.pinMotion || !a.restSure
 	})
 	prev, prevLive := a.frameLoop, a.frameLive
 	a.frameLoop, a.frameLive = loop, true

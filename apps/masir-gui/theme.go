@@ -102,6 +102,10 @@ const (
 	// defaultPanelHeight is how tall the main page opens before it has ever drawn: the
 	// closed page at the current layout. The height the last launch drew replaces it.
 	defaultPanelHeight = 172
+	// The same for the main page with a notice where the servers and rules would be: no
+	// servers yet, and a list that couldn't be loaded.
+	noServersPanelHeight  = 291
+	listFailedPanelHeight = 276
 )
 
 // tw converts Tailwind spacing units to DIPs: the design sets its root font size to 13px, so

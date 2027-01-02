@@ -305,11 +305,19 @@ subscriptions while smoke-testing unless that is the change under test.
   `/usr/local/lib`, rather than changing it to root ownership.
   Do not remove a lowercase `masir` after copying `Masir`: the default APFS is
   case-insensitive and they are the same file.
-- **The panel sizes itself from what it drew.** `heightForOpen` uses the last real
-  `mainHeight`, or the closed-page height remembered in app data on the first open of a
-  process, so opening never resizes a frame later. `start()` resets to the main page
+- **The panel sizes itself from what it drew.** The main page's height depends on what it
+  shows, which changes while the panel is closed or on another page, so `heightForOpen`
+  uses the closed height remembered for the page's look now (`mainLook`: servers or a
+  notice, an error, warnings, the update control), and an estimate in `theme.go` for a look
+  never drawn. App data keeps only the plain page's. `start()` resets to the main page
   *before* it asks for the height. `settleHeight` resizes at rest when data (a status, a
-  banner, the update control) changes the drawn height. Do not call `ui.NewTester` in
+  banner, the update control) changes the drawn height. A measurement is recorded when a
+  size changes, so what is kept beside it (`measuredOpen`, `measuredStar`) can be stale
+  when the state changed and the size didn't: `confirmRest` takes the heights of a frame
+  laid out at rest as the truth, one frame later, and the frame loop runs that one frame
+  more. Don't decide a height from those marks alone, and add what changes the closed
+  page's height to `mainLook`. `panel_reopen_test.go` closes and opens the panel as both
+  shells do and compares the window with the layout. Do not call `ui.NewTester` in
   production to measure: it shapes text for another engine.
 - **A toast is the last resort.** The panel is small, so a result that already shows (a row,
   a badge, a spinner that stops, the footer) gets no toast, and a refused field says why

@@ -290,7 +290,7 @@ type app struct {
 	elseBase     float32            // the main page's height without them, as last measured at rest; 0 while a list moves
 	rulesBase    float32            // the open rules without them, as last measured with them at rest
 	baseHeight   float32            // the main page's height with both lists closed
-	savedHeight  float32            // the base height last written to heightFile
+	savedHeight  float32            // the plain page's closed height last written to heightFile
 	heightFile   string             // where the drawn height is remembered across launches
 	heightWrites atomic.Uint64      // the scheduled height write that still stands
 	heightMu     sync.Mutex         // orders a scheduled write with one at quit
@@ -299,6 +299,14 @@ type app struct {
 	serverListH  float32            // the server list's height with no search, so filtering keeps it
 	ruleListH    float32            // the rules list's height with no search, so filtering keeps it
 	pend         pending            // changes shown ahead of the daemon
+
+	// closed is baseHeight by what the main page showed (mainLook), so an open starts at the
+	// height of what it shows now. restLaid says the frame being drawn is laid out at rest,
+	// in restIn; restSure that the one before it was too, so its heights were taken
+	// (confirmRest).
+	closed             map[mainLook]float32
+	restLaid, restSure bool
+	restIn             restState
 
 	// sizeEveryFrame says a frame drawn by a resize is told by resizing, so the window
 	// takes a height in each of the display's frames rather than every heightStep.
@@ -376,6 +384,7 @@ func newApp(d pb.DaemonServiceClient, binary string) *app {
 		post:           func(fn func()) { fn() },
 		async:          func(fn func()) { go fn() },
 		natural:        map[string]float32{},
+		closed:         map[mainLook]float32{},
 		pend:           newPending(),
 		swipes:         map[string]*swipe{},
 		apps:           newAppInfos(),

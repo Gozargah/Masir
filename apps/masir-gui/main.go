@@ -70,6 +70,12 @@ func (a *app) resetForOpen() {
 	clear(a.warmed) // a new window shapes its pages again
 	a.lastMotion = time.Time{}
 	a.lastSize = time.Time{}
+	a.holdPage, a.pinMotion = false, false // of a page change the last panel never finished
+	// Nothing of this panel is laid out yet. A window that was only hidden keeps its view,
+	// and a view that looks the same measures nothing again: its first frames say whether
+	// the height it opens at is the page's.
+	a.restLaid, a.restSure = false, false
+	a.animateNext()
 	a.closeMenu()
 	a.clearHover()
 	a.updates.state.upToDate = false

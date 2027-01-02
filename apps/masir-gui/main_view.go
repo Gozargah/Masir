@@ -49,11 +49,7 @@ func (a *app) mainView(p palette) {
 				}
 				a.measuredStar = a.starPromptInLayout()
 				if a.motion.servers.x == 0 && a.motion.rules.x == 0 {
-					a.baseHeight = size.Height
-					if a.measuredStar {
-						a.baseHeight -= starPromptHeight + mainPageGap()
-					}
-					a.rememberPanelHeight(a.baseHeight)
+					a.recordClosedHeight(size.Height)
 				}
 				if pageOf(a.path).main {
 					a.settleHeight()
