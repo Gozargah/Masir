@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -134,25 +133,23 @@ func switchKnobSide(tt *ui.Tester, sw ui.Rect) string {
 func TestRuleMetaRefreshesForTargetChange(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
-	if m := a.metaFor(a.ruleByTag("r1")); !strings.Contains(m.search, "proxy") {
-		t.Fatalf("initial meta missing target: %q", m.search)
+	if m := a.metaFor(a.ruleByTag("r1")); m.target != "proxy" || !a.ruleFound(a.ruleByTag("r1"), "proxy") {
+		t.Fatalf("initial meta missing target: %+v", m)
 	}
 	f.rules[0].Target = "direct"
 	a.refreshLists()
-	m := a.metaFor(a.ruleByTag("r1"))
-	if !strings.Contains(m.search, "direct") || strings.Contains(m.search, "proxy") {
-		t.Fatalf("meta search stale after target change: %q", m.search)
+	if r := a.ruleByTag("r1"); a.metaFor(r).target != "direct" || !a.ruleFound(r, "direct") || a.ruleFound(r, "proxy") {
+		t.Fatalf("the search is stale after the target changed: %+v", a.metaFor(r))
 	}
 
-	r := &pb.RoutingRule{RuleTag: "target-test", RuleJson: `{"domain":["domain:a.test"]}`, Target: "proxy"}
+	r := &pb.RoutingRule{RuleTag: "a-test-proxy", RuleJson: `{"domain":["domain:a.test"]}`, Target: "proxy"}
 	a.rules.rules = append(a.rules.rules, r)
 	a.indexRules()
 	a.metaFor(r)
 	r.Target = "block"
 	a.indexRules()
-	m = a.metaFor(r)
-	if !strings.Contains(m.search, "block") || strings.Contains(m.search, "proxy") {
-		t.Fatalf("indexed meta search stale after target change: %q", m.search)
+	if a.metaFor(r).target != "block" || !a.ruleFound(r, "block") {
+		t.Fatalf("the search is stale after the rules were indexed again: %+v", a.metaFor(r))
 	}
 }
 

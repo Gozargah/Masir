@@ -178,17 +178,17 @@ func flagFor(code string) string {
 }
 
 // ruleMeta is what a rule shows, parsed once per rule instead of on every frame: the
-// info its row draws and the lowercased text the search matches. tag, target and json
+// info its row draws and the words the search finds it by. tag, target, name and json
 // remember the rule it was made from.
 type ruleMeta struct {
-	tag, target string
-	json        string
-	info        info
-	search      string
+	tag, target, name string
+	json              string
+	info              info
+	words             ruleWords
 }
 
 func (m ruleMeta) matches(r *pb.RoutingRule) bool {
-	return m.tag == r.RuleTag && m.target == r.Target && m.json == r.RuleJson
+	return m.tag == r.RuleTag && m.target == r.Target && m.name == r.TargetName && m.json == r.RuleJson
 }
 
 // ruleListItem is one row of the rules list.
@@ -197,13 +197,14 @@ type ruleListItem struct {
 }
 
 func buildRuleMeta(r *pb.RoutingRule) ruleMeta {
-	inf := ruleInfo(r)
+	inf, st := ruleInfo(r), decodeRule(r)
 	return ruleMeta{
 		tag:    r.RuleTag,
 		target: r.Target,
+		name:   r.TargetName,
 		json:   r.RuleJson,
 		info:   inf,
-		search: strings.ToLower(r.RuleTag + " " + r.Target + " " + r.RuleJson + " " + inf.title),
+		words:  wordsOf(r, &st, inf),
 	}
 }
 
@@ -246,11 +247,11 @@ func (a *app) prefetchAppIcons() {
 // ruleListItems are the rows for the rules matching the search, in the order they are
 // checked.
 func (a *app) ruleListItems() []ruleListItem {
-	q := strings.ToLower(strings.TrimSpace(a.ruleQuery))
+	word := searchedWord(a.ruleQuery)
 	rules := a.ruleList()
 	items := make([]ruleListItem, 0, len(rules))
 	for _, r := range rules {
-		if q == "" || strings.Contains(a.metaFor(r).search, q) {
+		if word == "" || a.ruleFound(r, word) {
 			items = append(items, ruleListItem{rule: r})
 		}
 	}
