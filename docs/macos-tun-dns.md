@@ -20,7 +20,8 @@ Before changing system DNS, the daemon binds the loopback listener (UDP and
 TCP), verifies that the TUN DNS endpoint routes through the TUN interface, and
 checks the route to that endpoint. Upstream DNS failures do not prevent
 installing the override; the listener answers SERVFAIL and never falls back to
-physical DNS.
+physical DNS, except for the name of the system's own
+[sign-in check](captive-portals.md) while the tunnel is silent.
 
 Masir then uses SystemConfiguration to replace `ServerAddresses` for enabled
 physical network services in the current network location, including Wi-Fi,
@@ -112,7 +113,8 @@ What DNS already found stays in its cache. Connections already open keep the out
 use until they end, so one that still works isn't cut. WireGuard is the exception: two
 tunnels with one key would take the server's session from each other, so the old one
 closes at once. It is replaced only after a network change or sleep. Lookups still never
-fall back to plain or direct DNS. The daemon's log says `opening new connections`, why, and
+fall back to plain or direct DNS; the system's [sign-in check](captive-portals.md) is the one
+exception, and isn't part of this. The daemon's log says `opening new connections`, why, and
 which servers sent nothing back, then `DNS answers again after` how long.
 
 ## Scope and limitations
@@ -128,8 +130,9 @@ works, while `dohDns` is the encrypted upstream for every other lookup.
 
 Scoped/supplemental DNS (including corporate VPN and `/etc/resolver` rules),
 Bonjour/multicast DNS, application-owned encrypted DNS and Private Relay require
-separate policy. Captive portals and local-only names may require disconnecting or
-using an appropriate split-DNS configuration.
+separate policy. Local-only names may require disconnecting or using an appropriate
+split-DNS configuration. The page of a network that wants a sign-in may too; see
+[Networks that want a sign-in](captive-portals.md).
 
 The policy itself lives in Xray's shared DNS outbound (`dnsOutbound` in
 `internal/compose`) and is the same on every platform:

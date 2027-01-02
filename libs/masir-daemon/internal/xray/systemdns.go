@@ -9,8 +9,10 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/signin"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 )
@@ -36,10 +38,11 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	} else if runtime.GOOS != "linux" || !errors.Is(err, systemdns.ErrInUse) {
 		return err // on Linux another user's daemon never kept this one from starting
 	}
+	check := signin.New(c.networkMayAnswer(held))
 	dns := &macDNS{
 		manager: m,
 		startLocal: func(listen, upstream string) (localServer, error) {
-			return localdns.Start(listen, upstream)
+			return localdns.Start(listen, upstream, check.Wrap)
 		},
 		checkLocal: localdns.Check,
 		checkRoute: func(ctx context.Context, name, server string) error {
@@ -55,6 +58,13 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 		c.systemDNS = &routedDNS{routes: routes, dns: dns}
 	}
 	return nil
+}
+
+// networkMayAnswer reports whether the system's sign-in check may be looked up outside the
+// tunnel, whose DNS has to be silent since a time. While an update holds traffic nothing
+// leaves, not even this.
+func (c *Core) networkMayAnswer(held func() bool) func(since time.Time) bool {
+	return func(since time.Time) bool { return c.dnsSilent(since) && !held() }
 }
 
 // takeover is what has the system's DNS, or nil.

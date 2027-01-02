@@ -65,6 +65,13 @@ func (d *liveDNS) heardSince(t time.Time) bool {
 	return d != nil && d.heard != nil && d.heard.Load() > t.UnixNano()
 }
 
+// dnsSilent reports whether the DNS behind the tunnel sent nothing at all since t. Without a
+// running Xray that isn't known, so it says no.
+func (c *Core) dnsSilent(t time.Time) bool {
+	d := c.tunnelDNS.Load()
+	return d != nil && d.heard != nil && !d.heardSince(t)
+}
+
 // watch reports a lookup if the DNS servers send nothing at all after it began. That may be
 // the name's own trouble, so whoever hears of it must check. Call ended when the lookup ends:
 // only one from the cache tells nothing. A later end doesn't mean that a server answered, as

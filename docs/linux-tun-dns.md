@@ -66,7 +66,9 @@ in place of `inet` where the kernel has no such tables (`sudo nft list tables` s
 Limits:
 
 - Names that only the local network knows (`printer.home`) don't resolve while the tunnel
-  is up, as on Windows and macOS.
+  is up, as on Windows and macOS. That includes the sign-in page of a hotel's network, if it
+  has such a name. The system's check for one is answered: while the tunnel is silent, Masir asks
+  the network's resolver for a few [listed names](captive-portals.md), on a socket with its mark.
 - The packages depend on `nftables`. Without the `nft` command (a command-line install on a
   minimal system) the tunnel still works beside systemd-resolved, and the daemon logs that
   it can't block these lookups. Installing `nft` while connected isn't enough for them: the

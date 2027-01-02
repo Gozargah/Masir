@@ -180,3 +180,37 @@ func waitUntil(t *testing.T, what string, done func() bool) {
 		}
 	}
 }
+
+// Who may ask the network instead depends on this, so what isn't known counts as not silent.
+func TestDNSIsSilentOnlyWhenNothingCame(t *testing.T) {
+	p := newLink(t, dohServer(t))
+	c := New("")
+	if c.dnsSilent(time.Now()) {
+		t.Error("silent without a running Xray")
+	}
+	apply(t, c, dohProfile(t, p.addr))
+	t.Cleanup(func() { _ = c.Close() })
+	began := time.Now()
+	if !c.dnsSilent(began) {
+		t.Error("not silent before the first lookup")
+	}
+	if err := lookup(c.inst.dns, "site.test"); err != nil {
+		t.Fatal(err)
+	}
+	if c.dnsSilent(began) {
+		t.Error("silent after an answer")
+	}
+	p.down.Store(true)
+	p.die()
+	began = time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_ = lookupWithin(ctx, c.inst.dns, "other.test")
+	if !c.dnsSilent(began) {
+		t.Error("not silent behind a dead connection")
+	}
+	// An apply has the lock while it waits for the local resolver's lookups.
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.dnsSilent(began)
+}

@@ -69,8 +69,16 @@ func Check(listen string) error {
 	return ln.Close()
 }
 
-// Start binds UDP and TCP on listen and forwards every query to upstream.
-func Start(listen, upstream string) (*Server, error) {
+// Lookup answers a query, or fails.
+type Lookup func(context.Context, *dns.Msg) (*dns.Msg, error)
+
+// Start binds UDP and TCP on listen and forwards every query to upstream. Unless it is nil,
+// wrap gets that lookup and returns the one to use; see package signin.
+func Start(listen, upstream string, wrap func(Lookup) Lookup) (*Server, error) {
+	lookup := func(ctx context.Context, req *dns.Msg) (*dns.Msg, error) { return forward(ctx, req, upstream) }
+	if wrap != nil {
+		lookup = wrap(lookup)
+	}
 	pc, err := net.ListenPacket("udp", listen)
 	if err != nil {
 		return nil, fmt.Errorf("local DNS %s unavailable: %w", listen, err)
@@ -82,7 +90,7 @@ func Start(listen, upstream string) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	handler := dns.HandlerFunc(func(w dns.ResponseWriter, req *dns.Msg) {
-		resp, err := forward(ctx, req, upstream)
+		resp, err := lookup(ctx, req)
 		if err != nil {
 			msg := new(dns.Msg)
 			msg.SetRcode(req, dns.RcodeServerFailure)

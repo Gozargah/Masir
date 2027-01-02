@@ -10,6 +10,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/route"
@@ -38,6 +39,9 @@ type Core struct {
 	liveDNSConfig json.RawMessage
 	systemDNS     systemDNS
 	stopWatch     context.CancelFunc // ends keepConnected for inst
+	// tunnelDNS is inst's, for those who can't wait for mu: an apply that closes the local
+	// resolver has mu, and waits for the lookups there.
+	tunnelDNS atomic.Pointer[liveDNS]
 
 	prepareMu sync.Mutex // taken before mu; one Prepare at a time
 	standby   *standby   // nil while Xray runs
@@ -307,6 +311,7 @@ func (c *Core) restartLocked(ctx context.Context, p *Profile) (err error) {
 	}
 	c.liveDNSConfig = p.base["dns"]
 	c.inst, c.cur = inst, p
+	c.tunnelDNS.Store(inst.dns)
 	c.generation++
 	if err := c.setFallback(ctx, p.fallback); err != nil {
 		c.stopLocked()
@@ -338,6 +343,7 @@ func (c *Core) stopLocked() error {
 		_ = c.inst.Close()
 	}
 	c.inst, c.cur = nil, nil
+	c.tunnelDNS.Store(nil)
 	return err
 }
 
