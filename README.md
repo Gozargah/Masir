@@ -74,7 +74,26 @@ Download the desktop installer for your system from the **[latest release](https
 
 ### 2. Standalone CLI (Without GUI)
 
-If you are on a headless server or prefer using the command line only:
+If you are on a headless server or prefer using the command line only, one line installs it:
+
+```sh
+# macOS, Linux and FreeBSD
+curl -fsSL https://raw.githubusercontent.com/Gozargah/Masir/master/install.sh | bash
+```
+
+```powershell
+# Windows
+powershell -c "irm https://raw.githubusercontent.com/Gozargah/Masir/master/install.ps1 | iex"
+```
+
+It installs the latest release for your account only, with no `sudo` and no admin prompt, and running it again updates it. `masir` and its geo data go to `~/.local/masir`, with a link in `~/.local/bin` that is added to your `PATH` if needed; on Windows they go to `%LOCALAPPDATA%\masir`, which is added to your user `PATH`. The download's SHA-256 checksum is always checked, and the release's signature too when [minisign](https://jedisct1.github.io/minisign/) is installed. The system service stays your choice (`masir daemon enable`), and where the desktop app already provides `masir`, nothing is changed.
+
+- **A particular version:** end the line with `bash -s -- v0.1.15` instead of `bash`. On Windows, type `iex "& {$(irm <the address above>)} -Version 0.1.15"` in PowerShell.
+- **Another folder:** set `MASIR_INSTALL` for the script, as in `curl … | MASIR_INSTALL=~/apps/masir bash`.
+- **Without bash** (Alpine, FreeBSD): install curl (`apk add curl`, `pkg install curl`) and pipe to `sh` instead.
+- **FreeBSD** also needs `sudo` or `doas` (`pkg install doas`) for the tunnel and the service, unless you log in as root.
+
+#### By hand
 
 1. Download the CLI archive for your system from the **[latest release](https://github.com/Gozargah/Masir/releases/latest)** (`masir-cli-<os>-<version>-<arch>.tar.gz` or `.zip`). Each archive contains the `masir` executable along with `geosite.dat` and `geoip.dat`.
 
@@ -104,6 +123,8 @@ Because release builds are not yet notarized with an Apple Developer ID, macOS G
 xattr -rd com.apple.quarantine ~/.local/bin/masir
 xattr -rd com.apple.quarantine /Applications/Masir.app
 ```
+
+What the one-line installer downloads isn't quarantined.
 
 ---
 

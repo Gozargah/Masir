@@ -464,7 +464,9 @@ shasum -a 256 -c checksums-desktop.txt
 - A new behaviour the GUI asks for: a new field, plus the behaviour without it. Test the
   old-daemon path with the fakes in `apps/masir-gui/updates_test.go`.
 - A new signing key: `publicKeys` in the daemon accepts a comma-separated list, so add the
-  new key beside the old one for a release before removing the old one.
+  new key beside the old one for a release before removing the old one. `install.sh` and
+  `install.ps1` carry the keys too, and pick their archive from `checksums.txt` by its
+  `masir-cli-…` name.
 
 ## Preserving manually replaced geo data
 

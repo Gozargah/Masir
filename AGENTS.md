@@ -383,7 +383,9 @@ subscriptions while smoke-testing unless that is the change under test.
   user-level, with no admin prompt. An existing `masir` is left alone, a broken link to a
   moved Masir.app is repaired, and "Remove" records `cli-install=off` in app data so the
   next launch does not reinstall it. `MASIR_CLI_INSTALL=1` forces the install from a
-  development build; `MASIR_NO_CLI_INSTALL=1` disables it.
+  development build; `MASIR_NO_CLI_INSTALL=1` disables it. `install.sh` writes the same block
+  byte for byte and leaves the app's `masir` alone: change the two together
+  (`scripts/test-installers.sh`).
 - **What a person sets up belongs in `masir export`.** A new setting needs a line in
   `setupfile.SettingsOf` and in the `settings` table of `internal/setup`; anything else needs
   a field in `setupfile.File`, a step in `internal/setup`, and a line in `docs/setup-file.md`.
