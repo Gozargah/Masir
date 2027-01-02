@@ -21,7 +21,9 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/command"
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-core/transport"
@@ -1428,13 +1430,13 @@ func syncServiceUnitWith(user string, apply func(string, string) error) error {
 	}
 	// The definition comes from the service's own binary: after an update the masir in
 	// hand may still be the old version while the service already runs the new one.
-	bin := service.BinaryPath()
+	bin := serviceBinaryPath()
 	if _, err := os.Stat(bin); err != nil {
 		if bin, err = self(); err != nil {
 			return err
 		}
 	}
-	out, err := exec.Command(bin, "daemon", "unit", "--user", strconv.Itoa(uid)).Output()
+	out, err := definitionFrom(bin, strconv.Itoa(uid))
 	if err != nil {
 		return fmt.Errorf("read the service definition from %s: %w", bin, err)
 	}
@@ -1453,8 +1455,8 @@ func syncServiceUnitWith(user string, apply func(string, string) error) error {
 // unit (capabilities, sandbox) must apply it, not leave it for the next reinstall.
 func reconcileServiceUnit() error {
 	user := servedUser("")
-	if !serviceUnitIsStale(user) {
-		return nil
+	if stale, err := serviceUnitIsStale(user); err != nil || !stale {
+		return err
 	}
 	if !elevated() {
 		// The service's own binary, not this one: after an update the CLI in hand may be
@@ -1468,22 +1470,33 @@ func reconcileServiceUnit() error {
 }
 
 // serviceUnitIsStale reports whether the service's binary would write another definition than
-// the installed one.
-func serviceUnitIsStale(user string) bool {
-	path := serviceDefinitionPath()
+// the installed one. The error says the binary didn't answer, so nobody knows.
+func serviceUnitIsStale(user string) (bool, error) {
+	path := serviceDefinitionPathFn()
 	if path == "" || !serviceIsInstalled() {
-		return false
+		return false, nil
 	}
-	bin := service.BinaryPath()
+	bin := serviceBinaryPath()
 	if _, err := os.Stat(bin); err != nil {
-		return false // no service binary yet; `daemon enable` writes the definition
+		return false, nil // no service binary yet; `daemon enable` writes the definition
 	}
-	out, err := exec.Command(bin, "daemon", "unit", "--user", user).Output()
+	out, err := definitionFrom(bin, user)
+	if errors.Is(err, command.ErrNoAnswer) || errors.Is(err, context.Canceled) {
+		return false, fmt.Errorf("read the service definition from %s: %w", bin, err)
+	}
 	if err != nil || len(out) == 0 {
-		return false // an older service binary without `unit`; the next enable fixes it
+		return false, nil // an older service binary without `unit`; the next enable fixes it
 	}
 	cur, err := os.ReadFile(path)
-	return err != nil || string(cur) != string(out)
+	return err != nil || string(cur) != string(out), nil
+}
+
+// unitLimit bounds asking a masir binary for the definition it carries. Tests shorten it.
+var unitLimit = limits.Local
+
+// definitionFrom is the service definition that the masir at bin would write for user.
+func definitionFrom(bin, user string) ([]byte, error) {
+	return command.Output(appCtx, unitLimit, exec.Command(bin, "daemon", "unit", "--user", user))
 }
 
 // self is this executable, resolved through symlinks: masir is also the daemon, so the

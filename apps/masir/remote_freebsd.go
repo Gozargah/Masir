@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
@@ -15,11 +17,11 @@ func remoteDesktop() bool { return false }
 // processAt leaves out the connection, as on macOS: without it only a person at a terminal
 // can keep a tunnel, or --yes. ps is by its own path, for root.
 func processAt(pid int) (process, bool) {
-	out, err := exec.Command("/bin/ps", "-o", "ppid=", "-o", "comm=", "-p", strconv.Itoa(pid)).Output()
+	out, err := ps("-o", "ppid=", "-o", "comm=", "-p", strconv.Itoa(pid))
 	parent, name, ok := strings.Cut(strings.TrimSpace(string(out)), " ")
 	id, bad := strconv.Atoi(parent)
 	if err != nil || bad != nil || !ok {
-		return process{}, false
+		return process{unanswered: psSilent.Load()}, false
 	}
 	return process{name: strings.TrimSpace(name), parent: id}, true
 }
@@ -43,7 +45,7 @@ func interfaceToward(addr netip.Addr, through ...string) string {
 	if addr.Is6() {
 		argv = append(through, "/sbin/route", "-n", "get", "-inet6", addr.String())
 	}
-	out, _ := exec.Command(argv[0], argv[1:]...).Output()
+	out, _ := command.Output(appCtx, limits.Local, exec.Command(argv[0], argv[1:]...))
 	for line := range strings.Lines(string(out)) {
 		if name, ok := strings.CutPrefix(strings.TrimSpace(line), "interface: "); ok {
 			return name

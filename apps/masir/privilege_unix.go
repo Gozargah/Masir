@@ -12,8 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 )
 
@@ -83,7 +85,9 @@ func elevatedFrom() paths.Elevation {
 		return from
 	}
 	if uid := accountAbove(); uid != "" && uid != "0" {
-		from.UID = uid
+		if uid != unknownAccount {
+			from.UID = uid
+		}
 		if from.Tool == "" {
 			from.Tool = unknownTool
 		}
@@ -94,10 +98,23 @@ func elevatedFrom() paths.Elevation {
 // unknownTool is the Elevation.Tool of a command whose tool left no trace.
 const unknownTool = "?"
 
-// accountAbove is the uid of the account whose process started this one, or "". Tests replace it.
+// unknownAccount is the account above when the system didn't say, which is not that there is
+// none: masir then takes the command neither for root's own nor for anybody's.
+const unknownAccount = "?"
+
+// How long ps may take, and whether it once gave no answer.
+var (
+	psLimit  = limits.Local
+	psSilent atomic.Bool
+)
+
+// accountAbove is the uid of the account whose process started this one, "" when there is none
+// to find, or unknownAccount. Tests replace it.
 var accountAbove = func() string {
 	name, real, effective, ok := processOwner(os.Getppid())
 	switch {
+	case !ok && psSilent.Load():
+		return unknownAccount
 	case !ok:
 		return ""
 	case name == "doas": // one that waits for its command still knows who ran it
@@ -170,6 +187,13 @@ func refuseClient(path string) error {
 		return refuseOtherUser("0", me, path)
 	}
 	tool := elevatedFrom().Tool
+	if tool == unknownTool && callingUser() == "" {
+		return &userError{
+			headline: "masir runs as root here, and the system didn't say who started it.",
+			advice:   advice{"For your own masir, run it without doas or su:", []string{asPerson(path)}},
+			note:     "For root's own masir, run it in a root login shell.",
+		}
+	}
 	if tool == unknownTool {
 		return &userError{
 			headline: fmt.Sprintf("masir runs as root here, but %s started it, so it can't tell whose masir you mean.", accountLabel(callingUser())),
@@ -199,8 +223,19 @@ func canElevateSilently() bool {
 		return true
 	}
 	tool := elevator()
-	return tool != "" && exec.Command(tool, "-n", "true").Run() == nil
+	if tool == "" || (tool == "sudo" && sudoAnswer.slow) {
+		return false
+	}
+	// No answer counts as "it will ask": then nothing paints over a prompt.
+	_, err := answerWithin(silentElevationLimit, exec.Command(tool, "-n", "true"))
+	if errors.Is(err, errElevatorIsSlow) && tool == "sudo" {
+		sudoAnswer.slow = true
+	}
+	return err == nil
 }
+
+// silentElevationLimit bounds that question. Tests shorten it.
+var silentElevationLimit = limits.Local
 
 // sessionDaemon is the command that startElevatedDaemon runs as root.
 func sessionDaemon(user string, idle bool) ([]string, error) {

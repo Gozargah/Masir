@@ -818,8 +818,12 @@ func serviceNeedsRoot(job *pb.UpdateJob) bool {
 	if elevated() || job.StagedDir == "" || !serviceIsInstalled() {
 		return false
 	}
-	_, stale := staleServiceCopy(job)
-	return stale || serviceUnitIsStale(servedUser(""))
+	if _, stale := staleServiceCopy(job); stale {
+		return true
+	}
+	// Not knowing counts as stale: the step run as root looks again, and asks no second time.
+	stale, err := serviceUnitIsStale(servedUser(""))
+	return stale || err != nil
 }
 
 // selfUpdateHint leaves one copyable command when masir can't finish by itself.

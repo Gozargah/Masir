@@ -107,6 +107,20 @@ func askSudo(args ...string) (string, error) {
 	}
 	cmd := exec.Command("sudo", append([]string{"-n"}, args...)...)
 	cmd.Env = englishMessages(os.Environ())
+	out, err := answerWithin(askSudoLimit, cmd)
+	if errors.Is(err, errElevatorIsSlow) {
+		sudoAnswer.slow = true
+		return "", errSudoIsSlow
+	}
+	return out, err
+}
+
+var errElevatorIsSlow = errors.New("the command didn't answer in time")
+
+// answerWithin runs a question to sudo or doas that needs no password. Either runs as root,
+// so masir can't end a slow one and leaves it to finish. It stays in masir's process group,
+// where sudo finds the terminal its remembered password belongs to.
+func answerWithin(limit time.Duration, cmd *exec.Cmd) (string, error) {
 	var out []byte
 	done := make(chan error, 1)
 	go func() {
@@ -117,11 +131,10 @@ func askSudo(args ...string) (string, error) {
 	select {
 	case err := <-done:
 		return strings.TrimSpace(string(out)), err
-	case <-time.After(askSudoLimit):
+	case <-time.After(limit):
 	case <-appCtx.Done():
 	}
-	sudoAnswer.slow = true
-	return "", errSudoIsSlow
+	return "", errElevatorIsSlow
 }
 
 // sudoRefusal is what sudo and sudo-rs say when the account or the command isn't allowed. A
