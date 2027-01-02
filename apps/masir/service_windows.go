@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -21,68 +22,75 @@ import (
 // failure, and after a non-zero exit, which is how an update restarts into the new
 // binary. Needs Administrator rights.
 func installService(bin, user string) error {
-	m, err := mgr.Connect()
+	m, err := answered(mgr.Connect)
 	if err != nil {
 		return err
 	}
-	defer m.Disconnect()
+	defer closeSCM(m.Disconnect)
 	args := []string{"daemon", "run", "--user", user}
-	s, err := m.OpenService(service.WindowsName)
-	if err == nil {
-		cfg, err := s.Config()
+	s, err := openMasir(m)
+	switch {
+	case err == nil:
+		cfg, err := answered(s.Config)
+		if err == nil {
+			cfg.BinaryPathName = commandLine(bin, args...)
+			cfg.StartType = mgr.StartAutomatic
+			err = asked(func() error { return s.UpdateConfig(cfg) })
+		}
 		if err != nil {
-			s.Close()
+			closeSCM(s.Close)
 			return err
 		}
-		cfg.BinaryPathName = commandLine(bin, args...)
-		cfg.StartType = mgr.StartAutomatic
-		if err := s.UpdateConfig(cfg); err != nil {
-			s.Close()
-			return err
-		}
-	} else {
-		s, err = m.CreateService(service.WindowsName, bin, mgr.Config{
-			DisplayName: "masir",
-			Description: "masir daemon: Xray, routing rules and system-wide TUN",
-			StartType:   mgr.StartAutomatic,
-		}, args...)
+	case errors.Is(err, service.ErrNoAnswer): // which is not that there is none
+		return err
+	default:
+		s, err = answered(func() (*mgr.Service, error) {
+			return m.CreateService(service.WindowsName, bin, mgr.Config{
+				DisplayName: "masir",
+				Description: "masir daemon: Xray, routing rules and system-wide TUN",
+				StartType:   mgr.StartAutomatic,
+			}, args...)
+		})
 		if err != nil {
 			return err
 		}
 	}
-	defer s.Close()
+	defer closeSCM(s.Close)
 	restart := []mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 2 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 5 * time.Second},
 		{Type: mgr.ServiceRestart, Delay: 15 * time.Second},
 	}
-	if err := s.SetRecoveryActions(restart, uint32((24 * time.Hour).Seconds())); err != nil {
+	if err := asked(func() error { return s.SetRecoveryActions(restart, uint32((24 * time.Hour).Seconds())) }); err != nil {
 		return err
 	}
-	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
+	if err := asked(func() error { return s.SetRecoveryActionsOnNonCrashFailures(true) }); err != nil {
 		return err
 	}
 	if err := stop(s); err != nil {
 		return err
 	}
-	return s.Start()
+	return asked(func() error { return s.Start() })
 }
 
 func uninstallService() error {
-	m, err := mgr.Connect()
+	m, err := answered(mgr.Connect)
 	if err != nil {
 		return err
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(service.WindowsName)
+	defer closeSCM(m.Disconnect)
+	s, err := openMasir(m)
+	if errors.Is(err, service.ErrNoAnswer) {
+		return err
+	}
 	if err != nil {
 		return nil // not installed
 	}
-	defer s.Close()
+	defer closeSCM(s.Close)
 	if err := stop(s); err != nil {
 		return err
 	}
-	return s.Delete()
+	return asked(s.Delete)
 }
 
 // restartCommand is for Unix, whose tools can refuse one command and allow another.
@@ -92,37 +100,40 @@ func restartService() error {
 	if !elevated() {
 		return elevate("daemon", "restart")
 	}
-	m, err := mgr.Connect()
+	m, err := answered(mgr.Connect)
 	if err != nil {
 		return err
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(service.WindowsName)
+	defer closeSCM(m.Disconnect)
+	s, err := openMasir(m)
 	if err != nil {
 		return err
 	}
-	defer s.Close()
+	defer closeSCM(s.Close)
 	if err := stop(s); err != nil {
 		return err
 	}
-	return s.Start()
+	return asked(func() error { return s.Start() })
 }
 
 // stopServiceForInstall stops a running service first: Windows can't replace the
 // executable of a running program. It reports whether it actually stopped a running
 // service so a caller that fails afterwards knows to start it again.
 func stopServiceForInstall() (bool, error) {
-	m, err := mgr.Connect()
+	m, err := answered(mgr.Connect)
 	if err != nil {
 		return false, err
 	}
-	defer m.Disconnect()
-	s, err := m.OpenService(service.WindowsName)
+	defer closeSCM(m.Disconnect)
+	s, err := openMasir(m)
+	if errors.Is(err, service.ErrNoAnswer) {
+		return false, err
+	}
 	if err != nil {
 		return false, nil // not installed
 	}
-	defer s.Close()
-	st, err := s.Query()
+	defer closeSCM(s.Close)
+	st, err := answered(s.Query)
 	if err != nil {
 		return false, err
 	}
@@ -139,21 +150,24 @@ func stopServiceForInstall() (bool, error) {
 // stopped. The daemon answers the stop only after Xray's proxy and TUN are down, so
 // a stopped service has released its ports.
 func stop(s *mgr.Service) error {
-	st, err := s.Query()
+	st, err := answered(s.Query)
 	if err != nil {
 		return err
 	}
 	if st.State == svc.Stopped {
 		return nil
 	}
-	if _, err := s.Control(svc.Stop); err != nil {
-		if st2, qerr := s.Query(); qerr == nil && st2.State == svc.Stopped {
+	if err := asked(func() error { _, err := s.Control(svc.Stop); return err }); err != nil {
+		if errors.Is(err, service.ErrNoAnswer) {
+			return err
+		}
+		if st2, qerr := answered(s.Query); qerr == nil && st2.State == svc.Stopped {
 			return nil
 		}
 		return err
 	}
 	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
-		st, err := s.Query()
+		st, err := answered(s.Query)
 		if err != nil {
 			return err
 		}
@@ -162,6 +176,49 @@ func stop(s *mgr.Service) error {
 		}
 	}
 	return errors.New("the masir service didn't stop")
+}
+
+func openMasir(m *mgr.Mgr) (*mgr.Service, error) {
+	return answered(func() (*mgr.Service, error) { return m.OpenService(service.WindowsName) })
+}
+
+// scmSilent: the Service Control Manager stopped answering this masir.
+var scmSilent atomic.Bool
+
+// answered makes one call to the Service Control Manager. Such a call can't be cancelled:
+// at the limit it is left behind, and masir reports that and ends.
+func answered[T any](call func() (T, error)) (T, error) {
+	type result struct {
+		v   T
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		v, err := call()
+		done <- result{v, err}
+	}()
+	select {
+	case r := <-done:
+		return r.v, r.err
+	case <-time.After(service.CommandLimit):
+		scmSilent.Store(true)
+		var none T
+		return none, service.ErrNoAnswer
+	}
+}
+
+// asked is answered for a call that only succeeds or fails.
+func asked(call func() error) error {
+	_, err := answered(func() (struct{}, error) { return struct{}{}, call() })
+	return err
+}
+
+// closeSCM closes a handle, unless the manager stopped answering: the close would wait
+// behind the call that never returned.
+func closeSCM(close func() error) {
+	if !scmSilent.Load() {
+		_ = asked(close)
+	}
 }
 
 func commandLine(bin string, args ...string) string {

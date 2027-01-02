@@ -3,12 +3,16 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 )
 
 // selinuxEnforce is the file whose presence means SELinux is here and whose content
@@ -17,7 +21,7 @@ var selinuxEnforce = "/sys/fs/selinux/enforce"
 
 // runLabelCommand runs one labeling tool. Tests replace it to see the calls.
 var runLabelCommand = func(name string, args ...string) error {
-	return exec.Command(name, args...).Run()
+	return command.Run(context.Background(), limits.Action, exec.Command(name, args...))
 }
 
 // SelinuxEnforcing reports whether SELinux is on and enforcing here, which is the

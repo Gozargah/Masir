@@ -2,10 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 
@@ -15,11 +15,14 @@ import (
 )
 
 func stopOfflineService() error {
-	bootout()
-	if exec.Command("launchctl", "print", "system/"+service.Label).Run() == nil {
-		return errors.New("service did not stop for offline update")
+	if err := bootout(); err != nil {
+		return err
 	}
-	return nil
+	_, loaded, err := launchdPrint(context.Background())
+	if err == nil && loaded {
+		err = errors.New("service did not stop for offline update")
+	}
+	return err
 }
 func startOfflineService() error {
 	if err := migrateOfflineServiceDefinition(); err != nil {

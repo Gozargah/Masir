@@ -1500,10 +1500,9 @@ func waitFor(ok func() bool, timeout time.Duration, failure string) error {
 	return client.WaitFor(appCtx, ok, timeout, failure)
 }
 
+// run runs one command of the service manager, as root; see service.Run.
 func run(name string, args ...string) error {
-	cmd := exec.Command(name, args...)
-	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := service.Run(context.Background(), os.Stdout, os.Stderr, append([]string{name}, args...)...); err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
