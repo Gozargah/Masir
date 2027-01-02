@@ -502,7 +502,7 @@ func (a *app) loggingSection(p palette) {
 						a.openXrayConfig()
 					})
 				})
-				label("The configuration the daemon is running right now, as masir get-config prints it.",
+				label("What runs right now, as a config for your own Xray. masir get-config says what it leaves out.",
 					sizeCaption, 14.85, 400, p.muted)
 			})
 		})

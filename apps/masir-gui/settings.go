@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/invitation"
+	"github.com/Gozargah/Masir/libs/masir-core/stockxray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
 	"google.golang.org/grpc"
@@ -84,8 +84,8 @@ func removeOldConfigCopies() {
 	}
 }
 
-// openXrayConfig writes the configuration the daemon is running to a temporary file and
-// opens it, as `masir get-config` prints it.
+// openXrayConfig writes what the daemon is running to a temporary file, as a config for
+// any Xray, and opens it. `masir get-config` prints the same.
 func (a *app) openXrayConfig() {
 	a.async(func() {
 		res, err := callRPC(func(ctx context.Context) (*pb.GetXrayConfigResponse, error) {
@@ -99,13 +99,12 @@ func (a *app) openXrayConfig() {
 			a.postUI(func() { a.notifyWarning("Xray isn't running, so there's no config yet") })
 			return
 		}
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, []byte(res.GetJson()), "", "  ") != nil {
-			pretty.Reset()
-			pretty.WriteString(res.GetJson())
+		config, err := stockxray.Export([]byte(res.GetJson()), stockxray.Here())
+		if err != nil {
+			a.postUI(func() { a.fail("Couldn't export the config: ", err) })
+			return
 		}
-		pretty.WriteByte('\n')
-		path, err := writeConfigCopy(pretty.Bytes())
+		path, err := writeConfigCopy(append(config.JSON, '\n'))
 		if err != nil {
 			a.postUI(func() { a.fail("Couldn't write the config: ", err) })
 			return

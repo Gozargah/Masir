@@ -4,6 +4,9 @@
 pinned in `libs/masir-daemon/go.mod` (`cb0b20ee851d`, the v26.12.22 release). Like the MyGo patches, it is
 applied to a downloaded source copy; the upstream module is not vendored.
 
+What the patches change for somebody who runs masir's config with an unpatched Xray is in
+[the config `masir get-config` prints](xray-config.md).
+
 The patch applies outbound socket controllers to XICMP's IPv4 and IPv6
 sockets. Each peer, including its IPv6 zone, gets its own socket. A single
 required peer opens at dial time so setup errors reach the caller. Optional

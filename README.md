@@ -320,7 +320,7 @@ masir settings reset mixedPort
 | `masir update pause\|resume\|stop\|status` | Control an update in progress |
 | `masir traffic [--json]` | Download and upload through masir, live |
 | `masir logs [--no-follow] [--level debug\|info\|warn\|error]` | Show recent daemon and Xray activity, then follow it |
-| `masir get-config` | Print the exact Xray config masir runs |
+| `masir get-config [--raw]` | Print what masir runs as a [config for your own Xray](docs/xray-config.md); `--raw` prints the config of masir's own |
 | `masir daemon start\|stop\|restart\|enable\|disable` | Manage the daemon and the system service. Over SSH they [ask you to confirm](#on-a-server) a tunnel that comes up |
 | `masir daemon rollback` | Put the service's previous version back after an update that didn't start |
 | `masir menu` | Every command, one pick away |

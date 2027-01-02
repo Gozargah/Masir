@@ -425,7 +425,7 @@ func TestRestoreDefaultsKeepsPowerAndPrivacy(t *testing.T) {
 // Open Xray Config writes the daemon's config, indented, and opens it.
 func TestOpenXrayConfigWritesAndOpens(t *testing.T) {
 	f := ukServers()
-	f.xrayConfig = `{"log":{"loglevel":"warning"},"inbounds":[]}`
+	f.xrayConfig = `{"log":{"loglevel":"warning"},"inbounds":[{"tag":"masir-proxy"}]}`
 	a := newTestApp(f)
 	tmp := t.TempDir() // never the person's own copies
 	t.Setenv("TMPDIR", tmp)
@@ -455,6 +455,9 @@ func TestOpenXrayConfigWritesAndOpens(t *testing.T) {
 	}
 	if !strings.Contains(string(b), "\"loglevel\": \"warning\"") {
 		t.Fatalf("the file isn't indented JSON: %q", b)
+	}
+	if strings.Contains(string(b), "masir") {
+		t.Fatalf("the file has parts of masir's in it: %q", b)
 	}
 
 	// The file holds credentials: a new copy gets a new name and replaces the old one.
