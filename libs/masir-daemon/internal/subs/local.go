@@ -55,6 +55,9 @@ func ParseLocal(ctx context.Context, raw []byte) (configs []Config, skipped int,
 		}
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return nil, skipped, err
+		}
 		named, err := parseJSONObject(entry, &dropped)
 		if err != nil {
 			if len(entries) == 1 && !json.Valid(entry) {

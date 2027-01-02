@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 )
@@ -31,7 +33,6 @@ import (
 const (
 	DefaultInterval = 12 * time.Hour
 	checkEvery      = 5 * time.Minute
-	fetchTimeout    = 30 * time.Second
 	latencyWorkers  = 8
 	latencyTimeout  = 8 * time.Second
 )
@@ -48,6 +49,16 @@ var (
 	ErrFetch    = errors.New("fetch failed")
 	ErrChanged  = errors.New("changed since it was opened")
 )
+
+// ErrSilent is ErrFetch for a provider that didn't answer within the fetch's limit.
+var ErrSilent error = silentError{}
+
+type silentError struct{}
+
+func (silentError) Error() string { return failure.ProviderSilent }
+func (silentError) Is(target error) bool {
+	return target == ErrFetch || target == context.DeadlineExceeded
+}
 
 type Subscription struct {
 	// Sources stores each imported document once; configs reference its hash.
@@ -103,15 +114,19 @@ func (c Config) Active(subscriptionID string) Active {
 // Interval is how often the subscription refreshes: custom, else the provider's, else the default.
 // interval is how often s refreshes: its own interval if it has one, else def (the
 // user's setting). The provider's suggested interval is kept for display only.
-// refreshTimeout bounds one subscription's manual or background refresh: a direct fetch, a retry
+// fetchTimeout bounds the whole fetch of one subscription, whoever asked for it: directly,
 // through the proxy, and parsing. Refreshes run in parallel, so one dead provider never
 // holds up the others. A variable for tests.
-var refreshTimeout = 45 * time.Second
+var fetchTimeout = limits.Action
 
-// directTimeout bounds the direct attempt while a proxy can take over. A blocked provider
-// often just never answers, and waiting longer would leave the proxy no time to try. A
-// variable for tests.
+// directTimeout is how long the direct attempt is alone. A blocked provider often just never
+// answers, so after this the proxy tries beside it. A variable for tests.
 var directTimeout = 10 * time.Second
+
+// applyWait is how long an edit or a refresh waits for what it saved to run before it
+// answers. Xray can take longer than the client waits, and then something that is saved
+// would be reported as failed. A variable for tests.
+var applyWait = limits.Grace / 2
 
 func (s *Subscription) interval(def time.Duration) time.Duration {
 	if s.CustomIntervalMinutes > 0 {
@@ -219,17 +234,18 @@ func NewManager(dir, activePath string, proxyDial func(ctx context.Context, netw
 	if err := userfs.MkdirAll(dir); err != nil {
 		return nil, err
 	}
+	// The clients have no limit of their own: download has one for all it does.
 	m := &Manager{
 		dir:        dir,
 		activePath: activePath,
-		direct:     &http.Client{Timeout: fetchTimeout},
+		direct:     &http.Client{},
 		subCache:   make(map[string]*cachedSub),
 		failures:   make(map[string]refreshFailure),
 		wake:       make(chan struct{}, 1),
 		now:        time.Now,
 	}
 	if proxyDial != nil {
-		m.viaProxy = &http.Client{Timeout: fetchTimeout, Transport: &http.Transport{DialContext: proxyDial}}
+		m.viaProxy = &http.Client{Transport: &http.Transport{DialContext: proxyDial}}
 	}
 	m.removeLeftovers()
 	return m, nil
@@ -385,6 +401,9 @@ func (m *Manager) Add(ctx context.Context, rawURL, name string, customIntervalMi
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err // the person cancelled as the answer came
+	}
 	// Again: another call may have saved the same URL during the download.
 	if err := m.checkUniqueURLLocked(u, ""); err != nil {
 		return nil, err
@@ -442,6 +461,10 @@ func (m *Manager) Alter(ctx context.Context, id string, name, rawURL *string, cu
 		s.CustomIntervalMinutes = *customIntervalMinutes
 	}
 	if newURL != "" {
+		if err := ctx.Err(); err != nil {
+			m.mu.Unlock()
+			return nil, err // the person cancelled as the answer came
+		}
 		// Again: another call may have saved the same URL during the download.
 		if err := m.checkUniqueURLLocked(newURL, id); err != nil {
 			m.mu.Unlock()
@@ -536,11 +559,7 @@ func (m *Manager) update(ctx context.Context, id string, notify bool) (_ *Subscr
 	if cur.Local() {
 		return nil, false, errLocalSubscription
 	}
-	// Keep the fetch budget separate from applying the saved configs: a fetch
-	// finishing near its deadline must not cancel the subsequent rebuild.
-	fetchCtx, cancel := context.WithTimeout(ctx, refreshTimeout)
-	f, configs, ferr := m.download(fetchCtx, cur.URL)
-	cancel()
+	f, configs, ferr := m.download(ctx, cur.URL)
 	if err := ctx.Err(); err != nil && ferr != nil {
 		return nil, false, err // the caller gave up; that says nothing about the provider
 	}
@@ -1223,7 +1242,8 @@ func activeReplacement(a Active, configs []Config) (Config, bool) {
 
 // configsChanged runs after s got new configs. If the selection's ID is gone but a
 // unambiguous replacement remains, the selection moves to it; otherwise the
-// copy keeps running. Then OnChange lets pinned rules re-resolve.
+// copy keeps running. Then OnChange lets pinned rules re-resolve; past applyWait that goes on
+// without the caller.
 func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bool) {
 	m.mu.Lock()
 	cur, loadErr := m.load(s.ID)
@@ -1231,7 +1251,7 @@ func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bo
 		// A newer refresh or removal owns active-copy reconciliation now.
 		m.mu.Unlock()
 		if notify {
-			m.changed(ctx)
+			m.changedSoon(ctx)
 		}
 		return
 	}
@@ -1264,7 +1284,39 @@ func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bo
 	}
 	m.mu.Unlock()
 	if notify {
-		m.changed(ctx)
+		m.changedSoon(ctx)
+	}
+}
+
+// changedSoon is changed for a caller that answers after applyWait at the latest. A panic
+// until then is the caller's, whose goroutine is the one that is guarded.
+func (m *Manager) changedSoon(ctx context.Context) {
+	if m.OnChange == nil {
+		return
+	}
+	done, answered, panicked := make(chan struct{}), make(chan struct{}), make(chan string)
+	defer close(answered)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				said := fmt.Sprintf("%v\n%s", r, debug.Stack())
+				select {
+				case panicked <- said:
+				case <-answered:
+					panic(said)
+				}
+			}
+		}()
+		m.OnChange(ctx)
+		close(done)
+	}()
+	t := time.NewTimer(applyWait)
+	defer t.Stop()
+	select {
+	case <-done:
+	case said := <-panicked:
+		panic(said)
+	case <-t.C:
 	}
 }
 
@@ -1274,54 +1326,110 @@ func (m *Manager) changed(ctx context.Context) {
 	}
 }
 
-// download fetches and parses url directly, then through the proxy if that fails
-// (censored provider domains, or an ISP serving a block page).
-func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
-	directCtx, cancel := ctx, context.CancelFunc(func() {})
-	if m.viaProxy != nil {
-		directCtx, cancel = context.WithTimeout(ctx, directTimeout)
-	}
-	f, configs, err := fetchAndParse(directCtx, m.direct, u)
-	cutShort := err != nil && directCtx.Err() != nil && ctx.Err() == nil
-	cancel()
-	if err == nil {
-		// Parsing cannot be interrupted; reject a result that outlived its budget
-		// before any diagnostic persistence can delay the return.
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fetched{}, nil, wrapFetch(ctxErr)
-		}
-		return f, configs, nil
-	}
-	if m.viaProxy == nil {
-		return fetched{}, nil, wrapFetch(err)
-	}
-	f, configs, perr := fetchAndParse(ctx, m.viaProxy, u)
-	if perr == nil {
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fetched{}, nil, wrapFetch(ctxErr)
-		}
-		if m.Diagnostic != nil {
-			m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy", err)
-		}
-		return f, configs, nil
-	}
-	if cutShort {
-		// Nothing took over after all, so the provider gets the time that is left: all of
-		// it when the proxy isn't running, the rest when the proxy's own server is what
-		// failed, as it does once a subscription's servers have expired.
-		f, configs, err = fetchAndParse(ctx, m.direct, u)
-		if err == nil {
-			err = ctx.Err()
-		}
-		if err == nil {
-			return f, configs, nil
-		}
-	}
-	if errors.Is(perr, xray.ErrNotRunning) {
-		return fetched{}, nil, wrapFetch(err)
-	}
-	return fetched{}, nil, wrapFetch(fmt.Errorf("%v; via proxy: %v", err, perr))
+// attempt is what one way to the provider brought.
+type attempt struct {
+	fetched
+	configs  []Config
+	err      error
+	arrived  bool // or it is the zero attempt, of one that is still under way
+	panicked any
 }
+
+// download fetches and parses u within fetchTimeout. It asks directly, and through the proxy
+// as well once that failed (censored provider domains, or an ISP serving a block page, which
+// doesn't parse) or took directTimeout. The first list of servers wins. Each way is tried
+// once: nothing that can still answer is given up before the limit.
+func (m *Manager) download(ctx context.Context, u string) (fetched, []Config, error) {
+	limited, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel() // and with it the attempt that lost
+	try := func(client *http.Client) <-chan attempt {
+		got := make(chan attempt, 1)
+		go func() {
+			var a attempt
+			defer func() {
+				if r := recover(); r != nil { // the caller's goroutine is the one that is guarded
+					a.panicked = fmt.Sprintf("%v\n%s", r, debug.Stack())
+				}
+				got <- a
+			}()
+			a.fetched, a.configs, a.err = fetchAndParse(limited, client, u)
+			a.arrived = true
+		}()
+		return got
+	}
+
+	direct, slow := try(m.direct), (<-chan time.Time)(nil)
+	if m.viaProxy != nil {
+		t := time.NewTimer(directTimeout)
+		defer t.Stop()
+		slow = t.C
+	}
+	var proxied <-chan attempt
+	var directErr, proxyErr error
+	for {
+		var got attempt
+		select {
+		case <-limited.Done():
+		case <-slow:
+		case got = <-direct:
+			direct, directErr = nil, got.err
+		case got = <-proxied:
+			proxied, proxyErr = nil, got.err
+		}
+		if got.panicked != nil {
+			panic(got.panicked)
+		}
+		// Parsing can't be interrupted, so a result may have outlived the limit.
+		if limited.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				return fetched{}, nil, err // the caller gave up; that says nothing about the provider
+			}
+			return fetched{}, nil, m.outOfTime(ctx, directErr, proxyErr)
+		}
+		if got.arrived && got.err == nil {
+			if proxyWon := direct != nil || directErr != nil; proxyWon && m.Diagnostic != nil {
+				cancel()
+				m.Diagnostic(ctx, "warn", "Direct subscription fetch failed, recovered via proxy",
+					cmp.Or(directErr, fmt.Errorf("no answer in %s", directTimeout)))
+			}
+			return got.fetched, got.configs, nil
+		}
+		switch {
+		case slow != nil: // the direct attempt failed, or is no longer alone
+			slow, proxied = nil, try(m.viaProxy)
+		case direct != nil || proxied != nil: // the other one can still answer
+		case proxyErr == nil || errors.Is(proxyErr, xray.ErrNotRunning):
+			return fetched{}, nil, wrapFetch(directErr)
+		default:
+			return fetched{}, nil, wrapFetch(fmt.Errorf("%v; via proxy: %v", directErr, proxyErr))
+		}
+	}
+}
+
+// outOfTime is the error of a fetch that reached its limit. A provider that did answer one
+// way, if only with a refusal, isn't called silent: what it said is of more use.
+func (m *Manager) outOfTime(ctx context.Context, directErr, proxyErr error) error {
+	said := func(err error) string {
+		if err == nil {
+			return "no answer in time"
+		}
+		return err.Error()
+	}
+	all := fmt.Errorf("%s; via proxy: %s", said(directErr), said(proxyErr))
+	if answer := (*answerError)(nil); errors.As(directErr, &answer) || errors.As(proxyErr, &answer) {
+		return wrapFetch(all)
+	}
+	if (directErr != nil || proxyErr != nil) && m.Diagnostic != nil {
+		m.Diagnostic(ctx, "warn", "Subscription fetch reached its limit", all)
+	}
+	return ErrSilent
+}
+
+// answerError is a fetch that failed although the provider, or something in its place,
+// answered.
+type answerError struct{ error }
+
+func (e *answerError) Unwrap() error { return e.error }
 
 func fetchAndParse(ctx context.Context, client *http.Client, u string) (fetched, []Config, error) {
 	f, err := fetch(ctx, client, u)
@@ -1330,7 +1438,7 @@ func fetchAndParse(ctx context.Context, client *http.Client, u string) (fetched,
 	}
 	configs, skipped, err := parse(f.body)
 	if err != nil {
-		return fetched{}, nil, err
+		return fetched{}, nil, &answerError{err}
 	}
 	f.skipped = skipped
 	return f, configs, nil

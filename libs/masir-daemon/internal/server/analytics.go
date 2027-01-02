@@ -47,70 +47,87 @@ var measuredRPCs = map[string]bool{
 	"ApplySetup": true,
 }
 
+// eventState is what an event says about the daemon besides its own properties.
+type eventState struct {
+	state   store.State
+	running bool
+}
+
+// stateForEvent is the state now. A change that is being applied holds s.mu for as long as
+// Xray takes, and no answer may wait for that only to be counted: an event meanwhile
+// describes the state of the last one.
+func (s *Server) stateForEvent() eventState {
+	if s.mu.TryLock() {
+		defer s.mu.Unlock()
+		now := eventState{s.state, s.xray.Running()}
+		s.lastEvent.Store(&now)
+		return now
+	}
+	if last := s.lastEvent.Load(); last != nil {
+		return *last
+	}
+	return eventState{state: store.State{Settings: store.DefaultSettings()}}
+}
+
 // trackLocked records an event while s.mu is held. It only reads st and immutable
 // server fields, and analytics never takes s.mu itself.
 func (s *Server) trackLocked(st store.State, event string, props map[string]any) {
-	if s.analytics == nil || event == "analytics_disabled" {
+	if s.analytics != nil {
+		s.trackWith(eventState{st, s.xray.Running()}, event, props)
+	}
+}
+
+func (s *Server) trackWith(st eventState, event string, props map[string]any) {
+	if event == "analytics_disabled" {
 		// An explicit opt-out must not queue telemetry after the person opted out.
 		return
 	}
+	s.analytics.Track(event, s.withCommonProps(st, props))
+}
+
+func (s *Server) withCommonProps(st eventState, props map[string]any) map[string]any {
 	if props == nil {
 		props = map[string]any{}
 	}
-	for k, v := range s.commonPropsLocked(st) {
+	for k, v := range s.commonProps(st) {
 		if _, ok := props[k]; !ok {
 			props[k] = v
 		}
 	}
-	s.analytics.Track(event, props)
+	return props
 }
 
-// track is the unlocked variant: it copies the state, then records.
+// track is the unlocked variant. It never waits for s.mu.
 func (s *Server) track(event string, props map[string]any) {
-	s.mu.Lock()
-	st := s.state
-	s.mu.Unlock()
-	s.trackLocked(st, event, props)
+	if s.analytics != nil {
+		s.trackWith(s.stateForEvent(), event, props)
+	}
 }
 
 // trackAt records a client event with its original timestamp.
 func (s *Server) trackAt(event string, props map[string]any, ts time.Time) {
-	s.mu.Lock()
-	st := s.state
-	s.mu.Unlock()
 	if s.analytics == nil || event == "analytics_disabled" {
 		return
 	}
-	if props == nil {
-		props = map[string]any{}
-	}
-	for k, v := range s.commonPropsLocked(st) {
-		if _, ok := props[k]; !ok {
-			props[k] = v
-		}
-	}
-	s.analytics.TrackAt(event, props, ts)
+	s.analytics.TrackAt(event, s.withCommonProps(s.stateForEvent(), props), ts)
 }
 
 func (s *Server) trackError(event string, err error, props map[string]any, unexpected bool) {
 	if err == nil || s.analytics == nil {
 		return
 	}
-	s.mu.Lock()
-	st := s.state
-	s.mu.Unlock()
-	base := s.commonPropsLocked(st)
-	for k, v := range props {
-		base[k] = v
-	}
-	s.analytics.TrackErrorWithOptions(event, err, base, analytics.ErrorOptions{UnexpectedMessage: unexpected, Exception: unexpected})
+	s.trackErrorWith(s.stateForEvent(), event, err, props, unexpected)
 }
 
 func (s *Server) trackErrorLocked(st store.State, event string, err error, props map[string]any, unexpected bool) {
 	if err == nil || s.analytics == nil {
 		return
 	}
-	base := s.commonPropsLocked(st)
+	s.trackErrorWith(eventState{st, s.xray.Running()}, event, err, props, unexpected)
+}
+
+func (s *Server) trackErrorWith(st eventState, event string, err error, props map[string]any, unexpected bool) {
+	base := s.commonProps(st)
 	for k, v := range props {
 		base[k] = v
 	}
@@ -169,7 +186,8 @@ func (s *Server) RecordPanic(ctx context.Context, method string, value any, stac
 	}
 }
 
-func (s *Server) commonPropsLocked(st store.State) map[string]any {
+func (s *Server) commonProps(now eventState) map[string]any {
+	st := now.state
 	set := st.Settings
 	role := "user"
 	if s.id.Privileged {
@@ -178,7 +196,7 @@ func (s *Server) commonPropsLocked(st store.State) map[string]any {
 	return map[string]any{
 		"app_version":        Version,
 		"xray_version":       s.xray.GetVersion(),
-		"xray_running":       s.xray.Running(),
+		"xray_running":       now.running,
 		"arch":               runtime.GOARCH,
 		"daemon_role":        role,
 		"privileged":         s.id.Privileged,

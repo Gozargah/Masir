@@ -45,14 +45,14 @@ func fetch(ctx context.Context, client *http.Client, url string) (fetched, error
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return fetched{}, fmt.Errorf("provider returned %s", resp.Status)
+		return fetched{}, &answerError{fmt.Errorf("provider returned %s", resp.Status)}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return fetched{}, fmt.Errorf("read body: %w", err)
 	}
 	if len(body) > maxBodyBytes {
-		return fetched{}, errors.New("subscription is larger than 10MB")
+		return fetched{}, &answerError{errors.New("subscription is larger than 10MB")}
 	}
 	return fetched{
 		body:     body,

@@ -61,6 +61,7 @@ type Server struct {
 	nextProbe uint64
 
 	analytics    *analytics.Client
+	lastEvent    atomic.Pointer[eventState] // for an event while mu is taken
 	connectivity connectivityMetrics
 
 	logs    *hub
