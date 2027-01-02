@@ -11,7 +11,7 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 	a := newTestApp(f)
 	a.openRule(a.ruleByTag("r2"))
 	a.editRule(a.ruleByTag("r2"))
-	a.rulePage.name = "Unsaved name"
+	a.rulePage.values["port"] = "1234"
 	a.refreshUI()
 	tt := tester(a)
 	click := func(label string) {
@@ -31,13 +31,13 @@ func TestEditorDeleteConfirmationPreservesDraftAndHandlesFailure(t *testing.T) {
 		t.Fatal("leaving the editor did not cancel removal")
 	}
 	a.editRule(a.ruleByTag("r2"))
-	a.rulePage.name = "Unsaved name"
+	a.rulePage.values["port"] = "1234"
 	a.refreshUI()
 	tt.Advance(time.Second)
 	f.failRemove = errFake
 	click("Delete rule")
 	click("Remove")
-	if a.rulePage.err == "" || a.rulePage.busy || a.rulePage.name != "Unsaved name" || a.path != ruleEditPath || a.ruleByTag("r2") == nil {
+	if a.rulePage.err == "" || a.rulePage.busy || a.rulePage.values["port"] != "1234" || a.path != ruleEditPath || a.ruleByTag("r2") == nil {
 		t.Fatal("failed deletion lost the editor or rule")
 	}
 	f.failRemove = nil

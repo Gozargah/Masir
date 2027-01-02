@@ -267,6 +267,8 @@ Matchers combine within a rule (all must match), and each accepts a comma-separa
 | `--source` | the sending device, when sharing over LAN | `192.168.1.20` |
 | `--source-port` | the sending port | `5000-6000` |
 
+Every rule has a name, which is how the commands pick it. You don't have to give one: Masir makes it from what the rule matches and where it goes, as in `example-com-direct`, and `masir rules` shows it. `--name` chooses one yourself and `masir rules edit <name> --rename` changes it. The app asks for no name either, and a rule made there gets the same name as one made with `masir rules add`. Its Rule page shows the name, and editing a rule there keeps it.
+
 Manage rules with `masir rules` (list), `masir rules edit <name>` (an interactive editor, or flags such as `--rename`, `--append`, `--unset`), `masir rules rm`, and `masir rules test <domain|ip>` to see exactly where a destination would go right now and which rule decides (`--json` for scripts). `masir rules disable <name>` and `masir rules enable <name>` turn a rule off and on without removing it.
 
 The order of the rules decides which one wins. `masir rules move <name>` takes `first`, `last`, `up`, `down`, `before <other>` or a number; in the app, drag a rule up or down in its list. A rule that is off keeps its place.

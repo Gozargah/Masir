@@ -19,13 +19,13 @@ func TestAHalfWrittenRuleSurvivesThePanelClosing(t *testing.T) {
 	}
 	closePanel := func(a *app) { (&shell{a: a}).stop() }
 	write := func(a *app) {
-		a.rulePage.name, a.rulePage.target = "Work", "direct"
+		a.rulePage.target = "direct"
 		a.rulePage.values["ip"] = "10.0.0.0/8"
 	}
 	kept := func(t *testing.T, a *app, want bool) {
 		t.Helper()
-		if got := a.rulePage.name == "Work" && a.rulePage.target == "direct" && a.rulePage.values["ip"] == "10.0.0.0/8"; got != want {
-			t.Fatalf("kept = %v, want %v: name %q, target %q, values %v", got, want, a.rulePage.name, a.rulePage.target, a.rulePage.values)
+		if got := a.rulePage.target == "direct" && a.rulePage.values["ip"] == "10.0.0.0/8"; got != want {
+			t.Fatalf("kept = %v, want %v: target %q, values %v", got, want, a.rulePage.target, a.rulePage.values)
 		}
 	}
 	edit := func(a *app) { a.editRule(a.ruleByTag("r2")) }
@@ -160,7 +160,7 @@ func TestAnImportLinkKeepsAHalfWrittenRule(t *testing.T) {
 			a := newTestApp(f.fakeDaemon)
 			a.d = f
 			a.newRule()
-			a.rulePage.name = "Work"
+			a.rulePage.values["port"] = "443"
 			over(a)
 			a.startImportSubscription("https://example.com/sub", "Sub", 0)
 			if a.path != addSubscriptionPath {
@@ -171,8 +171,8 @@ func TestAnImportLinkKeepsAHalfWrittenRule(t *testing.T) {
 			}
 			a.goBack()
 			a.newRule()
-			if a.rulePage.name != "Work" {
-				t.Fatalf("the rule is lost: name %q", a.rulePage.name)
+			if a.rulePage.values["port"] != "443" {
+				t.Fatalf("the rule is lost: %v", a.rulePage.values)
 			}
 		})
 	}
@@ -187,28 +187,30 @@ func TestAFailedSaveLeavesANewerDraft(t *testing.T) {
 		return a
 	}
 	closePanel := func(a *app) { (&shell{a: a}).stop() }
-	write := func(a *app, name string) {
-		a.rulePage.name, a.rulePage.target = name, "direct"
-		a.rulePage.values["ip"] = "10.0.0.0/8"
+	// older and newer are told apart by the addresses in them.
+	const older, newer = "10.1.0.0/16", "10.2.0.0/16"
+	write := func(a *app, ip string) {
+		a.rulePage.target = "direct"
+		a.rulePage.values["ip"] = ip
 	}
 
 	t.Run("written after the save", func(t *testing.T) {
 		a := newApp()
 		a.editRule(a.ruleByTag("r2"))
-		write(a, "Older")
+		write(a, older)
 		release := held(a)
 		a.saveRule()
 		closePanel(a)
 		a.newRule()
-		write(a, "Newer")
+		write(a, newer)
 		closePanel(a)
 		release()
 		if len(a.notices) != 1 || a.noticeByID[a.notices[0]].title != "Couldn't save the rule" {
 			t.Fatalf("notices %q", a.notices)
 		}
 		a.newRule()
-		if a.rulePage.name != "Newer" {
-			t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.name)
+		if a.rulePage.values["ip"] != newer {
+			t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.values["ip"])
 		}
 	})
 
@@ -217,10 +219,10 @@ func TestAFailedSaveLeavesANewerDraft(t *testing.T) {
 		t.Run("written before the save", func(t *testing.T) {
 			a := newApp()
 			a.editRule(a.ruleByTag("r2"))
-			write(a, "Older")
+			write(a, older)
 			closePanel(a)
 			a.newRule()
-			write(a, "Newer")
+			write(a, newer)
 			release := held(a)
 			a.saveRule()
 			closePanel(a)
@@ -229,8 +231,8 @@ func TestAFailedSaveLeavesANewerDraft(t *testing.T) {
 			}
 			release()
 			a.newRule()
-			if a.rulePage.name != "Newer" {
-				t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.name)
+			if a.rulePage.values["ip"] != newer {
+				t.Fatalf("the new rule opens with %q, want what was written last", a.rulePage.values["ip"])
 			}
 		})
 	}

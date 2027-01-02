@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/Gozargah/Masir/libs/masir-core/rulename"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -26,7 +27,7 @@ type ruleGeoState struct {
 func geoWebsiteTitle(code string) (string, string) {
 	title, flag, _, ok := humanizeGeosite("geosite:" + code)
 	if !ok {
-		title = formatTopic(strings.TrimPrefix(code, "category-"))
+		title = rulename.Topic(strings.TrimPrefix(code, "category-"))
 	}
 	return title, flag
 }
@@ -73,7 +74,7 @@ func geoCatalogOption(key, code string, count uint32) ruleGeoOption {
 	}
 	title, flag, _, ok := humanizeGeoIP("geoip:" + code)
 	if !ok {
-		title = formatTopic(code)
+		title = rulename.Topic(code)
 	}
 	v := ruleGeoOption{code: code, title: title, flag: flag, titleKey: strings.ToLower(title)}
 	v.search = strings.ToLower(title + " " + code + " geoip:" + code)

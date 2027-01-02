@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -87,5 +89,82 @@ func TestPinningARuleToAServer(t *testing.T) {
 	// Two servers with the name: the ids to choose from, not one of them.
 	if got, _, err := targetFromFlags(args{flags: map[string][]string{"via": {"my proxy"}}}, all); err == nil || !strings.Contains(err.Error(), "s1/ccc") {
 		t.Errorf("a name two servers share = %q, %v", got, err)
+	}
+}
+
+// addRulesDaemon also takes new rules, and has one server to pin them to.
+type addRulesDaemon struct {
+	*editRulesDaemon
+	server string
+}
+
+func (f addRulesDaemon) AddRouting(_ context.Context, req *pb.AddRoutingRequest, _ ...grpc.CallOption) (*pb.AddRoutingResponse, error) {
+	f.rules = append(f.rules, &pb.RoutingRule{RuleTag: req.RuleTag, RuleJson: req.RuleJson, Target: req.Target})
+	return &pb.AddRoutingResponse{}, nil
+}
+
+func (f addRulesDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest, ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
+	return &pb.ListSubscriptionsResponse{Subscriptions: []*pb.Subscription{{Id: "s1", Name: "Work", Configs: []*pb.SubscriptionConfig{{Id: "c1", Name: f.server}}}}}, nil
+}
+
+// `rules add` names each rule of the table as the app does: the app's tests read it too.
+func TestRulesAddNamesRulesAsTheAppDoes(t *testing.T) {
+	raw, err := os.ReadFile("../../libs/masir-core/rulename/testdata/names.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table []struct {
+		Rule, Target, Server, Name string
+		Match                      map[string]any
+		Taken                      []string
+	}
+	if err := json.Unmarshal(raw, &table); err != nil {
+		t.Fatal(err)
+	}
+	flags := map[string]string{"process": "--process", "domain": "--domain", "ip": "--ip", "port": "--port", "network": "--network",
+		"protocol": "--protocol", "source": "--source", "sourcePort": "--source-port"}
+	for _, tc := range table {
+		t.Run(tc.Rule, func(t *testing.T) {
+			f := &editRulesDaemon{rules: editRules(tc.Taken...)}
+			useEditRulesDaemon(t, f)
+			cachedClient = addRulesDaemon{f, tc.Server}
+			argv := []string{"rules", "add", "-o", tc.Target}
+			for key, value := range tc.Match {
+				list, ok := value.([]any)
+				if !ok {
+					list = []any{value}
+				}
+				for _, v := range list {
+					argv = append(argv, flags[key], v.(string))
+				}
+			}
+			if out, err := captureCommandOutput(t, func() error { return executeCLI(context.Background(), argv) }); err != nil {
+				t.Fatalf("masir %s: %v\n%s", strings.Join(argv, " "), err, out)
+			}
+			if got := f.tags()[len(tc.Taken)]; got != tc.Name {
+				t.Errorf("named %q, want %q", got, tc.Name)
+			}
+		})
+	}
+}
+
+// The name nobody typed is one the other rules commands take.
+func TestRulesCommandsTakeADerivedName(t *testing.T) {
+	f := &editRulesDaemon{rules: editRules("ads")}
+	useEditRulesDaemon(t, f)
+	cachedClient = addRulesDaemon{editRulesDaemon: f}
+	run := func(argv ...string) {
+		t.Helper()
+		if out, err := captureCommandOutput(t, func() error { return executeCLI(context.Background(), argv) }); err != nil {
+			t.Fatalf("masir %s: %v\n%s", strings.Join(argv, " "), err, out)
+		}
+	}
+	add := []string{"rules", "add", "--app", "/Applications/Telegram.app/", "-o", "proxy"}
+	run(add...)
+	run(add...)
+	run("rules", "edit", "telegram-proxy", "--rename", "chat")
+	run("rules", "remove", "chat")
+	if want := []string{"ads", "telegram-proxy-2"}; !slices.Equal(f.tags(), want) {
+		t.Fatalf("rules %q, want %q", f.tags(), want)
 	}
 }

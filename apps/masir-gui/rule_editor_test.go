@@ -172,18 +172,20 @@ func TestRuleEditorSave(t *testing.T) {
 				a.rulePage.values["domain"] = "domain:example.com"
 				a.refreshUI()
 			}
-			a.rulePage.name = "new"
-			a.refreshUI()
 			a.saveRule()
 			if a.rulePage.busy || a.rulePage.err != "" {
 				t.Fatalf("save failed: %+v", a.rulePage)
 			}
-			r := a.ruleByTag("new")
+			name := "old" // an edit keeps the name
+			if !edit {
+				name = f.add.GetRuleTag()
+			}
+			r := a.ruleByTag(name)
 			if r == nil {
 				t.Fatal("saved rule missing")
 			}
 			if edit {
-				if f.alter == nil || f.alter.RuleTag != "old" || f.alter.GetNewRuleTag() != "new" || !r.Disabled {
+				if f.alter == nil || f.alter.RuleTag != "old" || f.alter.NewRuleTag != nil || !r.Disabled {
 					t.Fatal("edit did not preserve identity/disabled state")
 				}
 				if a.path != ruleDetailsPath {
@@ -201,12 +203,10 @@ func TestRuleEditorFailureRetainsDraft(t *testing.T) {
 	a.d = f
 	a.refreshUI()
 	a.newRule()
-	a.rulePage.name = "work"
-	a.refreshUI()
 	a.rulePage.values["port"] = "443"
 	a.refreshUI()
 	a.saveRule()
-	if a.path != ruleEditPath || a.rulePage.busy || !strings.Contains(a.rulePage.err, "Check the rule conditions") || a.ruleByTag("work") != nil {
+	if a.path != ruleEditPath || a.rulePage.busy || !strings.Contains(a.rulePage.err, "Check the rule conditions") || len(a.rules.rules) != len(ukServers().rules) {
 		t.Fatalf("failed save lost draft: %+v", a.rulePage)
 	}
 }
@@ -650,9 +650,6 @@ func TestRuleConditionInputsAutofocusOnEveryOpen(t *testing.T) {
 			tt := tester(a)
 			tt.Resize(float32(panelWidth), float32(620))
 			tt.Frame()
-			if tt.Focused("Rule name") {
-				t.Fatal("rule name took initial focus")
-			}
 			for i := 0; i < 2; i++ {
 				a.toggleRuleAccordion(tc.key)
 				tt.Frame()
@@ -660,11 +657,10 @@ func TestRuleConditionInputsAutofocusOnEveryOpen(t *testing.T) {
 				if !tt.Focused(tc.input) {
 					t.Fatalf("input not focused on open %d", i)
 				}
-				if err := tt.Click("Rule name"); err != nil {
-					t.Fatal(err)
-				}
+				tt.KeyPress(0, ui.KeyTab)
 				tt.Frame()
-				if !tt.Focused("Rule name") {
+				tt.Frame()
+				if tt.Focused(tc.input) {
 					t.Fatal("input repeatedly stole focus")
 				}
 				a.toggleRuleAccordion(tc.key)
@@ -675,21 +671,20 @@ func TestRuleConditionInputsAutofocusOnEveryOpen(t *testing.T) {
 	}
 }
 
-func TestRuleNameFollowsConditionsAndTarget(t *testing.T) {
+func TestRuleActionsFollowTheTarget(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
 	tt := tester(a)
 	tt.Resize(float32(panelWidth), float32(620))
 	tt.Frame()
 	tt.Frame()
-	name, _ := tt.Find("Rule name input")
 	target, _ := tt.Find("Rule destination")
 	save, _ := tt.Find("Save rule")
+	if save.Y < target.Y+target.H {
+		t.Fatalf("the actions are not below the target: %v %v", target, save)
+	}
 	more, ok := tt.Find("+ more conditions")
 	card, _ := tt.Find("Rule conditions")
-	if name.Y < target.Y+target.H || name.Y+name.H > save.Y {
-		t.Fatalf("name is not between target and actions: %v %v %v", target, name, save)
-	}
 	if !ok || abs32(more.X-card.X) > 1 || more.W >= card.W {
 		t.Fatal("more conditions is not a left-aligned text control")
 	}
@@ -708,8 +703,6 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	a.d = f
 	a.refreshUI()
 	a.newRule()
-	a.rulePage.name = "new"
-	a.refreshUI()
 	a.rulePage.values["domain"] = "domain:example.com"
 	a.refreshUI()
 	var pending []func()
@@ -717,7 +710,7 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	a.refreshUI()
 	a.saveRule()
 	// The daemon's revision refresh reaches the UI before AddRouting's completion.
-	f.rules = append([]*pb.RoutingRule{{RuleTag: "new", RuleJson: `{"domain":["domain:example.com"]}`, Target: "proxy"}}, f.rules...)
+	f.rules = append([]*pb.RoutingRule{{RuleTag: "example-com-proxy", RuleJson: `{"domain":["domain:example.com"]}`, Target: "proxy"}}, f.rules...)
 	a.refreshLists()
 	if len(pending) != 2 {
 		t.Fatalf("expected save and refresh completions, got %d", len(pending))
@@ -726,7 +719,7 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 	pending[0]()
 	rows := 0
 	for _, item := range a.ruleListItems() {
-		if item.rule.RuleTag == "new" {
+		if item.rule.RuleTag == "example-com-proxy" {
 			rows++
 		}
 	}
@@ -740,7 +733,6 @@ func TestRuleCreateAfterRefreshShowsOneRow(t *testing.T) {
 func TestSavingWithAnInvalidConditionRevealsIt(t *testing.T) {
 	a := newTestApp(ukServers())
 	a.newRule()
-	a.rulePage.name = "Broken rule"
 	a.rulePage.values["port"] = "70000"
 	a.saveRule()
 	st := &a.rulePage

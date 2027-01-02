@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/Gozargah/Masir/libs/masir-core/rulename"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -20,7 +21,8 @@ type info struct {
 }
 
 // ruleInfo reads what a rule matches out of its xray match: its first process, domain,
-// address or port.
+// address or port, or else its protocol, source or network. The rule's name is the title
+// only of one that matches none of those, as Xray JSON can.
 func ruleInfo(r *pb.RoutingRule) info {
 	out := info{title: r.RuleTag, icon: iconGlobe}
 	var m map[string]json.RawMessage
@@ -48,7 +50,8 @@ func ruleInfo(r *pb.RoutingRule) info {
 		}
 		return ""
 	}
-	named := false // titled by an application or a website
+	named := false         // titled by an application or a website
+	networkTitled := false // so the summary doesn't say the network again
 	switch {
 	case m["process"] != nil:
 		if l := list("process"); len(l) > 0 {
@@ -121,9 +124,37 @@ func ruleInfo(r *pb.RoutingRule) info {
 		if l := list("port"); len(l) > 0 {
 			out.icon = iconHash
 			out.title = l[0] + more(l)
+			break
+		}
+		fallthrough
+	case m["protocol"] != nil:
+		if l := list("protocol"); len(l) > 0 {
+			out.icon = iconLayers
+			out.title = rulename.Word("protocol", l[0]) + more(l)
+			break
+		}
+		fallthrough
+	case m["source"] != nil:
+		if l := list("source"); len(l) > 0 {
+			out.icon = iconLayers
+			out.title = rulename.Word("source", l[0]) + more(l)
+			break
+		}
+		fallthrough
+	case m["sourcePort"] != nil:
+		if l := list("sourcePort"); len(l) > 0 {
+			out.icon = iconHash
+			out.title = rulename.Word("sourcePort", l[0]) + more(l)
+			break
+		}
+		fallthrough
+	case m["network"] != nil:
+		if l := list("network"); len(l) > 0 {
+			out.icon, networkTitled = iconShuffle, true
+			out.title = strings.ToUpper(strings.Join(l, "/"))
 		}
 	}
-	if n := list("network"); len(n) > 0 {
+	if n := list("network"); len(n) > 0 && !networkTitled {
 		out.summary = strings.TrimSpace(out.summary + " " + strings.ToUpper(strings.Join(n, "/")))
 	}
 	if named {

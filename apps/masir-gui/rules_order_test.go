@@ -365,47 +365,19 @@ func TestOlderDaemonListsRulesWithoutMoves(t *testing.T) {
 	}
 }
 
-// A rule added, renamed or removed here shows before the list is fetched again. A move made
+// A rule added or removed here shows before the list is fetched again. A move made
 // meanwhile knows of it.
 func TestRuleEditsKeepTheOrderOfAMove(t *testing.T) {
 	o := orderedList{daemon: []string{"a", "b", "c"}, pending: []orderMove{{[]string{"c"}, "a"}}}
-	o.edited("", "new")
-	o.edited("", "new") // a refresh brought it first
+	o.added("new")
+	o.added("new") // a refresh brought it first
 	if got := strings.Join(o.order(), " "); got != "new c a b" {
 		t.Fatalf("after adding a rule: %s", got)
 	}
-	o.edited("c", "sea")
-	o.edited("a", "ay")
-	if got := strings.Join(o.order(), " "); got != "new sea ay b" {
-		t.Fatalf("after renaming the rule moved and its neighbour: %s", got)
-	}
 	o.forget("b")
 	o.forget("gone")
-	if got := strings.Join(o.order(), " "); got != "new sea ay" {
+	if got := strings.Join(o.order(), " "); got != "new c a" {
 		t.Fatalf("after removing a rule: %s", got)
-	}
-}
-
-// The list may come with a rule's new name before the answer to the save does.
-func TestAMoveFollowsARuleRenamedByARefresh(t *testing.T) {
-	a, d, _ := orderedRules(t)
-	a.editRule(a.ruleByTag("bank"))
-	a.rulePage.name = "savings"
-	release := held(a)
-	a.moveOrder(&a.ruleOrder, orderMove{[]string{"shop"}, "bank"})
-	move := release
-	release = held(a)
-	a.saveRule()
-	post := a.post
-	var answer func()
-	a.post = func(fn func()) { answer = fn }
-	release()
-	a.post, a.async = post, func(fn func()) { fn() }
-	a.refreshLists()
-	answer()
-	move()
-	if shownRules(a) != "ports shop savings music iran" || strings.Join(ruleTags(d.rules), " ") != shownRules(a) || len(a.notices) != 0 {
-		t.Fatalf("rules %s, the daemon's %v, sent %q, notices %q", shownRules(a), ruleTags(d.rules), d.moves, a.notices)
 	}
 }
 

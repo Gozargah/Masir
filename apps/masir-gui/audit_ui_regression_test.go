@@ -22,7 +22,6 @@ func TestImportCompletionDoesNotPopRuleEditorDraft(t *testing.T) {
 	}
 	a.goBack()
 	a.newRule()
-	a.rulePage.name = "draft"
 	a.rulePage.values["port"] = "443"
 	a.open, a.query, a.scrollToSubID = sectionRules, "keep", "keep-sub"
 	a.refreshUI()
@@ -30,8 +29,8 @@ func TestImportCompletionDoesNotPopRuleEditorDraft(t *testing.T) {
 		t.Fatalf("setup failed: path=%s", a.path)
 	}
 	pending[0]()
-	if a.path != ruleEditPath || a.rulePage.name != "draft" || a.rulePage.values["port"] != "443" {
-		t.Fatalf("import completion disturbed the rule draft: path=%s name=%q port=%q", a.path, a.rulePage.name, a.rulePage.values["port"])
+	if a.path != ruleEditPath || a.rulePage.values["port"] != "443" {
+		t.Fatalf("import completion disturbed the rule draft: path=%s port=%q", a.path, a.rulePage.values["port"])
 	}
 	if a.open != sectionRules || a.query != "keep" || a.scrollToSubID != "keep-sub" {
 		t.Fatalf("background import changed main-page list state: open=%v query=%q scroll=%q", a.open, a.query, a.scrollToSubID)
@@ -52,13 +51,12 @@ func TestImportCompletionAfterPanelReopenDoesNotPopNewDraft(t *testing.T) {
 	a.addSubscription()
 	a.resetForOpen()
 	a.newRule()
-	a.rulePage.name = "fresh"
 	a.rulePage.values["domain"] = "domain:fresh.test"
 	a.open, a.query, a.scrollToSubID = sectionRules, "keep", "keep-sub"
 	a.refreshUI()
 	pending[0]()
-	if a.path != ruleEditPath || a.rulePage.name != "fresh" || a.rulePage.values["domain"] != "domain:fresh.test" {
-		t.Fatalf("stale import completion popped the new editor: path=%s name=%q domain=%q", a.path, a.rulePage.name, a.rulePage.values["domain"])
+	if a.path != ruleEditPath || a.rulePage.values["domain"] != "domain:fresh.test" {
+		t.Fatalf("stale import completion popped the new editor: path=%s domain=%q", a.path, a.rulePage.values["domain"])
 	}
 	if a.open != sectionRules || a.query != "keep" || a.scrollToSubID != "keep-sub" {
 		t.Fatalf("stale import completion changed main-page state: open=%v query=%q scroll=%q", a.open, a.query, a.scrollToSubID)
@@ -96,8 +94,6 @@ func TestStaleRuleSaveDoesNotPopNewDraft(t *testing.T) {
 	a.rules.rules = append(a.rules.rules, old)
 	a.refreshUI()
 	a.editRule(old)
-	a.rulePage.name = "old"
-	a.refreshUI()
 	var pending []func()
 	a.async = func(fn func()) { pending = append(pending, fn) }
 	a.refreshUI()
@@ -107,13 +103,12 @@ func TestStaleRuleSaveDoesNotPopNewDraft(t *testing.T) {
 	}
 	a.resetForOpen()
 	a.newRule()
-	a.rulePage.name = "fresh"
 	a.rulePage.values["port"] = "443"
 	a.open, a.query, a.scrollToSubID = sectionRules, "keep", "keep-sub"
 	a.refreshUI()
 	pending[0]()
-	if a.path != ruleEditPath || a.rulePage.name != "fresh" || a.rulePage.values["port"] != "443" {
-		t.Fatalf("stale save completion popped the new draft: path=%s name=%q port=%q", a.path, a.rulePage.name, a.rulePage.values["port"])
+	if a.path != ruleEditPath || a.rulePage.values["port"] != "443" {
+		t.Fatalf("stale save completion popped the new draft: path=%s port=%q", a.path, a.rulePage.values["port"])
 	}
 	if a.open != sectionRules || a.query != "keep" || a.scrollToSubID != "keep-sub" {
 		t.Fatalf("stale save completion changed main-page state: open=%v query=%q scroll=%q", a.open, a.query, a.scrollToSubID)
@@ -171,7 +166,7 @@ func TestRuleDetailsSwitchRevertsAfterRefusedToggle(t *testing.T) {
 	}
 }
 
-func TestRenameUpdatesDetailsReview(t *testing.T) {
+func TestEditUpdatesDetailsReview(t *testing.T) {
 	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
@@ -181,7 +176,6 @@ func TestRenameUpdatesDetailsReview(t *testing.T) {
 	a.refreshUI()
 	a.openRule(old)
 	a.editRule(old)
-	a.rulePage.name = "renamed"
 	a.rulePage.values["domain"] = "domain:new.test"
 	a.refreshUI()
 	a.saveRule()
@@ -189,10 +183,10 @@ func TestRenameUpdatesDetailsReview(t *testing.T) {
 		t.Fatalf("save failed: path=%s err=%s", a.path, a.rulePage.err)
 	}
 	a.refreshUI()
-	if a.ruleReview.original != "renamed" || a.ruleReview.values["domain"] != "domain:new.test" {
+	if a.ruleReview.original != "old" || a.ruleReview.values["domain"] != "domain:new.test" {
 		t.Fatalf("details review stayed stale: original=%q domain=%q", a.ruleReview.original, a.ruleReview.values["domain"])
 	}
-	if a.rulePage.original != "renamed" || a.rulePage.values["domain"] != "domain:new.test" {
+	if a.rulePage.original != "old" || a.rulePage.values["domain"] != "domain:new.test" {
 		t.Fatalf("details page stayed stale: original=%q domain=%q", a.rulePage.original, a.rulePage.values["domain"])
 	}
 	tt := tester(a)
@@ -235,7 +229,6 @@ func TestRuleEditorDisablesFieldsDuringSave(t *testing.T) {
 		prepare     func(a *app)
 		read        func(a *app) string
 	}{
-		{"name", "Rule name", func(*app) {}, func(a *app) string { return a.rulePage.name }},
 		{"port", "Ports or ranges", func(a *app) {
 			a.rulePage.expanded = "port"
 		}, func(a *app) string { return a.rulePage.values["port"] }},
@@ -261,7 +254,6 @@ func TestRuleEditorDisablesFieldsDuringSave(t *testing.T) {
 			a := newTestApp(f.fakeDaemon)
 			a.d = f
 			a.newRule()
-			a.rulePage.name = "old"
 			a.rulePage.values["port"] = "443"
 			tc.prepare(a)
 			a.refreshUI()
@@ -463,11 +455,10 @@ func TestSubscriptionRemovalBlocksBackAndStaleCompletionDoesNotPop(t *testing.T)
 	}
 	a.resetForOpen()
 	a.newRule()
-	a.rulePage.name = "fresh"
 	a.rulePage.values["port"] = "443"
 	a.refreshUI()
 	pending[0]()
-	if a.path != ruleEditPath || a.rulePage.name != "fresh" || a.rulePage.values["port"] != "443" {
-		t.Fatalf("stale removal completion popped the new draft: path=%s name=%q", a.path, a.rulePage.name)
+	if a.path != ruleEditPath || a.rulePage.values["port"] != "443" {
+		t.Fatalf("stale removal completion popped the new draft: path=%s port=%q", a.path, a.rulePage.values["port"])
 	}
 }

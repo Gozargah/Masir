@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/route"
+	"github.com/Gozargah/Masir/libs/masir-core/rulename"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
 
@@ -136,15 +136,6 @@ func (m ruleMatch) describe() [][2]string {
 		}
 	}
 	return rows
-}
-
-func (m ruleMatch) firstFriendly() string {
-	for _, k := range matcherKinds {
-		if vals := m.values(k.key); len(vals) > 0 {
-			return ui.StripANSI(friendly(vals[0]))
-		}
-	}
-	return "rule"
 }
 
 // matchFromFlags applies matcher flags to m: replacing each given key, or adding to it
@@ -486,14 +477,13 @@ func cmdRulesAdd(a args) error {
 		all, _ = getNodes()
 	}
 
+	// Nobody is asked for a name: one is made from the rule, and `rules edit --rename`
+	// changes it. The line that says the rule was added says it.
 	name := a.str("name")
 	if name == "" {
-		name = uniqueName(slug(match.firstFriendly()+"-"+targetWord(target, all)), rules)
-		if interactive {
-			if name, err = ui.Text("Rule name", name, validateRuleName(rules, "")); err != nil {
-				return err
-			}
-		}
+		name = rulename.New(match.json(), ruleWhere(target, all), func(n string) bool {
+			return slices.ContainsFunc(rules, func(r *pb.RoutingRule) bool { return r.RuleTag == n })
+		})
 	} else if err := validateRuleName(rules, "")(name); err != nil {
 		return err
 	}
@@ -864,39 +854,15 @@ func outboundText(tag string, st *pb.Status, all []subNodes) string {
 	return ui.Magenta(tag)
 }
 
-func targetWord(target string, all []subNodes) string {
-	if strings.HasPrefix(target, "config:") {
-		if _, cfg, ok := findNode(all, strings.TrimPrefix(target, "config:")); ok {
+// ruleWhere is where a new rule sends its traffic, as its name says it: the target, or the
+// name of the server it is pinned to.
+func ruleWhere(target string, all []subNodes) string {
+	if ref, ok := strings.CutPrefix(target, "config:"); ok {
+		if _, cfg, ok := findNode(all, ref); ok {
 			return cfg.Name
 		}
-		return "pinned"
 	}
-	return strings.TrimPrefix(target, "outbound:")
-}
-
-var nonSlug = regexp.MustCompile(`[^a-z0-9]+`)
-
-func slug(s string) string {
-	s = nonSlug.ReplaceAllString(strings.ToLower(ui.StripANSI(s)), "-")
-	s = strings.Trim(s, "-")
-	if len(s) > 40 {
-		s = strings.Trim(s[:40], "-")
-	}
-	if s == "" || strings.HasPrefix(s, "masir-") {
-		s = "rule-" + s
-	}
-	return strings.TrimSuffix(s, "-")
-}
-
-func uniqueName(base string, rules []*pb.RoutingRule) string {
-	taken := func(n string) bool {
-		return slices.ContainsFunc(rules, func(r *pb.RoutingRule) bool { return r.RuleTag == n })
-	}
-	name := base
-	for i := 2; taken(name); i++ {
-		name = fmt.Sprintf("%s-%d", base, i)
-	}
-	return name
+	return target
 }
 
 func validateRuleName(rules []*pb.RoutingRule, self string) func(string) error {

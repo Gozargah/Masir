@@ -367,21 +367,25 @@ func (a *app) ruleContent(p palette, it ruleListItem) {
 	ui.Row().Style(style.Gap(tw(2.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0), style.MarginEnd(tw(1.5))).Children(func() {
 		iconTile(p, func() { a.rulePicture(p, info, tw(7), 18) })
 		ui.Row().Style(style.Gap(tw(1.5)), style.Align(style.Center), style.Grow(1), style.Basis(0), style.MinWidth(0)).Children(func() {
-			ui.DynamicOn(func() string {
-				a.uiIcons.Get()
-				if info.appPath != "" {
-					if name, _ := a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) }); name != "" {
-						return name
-					}
-				}
-				return info.title
-			}, func(title string) { ltrLabel(title, sizeBody, 18, 500, p.text) })
+			ui.DynamicOn(func() string { return a.ruleTitle(info) }, func(title string) { ltrLabel(title, sizeBody, 18, 500, p.text) })
 			if info.summary != "" {
 				mono("· "+info.summary, sizeCaption, 14, 400, p.muted).Style(style.SingleLine(true), style.NoShrink(true))
 			}
 		})
 	})
 	a.ruleDestinationBadge(p, r)
+}
+
+// ruleTitle is what a rule is called on screen: what it matches, an application by the
+// name it gives itself once that is read.
+func (a *app) ruleTitle(info info) string {
+	a.uiIcons.Get()
+	if info.appPath != "" {
+		if name, _ := a.apps.lookupRead(info.appPath, a.async, func() { a.post(func() { bump(a.uiIcons) }) }); name != "" {
+			return name
+		}
+	}
+	return info.title
 }
 
 // rulePicture is what a rule matches, in a tile of size: an application, a flag, a website, or
