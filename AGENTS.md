@@ -358,6 +358,13 @@ subscriptions while smoke-testing unless that is the change under test.
   `listState.Group`, so a row is dropped only in its own group;
   `patches/mygo-list-reorder-within.patch` (`ListElement.ReorderWithin`, called from
   `list_group_patched.go`) also has only that group make room, which stock MyGo doesn't.
+- **A rule's page is a few pages over one state.** The editor (`rule_editor_view.go`) shows what is
+  answered, and each answer is picked on a page of its own over it (`rule_pick_view.go`); all of
+  them work on `rulePage`, and all are drawn by `ruleLayout`, which measures them. Give every
+  `ruleRow` its real height: the page opens as tall as its rows say, with only those in view built.
+  `ruleKinds` has the one set of names for conditions. A country is two rules, because websites and
+  addresses in one rule would both have to match: they go through `AddRules`, both or neither.
+  Another part of the app opens a rule it knows something about with `newRuleAbout`.
 - **"Everything else" is the last rule, and no rule.** It shows the daemon's fallback under the
   rules (`everything_else.go`), outside the list, so it can't be dragged or removed and stays in
   view. The rules list is shorter by its height (`maxRuleListHeight`), so the panel is as tall

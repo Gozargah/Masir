@@ -24,7 +24,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 				a.openSubscription("s1")
 			case "target":
 				a.newRule()
-				a.rulePage.expanded = "destination"
+				a.openRulePage(ruleServerPath)
 			}
 			opened := ""
 			openFileIn = func(path string) error { opened = path; return nil }
@@ -38,7 +38,7 @@ func TestServerContextMenuOpensOnlyItsJSON(t *testing.T) {
 			tt.Advance(time.Second)
 			action := "Use United Kingdom"
 			if page == "target" {
-				action = "Pin marzban United Kingdom"
+				action = "Use marzban United Kingdom"
 			}
 			if err := tt.RightClick(action); err != nil {
 				t.Fatal(err)

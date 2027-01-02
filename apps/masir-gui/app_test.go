@@ -574,11 +574,11 @@ func TestAnUnloadedServerListIsNotAnEmptyOne(t *testing.T) {
 		}
 	})
 	t.Run("rule destination", func(t *testing.T) {
-		const hint = "Add a config to pin a specific server."
+		const hint = "Add a config to pick a server of its own."
 		for _, servers := range []bool{true, false} {
 			a, release := loading(servers)
 			a.newRule()
-			a.toggleRuleAccordion("destination")
+			a.openRulePage(ruleServerPath)
 			tt := tester(a)
 			tt.Advance(time.Second)
 			if tt.HasText(hint) || !tt.HasText(waiting) {

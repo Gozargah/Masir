@@ -100,11 +100,11 @@ type app struct {
 	favouritesRev        uint64
 	ruleDestinationQuery string
 	ruleServerFolds      serverSearchFolds
-	ruleReview           rulePageState
 	rulePage             rulePageState
-	ruleDraft            *rulePageState // a rule left half written when the panel closed
-	ruleCovered          bool           // another page was opened over the rule editor
-	ruleSession          uint64         // counts the rule pages opened and the panel's sessions
+	ruleDraft            *rulePageState        // a rule left half written when the panel closed
+	ruleCovered          bool                  // another page was opened over the rule editor
+	ruleSession          uint64                // counts the rule pages opened and the panel's sessions
+	ruleHeights          map[pagePath]*float32 // how tall the rule pages were drawn
 	ruleApps             ruleAppState
 	ruleGeo              ruleGeoState
 	ruleGeoIP            ruleGeoState
@@ -739,10 +739,6 @@ func (a *app) refreshLists() {
 				a.rules.rules = rules
 				a.rulesMetas = metas
 				a.rulesRev++
-				if r := a.ruleByTag(a.ruleReview.original); r != nil {
-					a.ruleReview = decodeRule(r)
-					a.ruleReview.more = true
-				}
 				for tag := range a.swipes {
 					if _, ok := metas[tag]; !ok {
 						delete(a.swipes, tag)

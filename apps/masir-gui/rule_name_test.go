@@ -172,28 +172,6 @@ func TestRuleEditorAsksForNoName(t *testing.T) {
 	}
 }
 
-// The Rule page is titled as the row is, and says the name commands take under it.
-func TestRulePageShowsWhatTheRuleMatchesAndItsName(t *testing.T) {
-	a := newTestApp(ukServers())
-	r := &pb.RoutingRule{RuleTag: "claude-code-armenia", RuleJson: `{"domain":["domain:claude.ai","domain:anthropic.com"]}`, Target: "direct"}
-	a.rules.rules = append(a.rules.rules, r)
-	a.openRule(r)
-	tt := tester(a)
-	for _, text := range []string{ltr("claude.ai +1"), "CLI name", "claude-code-armenia"} {
-		if !tt.HasText(text) {
-			t.Errorf("the page lacks %q: %q", text, tt.Texts())
-		}
-	}
-	// Xray JSON can match things that make no title; then the name is all there is.
-	odd := &pb.RoutingRule{RuleTag: "only-attrs", RuleJson: `{"attrs":{":method":"GET"}}`, Target: "direct"}
-	a.rules.rules = append(a.rules.rules, odd)
-	a.openRule(odd)
-	tt = tester(a)
-	if !tt.HasText(ltr("only-attrs")) || tt.HasText("CLI name") {
-		t.Errorf("a rule with nothing to title it: %q", tt.Texts())
-	}
-}
-
 func TestRulesAreTitledByWhatTheyMatch(t *testing.T) {
 	for _, tc := range []struct{ match, title, summary string }{
 		{`{"network":"udp"}`, "UDP", ""},

@@ -12,6 +12,7 @@ func TestAFailureAfterThePanelClosedIsReported(t *testing.T) {
 		a := newTestApp(f.fakeDaemon)
 		a.d = f
 		a.editRule(a.ruleByTag("r2"))
+		a.rulePage.target = "block"
 		return a
 	}
 	subscription := func(t *testing.T) *app {

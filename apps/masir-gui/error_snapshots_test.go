@@ -258,7 +258,8 @@ func TestErrorSnapshots(t *testing.T) {
 			a.newRule()
 			a.rulePage.target = "direct"
 			a.rulePage.values["ip"] = "10.0.0.0/8"
-			a.rulePage.expanded, a.rulePage.domainMode, a.rulePage.entry = "domain", 1, "intranet.exam"
+			a.openRulePick("domain")
+			a.rulePage.pick.text = "intranet.exam"
 			(&shell{a: a}).stop()
 			a.newRule()
 		}},
@@ -266,10 +267,10 @@ func TestErrorSnapshots(t *testing.T) {
 			unloaded(a)
 			a.toggle(sectionServers)
 		}},
-		{ID: "53", View: "Rule editor", Title: "Destination opened before the servers arrived", Source: "rule_destination.go", setup: func(a *app) {
+		{ID: "53", View: "Rule editor", Title: "Server page opened before the servers arrived", Source: "rule_pick_view.go", setup: func(a *app) {
 			unloaded(a)
 			a.newRule()
-			a.toggleRuleAccordion("destination")
+			a.openRulePage(ruleServerPath)
 		}},
 		{ID: "54", View: "Onboarding", Title: "Last step before the servers arrived", Source: "onboarding_view.go", setup: func(a *app) {
 			unloaded(a)

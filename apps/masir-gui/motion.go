@@ -220,8 +220,8 @@ func (a *app) restHeight() float32 {
 }
 
 func (a *app) subHeight() float32 {
-	if a.lastSub == ruleEditPath && a.rulePage.editHeight > 0 {
-		return a.rulePage.editHeight
+	if h := a.ruleHeight(a.lastSub); h != nil && *h > 0 {
+		return *h
 	}
 	if a.lastSub == addSubscriptionPath && a.importHeight > 0 {
 		return a.importHeight

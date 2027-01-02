@@ -94,6 +94,7 @@ func TestStaleRuleSaveDoesNotPopNewDraft(t *testing.T) {
 	a.rules.rules = append(a.rules.rules, old)
 	a.refreshUI()
 	a.editRule(old)
+	a.rulePage.target = "direct"
 	var pending []func()
 	a.async = func(fn func()) { pending = append(pending, fn) }
 	a.refreshUI()
@@ -130,74 +131,6 @@ func switchKnobSide(tt *ui.Tester, sw ui.Rect) string {
 	return "right"
 }
 
-func TestRuleDetailsSwitchRevertsAfterRefusedToggle(t *testing.T) {
-	f := ukServers()
-	f.failEnable = errFake
-	a := newTestApp(f)
-	a.openRule(a.ruleByTag("r1"))
-	release := held(a)
-	tt := tester(a)
-	tt.Resize(float32(panelWidth), 600)
-	tt.Frame()
-	tt.Frame()
-	sw, ok := tt.Find("Enable rule")
-	if !ok {
-		t.Fatalf("switch not found: %v", tt.Texts())
-	}
-	if got := switchKnobSide(tt, sw); got != "right" {
-		t.Fatalf("initial knob side = %s, want right", got)
-	}
-	if err := tt.Click("Enable rule"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	tt.Frame()
-	if got := switchKnobSide(tt, sw); got != "left" {
-		t.Fatalf("optimistic knob side = %s, want left", got)
-	}
-	release()
-	tt.Frame()
-	tt.Frame()
-	if got := switchKnobSide(tt, sw); got != "right" {
-		t.Fatalf("knob side after refused toggle = %s, want right", got)
-	}
-	if r := a.ruleByTag("r1"); r == nil || r.Disabled {
-		t.Fatalf("daemon rule changed despite failure: %+v", r)
-	}
-}
-
-func TestEditUpdatesDetailsReview(t *testing.T) {
-	f := &ruleEditorDaemon{fakeDaemon: ukServers()}
-	a := newTestApp(f.fakeDaemon)
-	a.d = f
-	a.refreshUI()
-	old := &pb.RoutingRule{RuleTag: "old", RuleJson: `{"domain":["domain:old.test"]}`, Target: "direct"}
-	a.rules.rules = append(a.rules.rules, old)
-	a.refreshUI()
-	a.openRule(old)
-	a.editRule(old)
-	a.rulePage.values["domain"] = "domain:new.test"
-	a.refreshUI()
-	a.saveRule()
-	if a.path != ruleDetailsPath {
-		t.Fatalf("save failed: path=%s err=%s", a.path, a.rulePage.err)
-	}
-	a.refreshUI()
-	if a.ruleReview.original != "old" || a.ruleReview.values["domain"] != "domain:new.test" {
-		t.Fatalf("details review stayed stale: original=%q domain=%q", a.ruleReview.original, a.ruleReview.values["domain"])
-	}
-	if a.rulePage.original != "old" || a.rulePage.values["domain"] != "domain:new.test" {
-		t.Fatalf("details page stayed stale: original=%q domain=%q", a.rulePage.original, a.rulePage.values["domain"])
-	}
-	tt := tester(a)
-	tt.Resize(float32(panelWidth), 600)
-	tt.Frame()
-	tt.Frame()
-	if !tt.HasText("new.test") || tt.HasText("old.test") {
-		t.Fatalf("details shows stale conditions: %v", tt.Texts())
-	}
-}
-
 func TestRuleMetaRefreshesForTargetChange(t *testing.T) {
 	f := ukServers()
 	a := newTestApp(f)
@@ -220,65 +153,6 @@ func TestRuleMetaRefreshesForTargetChange(t *testing.T) {
 	m = a.metaFor(r)
 	if !strings.Contains(m.search, "block") || strings.Contains(m.search, "proxy") {
 		t.Fatalf("indexed meta search stale after target change: %q", m.search)
-	}
-}
-
-func TestRuleEditorDisablesFieldsDuringSave(t *testing.T) {
-	cases := []struct {
-		name, field string
-		prepare     func(a *app)
-		read        func(a *app) string
-	}{
-		{"port", "Ports or ranges", func(a *app) {
-			a.rulePage.expanded = "port"
-		}, func(a *app) string { return a.rulePage.values["port"] }},
-		{"domain", "Domain or pattern", func(a *app) {
-			a.rulePage.expanded = "domain"
-			a.rulePage.domainMode = 1
-			a.rulePage.values["domain"] = "domain:old.test"
-		}, func(a *app) string { return a.rulePage.values["domain"] }},
-		{"ip", "IP addresses or ranges", func(a *app) {
-			a.rulePage.expanded = "ip"
-			a.rulePage.ipMode = 1
-			a.rulePage.values["ip"] = "1.1.1.1"
-		}, func(a *app) string { return a.rulePage.values["ip"] }},
-		{"process", "Application paths", func(a *app) {
-			a.rulePage.expanded = "process"
-			a.ruleApps.tab = ruleAppsManual
-			a.rulePage.values["process"] = "/Applications/Browser.app/"
-		}, func(a *app) string { return a.rulePage.values["process"] }},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			f := &ruleEditorDaemon{fakeDaemon: ukServers()}
-			a := newTestApp(f.fakeDaemon)
-			a.d = f
-			a.newRule()
-			a.rulePage.values["port"] = "443"
-			tc.prepare(a)
-			a.refreshUI()
-			tt := tester(a)
-			tt.Resize(float32(panelWidth), 620)
-			tt.Frame()
-			tt.Frame()
-			var pending []func()
-			a.async = func(fn func()) { pending = append(pending, fn) }
-			a.refreshUI()
-			if err := tt.Click("Save rule changes"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if !a.rulePage.busy || len(pending) == 0 {
-				t.Fatalf("save did not start: busy=%v pending=%d", a.rulePage.busy, len(pending))
-			}
-			before := tc.read(a)
-			_ = tt.Click(tc.field)
-			tt.Type(" changed")
-			tt.Frame()
-			if got := tc.read(a); got != before {
-				t.Fatalf("%s changed during save: got %q, want %q", tc.name, got, before)
-			}
-		})
 	}
 }
 
@@ -317,59 +191,6 @@ func TestSubscriptionEditDisablesFieldsDuringSave(t *testing.T) {
 	pending[0]()
 	if f.edited == nil || f.edited.GetName() != "Old" || f.edited.GetUrl() != "https://example.com/sub" || f.edited.GetCustomUpdateIntervalMinutes() != 60 {
 		t.Fatalf("request was not the pre-typing snapshot: %+v", f.edited)
-	}
-}
-
-func TestNetworkTCPAndUDPDisplaysAny(t *testing.T) {
-	for _, raw := range []string{`{"network":["tcp","udp"]}`, `{"network":"tcp,udp"}`} {
-		st := decodeRule(&pb.RoutingRule{RuleJson: raw})
-		if got := st.conditionSummary("network"); got != "Any" {
-			t.Fatalf("%s summary = %q, want Any", raw, got)
-		}
-	}
-	one := decodeRule(&pb.RoutingRule{RuleJson: `{"network":"tcp"}`})
-	if got := one.conditionSummary("network"); got != "tcp" {
-		t.Fatalf("single network summary = %q, want tcp", got)
-	}
-}
-
-func TestRejectedAppPathSelectionUnchecksRow(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.newRule()
-	appPickerTestFixture(a)
-	a.ruleApps.all[0].Path += "\n"
-	a.refreshUI()
-	a.filterRuleApps()
-	tt := tester(a)
-	tt.Resize(float32(panelWidth), 620)
-	tt.Frame()
-	tt.Frame()
-	if tt.Checked("Select Browser") {
-		t.Fatal("row started checked")
-	}
-	if err := tt.Click("Select Browser"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if tt.Checked("Select Browser") {
-		t.Fatal("row stayed checked after rejecting the path")
-	}
-	if len(a.ruleApps.selected) != 0 || a.rulePage.values["process"] != "" || a.ruleApps.err == "" {
-		t.Fatalf("invalid path changed state: selected=%v process=%q err=%q", a.ruleApps.selected, a.rulePage.values["process"], a.ruleApps.err)
-	}
-}
-
-func TestResetToAnyClearsEntryDraft(t *testing.T) {
-	a := newTestApp(ukServers())
-	a.newRule()
-	a.rulePage.expanded = "domain"
-	a.rulePage.domainMode = 1
-	a.rulePage.values["domain"] = "domain:old.test"
-	a.rulePage.entry = "typed.example"
-	a.refreshUI()
-	a.resetRuleCondition("domain")
-	if a.rulePage.values["domain"] != "" || a.rulePage.entry != "" {
-		t.Fatalf("reset kept draft: domain=%q entry=%q", a.rulePage.values["domain"], a.rulePage.entry)
 	}
 }
 

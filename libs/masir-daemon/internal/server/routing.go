@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/compose"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
@@ -35,11 +38,10 @@ func (s *Server) ListRoutingRules(ctx context.Context, _ *pb.ListRoutingRulesReq
 }
 
 func (s *Server) AddRouting(ctx context.Context, req *pb.AddRoutingRequest) (*pb.AddRoutingResponse, error) {
-	t, err := s.parseTarget(req.Target)
+	t, err := s.newRuleTarget(req.Target, req.WhenMissing)
 	if err != nil {
 		return nil, err
 	}
-	t.BlockIfMissing = t.Kind == store.TargetConfig && req.WhenMissing != pb.MissingServer_MISSING_SERVER_USE_SELECTED
 	err = s.change(ctx, "rule added: "+req.RuleTag, func(st *store.State) error {
 		return st.AddRule(req.RuleTag, []byte(req.RuleJson), t, req.Prepend)
 	})
@@ -52,6 +54,44 @@ func (s *Server) AddRouting(ctx context.Context, req *pb.AddRoutingRequest) (*pb
 		"prepend":     req.Prepend,
 	})
 	return &pb.AddRoutingResponse{}, nil
+}
+
+// AddRules adds the rules in one change, so the first error leaves none of them.
+func (s *Server) AddRules(ctx context.Context, req *pb.AddRulesRequest) (*pb.AddRulesResponse, error) {
+	if len(req.Rules) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "no rules to add")
+	}
+	tags, targets := make([]string, len(req.Rules)), make([]store.Target, len(req.Rules))
+	for i, r := range req.Rules {
+		t, err := s.newRuleTarget(r.Target, r.WhenMissing)
+		if err != nil {
+			return nil, err
+		}
+		tags[i], targets[i] = r.RuleTag, t
+	}
+	err := s.change(ctx, "rules added: "+strings.Join(tags, ", "), func(st *store.State) error {
+		for n := range req.Rules {
+			i := n
+			if req.Prepend {
+				i = len(req.Rules) - 1 - n // the last one first, so the first one ends on top
+			}
+			if err := st.AddRule(tags[i], []byte(req.Rules[i].RuleJson), targets[i], req.Prepend); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range req.Rules {
+		s.track("rule_added", map[string]any{
+			"matchers":    matcherKinds(r.RuleJson),
+			"target_kind": targetKind(r.Target),
+			"prepend":     req.Prepend,
+		})
+	}
+	return &pb.AddRulesResponse{}, nil
 }
 
 func (s *Server) RemoveRouting(ctx context.Context, req *pb.RemoveRoutingRequest) (*pb.RemoveRoutingResponse, error) {
@@ -169,6 +209,17 @@ func (s *Server) parseTarget(raw string) (store.Target, error) {
 		}
 		t.Name = c.Name
 	}
+	return t, nil
+}
+
+// newRuleTarget is parseTarget for a rule being added, which blocks once its server is
+// gone unless the request says otherwise.
+func (s *Server) newRuleTarget(raw string, missing pb.MissingServer) (store.Target, error) {
+	t, err := s.parseTarget(raw)
+	if err != nil {
+		return store.Target{}, err
+	}
+	t.BlockIfMissing = t.Kind == store.TargetConfig && missing != pb.MissingServer_MISSING_SERVER_USE_SELECTED
 	return t, nil
 }
 

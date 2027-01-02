@@ -1,15 +1,30 @@
 package main
 
-import masirstyle "github.com/egoist/mygo/style"
+import (
+	"strings"
 
-import "github.com/egoist/mygo/ui"
+	masirstyle "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+)
 
 // pagePath is where a page lives in the router, and its key in the table below.
 type pagePath string
 
 const (
-	ruleDetailsPath         pagePath = "/rules/details"
 	ruleEditPath            pagePath = "/rules/edit"
+	ruleAppPath             pagePath = "/rules/edit/app"
+	ruleWebsitePath         pagePath = "/rules/edit/website"
+	ruleMatchPath           pagePath = "/rules/edit/match"
+	ruleCountryPath         pagePath = "/rules/edit/country"
+	ruleCountryPartPath     pagePath = "/rules/edit/country/part"
+	ruleAddressPath         pagePath = "/rules/edit/address"
+	rulePortPath            pagePath = "/rules/edit/port"
+	ruleTrafficPath         pagePath = "/rules/edit/traffic"
+	ruleDevicePath          pagePath = "/rules/edit/device"
+	ruleSourcePortPath      pagePath = "/rules/edit/source-port"
+	ruleMorePath            pagePath = "/rules/edit/more"
+	ruleServerPath          pagePath = "/rules/edit/server"
+	ruleMissingPath         pagePath = "/rules/edit/missing"
 	subscriptionsPath       pagePath = "/subscriptions"
 	subscriptionDetailsPath pagePath = "/subscriptions/details"
 	mainPath                pagePath = "/"
@@ -49,8 +64,20 @@ func init() {
 			build:  (*app).mainView,
 			main:   true,
 		},
-		{path: ruleDetailsPath, title: "Rule", height: 560, build: (*app).ruleDetailsView},
-		{path: ruleEditPath, title: "Edit Rule", height: 620, build: (*app).ruleEditView},
+		{path: ruleEditPath, title: "Rule", height: ruleEditHeight, build: (*app).ruleEditView},
+		{path: ruleAppPath, title: "Which app?", height: rulePickHeight, build: (*app).ruleAppView},
+		{path: ruleWebsitePath, title: "Which website?", height: rulePickHeight, build: (*app).ruleWebsiteView},
+		{path: ruleMatchPath, title: "How does it match?", height: rulePickHeight, build: (*app).ruleMatchView},
+		{path: ruleCountryPath, title: "Which country?", height: rulePickHeight, build: (*app).ruleCountryView},
+		{path: ruleCountryPartPath, title: "Which part of it?", height: rulePickHeight, build: (*app).ruleCountryPartView},
+		{path: ruleAddressPath, title: "Which address?", height: rulePickHeight, build: (*app).ruleAddressView},
+		{path: rulePortPath, title: "Which port?", height: rulePickHeight, build: (*app).rulePortView},
+		{path: ruleTrafficPath, title: "Which kind of traffic?", height: rulePickHeight, build: (*app).ruleTrafficView},
+		{path: ruleDevicePath, title: "Which device?", height: rulePickHeight, build: (*app).ruleDeviceView},
+		{path: ruleSourcePortPath, title: "Which port?", height: rulePickHeight, build: (*app).ruleSourcePortView},
+		{path: ruleMorePath, title: "Only when…", height: rulePickHeight, build: (*app).ruleMoreView},
+		{path: ruleServerPath, title: "Which server?", height: rulePickHeight, build: (*app).ruleServerView},
+		{path: ruleMissingPath, title: "If it's removed", height: rulePickHeight, build: (*app).ruleMissingView},
 		{path: subscriptionsPath, title: "Subscriptions", height: 520, build: (*app).subscriptionsView},
 		{path: subscriptionDetailsPath, title: "Subscription", height: 560, build: (*app).subscriptionDetailsView},
 		{path: renameServerPath, title: "Rename Server", height: renameServerHeight, build: (*app).renameServerView},
@@ -195,8 +222,12 @@ func (a *app) syncPage() {
 			a.motion.detail.x = 1
 		}
 	}
-	// A page pushed over the editor leaves it to come back to; Back leaves it for good.
-	a.ruleCovered = (a.path == ruleEditPath || a.ruleCovered) && pg.path != ruleEditPath && !a.router.CanGoForward()
+	// A page pushed over the editor leaves it to come back to; Back leaves it for good. The
+	// pages it picks on are always over it, Back to one of them too.
+	a.ruleCovered = (a.path == ruleEditPath || a.ruleCovered) && pg.path != ruleEditPath && (isRulePage(pg.path) || !a.router.CanGoForward())
+	if pg.path == ruleEditPath && isRulePage(a.path) {
+		a.rulePage.pick = rulePickState{}
+	}
 	a.setPath(pg.path)
 	if !pg.main {
 		a.lastSub = pg.path
@@ -213,7 +244,7 @@ func (a *app) syncPage() {
 // goBack returns through page history and sizes the window with its page spring.
 func (a *app) goBack() {
 	defer a.refreshUI()
-	if (a.path == ruleEditPath || a.path == ruleDetailsPath) && a.rulePage.busy {
+	if a.path == ruleEditPath && a.rulePage.busy {
 		return
 	}
 	if a.path == editSubscriptionPath {
@@ -233,29 +264,16 @@ func (a *app) goBack() {
 	}
 	a.router.Back()
 	a.syncPage()
-	for a.router.CanGoBack() && a.ruleFinished() {
+	// The editor's own save or removal was answered while another page was over it.
+	if a.path == ruleEditPath && (a.rulePage.saved || a.rulePage.removed) && a.router.CanGoBack() {
 		a.router.Back()
 		a.syncPage()
 	}
 	a.requestHeight()
 }
 
-// ruleFinished reports whether Back has landed on a rule page that its own save or
-// removal would have left, had another page not been over it when the answer came.
-func (a *app) ruleFinished() bool {
-	st := &a.rulePage
-	switch a.path {
-	case ruleEditPath:
-		if st.saved {
-			st.saved = false // the details under a saved editor stay
-			return true
-		}
-		return st.removed
-	case ruleDetailsPath:
-		return st.removed
-	}
-	return false
-}
+// isRulePage reports whether a page is the rule editor or one it picks on.
+func isRulePage(path pagePath) bool { return strings.HasPrefix(string(path), string(ruleEditPath)) }
 
 // pageTransition places the two pages of a router change the way the two
 // hand-placed layers did: the page going out and the one coming in move a full

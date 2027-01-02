@@ -47,7 +47,7 @@ func TestAHalfWrittenRuleSurvivesThePanelClosing(t *testing.T) {
 			kept(t, a, true)
 
 			tt := tester(a)
-			if err := tt.Click("Cancel rule editing"); err != nil {
+			if err := tt.Click("Cancel"); err != nil {
 				t.Fatal(err)
 			}
 			closePanel(a)
@@ -93,12 +93,51 @@ func TestAHalfWrittenRuleSurvivesThePanelClosing(t *testing.T) {
 
 	t.Run("unfinished entry", func(t *testing.T) {
 		a := newApp()
+		// It is in the field of the page that was open, for which the editor is there again.
 		a.newRule()
-		a.rulePage.expanded, a.rulePage.entry = "domain", "intranet.exam"
+		a.openRulePick("domain")
+		a.rulePage.pick.text = "intranet.exam"
 		closePanel(a)
 		a.newRule()
-		if a.rulePage.expanded != "domain" || a.rulePage.entry != "intranet.exam" {
-			t.Fatalf("entry %q in %q", a.rulePage.entry, a.rulePage.expanded)
+		if a.path != ruleEditPath || !a.rulePage.restored {
+			t.Fatalf("on %s, restored %v", a.path, a.rulePage.restored)
+		}
+		a.openRulePick("domain")
+		if a.rulePage.pick.text != "intranet.exam" {
+			t.Fatalf("the field holds %q", a.rulePage.pick.text)
+		}
+		// A word that only searches isn't part of a rule.
+		a.goBack()
+		a.goBack()
+		a.newRule()
+		a.openRulePick("domain")
+		a.rulePage.pick.text = "bank"
+		closePanel(a)
+		if a.ruleDraft != nil {
+			t.Fatalf("kept a search: %+v", a.ruleDraft.pick)
+		}
+	})
+
+	t.Run("on a page over the editor", func(t *testing.T) {
+		a := newApp()
+		a.newRule()
+		write(a)
+		a.openRulePage(ruleMorePath)
+		a.openRulePick("protocol")
+		closePanel(a)
+		a.newRule()
+		kept(t, a, true)
+		tt := tester(a)
+		if !tt.HasText("Picked up where you left off") {
+			t.Fatalf("the page doesn't say so: %q", tt.Texts())
+		}
+		if err := tt.Click("Start over"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		kept(t, a, false)
+		if tt.HasText("Picked up where you left off") || !tt.HasText("WHAT IS IT ABOUT?") {
+			t.Fatalf("the page isn't empty: %q", tt.Texts())
 		}
 	})
 
