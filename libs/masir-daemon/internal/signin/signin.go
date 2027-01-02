@@ -50,6 +50,9 @@ const (
 	// patience is how long the tunnel has before the network is asked. Xray calls its DNS
 	// silent after the same time, when a second connection had its chance too.
 	patience = 2500 * time.Millisecond
+	// fromCache is how soon the tunnel answers what it still knows. Without a word from its
+	// DNS, a later answer is an address that expired, which Xray gives after a second.
+	fromCache = 500 * time.Millisecond
 	// askTime is for the network's DNS server, which is usually the router.
 	askTime = 2 * time.Second
 	// maxServers bounds how many of them get the question.
@@ -122,17 +125,23 @@ func (c *Check) lookup(ctx context.Context, req *dns.Msg, tunnel localdns.Lookup
 			go func(answer chan<- *dns.Msg) { answer <- c.fromNetwork(ctx, req) }(network)
 		}
 	}
-	var failed *reply // what the tunnel said, if that isn't an answer
+	var second *reply // what the tunnel said, if the network's answer is better than that
+	patient := true
 	for {
 		select {
 		case r := <-tunnelled:
-			if r.err == nil && r.msg.Rcode != dns.RcodeServerFailure {
+			answered := r.err == nil && r.msg.Rcode != dns.RcodeServerFailure
+			if answered && (time.Since(began) < fromCache || !c.Silent(began)) {
 				c.noted.Store(false)
 				return r.msg, nil
 			}
-			failed = &r
-			askNetwork() // there is nothing else to wait for
+			second = &r
+			if !answered { // there is nothing else to wait for
+				patient = false
+				askNetwork()
+			}
 		case <-timer.C:
+			patient = false
 			askNetwork()
 		case msg := <-network:
 			if msg != nil && c.Silent(began) {
@@ -141,8 +150,8 @@ func (c *Check) lookup(ctx context.Context, req *dns.Msg, tunnel localdns.Lookup
 			}
 			network = nil
 		}
-		if failed != nil && network == nil {
-			return failed.msg, failed.err
+		if second != nil && network == nil && !patient {
+			return second.msg, second.err
 		}
 	}
 }

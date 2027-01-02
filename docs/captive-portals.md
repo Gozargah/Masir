@@ -16,7 +16,11 @@ All of this has to hold (`libs/masir-daemon/internal/signin`, the one place that
 - The name is on the list below. It has to match exactly; a name under it doesn't.
 - It is an IPv4 lookup (type A).
 - It went to the tunnel first, and the tunnel's DNS sent nothing at all, for 2.5 seconds or until
-  the lookup failed. A slow tunnel that sends anything keeps the lookup.
+  the lookup failed. A slow tunnel that sends anything keeps the lookup. So does an address that
+  Masir still knows. One that expired, which Xray gives after
+  [a second without a new one](macos-tun-dns.md#slow-and-lossy-networks), is used only if the network
+  has no answer either. If the tunnel's server refuses at once, Xray gives it sooner and Masir can't
+  tell the two apart, so the network isn't asked.
 - No update [holds traffic](updates.md#traffic-while-the-service-restarts).
 
 | System | Names | Who asks for them |
@@ -112,10 +116,8 @@ Where that comes from:
 - Windows: [Microsoft](https://learn.microsoft.com/en-us/windows-server/networking/ncsi/ncsi-overview)
   documents the request, and that it is made on each interface. How its name is looked up isn't.
 
-A check often works without the exception: Xray hands out an address that expired
-[within the last day](macos-tun-dns.md#slow-and-lossy-networks) when no new one comes, and a
-network intercepts the request whatever its address is. The exception covers the rest, such as
-a daemon that just started.
+On macOS and Linux a check often works without the exception, as long as Masir has any address for
+the name: the request leaves on the interface, and a network intercepts it whatever its address is.
 
 **Windows is unchanged.** Xray's filter keeps port 53 inside the tunnel for every program but
 Masir and can't tell names apart, so what Windows asks on the Wi-Fi adapter can't be let through
@@ -186,5 +188,5 @@ ip route replace blackhole SERVER_ADDRESS
 - With NetworkManager on that link and a web server in `hotel` that redirects, `nmcli networking
   connectivity check` says `portal`.
 
-On a Mac, use a router or a phone that shows a sign-in page. Restart the daemon first, so that no
-address from the last day is left, and try one page with an address and one with a name.
+On a Mac, use a router or a phone that shows a sign-in page, and try one page with an address and
+one with a name.

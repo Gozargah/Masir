@@ -89,6 +89,22 @@ func TestWhoAnswersTheCheck(t *testing.T) {
 			tunnel: party{after: 6 * time.Second, addrs: tunnelIP}, heardAt: 2 * time.Second, network: []party{hotel},
 			want: tunnelIP, took: 6 * time.Second,
 		},
+		"a working tunnel that still knows the address": {
+			tunnel: party{after: time.Millisecond, addrs: tunnelIP}, network: []party{hotel},
+			want: tunnelIP, took: time.Millisecond,
+		},
+		"a dead tunnel that has an expired address": {
+			tunnel: party{after: time.Second, addrs: tunnelIP}, network: []party{hotel},
+			want: []string{"10.0.0.1"}, took: patience, asked: 1,
+		},
+		"an expired address, and the network is silent too": {
+			tunnel: party{after: time.Second, addrs: tunnelIP}, network: []party{nobody},
+			want: tunnelIP, took: patience + askTime, asked: 1,
+		},
+		"an expired address, and then the tunnel sends something": {
+			tunnel: party{after: time.Second, addrs: tunnelIP}, heardAt: 2 * time.Second, network: []party{hotel},
+			want: tunnelIP, took: patience,
+		},
 		"a captive network": {
 			tunnel: dead, network: []party{hotel}, want: []string{"10.0.0.1"}, took: patience, asked: 1,
 		},
