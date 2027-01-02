@@ -17,8 +17,12 @@ import (
 	"time"
 
 	"golang.org/x/mod/semver"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -37,6 +41,10 @@ func parseUpdateChannel(s string) (pb.UpdateChannel, error) {
 	}
 }
 
+// updateCheckWait is how long a check may take: the daemon ends its own a little earlier and
+// says why. Tests shorten it.
+var updateCheckWait = limits.Action + limits.Grace
+
 // cmdUpdate updates masir: the daemon installs the new release over its own binary,
 // then this CLI updates itself too if it's a different copy (the root service keeps
 // its own).
@@ -54,9 +62,14 @@ func cmdUpdate(a args) error {
 		sp = ui.Spin("Checking for updates")
 	}
 	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.CheckUpdateResponse, error) {
+		ctx, cancel := context.WithTimeout(ctx, updateCheckWait)
+		defer cancel()
 		return c.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true, Channel: ch})
 	})
 	if err != nil {
+		if status.Code(err) == codes.DeadlineExceeded { // a daemon without a limit of its own
+			err = &userError{headline: "Try again later.", cause: err}
+		}
 		if why := githubRefusal(err); why != "" {
 			err = &userError{headline: why, cause: err}
 		}
@@ -931,6 +944,8 @@ func friendlyUpdateError(raw string) (string, advice) {
 		target = "its files"
 	}
 	switch {
+	case strings.Contains(raw, failure.DownloadStopped):
+		return failure.DownloadStopped, advice{text: "What arrived is kept: the same command goes on from it."}
 	case strings.Contains(raw, "permission denied"):
 		return fmt.Sprintf("masir doesn't have permission to replace %s.", target),
 			advice{"Install the root service, or move masir somewhere you can write:", []string{"masir daemon enable"}}

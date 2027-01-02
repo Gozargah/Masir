@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -21,7 +22,9 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	coreanalytics "github.com/Gozargah/Masir/libs/masir-core/analytics"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	"github.com/Gozargah/Masir/libs/masir-core/geopack"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/paths"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/analytics"
@@ -41,6 +44,15 @@ const (
 	checkEvery = 24 * time.Hour
 	// geoMaxAge is how old the geo files get before the daemon refreshes them itself.
 	geoMaxAge = 7 * 24 * time.Hour
+	// updateDialLimit bounds connecting for an update, on either path.
+	updateDialLimit = 15 * time.Second
+)
+
+// The limits of a whole update check, and of a whole geo refresh that the daemon started
+// itself: nobody watches that one, and it keeps every other update out. Tests shorten them.
+var (
+	releaseCheckLimit  = limits.Action
+	geoBackgroundLimit = 15 * time.Minute
 )
 
 // latestRelease asks GitHub for the newest release, conditionally on the tag this daemon
@@ -58,8 +70,29 @@ type updates struct {
 	cache       map[store.UpdateChannel]*releaseCache // guarded by Server.mu
 	installMu   sync.Mutex                            // serialize CLI and geo jobs, including background refreshes
 	telemetryOp coreanalytics.Operation               // guarded by Server.mu
-	checkMu     sync.Mutex                            // one GitHub check at a time
+	checkMu     sync.Mutex                            // guards checks; never held while GitHub is asked
+	checks      map[store.UpdateChannel]*releaseCheck // the check now running for each channel
 }
+
+// releaseCheck is one question to GitHub, and everyone who waits for its answer.
+type releaseCheck struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	waiting int           // guarded by updates.checkMu; the last one to leave cancels
+	done    chan struct{} // closed once the answer below is set, and before ctx ends
+	info    *pb.ReleaseInfo
+	asked   bool
+	err     error
+}
+
+// errCheckLimit ends a check that reached releaseCheckLimit.
+var errCheckLimit error = checkTimeout{}
+
+type checkTimeout struct{}
+
+func (checkTimeout) Error() string   { return failure.CheckTimedOut }
+func (checkTimeout) Timeout() bool   { return true } // analytics names it by this
+func (checkTimeout) Temporary() bool { return true }
 
 func normalizeChannel(ch store.UpdateChannel) store.UpdateChannel {
 	if ch == store.UpdateChannelBeta {
@@ -149,7 +182,7 @@ func privilegedUpdateDirs(uid int, target string) []string {
 
 var directUpdateClient = &http.Client{
 	Transport: &http.Transport{
-		DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: updateDialLimit}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		Proxy:                 nil,
@@ -159,7 +192,7 @@ var directUpdateClient = &http.Client{
 
 func (s *Server) clients() (update.Clients, func()) {
 	// No overall timeout: a download may rightly take long. Connecting and the first
-	// response byte are bounded instead.
+	// response byte are bounded instead, and update.Clients ends one that brings nothing.
 	c := update.Clients{
 		Direct:    directUpdateClient,
 		UserAgent: "masir/" + Version,
@@ -170,13 +203,49 @@ func (s *Server) clients() (update.Clients, func()) {
 	// The proxy goes first while it runs, as in the app's updater; see update.Clients.
 	c.Rest = &s.updProxyRest
 	proxyTr := &http.Transport{
-		DialContext:           s.xray.Dial,
+		DialContext:           dialWithin(updateDialLimit, s.xray.Dial),
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 30 * time.Second,
 		Proxy:                 nil,
 	}
 	c.Proxy = update.SecureHTTPClient(&http.Client{Transport: proxyTr})
 	return c, proxyTr.CloseIdleConnections
+}
+
+type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+// dialWithin is dial with a limit. Dialing through Xray waits for a change of it that is
+// being applied, and heeds no context meanwhile. ctx is left as it is: Xray ties the whole
+// connection to it, not only the dial.
+func dialWithin(limit time.Duration, dial dialFunc) dialFunc {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		type result struct {
+			conn net.Conn
+			err  error
+		}
+		dialed := make(chan result, 1)
+		go func() {
+			conn, err := dial(ctx, network, addr)
+			dialed <- result{conn, err}
+		}()
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		var err error
+		select {
+		case r := <-dialed:
+			return r.conn, r.err
+		case <-timer.C:
+			err = &net.OpError{Op: "dial", Net: network, Err: os.ErrDeadlineExceeded}
+		case <-ctx.Done():
+			err = ctx.Err()
+		}
+		go func() { // nobody waits for a late one
+			if r := <-dialed; r.conn != nil {
+				r.conn.Close()
+			}
+		}()
+		return nil, err
+	}
 }
 
 // updateProxyChangedLocked puts the proxy first again for update requests when it is no
@@ -289,12 +358,26 @@ func (s *Server) geoTask(force bool, trigger string, disableBroken bool) update.
 	clients, closeClients := s.clients()
 	return s.wrapUpdate("geo", force, trigger, func(ctx context.Context, r *update.Reporter) error {
 		defer closeClients()
+		if trigger == "background" {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, geoBackgroundLimit)
+			defer cancel()
+		}
 		err := s.geoUpdate(clients, force, disableBroken).Run(ctx, r)
+		if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) && !installing(r.Snapshot().State) {
+			// The next hourly check goes on from what arrived.
+			err = update.Stopped(fmt.Errorf("the background refresh took longer than %s: %w", geoBackgroundLimit, err))
+		}
 		// Refresh rule problems from the active pair after every run (including a
 		// rollback), outside the Xray guard so status never acquires s.mu under it.
 		s.recheckRules()
 		return err
 	})
+}
+
+// installing reports whether a job is past its download, where no limit of that applies.
+func installing(st pb.UpdateState) bool {
+	return st != pb.UpdateState_UPDATE_STATE_CHECKING && st != pb.UpdateState_UPDATE_STATE_DOWNLOADING
 }
 
 // geoUpdate builds the geo refresh task. The swap and reload hold xrayMu so a
@@ -512,17 +595,89 @@ func (s *Server) IgnoreUpdate(_ context.Context, req *pb.IgnoreUpdateRequest) (*
 // set or the cached one is older than maxAge. maxAge zero means the daily policy, and a
 // longer ask is capped at it: a UI may want a fresher answer, never a staler one. A check
 // that finds the same release costs a conditional request, and keeps a prompt the person
-// hid hidden.
+// hid hidden. A caller that finds a check of ch running takes its answer, which is as fresh
+// as one of its own. Nobody waits longer than releaseCheckLimit, or than their own ctx.
+// asked is for the caller whose check it was, so that an answer is recorded once.
 func (s *Server) checkRelease(ctx context.Context, ch store.UpdateChannel, force bool, maxAge time.Duration) (info *pb.ReleaseInfo, asked bool, err error) {
 	ch = normalizeChannel(ch)
 	if cached := s.cachedRelease(ch, force, maxAge); cached != nil {
 		return cached, false, nil
 	}
-	s.upd.checkMu.Lock()
-	defer s.upd.checkMu.Unlock()
-	if cached := s.cachedRelease(ch, force, maxAge); cached != nil {
-		return cached, false, nil
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
+	s.upd.checkMu.Lock()
+	c := s.upd.checks[ch]
+	joined := c != nil
+	if !joined {
+		// One that ended since may have brought the answer.
+		if cached := s.cachedRelease(ch, force, maxAge); cached != nil {
+			s.upd.checkMu.Unlock()
+			return cached, false, nil
+		}
+		c = s.startReleaseCheckLocked(ctx, ch)
+	}
+	c.waiting++
+	s.upd.checkMu.Unlock()
+	defer func() {
+		s.upd.checkMu.Lock()
+		defer s.upd.checkMu.Unlock()
+		if c.waiting--; c.waiting == 0 {
+			c.cancel()
+			s.endReleaseCheckLocked(ch, c)
+		}
+	}()
+	answer := func() (*pb.ReleaseInfo, bool, error) {
+		if c.err != nil {
+			return nil, false, c.err
+		}
+		return proto.Clone(c.info).(*pb.ReleaseInfo), c.asked && !joined, nil
+	}
+	select {
+	case <-c.done:
+		return answer()
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	case <-c.ctx.Done():
+		select {
+		case <-c.done:
+			return answer()
+		default: // the check itself is stuck on something that heeds no context
+			return nil, false, errCheckLimit
+		}
+	}
+}
+
+// startReleaseCheckLocked asks GitHub about ch for everyone who will wait for it: it
+// outlives the caller it began with. Expects checkMu held.
+func (s *Server) startReleaseCheckLocked(ctx context.Context, ch store.UpdateChannel) *releaseCheck {
+	c := &releaseCheck{done: make(chan struct{})}
+	c.ctx, c.cancel = context.WithTimeout(context.WithoutCancel(ctx), releaseCheckLimit)
+	if s.upd.checks == nil {
+		s.upd.checks = map[store.UpdateChannel]*releaseCheck{}
+	}
+	s.upd.checks[ch] = c
+	ask := latestRelease
+	go func() {
+		defer c.cancel()
+		c.info, c.asked, c.err = s.askRelease(c.ctx, ch, ask)
+		close(c.done)
+		s.upd.checkMu.Lock()
+		defer s.upd.checkMu.Unlock()
+		s.endReleaseCheckLocked(ch, c)
+	}()
+	return c
+}
+
+// endReleaseCheckLocked lets the next caller begin a new check. Expects checkMu held.
+func (s *Server) endReleaseCheckLocked(ch store.UpdateChannel, c *releaseCheck) {
+	if s.upd.checks[ch] == c {
+		delete(s.upd.checks, ch)
+	}
+}
+
+// askRelease is one check: it asks GitHub through ask, and keeps the answer for ch.
+func (s *Server) askRelease(ctx context.Context, ch store.UpdateChannel, ask func(context.Context, update.Clients, string, string, bool) (*update.Release, string, bool, error)) (info *pb.ReleaseInfo, asked bool, err error) {
 	s.mu.Lock()
 	var etag string
 	if rc := s.upd.peek(ch); rc != nil {
@@ -546,7 +701,7 @@ func (s *Server) checkRelease(ctx context.Context, ch store.UpdateChannel, force
 		if err != nil {
 			outcome = "failure"
 		}
-		if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
 			outcome = "cancelled"
 		}
 		props := op.Props(outcome)
@@ -566,8 +721,12 @@ func (s *Server) checkRelease(ctx context.Context, ch store.UpdateChannel, force
 	}()
 	clients, closeClients := s.clients()
 	defer closeClients()
-	rel, freshETag, notModified, err := latestRelease(ctx, clients, update.ReleaseRepo, etag, ch == store.UpdateChannelBeta)
+	rel, freshETag, notModified, err := ask(ctx, clients, update.ReleaseRepo, etag, ch == store.UpdateChannelBeta)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			s.diagnostic(ctx, "warn", "Update check", fmt.Errorf("no answer in time: %w", err))
+			err = errCheckLimit
+		}
 		return nil, false, err
 	}
 	now := time.Now().UnixMilli()
@@ -770,9 +929,8 @@ func (s *Server) maintainUpdatesEvery(ctx context.Context, first, every time.Dur
 		}
 		s.mu.Unlock()
 		if stale { // a check that failed leaves it stale, so the next tick asks again
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-			if info, _, err := s.checkRelease(cctx, ch, true, 0); err != nil {
-				s.diagnostic(cctx, "warn", "Automatic update check", err)
+			if info, _, err := s.checkRelease(ctx, ch, true, 0); err != nil {
+				s.diagnostic(ctx, "warn", "Automatic update check", err)
 			} else if info.Available {
 				s.track("update_checked", map[string]any{
 					"trigger":         "background",
@@ -782,7 +940,6 @@ func (s *Server) maintainUpdatesEvery(ctx context.Context, first, every time.Dur
 					"latest_version":  info.LatestVersion,
 				})
 			}
-			cancel()
 		}
 		// A daemon in Masir.app gets its geo data from the app update; writing into the
 		// bundle would change a signed app from the inside.

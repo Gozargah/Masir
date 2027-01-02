@@ -16,6 +16,14 @@ import (
 // what follows it from fixed phrases, so it is safe to show.
 const FirstSkipped = "none of its servers can be used. The first one:"
 
+// What the daemon says when it ended a wait for the internet, so both clients know it.
+const (
+	// DownloadStopped is a download that brought nothing for limits.Stall.
+	DownloadStopped = "The download stopped. Try again."
+	// CheckTimedOut is an update check that reached limits.Action.
+	CheckTimedOut = "GitHub didn't answer in time"
+)
+
 func skippedHint(msg string) string {
 	_, reason, ok := strings.Cut(msg, FirstSkipped+" ")
 	if !ok {
@@ -58,6 +66,10 @@ func errorHint(err error, fallback string) string {
 		return hint
 	}
 	switch {
+	case strings.Contains(err.Error(), DownloadStopped):
+		return strings.TrimSuffix(DownloadStopped, ".")
+	case strings.Contains(err.Error(), CheckTimedOut):
+		return "try again later"
 	case strings.Contains(msg, "can't be built with the installed geo data"):
 		return "some rules can't be built. Review them with masir rules check"
 	case strings.Contains(msg, "select a config before using the proxy fallback"):

@@ -330,6 +330,7 @@ func TestPackageUpdateFailures(t *testing.T) {
 		{"mismatch at install", nil, elevationExit(pkgExitMismatch), "The download didn't match the signed release; nothing was installed.", false},
 		{"mismatch at download", elevationExit(pkgExitMismatch), nil, "The download didn't match the signed release; nothing was installed.", false},
 		{"unreachable", elevationExit(pkgExitUnreachable), nil, "GitHub isn't reachable. Connect Masir and try again.", true},
+		{"stalled", elevationExit(pkgExitStalled), nil, "The download stopped. Try again.", true},
 		{"not newer", nil, elevationExit(pkgExitNotNewer), "This version is already installed. Restart Masir.", true},
 		{"package manager", nil, elevationExit(12), "The installer failed. Try again or use your package manager.", true},
 		{"root command's own error", nil, &elevationError{kind: elevationFailed, code: 1, msg: "root permission wasn't granted: error: install-package runs as root"}, "The installer failed. Try again or use your package manager.", true},

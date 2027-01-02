@@ -21,6 +21,15 @@ download, not the quota: an unauthenticated request counts even when it answers 
 (measured, not assumed). Six an hour is a tenth of GitHub's 60-an-hour limit for an IP,
 and the app feed is read from `github.com`, which is not the API and has no such limit.
 
+A whole check has 30 seconds in the daemon (`limits.Action`), both paths and every page of
+it, and the path asked first gets at most half of what is left, so one that holds the
+request leaves the other some time. Who asks while a check of the same channel runs gets its
+answer instead of starting a second one, and may leave at any moment; a check that nobody
+waits for any more is cancelled. The app and the command line wait 5 seconds longer
+(`limits.Grace`), the app for the daemon and the app feed together. Then they say "Couldn't
+check for updates. Try again later.", and the app shows its version again. A check nobody
+asked for fails in silence, and is tried again as the table says.
+
 A hidden prompt (`IgnoreUpdate`) is for one version. It stays hidden across checks — a UI
 that asks every ten minutes must not bring it back — and clears when a newer release is
 published, or when the daemon restarts.
@@ -71,13 +80,23 @@ order as the app:
 - **When the proxy fails and the direct path answers**, requests start directly for 30
   seconds, with the proxy as the backup, so the requests of one update don't each wait for
   a dead server. Selecting another server, a change of the selected one's settings, or Xray
-  starting again ends that at once: the proxy is another one then. The proxy's connection has 15 seconds for its handshake and 30 for a
-  response's headers.
+  starting again ends that at once: the proxy is another one then. On either path, connecting has 15 seconds, the TLS handshake 15
+  and a response's headers 30.
 - **A download that breaks** is continued on the other path with a `Range` request, from
   the bytes already on disk.
+- **A download that stops** counts as broken after 60 seconds without a byte
+  (`limits.Stall`): a server or a filter can keep a connection open and send nothing for
+  ever. A slow download that moves has no limit. When the other path brings nothing either,
+  the job fails with "The download stopped. Try again." and lets go of the update lock. What
+  arrived stays on disk; a retry of the same release goes on from it, and the whole file is
+  verified as always.
+- **A geo refresh the daemon starts itself** has 15 minutes for its requests and downloads
+  together, because nobody watches it and it keeps every other update out. Then it fails the
+  same way, and the next hourly check goes on from what arrived. `masir update geo` has only
+  the limit on silence. Neither limit applies once the new files are being installed.
 
 The Linux package download of the bundled CLI (`desktop fetch-package --proxy`) uses the
-same clients and so the same order.
+same clients and so the same order and limits.
 
 ## Update channels (Stable / Beta)
 
@@ -390,6 +409,7 @@ What the control shows:
 | 11 | Update failed | Another installer is running. Try again in a minute. |
 | 14 | Update failed | This version is already installed. Restart Masir. |
 | 20 | Update failed | GitHub isn't reachable. Connect Masir and try again. |
+| 21 | Update failed (the download is kept) | The download stopped. Try again. |
 | 12, other | Update failed | the last line of the package manager's error |
 | 13 | the app relaunches | the new app offers **Finish Update** for an outdated daemon |
 | 16 | the app relaunches | **Finish Update** retries the service unit even when the daemon is already current |
