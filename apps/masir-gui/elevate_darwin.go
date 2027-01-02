@@ -62,7 +62,7 @@ func startService(bin string) error {
 
 // openLoginItems opens System Settings where the person can allow the background item.
 func openLoginItems() error {
-	return exec.Command("open", "x-apple.systempreferences:com.apple.LoginItems-Settings.extension").Run()
+	return open("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
 }
 
 // runAdmin runs bin with args through the system's permission prompt. authorized, when

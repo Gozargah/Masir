@@ -142,7 +142,7 @@ func (a *app) maybeConnectOnLaunch() {
 	}
 	// Open at Login is checked off the main thread and can enable Connect on Launch
 	// when the service is installed; wait for that answer before deciding.
-	if st.GetServiceInstalled() && !a.loginChecked {
+	if st.GetServiceInstalled() && !a.loginChecked && !a.loginUnknown {
 		a.launchConnectWaiting = true
 		return
 	}
@@ -151,7 +151,9 @@ func (a *app) maybeConnectOnLaunch() {
 	if !a.connectOnLaunch || a.wantsOn() {
 		return
 	}
-	if !a.connectOnLaunchAvailable() {
+	// The setting is saved only while Open at Login is on, and turned off when that is seen
+	// off, so it holds when the system doesn't say.
+	if !a.connectOnLaunchAvailable() && !(a.loginUnknown && a.serviceReady()) {
 		return
 	}
 	if st.GetActiveConfigId() == "" || a.selectionGone() || len(a.subscriptions.servers) == 0 {

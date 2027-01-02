@@ -11,7 +11,7 @@ import (
 
 var errNoPackageUpdates = errors.New("package updates are Linux only")
 
-func platformInstallBlock() installBlock { return blockNone }
+func platformInstallBlock() (installBlock, bool) { return blockNone, true }
 
 func platformFetchPackage(context.Context, packageFetch, func(done, total int64)) (packageFiles, error) {
 	return packageFiles{}, errNoPackageUpdates

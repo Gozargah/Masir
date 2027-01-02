@@ -19,17 +19,22 @@ import (
 	"github.com/egoist/mygo"
 	"golang.org/x/mod/semver"
 	"golang.org/x/sys/unix"
+
+	"github.com/Gozargah/Masir/libs/masir-core/command"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 )
 
 // platformInstallBlock says whether a package manager owns this app, or a folder the
 // person can't write keeps MyGo's updater out. A development build is never blocked.
-func platformInstallBlock() installBlock {
+// known is false when a package manager didn't say whether the app is its package, which is
+// not that it isn't: block is then what the folder alone says.
+func platformInstallBlock() (block installBlock, known bool) {
 	if mygo.IsDev() || !semver.IsValid("v"+strings.TrimPrefix(mygo.App.Version(), "v")) {
-		return blockNone
+		return blockNone, true
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return blockNone
+		return blockNone, true
 	}
 	if real, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = real
@@ -37,18 +42,33 @@ func platformInstallBlock() installBlock {
 	return installBlockOf(exe)
 }
 
-func installBlockOf(exe string) installBlock {
-	// "masir-desktop: /path", or "masir-desktop:amd64: /path" on a multiarch system.
-	if out, err := exec.Command("dpkg-query", "-S", exe).Output(); err == nil && strings.HasPrefix(string(out), "masir-desktop:") {
-		return blockPackageDeb
+// packageQueryLimit bounds asking a package manager, which can wait for its database's lock.
+// Tests shorten it.
+var packageQueryLimit = limits.Local
+
+func installBlockOf(exe string) (block installBlock, known bool) {
+	known = true
+	ask := func(argv ...string) string {
+		out, err := command.Output(context.Background(), packageQueryLimit, exec.Command(argv[0], argv[1:]...))
+		if errors.Is(err, command.ErrNoAnswer) {
+			known = false
+		}
+		if err != nil {
+			return ""
+		}
+		return string(out)
 	}
-	if out, err := exec.Command("rpm", "-qf", "--queryformat", "%{NAME}", exe).Output(); err == nil && strings.TrimSpace(string(out)) == "masir-desktop" {
-		return blockPackageRpm
+	// "masir-desktop: /path", or "masir-desktop:amd64: /path" on a multiarch system.
+	if strings.HasPrefix(ask("dpkg-query", "-S", exe), "masir-desktop:") {
+		return blockPackageDeb, true
+	}
+	if strings.TrimSpace(ask("rpm", "-qf", "--queryformat", "%{NAME}", exe)) == "masir-desktop" {
+		return blockPackageRpm, true
 	}
 	if unix.Access(filepath.Dir(exe), unix.W_OK) != nil {
-		return blockReadOnly
+		return blockReadOnly, known
 	}
-	return blockNone
+	return blockNone, known
 }
 
 // platformHelperTrusted is the check before pkexec runs the bundled CLI as root: only a

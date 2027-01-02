@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/invitation"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
 	"google.golang.org/grpc"
@@ -224,39 +225,63 @@ func (a *app) restoreDefaults() {
 // loginEnabled is whether the app starts at login. On first read it triggers an
 // asynchronous check instead of stalling a frame on an OS call.
 func (a *app) loginEnabled() bool {
-	if !a.loginChecked && !a.loginChecking {
+	if !a.loginChecked && !a.loginChecking && !a.loginUnknown {
 		a.refreshLoginState()
 	}
 	return a.loginOn
 }
 
+// loginStateLimit is how long the system has to say whether the app starts at login. Tests
+// shorten it.
+var loginStateLimit = limits.Local
+
 // refreshLoginState asks the system for the login item in the background, so the settings
 // page draws at once and catches up if it changed elsewhere.
 func (a *app) refreshLoginState() {
-	if a.loginChecking {
+	if a.loginChecking || a.loginAsking { // one call that never returns is enough
 		return
 	}
-	a.loginChecking = true
+	a.loginChecking, a.loginAsking = true, true
 	a.loginGen++
 	gen := a.loginGen
+	ask, limit := openAtLogin, loginStateLimit
 	a.async(func() {
-		on := openAtLogin()
-		a.postUI(func() {
-			if gen != a.loginGen {
-				return
-			}
-			a.loginChecking = false
-			if on {
-				a.loginNeedsApproval = false
-			} else {
-				a.disableConnectOnLaunch()
-			}
-			if a.loginChecked && a.loginOn == on {
-				return
-			}
-			a.loginOn, a.loginChecked = on, true
-		})
+		answer := make(chan bool, 1)
+		go func() { answer <- ask() }()
+		take := func(on bool) {
+			a.postUI(func() {
+				a.loginAsking = false
+				a.loginAnswered(gen, on)
+			})
+		}
+		select {
+		case on := <-answer:
+			take(on)
+		case <-time.After(limit):
+			// Unknown is not off: nothing is turned off for it, and whoever waits for the
+			// answer goes on.
+			a.postUI(func() {
+				if gen == a.loginGen {
+					a.loginChecking, a.loginUnknown = false, true
+				}
+			})
+			go func() { take(<-answer) }() // it still counts when it comes
+		}
 	})
+}
+
+// loginAnswered takes the system's answer, unless the person changed the setting meanwhile.
+func (a *app) loginAnswered(gen uint64, on bool) {
+	if gen != a.loginGen {
+		return
+	}
+	a.loginChecking, a.loginUnknown = false, false
+	if on {
+		a.loginNeedsApproval = false
+	} else {
+		a.disableConnectOnLaunch()
+	}
+	a.loginOn, a.loginChecked = on, true
 }
 
 func (a *app) setLoginEnabled(on bool) {
@@ -275,7 +300,7 @@ func (a *app) setLoginEnabled(on bool) {
 		return
 	}
 	a.loginGen++
-	a.loginChecking = false
+	a.loginChecking, a.loginUnknown = false, false
 	a.loginNeedsApproval = false
 	a.loginOn, a.loginChecked = on, true
 	if !on {
@@ -621,9 +646,13 @@ func (a *app) connectOnLaunchEnabled() bool { return a.connectOnLaunch }
 // connectOnLaunchAvailable reports whether Connect on Launch can be offered: Open at
 // Login must be on and the background service installed, enabled and running.
 func (a *app) connectOnLaunchAvailable() bool {
+	return a.loginOn && a.serviceReady()
+}
+
+// serviceReady is the part of it that is about the background service.
+func (a *app) serviceReady() bool {
 	st := a.status
-	return st != nil && a.loginOn &&
-		st.GetServiceInstalled() && st.GetServiceEnabled() && st.GetServiceRunning()
+	return st != nil && st.GetServiceInstalled() && st.GetServiceEnabled() && st.GetServiceRunning()
 }
 
 // setConnectOnLaunch saves the preference for future launches. Toggling it in a running

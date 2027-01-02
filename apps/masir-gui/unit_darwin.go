@@ -13,8 +13,8 @@ import (
 // different one, so a release that changes it applies after the update instead of at
 // some later reinstall. It asks for permission only when the definition changed.
 func applyServiceUnit() error {
-	if !serviceDefinitionStale() {
-		return nil
+	if stale, err := serviceDefinitionStale(); err != nil || !stale {
+		return err
 	}
 	return runAdmin(nil, service.BinaryPath(), "daemon", "sync-unit", "--user", strconv.Itoa(os.Getuid()))
 }

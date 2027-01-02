@@ -320,6 +320,9 @@ func (a *app) removeDaemonService() {
 			}
 			if err != nil {
 				a.fail("Couldn't remove the background service: ", err)
+				// It may be stopped or gone all the same: what is there now is read again.
+				a.serviceChecked = time.Time{}
+				a.refreshServiceState()
 				return
 			}
 			// The service's directory is gone; the bundle's masir is the daemon now.
