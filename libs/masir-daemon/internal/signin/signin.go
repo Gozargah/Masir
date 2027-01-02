@@ -21,9 +21,11 @@ import (
 	"github.com/miekg/dns"
 )
 
-// names are what each system asks for to find out whether a network wants a sign-in. Only a
-// name that serves nothing else belongs here: whoever looks it up tells the network no more
-// than that the check runs. So Fedora's is missing, which is the project's website.
+// names are what each system asks for to find out whether a network wants a sign-in, and what
+// its sign-in window opens. Looking one up tells the network that the check runs. Two Linux
+// names serve websites too, so there it can also mean that somebody opened one of those.
+// docs/captive-portals.md has the source of each. Don't add a name that ordinary pages load,
+// nor what a browser asks on its own: the system decides, not an application.
 //
 // A system that isn't here has no check, or one whose lookup doesn't come to Masir's resolver.
 var names = map[string][]string{
@@ -31,12 +33,16 @@ var names = map[string][]string{
 		"captive.apple.com.",
 		"netcts.cdn-apple.com.",
 	},
-	"linux": { // NetworkManager's, as the distributions configure it, and GNOME's sign-in window
-		"nmcheck.gnome.org.",
+	"linux": { // NetworkManager's, as the distributions configure it
 		"connectivity-check.ubuntu.com.",
 		"network-test.debian.org.",
 		"ping.archlinux.org.",
 		"conncheck.opensuse.org.",
+		"networkcheck.kde.org.",
+		"fedoraproject.org.",    // the project's website too
+		"static.redhat.com.",    // in the pages of Red Hat's websites too
+		"nmcheck.gnome.org.",    // also GNOME's sign-in window
+		"capnet.elementary.io.", // elementary's sign-in window
 	},
 }
 

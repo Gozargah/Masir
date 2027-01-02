@@ -109,6 +109,9 @@ func TestWhoAnswersTheCheck(t *testing.T) {
 		"a name under a listed one": {
 			query: "a." + listed, tunnel: dead, network: []party{hotel}, took: dead.after,
 		},
+		"a whole website's other names": {
+			query: "www." + listed, tunnel: dead, network: []party{hotel}, took: dead.after,
+		},
 		"another type": {
 			qtype: dns.TypeAAAA, tunnel: dead, network: []party{hotel}, took: dead.after,
 		},
@@ -225,8 +228,11 @@ func TestOnlyTheListedSystemsHaveAnException(t *testing.T) {
 			t.Errorf("%s has names, but its lookups weren't worked out: see docs/captive-portals.md", goos)
 		}
 		for _, name := range list {
-			if name != dns.CanonicalName(name) || !strings.HasSuffix(name, ".") || dns.CountLabel(name) < 3 {
-				t.Errorf("%q can't be matched, or is a whole domain", name)
+			if name != dns.CanonicalName(name) || !strings.HasSuffix(name, ".") || dns.CountLabel(name) < 2 {
+				t.Errorf("%q can't be matched", name)
+			}
+			if count := len(slices.DeleteFunc(slices.Clone(list), func(n string) bool { return n != name })); count != 1 {
+				t.Errorf("%q is there %d times", name, count)
 			}
 		}
 	}

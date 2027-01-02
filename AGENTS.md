@@ -183,9 +183,13 @@ subscriptions while smoke-testing unless that is the change under test.
   never answer a lookup outside the DoH path. See `docs/macos-tun-dns.md`.
 - **One kind of lookup may leave the tunnel: the system's own sign-in check.** While the
   tunnel's DNS is silent, `internal/signin` asks the network's DNS for the names in its list, so
-  that a hotel's sign-in window can open. Never add a name that serves anything else, another
-  reason to ask, or a connection: a working tunnel must not use it, and when in doubt the lookup
-  fails as it would without it. See `docs/captive-portals.md`.
+  that a hotel's sign-in window can open. What the system does with the answer is up to the system:
+  Masir doesn't detect such networks and the tunnel doesn't change on one. Only names that a
+  system's own check has, by its package or documentation, belong there: never a browser's, nor
+  one that many pages load. Two serve websites too, by the owner's decision
+  (`fedoraproject.org`, `static.redhat.com`). Never add another reason to ask, or a connection: a
+  working tunnel must not use it, and when in doubt the lookup fails as it would without it. See
+  `docs/captive-portals.md`.
 - **An update's restart holds traffic, and lets go.** `masir daemon hold` opens a second TUN
   before the old daemon's goes away, so nothing leaves around the tunnel until the new one
   runs. Work that restarts the service for an update goes through `holdTrafficFn`
