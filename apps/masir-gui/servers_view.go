@@ -44,19 +44,7 @@ func (a *app) serverPickerKey() serverPickerKey {
 func (a *app) serverPicker(p palette) {
 	panelBar(p, func() { searchInput("server-search", &a.query, "Search servers…", p, a) }, func() {
 		ui.Row().Style(style.Gap(tw(1)), style.Align(style.Center)).Children(func() {
-			// Only the busy state changes this button. Results bump uiLatency
-			// once per node; rebuilding on each would drop its tooltip and
-			// restart its hover while the test is running.
-			ui.DynamicOn(func() bool {
-				a.uiLatency.Get()
-				return len(a.testing) > 0
-			}, func(busy bool) {
-				iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
-					if !busy {
-						a.testServers()
-					}
-				})
-			})
+			a.testAllButton(p)
 		})
 	})
 	ui.DynamicOn(a.serverPickerKey, func(serverPickerKey) { a.serverPickerRows(p) })
@@ -443,22 +431,7 @@ func (a *app) groupHeader(p palette, id, title string, countServers int, collaps
 					toggle()
 				})
 			}
-			iconButton("group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10).OnClick(func() {
-				defer a.refreshUI()
-				var targets []server
-				if id == favouritesGroupID {
-					targets = a.favouriteServers()
-				} else {
-					for _, s := range a.subscriptions.servers {
-						if s.key.sub == id || (id == customGroupID && s.key.sub == "") {
-							targets = append(targets, s)
-						}
-					}
-				}
-				if len(targets) > 0 {
-					a.testServers(targets...)
-				}
-			})
+			a.groupTestButton(p, id, title)
 			if openDetails != nil {
 				if a.subscriptionLastError(id) != "" {
 					// One target for the warning and the way in: a failed

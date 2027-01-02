@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
+	"github.com/egoist/mygo/ui"
 )
 
 // serverDisplay returns the precomputed flag, title, and detail for s, computing
@@ -144,7 +146,10 @@ func (a *app) refreshActiveLatency(ctx context.Context) {
 
 // testServers measures the given servers, or all of them when none are given; results
 // arrive as they finish.
-func (a *app) testServers(only ...server) {
+func (a *app) testServers(only ...server) { a.testFrom("", only) }
+
+// testFrom is testServers for a control that can stop what it started: origin names it.
+func (a *app) testFrom(origin string, only []server) {
 	targets := only
 	if len(targets) == 0 {
 		targets = a.subscriptions.servers
@@ -152,7 +157,111 @@ func (a *app) testServers(only ...server) {
 	if slices.ContainsFunc(targets, func(s server) bool { return !a.testing[s.key] }) {
 		a.releaseFastest() // the person has moved on to a test of their own
 	}
-	a.probeServers(context.Background(), false, targets)
+	a.probeFor(nil, origin, context.Background(), false, targets)
+}
+
+// testAllButton is the one above the list: it tests every server, and stops what is testing.
+func (a *app) testAllButton(p palette) {
+	// Only a change of state rebuilds this button. Results bump uiLatency once per node;
+	// rebuilding on each would drop its tooltip and restart its hover while the test is running.
+	ui.DynamicOn(func() [2]bool {
+		a.uiLatency.Get()
+		return [2]bool{len(a.testing) > 0, a.canStopTests()}
+	}, func(state [2]bool) {
+		busy := state[0]
+		if state[1] {
+			iconButton("test-all", iconStop, "Stop testing latency", p, iconMD, variantSubtle, 10).OnClick(func() {
+				defer a.refreshUI()
+				a.stopTests()
+			})
+			return
+		}
+		iconButton("test-all", iconZap, map[bool]string{true: "Testing latency...", false: "Test Latency (All nodes)"}[busy], p, iconMD, variantSubtle, 12).OnClick(func() {
+			if !busy {
+				a.testServers()
+			}
+		})
+	})
+}
+
+// groupTestButton is a group header's: it tests the group, and stops the test it started.
+func (a *app) groupTestButton(p palette, id, title string) {
+	ui.DynamicOn(func() bool { a.uiLatency.Get(); return a.testingFrom(id) }, func(testing bool) {
+		if testing {
+			iconButton("group-test-"+id, iconStop, "Stop testing "+title, p, iconXS, variantGhost, 9).OnClick(func() {
+				defer a.refreshUI()
+				a.stopTestsFrom(id)
+			})
+			return
+		}
+		iconButton("group-test-"+id, iconZap, "Test all "+title+" configs", p, iconXS, variantGhost, 10).OnClick(func() {
+			defer a.refreshUI()
+			var targets []server
+			if id == favouritesGroupID {
+				targets = a.favouriteServers()
+			} else {
+				for _, s := range a.subscriptions.servers {
+					if s.key.sub == id || (id == customGroupID && s.key.sub == "") {
+						targets = append(targets, s)
+					}
+				}
+			}
+			if len(targets) > 0 {
+				a.testFrom(id, targets)
+			}
+		})
+	})
+}
+
+// latencyRun is a test the person started, while it can be stopped.
+type latencyRun struct {
+	origin  string // the group whose button started it, or ""
+	pick    *fastestPick
+	cancel  context.CancelFunc
+	waiting map[serverKey]bool // the servers it still measures
+	streams int                // subscriptions that haven't ended
+	stopped bool               // UI thread: what arrives now is ignored
+}
+
+// stoppable reports whether r has a Stop of ours: the current search for the fastest server
+// has its own.
+func (a *app) stoppable(r *latencyRun) bool { return r.pick == nil || r.pick != a.fastest }
+
+// canStopTests reports whether a test the person started is running.
+func (a *app) canStopTests() bool { return slices.ContainsFunc(a.testRuns, a.stoppable) }
+
+// testingFrom reports whether a test that origin's button started is running.
+func (a *app) testingFrom(origin string) bool {
+	return slices.ContainsFunc(a.testRuns, func(r *latencyRun) bool { return r.origin == origin })
+}
+
+// stopTests ends every test the person started, the search for the fastest server too.
+func (a *app) stopTests() {
+	a.stopFastest()
+	for _, r := range slices.Clone(a.testRuns) {
+		a.stopTest(r)
+	}
+}
+
+// stopTestsFrom ends the tests that origin's button started.
+func (a *app) stopTestsFrom(origin string) {
+	for _, r := range slices.Clone(a.testRuns) {
+		if r.origin == origin {
+			a.stopTest(r)
+		}
+	}
+}
+
+// stopTest ends r's streams. Its rows stop at once, so a new test can have them before the
+// old streams have wound down.
+func (a *app) stopTest(r *latencyRun) {
+	r.stopped = true
+	r.cancel()
+	for k := range r.waiting {
+		delete(a.testing, k)
+	}
+	a.testRuns = slices.DeleteFunc(a.testRuns, func(other *latencyRun) bool { return other == r })
+	bump(a.uiLatency)
 }
 
 // quietProbeLimit bounds a probe nobody asked for.
@@ -162,15 +271,16 @@ const quietProbeLimit = 2 * time.Minute
 // nothing has answered for this long.
 // The whole test has no limit: a server that doesn't answer holds one of the daemon's few
 // probe slots for up to 16 seconds, so a long list of them takes many minutes.
-const latencyIdleLimit = time.Minute
+const latencyIdleLimit = limits.Stall
 
 func (a *app) probeServers(parent context.Context, quiet bool, targets []server) {
-	a.probeFor(nil, parent, quiet, targets)
+	a.probeFor(nil, "", parent, quiet, targets)
 }
 
 // probeFor measures targets, skipping the ones being measured already. pick is the
-// search for the fastest server that asked for it, or nil for a plain test.
-func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, targets []server) {
+// search for the fastest server that asked for it, or nil for a plain test; origin is as in
+// testFrom.
+func (a *app) probeFor(pick *fastestPick, origin string, parent context.Context, quiet bool, targets []server) {
 	bySub := map[string][]string{}
 	generation := make(map[serverKey]uint64, len(targets))
 	started, startedAt := false, time.Now().UnixMilli()
@@ -214,6 +324,14 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 	}
 	var running atomic.Int32
 	running.Store(int32(len(subIDs)))
+	run := &latencyRun{origin: origin, pick: pick, cancel: cancel, waiting: make(map[serverKey]bool, len(generation)), streams: len(subIDs)}
+	if !quiet {
+		for k := range generation {
+			run.waiting[k] = true
+		}
+		a.testRuns = append(a.testRuns, run)
+		bump(a.uiLatency)
+	}
 	for _, id := range subIDs {
 		cfgs := bySub[id]
 		a.async(func() {
@@ -239,9 +357,10 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 					k := serverKey{id, res.ConfigId}
 					done[res.ConfigId] = true
 					a.post(func() {
-						if pick.over() {
+						if pick.over() || run.stopped {
 							return
 						}
+						delete(run.waiting, k)
 						result := res.Result
 						if a.latencyGen[k] == generation[k] {
 							a.recordLatency(k, result)
@@ -267,7 +386,11 @@ func (a *app) probeFor(pick *fastestPick, parent context.Context, quiet bool, ta
 				if !quiet {
 					defer a.latencyTestEnded() // also for a search that is over
 				}
-				if pick.over() {
+				if run.streams--; run.streams == 0 && !run.stopped {
+					a.testRuns = slices.DeleteFunc(a.testRuns, func(other *latencyRun) bool { return other == run })
+					bump(a.uiLatency)
+				}
+				if pick.over() || run.stopped {
 					return
 				}
 				if errors.Is(err, io.EOF) {

@@ -148,6 +148,7 @@ type app struct {
 	awaySince    time.Time
 	awayTimer    *time.Timer
 	latencyTests int // subscriptions still being measured because the person asked
+	testRuns     []*latencyRun
 
 	// What the person is doing.
 	path                   pagePath

@@ -84,6 +84,18 @@ func TestSnapshots(t *testing.T) {
 			tt.Frame()
 			tt.Advance(latencyPulsePeriod / 2)
 		}},
+		{"latency-stop", true, func(a *app, tt *ui.Tester) {
+			a.open = sectionServers
+			a.refreshUI()
+			for _, s := range a.subscriptions.servers {
+				a.testing[s.key] = true
+			}
+			a.testRuns = []*latencyRun{{origin: "s1"}}
+			bump(a.uiLatency)
+			a.refreshUI()
+			tt.Frame()
+			tt.Advance(latencyPulsePeriod / 2)
+		}},
 		{"servers-latency-expired", true, func(a *app, tt *ui.Tester) {
 			a.open = sectionServers
 			a.expireLatency(time.Now())

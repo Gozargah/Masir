@@ -90,7 +90,7 @@ func (a *app) useFastest() {
 	p.total = len(p.waiting)
 	a.fastest = p
 	bump(a.uiLatency)
-	a.probeFor(p, p.ctx, false, targets)
+	a.probeFor(p, "", p.ctx, false, targets)
 }
 
 // stopFastest ends the search and its probes, and changes nothing. The rows stop at once,
@@ -185,7 +185,7 @@ func (a *app) takeOverFastest(left []server) {
 	for _, s := range left {
 		p.waiting[s.key] = true
 	}
-	a.probeFor(p, p.ctx, false, left)
+	a.probeFor(p, "", p.ctx, false, left)
 }
 
 // borrowsFastest says whether the search waits for a probe of k that it didn't start.
