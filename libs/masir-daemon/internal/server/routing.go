@@ -168,6 +168,9 @@ func (s *Server) parseTarget(raw string) (store.Target, error) {
 			return store.Target{}, toStatus(err)
 		}
 		t.Name = c.Name
+		if theirs, err := s.subs.Config(t.SubscriptionID, c.EditedFrom); c.Edited() && err == nil {
+			t.Name = theirs.Name // what it is looked for by is a name of the provider's
+		}
 	}
 	return t, nil
 }

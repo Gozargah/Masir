@@ -655,6 +655,9 @@ func nodeTable(s subNodes, activeCfg string) string {
 			mark = ui.Green("●")
 		}
 		lines[i] = fmt.Sprintf("    %s %s  %s  %s  %s", mark, ui.Dim(c.Id), ui.Pad(visNames[i], w), ui.Dim(c.Protocol), latencyText(c.Latency))
+		if c.EditedFrom != "" {
+			lines[i] += "  " + ui.Cyan("edited")
+		}
 		if c.Warning != "" {
 			lines[i] += "\n        " + ui.Yellow(c.Warning)
 		}

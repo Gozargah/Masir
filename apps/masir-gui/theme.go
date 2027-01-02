@@ -96,7 +96,6 @@ const (
 	settingsHeight         = 520
 	onboardingHeight       = 464
 	addSubscriptionHeight  = 268
-	renameServerHeight     = 196
 	subscriptionEditHeight = 342 // first-layout estimate; the form reports its actual height
 
 	// defaultPanelHeight is how tall the main page opens before it has ever drawn: the

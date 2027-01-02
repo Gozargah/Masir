@@ -90,7 +90,7 @@ func sources(d *subs.Draft) []setupfile.Source {
 func entries(configs []subs.Config) []setupfile.Entry {
 	out := make([]setupfile.Entry, len(configs))
 	for i, c := range configs {
-		out[i] = setupfile.Entry{ID: c.ID, Name: c.Name}
+		out[i] = setupfile.Entry{ID: c.ID, Name: c.Name, EditedFrom: c.EditedFrom}
 	}
 	return out
 }
@@ -383,6 +383,10 @@ type found struct {
 	again *source
 }
 
+// is reports whether c, which a rule or the selection has, is the server found, or what the
+// person made of it: a file says nothing about their version, and so leaves it in use.
+func (f found) is(c subs.Config) bool { return c.ID == f.c.ID || c.EditedFrom == f.c.ID }
+
 // find looks up the server ref means. Subscriptions and servers of the file count first;
 // only a name the file doesn't have can mean one that is just here.
 func (p *planner) find(ref setupfile.Ref) found {
@@ -427,7 +431,7 @@ func (p *planner) find(ref setupfile.Ref) found {
 			return found{later: true}
 		}
 		for _, c := range p.Subs.Servers(s.id) {
-			if c.Name == ref.Server {
+			if c.Name == ref.Server && !c.Edited() { // the person's version is on no other machine
 				same = append(same, found{subID: s.id, c: c})
 			}
 		}
@@ -581,7 +585,7 @@ func (p *planner) planRule(r *setupfile.Rule, was *store.Rule) (next store.Rule,
 		if was != nil && was.Target.Kind == store.TargetConfig {
 			t := was.Target
 			c, ok := p.Subs.Find(t.SubscriptionID, t.ConfigID, t.Name)
-			sameTarget = here && ok && t.SubscriptionID == f.subID && c.ID == f.c.ID
+			sameTarget = here && ok && t.SubscriptionID == f.subID && f.is(c)
 			lost = p.lost(*r.Via, t.SubscriptionID, t.ConfigID, t.Name)
 		}
 		switch {
@@ -659,8 +663,10 @@ func (p *planner) planActive(was subs.Active, damaged error) {
 	here := f.why == "" && !f.later
 	now := ""
 	if was.ConfigID != "" {
-		if cur, err := p.Subs.Active(); here && err == nil && cur.SubscriptionID == f.subID && cur.ConfigID == f.c.ID {
-			return
+		if cur, err := p.Subs.Active(); here && err == nil && cur.SubscriptionID == f.subID {
+			if c, ok := p.Subs.Find(cur.SubscriptionID, cur.ConfigID, ""); cur.ConfigID == f.c.ID || (ok && f.is(c)) {
+				return
+			}
 		}
 		have, _ := setupfile.Describe(p.before, was.SubscriptionID, was.ConfigID, was.Name)
 		if !here && p.lost(ref, was.SubscriptionID, was.ConfigID, was.Name) {

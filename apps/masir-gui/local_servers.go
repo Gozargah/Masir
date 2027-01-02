@@ -21,8 +21,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// My Servers: the servers a person imported or duplicated, which they can edit. A
-// provider's servers are only viewed, because its next refresh would undo an edit.
+// My Servers, which a person imported or copied, and the editing of any server. An edited
+// server of a provider is listed above the provider's own version of it.
 
 const (
 	maxImportBytes = 10 << 20 // what the daemon accepts from a provider
@@ -89,9 +89,10 @@ func documentHint(err error, fallback string) string {
 // serverEdit follows one server's document while it is open in the person's editor, and
 // sends each save to the daemon.
 type serverEdit struct {
-	key  serverKey
-	path string
-	stop context.CancelFunc
+	key   serverKey
+	local bool // in My Servers
+	path  string
+	stop  context.CancelFunc
 
 	mu        sync.Mutex
 	contentID string // what the document was opened from, or last saved as
@@ -154,8 +155,18 @@ func readLimited(path string) ([]byte, error) {
 	return raw, err
 }
 
-// editServer opens a local server's JSON in the person's editor and applies every save.
+// editServer opens a server's JSON in the person's editor and applies every save. A name
+// changed in it, the tag of an outbound or the remarks of a full config, renames the server.
 func (a *app) editServer(key serverKey) {
+	local := a.isLocal(key.sub)
+	if !local && !a.editableServers {
+		hint := "The background service is older than this app. Update Masir, or copy the server to My Servers and edit the copy."
+		if !a.localServers {
+			hint = "The background service is older than this app. Update Masir first."
+		}
+		a.actionError("Can't edit this server yet", hint)
+		return
+	}
 	if e := a.serverEdits[key]; e != nil {
 		// Reopen the same file: it may hold a save that was refused and is being fixed.
 		srv, known := a.subscriptions.byKey[key]
@@ -172,7 +183,7 @@ func (a *app) editServer(key serverKey) {
 	a.async(func() {
 		// The version before the document: a change between the two is then a conflict
 		// at the first save, not an overwrite.
-		contentID, err := a.localContentID(key)
+		contentID, err := a.serverContentID(key)
 		var raw string
 		if err == nil {
 			raw, err = a.serverJSON(key)
@@ -195,7 +206,7 @@ func (a *app) editServer(key serverKey) {
 				return
 			}
 			ctx, cancel := context.WithCancel(context.Background())
-			e := &serverEdit{key: key, path: path, stop: cancel, contentID: contentID, handled: doc}
+			e := &serverEdit{key: key, local: local, path: path, stop: cancel, contentID: contentID, handled: doc}
 			if a.serverEdits == nil {
 				a.serverEdits = map[serverKey]*serverEdit{}
 			}
@@ -237,15 +248,20 @@ func (a *app) watchServerEdit(ctx context.Context, e *serverEdit) {
 func (a *app) saveServerEdit(ctx context.Context, e *serverEdit, raw []byte) {
 	doc := string(raw)
 	expected := e.content()
-	res, err := callRPC(func(ctx context.Context) (*pb.AlterLocalConfigResponse, error) {
-		return a.d.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: e.key.cfg, Json: &doc, ExpectedContentId: expected})
+	saved, err := callRPC(func(ctx context.Context) (*pb.SubscriptionConfig, error) {
+		if e.local { // as a service from before AlterConfig can
+			res, err := a.d.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: e.key.cfg, Json: &doc, ExpectedContentId: expected})
+			return res.GetConfig(), err
+		}
+		res, err := a.d.AlterConfig(ctx, &pb.AlterConfigRequest{SubscriptionId: e.key.sub, ConfigId: e.key.cfg, Json: doc, ExpectedContentId: expected})
+		return res.GetConfig(), err
 	})
 	if ctx.Err() != nil {
 		return // the server was deleted, or Masir is quitting
 	}
 	if err == nil {
 		e.mu.Lock()
-		e.contentID = res.GetConfig().GetContentId()
+		e.contentID = saved.GetContentId()
 		e.mu.Unlock()
 	}
 	a.postUI(func() {
@@ -255,7 +271,7 @@ func (a *app) saveServerEdit(ctx context.Context, e *serverEdit, raw []byte) {
 		}
 		if err == nil {
 			a.refreshLists()
-			a.serverEditNotice(fmt.Sprintf("Saved changes to %q", res.GetConfig().GetName()), nil)
+			a.serverEditNotice(fmt.Sprintf("Saved changes to %q", saved.GetName()), nil)
 			return
 		}
 		title, hint := "Couldn't save "+name, ""
@@ -263,10 +279,16 @@ func (a *app) saveServerEdit(ctx context.Context, e *serverEdit, raw []byte) {
 		case codes.InvalidArgument:
 			hint = documentHint(err, "Check the JSON and save it again.") + " The last working version is still in use."
 		case codes.Aborted:
-			hint = "It was changed somewhere else. Choose Edit JSON again to start from the current version."
+			hint = "It was changed somewhere else. Choose Edit again to start from the current version."
+			if !e.local {
+				hint = "It was changed somewhere else, or its provider changed it. Choose Edit again to start from the current version."
+			}
 			a.dropServerEdit(e.key) // their file stays, so nothing they wrote is lost
 		case codes.NotFound:
 			hint = "It was deleted from My Servers."
+			if !e.local {
+				hint = "Its subscription doesn't have it any more."
+			}
 			a.dropServerEdit(e.key)
 		default:
 			e.again()
@@ -352,9 +374,9 @@ func prettyServerJSON(raw string) ([]byte, error) {
 	return pretty.Bytes(), nil
 }
 
-// localContentID asks the daemon rather than the lists, which may be older than the
+// serverContentID asks the daemon rather than the lists, which may be older than the
 // document just read.
-func (a *app) localContentID(key serverKey) (string, error) {
+func (a *app) serverContentID(key serverKey) (string, error) {
 	res, err := callRPC(func(ctx context.Context) (*pb.GetSubscriptionResponse, error) {
 		return a.d.GetSubscription(ctx, &pb.GetSubscriptionRequest{Id: key.sub})
 	})
@@ -366,7 +388,7 @@ func (a *app) localContentID(key serverKey) (string, error) {
 			return c.GetContentId(), nil
 		}
 	}
-	return "", status.Error(codes.NotFound, "the server was deleted")
+	return "", status.Error(codes.NotFound, "the server is gone")
 }
 
 func writeServerDocument(doc []byte) (string, error) {
@@ -386,7 +408,7 @@ func writeServerDocument(doc []byte) (string, error) {
 	return path, nil
 }
 
-// ---- duplicate, rename, delete ----
+// ---- duplicate, delete ----
 
 func (a *app) duplicateServer(key serverKey) {
 	a.async(func() {
@@ -396,7 +418,7 @@ func (a *app) duplicateServer(key serverKey) {
 		a.postUI(func() {
 			if err != nil {
 				recordFailure("Duplicate server", status.Code(err).String())
-				a.actionError("Couldn't duplicate the server", documentHint(err, "Try again in a moment."))
+				a.actionError("Couldn't copy the server", documentHint(err, "Try again in a moment."))
 				return
 			}
 			a.showLocalServers(res.GetSubscriptionId())
@@ -412,97 +434,33 @@ func (a *app) showLocalServers(id string) {
 	a.scrollToSubID = id
 }
 
+// deleteServer deletes a server of My Servers, or the person's version of a provider's. The
+// provider's then takes the ID of that, so it is the one it had before that is gone.
 func (a *app) deleteServer(key serverKey) {
+	local, leaves := a.isLocal(key.sub), key.cfg
+	if theirs := a.subscriptions.byKey[key].cfg.GetEditedFrom(); theirs != "" {
+		if _, listed := a.subscriptions.byKey[serverKey{key.sub, theirs}]; listed {
+			leaves = theirs
+		}
+	}
 	order := a.serverOrder(key.sub)
-	order.removing(key.cfg)
+	order.removing(leaves)
 	a.async(func() {
-		_, err := callRPC(func(ctx context.Context) (*pb.RemoveLocalConfigResponse, error) {
-			return a.d.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: key.cfg})
+		_, err := callRPC(func(ctx context.Context) (any, error) {
+			if local { // as a service from before RemoveConfig can
+				return a.d.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: key.cfg})
+			}
+			return a.d.RemoveConfig(ctx, &pb.RemoveConfigRequest{SubscriptionId: key.sub, ConfigId: key.cfg})
 		})
 		a.postUI(func() {
 			gone := err == nil || status.Code(err) == codes.NotFound
-			a.removalAnswered(order, key.cfg, gone)
+			a.removalAnswered(order, leaves, gone)
 			a.refreshLists()
 			if !gone {
 				a.fail("Couldn't delete the server", err)
 				return
 			}
 			a.endServerEdit(key)
-		})
-	})
-}
-
-type serverRenameState struct {
-	key       serverKey
-	name, err string
-	busy      bool
-	session   *int // this opening of the page, which an answer has to match
-}
-
-func (a *app) openServerRename(key serverKey) {
-	s, ok := a.subscriptions.byKey[key]
-	if !ok {
-		return
-	}
-	a.serverRename = serverRenameState{key: key, name: s.cfg.GetName(), session: new(int)}
-	a.openPage(renameServerPath)
-}
-
-func (a *app) renameServer() {
-	st := &a.serverRename
-	name := strings.TrimSpace(st.name)
-	if name == "" || st.busy {
-		return
-	}
-	key, session, nav := st.key, st.session, a.navRev
-	st.busy, st.err = true, ""
-	a.async(func() {
-		_, err := callRPC(func(ctx context.Context) (*pb.AlterLocalConfigResponse, error) {
-			return a.d.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: key.cfg, Name: &name})
-		})
-		a.postUI(func() {
-			a.refreshLists()
-			if a.serverRename.session == session {
-				a.serverRename.busy = false
-			}
-			if a.navRev != nav || a.path != renameServerPath {
-				if err != nil {
-					a.actionError("Couldn't rename the server", reportError("Rename server", err, "try again in a moment"))
-				}
-				return
-			}
-			if err != nil {
-				a.serverRename.err = reportError("Rename server", err, "couldn't rename the server. Try again")
-				return
-			}
-			a.goBack()
-		})
-	})
-}
-
-func (a *app) renameServerView(p palette) {
-	st := &a.serverRename
-	ui.Column().Style(style.Width(style.Fill), style.Height(style.Fill), style.Padding(pageInset), style.Gap(10)).Children(func() {
-		a.pageHeader(p, "Rename Server")
-		cardBox(p, func() {
-			ui.Column().Style(style.Padding(10)).Children(func() {
-				in := labeledInput(p, "rename-server-name", "Name", &st.name, "Name", iconTag, p.muted, inputHeight, nil, a).AutoFocus()
-				in.OnSubmit(func() { a.renameServer(); a.refreshUI() })
-				in.Disabled(binding(a, func() bool { return st.busy }))
-			})
-		})
-		ui.Dynamic(func() {
-			a.uiRevision.Get()
-			if st.err != "" {
-				label(st.err, sizeCaption, 15, 400, p.errorC)
-			}
-		})
-		ui.Dynamic(func() {
-			a.uiRevision.Get()
-			button("save-server-name", "Save", true, strings.TrimSpace(st.name) == "", st.busy, p).OnClick(func() {
-				defer a.refreshUI()
-				a.renameServer()
-			})
 		})
 	})
 }

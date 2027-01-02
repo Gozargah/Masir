@@ -88,7 +88,15 @@ service DaemonService {
   rpc ImportLocalConfigs(ImportLocalConfigsRequest) returns (ImportLocalConfigsResponse);
   rpc DuplicateConfig(DuplicateConfigRequest) returns (DuplicateConfigResponse);
   rpc AlterLocalConfig(AlterLocalConfigRequest) returns (AlterLocalConfigResponse);
+  // AlterLocalConfig for a server of any subscription. The first edit of a provider's server
+  // makes two of it: the user's version, with the id, the place and the last latency it had,
+  // and after it the provider's, with a new id. No refresh changes the user's version. One that
+  // says what the provider's does ends the edit, as RemoveConfig does.
+  rpc AlterConfig(AlterConfigRequest) returns (AlterConfigResponse);
   rpc RemoveLocalConfig(RemoveLocalConfigRequest) returns (RemoveLocalConfigResponse);
+  // Deletes one of the user's own servers, or the user's version of a provider's server. The
+  // provider's version then has the id again, so what named the server goes on with that.
+  rpc RemoveConfig(RemoveConfigRequest) returns (RemoveConfigResponse);
   // The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
   rpc GetConfigShareLink(GetConfigShareLinkRequest) returns (GetConfigShareLinkResponse);
   // A website's icon, asked of Google through the selected server and never directly.
@@ -578,6 +586,9 @@ message SubscriptionConfig {
   // stays the same across a rotation.
   string content_id = 14;
   string warning = 15; // a setting left out of the import that may keep it from connecting
+  // Set for a server of a provider that the user edited: the id of the provider's own version.
+  // That one is listed after it, unless the provider has dropped it.
+  string edited_from = 16;
 }
 
 message LatencyResult {
@@ -604,10 +615,13 @@ message ListSubscriptionsResponse {
   // a server's share link.
   bool supports_local_configs = 4;
   // Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
-  // servers among them, in the order the user gave them.
+  // servers among them, in the order the user gave them. The user's own servers are first
+  // until they are moved.
   bool supports_moving_subscriptions = 5;
   // Whether this daemon has MoveConfigs and ResetConfigOrder.
   bool supports_moving_configs = 6;
+  // Whether this daemon has AlterConfig and RemoveConfig.
+  bool supports_editing_configs = 7;
 }
 
 // Puts the subscriptions in ids, as a block in the order given, before the one with
@@ -849,7 +863,8 @@ message ImportDesktopUpdateRequest {
 }
 message ImportDesktopUpdateResponse { string version = 1; }
 
-// Fetch complete imported JSON only on explicit inspection, not in list responses.
+// Fetch complete imported JSON only on explicit inspection, not in list responses. It
+// describes this server alone, so AlterConfig takes it back.
 message GetSubscriptionConfigJSONRequest {
   string subscription_id = 1;
   string config_id = 2;
@@ -893,6 +908,17 @@ message AlterLocalConfigRequest {
 }
 message AlterLocalConfigResponse { SubscriptionConfig config = 1; }
 
+message AlterConfigRequest {
+  string subscription_id = 1;
+  string config_id = 2;
+  // One complete server. A name changed inside it renames the server.
+  string json = 3;
+  // content_id the edit started from; ABORTED if the server changed since, as when a refresh
+  // brought another version. Empty skips this.
+  string expected_content_id = 4;
+}
+message AlterConfigResponse { SubscriptionConfig config = 1; }
+
 message GetConfigShareLinkRequest {
   string subscription_id = 1;
   string config_id = 2;
@@ -906,6 +932,12 @@ message GetSiteIconResponse { bytes image = 1; }
 // A selected server keeps running from its copy, as when a subscription is removed.
 message RemoveLocalConfigRequest { string config_id = 1; }
 message RemoveLocalConfigResponse {}
+
+message RemoveConfigRequest {
+  string subscription_id = 1;
+  string config_id = 2;
+}
+message RemoveConfigResponse {}
 
 message ApplySetupRequest {
   // The file, as `masir export` writes it. The daemon reads it itself, so one that doesn't

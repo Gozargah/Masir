@@ -17,7 +17,6 @@ const (
 	addSubscriptionPath     pagePath = "/subscriptions/add"
 	editSubscriptionPath    pagePath = "/subscriptions/details/edit"
 	onboardingPath          pagePath = "/onboarding"
-	renameServerPath        pagePath = "/servers/rename"
 	troubleshootingPath     pagePath = "/troubleshooting"
 )
 
@@ -53,7 +52,6 @@ func init() {
 		{path: ruleEditPath, title: "Edit Rule", height: 620, build: (*app).ruleEditView},
 		{path: subscriptionsPath, title: "Subscriptions", height: 520, build: (*app).subscriptionsView},
 		{path: subscriptionDetailsPath, title: "Subscription", height: 560, build: (*app).subscriptionDetailsView},
-		{path: renameServerPath, title: "Rename Server", height: renameServerHeight, build: (*app).renameServerView},
 		{path: editSubscriptionPath, title: "Edit Subscription", height: subscriptionEditHeight, build: (*app).subscriptionEditView},
 		{
 			path:   settingsPath,
@@ -221,9 +219,6 @@ func (a *app) goBack() {
 			return
 		}
 		a.subscriptionPage.err = ""
-	}
-	if a.path == renameServerPath && a.serverRename.busy {
-		return
 	}
 	if a.path == subscriptionDetailsPath && a.subscriptionPage.busy {
 		return

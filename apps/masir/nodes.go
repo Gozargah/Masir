@@ -140,6 +140,9 @@ func pickNode(all []subNodes, msg, activeKey string) (string, bool, error) {
 		for _, cfg := range s.configs {
 			key := nodeKey(s.sub.Id, cfg.Id)
 			hint := ui.Dim(cfg.Protocol)
+			if cfg.EditedFrom != "" {
+				hint += " " + ui.Cyan("edited")
+			}
 			if key == activeKey {
 				hint += " " + ui.Green("(active)")
 			}

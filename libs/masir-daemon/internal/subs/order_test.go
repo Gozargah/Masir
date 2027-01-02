@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -224,30 +225,81 @@ func TestKeepingPlacesLeavesTheSavedOrderAlone(t *testing.T) {
 	}
 }
 
-func TestMyServersMovesAndStartsLastWhenRefilled(t *testing.T) {
-	m, _, ids := orderedManager(t, "a", "b")
-	fill := func() Config {
-		t.Helper()
-		configs, _, err := ParseLocal(context.Background(), []byte(links()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		added, err := m.AddLocal(configs[:1])
-		if err != nil {
-			t.Fatal(err)
-		}
-		return added[0]
-	}
-	own := fill()
-	wantOrder(t, m, "a b My Servers")
-	mustMove(t, m, ids["a"], LocalID)
-	wantOrder(t, m, "My Servers a b")
-	if _, err := m.RemoveLocal(context.Background(), own.ID); err != nil {
+// addOwn puts a server in My Servers.
+func addOwn(t *testing.T, m *Manager) Config {
+	t.Helper()
+	configs, _, err := ParseLocal(context.Background(), []byte(links()))
+	if err != nil {
 		t.Fatal(err)
 	}
-	wantOrder(t, m, "a b")
-	fill()
-	wantOrder(t, m, "a b My Servers")
+	added, err := m.AddLocal(configs[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return added[0]
+}
+
+func TestMyServersIsFirstUntilItIsMoved(t *testing.T) {
+	m, p, ids := orderedManager(t, "a", "b")
+	own := addOwn(t, m)
+	wantOrder(t, m, "My Servers a b")
+	addNamed(t, m, p, "c")
+	wantOrder(t, m, "My Servers a b c")
+	mustMove(t, m, "", LocalID)
+	wantOrder(t, m, "a b c My Servers")
+	m = restarted(t, m)
+	m.KeepOrder()
+	wantOrder(t, m, "a b c My Servers")
+	mustMove(t, m, ids["b"], LocalID)
+	wantOrder(t, m, "a My Servers b c")
+	if _, err := m.RemoveConfig(context.Background(), LocalID, own.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder(t, m, "a b c")
+	addOwn(t, m) // it is new again
+	wantOrder(t, m, "My Servers a b c")
+}
+
+// An earlier masir put My Servers after the subscriptions there were, and saved that place
+// though nobody had chosen it. It looks the same as a list nobody arranged: by age.
+func TestMyServersFromBeforeGoesFirstUnlessTheListWasArranged(t *testing.T) {
+	for _, tc := range []struct{ name, saved, want string }{
+		{"by age", "a b My c", "My Servers a b c"},
+		{"by age, and a subscription that is gone", "a gone b My c", "My Servers a b c"},
+		{"by age, without the last one", "a b My", "My Servers a b c"},
+		{"subscriptions arranged", "b a My c", "b a My Servers c"},
+		{"My Servers arranged", "a My b c", "a My Servers b c"},
+		{"no order at all", "", "My Servers a b c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, p, ids := orderedManager(t, "a", "b")
+			addOwn(t, m)
+			ids["c"] = addNamed(t, m, p, "c")
+			ids["My"], ids["gone"] = LocalID, "00000000000000ff"
+			var saved []string
+			for _, name := range strings.Fields(tc.saved) {
+				saved = append(saved, strconv.Quote(ids[name]))
+			}
+			old := fmt.Sprintf(`{"subscriptions":[%s],"servers":{%q:["x"]}}`, strings.Join(saved, ","), ids["a"])
+			if err := os.WriteFile(m.orderPath(), []byte(old), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				m = restarted(t, m)
+				m.KeepOrder()
+				wantOrder(t, m, tc.want)
+			}
+			if o, err := m.readOrder(); err != nil || len(o.Servers[ids["a"]]) != 1 {
+				t.Fatalf("the order of a's servers is lost: %+v, %v", o, err)
+			}
+			mustMove(t, m, "", LocalID) // now it is where the person wants it
+			m = restarted(t, m)
+			m.KeepOrder()
+			if all, _ := m.List(); all[len(all)-1].ID != LocalID {
+				t.Fatal("the next start moved it again")
+			}
+		})
+	}
 }
 
 // A hand-edited order may name a subscription twice, and one that is removed goes entirely.

@@ -23,8 +23,9 @@ import (
 )
 
 // Servers of the person's own: added from a share link or Xray JSON, kept in a local
-// subscription that no provider refreshes. Every subscription's servers can be shared and
-// copied; only these can be changed.
+// subscription that no provider refreshes. Every subscription's servers can be shared,
+// copied and edited; only these can be renamed without their JSON. They can be removed, and so
+// can an edit of a provider's server.
 
 func serverCommands() *cobra.Command {
 	jsonFlag := flagSpec{names: []string{"json"}, bool: true, help: "one JSON object instead of the confirmation line"}
@@ -45,10 +46,10 @@ func serverCommands() *cobra.Command {
 	list.Aliases = []string{"ls"}
 	share := leaf("share [id|name]", "Print a server's share link", cmdServerShare, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"json"}, bool: true, help: "one JSON object with the link in it"})
-	duplicate := leaf("copy [id|name]", "Copy a server into your own, where you can change it", cmdServerCopy, cobra.MaximumNArgs(1),
+	duplicate := leaf("copy [id|name]", "Copy a server into your own, where no provider changes it", cmdServerCopy, cobra.MaximumNArgs(1),
 		flagSpec{names: []string{"name"}, help: "the copy's name"}, jsonFlag)
 	rename := leaf("rename <id|name> <new-name>", "Rename one of your own servers", cmdServerRename, cobra.ExactArgs(2))
-	edit := leaf("edit [id|name] [-]", "Change one of your own servers as Xray JSON, in $EDITOR, from a file or from stdin with -", cmdServerEdit, cobra.MaximumNArgs(2),
+	edit := leaf("edit [id|name] [-]", "Change a server as Xray JSON, in $EDITOR, from a file or from stdin with -", cmdServerEdit, cobra.MaximumNArgs(2),
 		flagSpec{names: []string{"file"}, help: "replace the server with the Xray JSON in this file"})
 	edit.Example = "# Open the server in $EDITOR\n" +
 		"masir server edit Home\n" +
@@ -56,11 +57,14 @@ func serverCommands() *cobra.Command {
 		"masir server edit Home --file server.json\n" +
 		"# The same from standard input\n" +
 		"masir server edit Home - < server.json"
-	remove := leaf("remove [id|name...]", "Remove your own servers", cmdServerRemove, cobra.ArbitraryArgs)
+	edit.Long = edit.Short + ".\n\nThe name in the JSON (an outbound's tag, or a full config's remarks) is the server's name. " +
+		"Editing a subscription's server keeps your version beside the provider's, and no refresh changes yours. " +
+		"`masir server remove` deletes it again."
+	remove := leaf("remove [id|name...]", "Remove your own servers, and your edits of a subscription's", cmdServerRemove, cobra.ArbitraryArgs)
 	remove.Aliases = []string{"rm"}
-	share.ValidArgsFunction, duplicate.ValidArgsFunction = completeNodes, completeNodes
-	rename.ValidArgsFunction, edit.ValidArgsFunction = completeOwnNode, completeOwnNode
-	remove.ValidArgsFunction = completeOwnNodes
+	share.ValidArgsFunction, duplicate.ValidArgsFunction, edit.ValidArgsFunction = completeNodes, completeNodes, completeNodes
+	rename.ValidArgsFunction = completeOwnNode
+	remove.ValidArgsFunction = completeRemovableNodes
 	server := group("server", "Add, share and change single servers", add, list, share, duplicate, rename, edit, serverMoveCommand(), remove)
 	server.Aliases = []string{"servers"}
 	return server
@@ -221,7 +225,7 @@ func cmdServerShare(a args) error {
 		return err
 	}
 	asJSON := a.boolean("json", false)
-	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to share?", false)
+	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to share?", resolveNode)
 	if err != nil {
 		return err
 	}
@@ -253,7 +257,7 @@ func cmdServerCopy(a args) error {
 		return err
 	}
 	asJSON := a.boolean("json", false)
-	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to copy?", false)
+	s, cfg, err := chooseServer(a.arg(0), "Which server do you want to copy?", resolveNode)
 	if err != nil {
 		return err
 	}
@@ -275,7 +279,11 @@ func cmdServerCopy(a args) error {
 }
 
 func cmdServerRename(a args) error {
-	_, cfg, err := chooseServer(a.arg(0), "", true)
+	all, err := loadNodes()
+	if err != nil {
+		return err
+	}
+	_, cfg, err := resolveOwnNode(all, a.arg(0))
 	if err != nil {
 		return err
 	}
@@ -307,18 +315,28 @@ func cmdServerEdit(a args) error {
 	}
 	// The server is looked up before its new JSON is read, so a change made meanwhile is
 	// noticed.
-	s, cfg, err := chooseServer(args{pos: pos}.arg(0), "Which server do you want to change?", true)
+	s, cfg, err := chooseServer(args{pos: pos}.arg(0), "Which server do you want to change?", resolveEditedNode)
 	if err != nil {
 		return err
 	}
+	if !s.sub.Local {
+		if err := canEditProviders(); err != nil { // before anything is typed
+			return err
+		}
+	}
 	save := func(changed string, typed bool) error {
-		res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AlterLocalConfigResponse, error) {
-			return c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
+		saved, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SubscriptionConfig, error) {
+			if s.sub.Local { // as a daemon from before AlterConfig can
+				res, err := c.AlterLocalConfig(ctx, &pb.AlterLocalConfigRequest{ConfigId: cfg.Id, Json: &changed, ExpectedContentId: cfg.ContentId})
+				return res.GetConfig(), err
+			}
+			res, err := c.AlterConfig(ctx, &pb.AlterConfigRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id, Json: changed, ExpectedContentId: cfg.ContentId})
+			return res.GetConfig(), err
 		})
 		if err != nil {
 			return editFailure(cfg, err, typed)
 		}
-		ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(res.GetConfig().GetName()))) // the JSON may rename it
+		ui.Success(fmt.Sprintf("Saved %q.", ui.Visual(saved.GetName()))) // the JSON may rename it
 		return nil
 	}
 	if hasInput {
@@ -342,6 +360,17 @@ func cmdServerEdit(a args) error {
 		}
 		return save(changed, true)
 	})
+}
+
+// canEditProviders fails as a daemon without AlterConfig would.
+func canEditProviders() error {
+	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.ListSubscriptionsResponse, error) {
+		return c.ListSubscriptions(ctx, &pb.ListSubscriptionsRequest{})
+	})
+	if err == nil && !res.SupportsEditingConfigs {
+		err = status.Error(codes.Unimplemented, "the daemon can't edit a subscription's servers")
+	}
+	return err
 }
 
 // editFailure says why the daemon refused a server's new JSON. typed means the person wrote
@@ -374,28 +403,36 @@ func cmdServerRemove(a args) error {
 	if err != nil {
 		return err
 	}
-	own := ownServers(all)
-	var targets []*pb.SubscriptionConfig
+	var targets []string // as nodeKey has them: an id can be in several subscriptions
 	for _, q := range a.pos {
-		_, cfg, err := resolveOwnNode(all, q)
+		s, cfg, err := resolveEditedNode(all, q)
+		if err == nil && cfg.EditedFrom == "" {
+			err = mustBeOwn(s, cfg)
+		}
 		if err != nil {
 			return err
 		}
-		if !slices.Contains(targets, cfg) {
-			targets = append(targets, cfg)
+		if key := nodeKey(s.sub.Id, cfg.Id); !slices.Contains(targets, key) {
+			targets = append(targets, key)
 		}
 	}
 	if len(targets) == 0 {
-		if len(own) == 0 {
+		var opts []ui.Option[string]
+		for _, s := range removableSubs(all) {
+			for _, c := range s.configs {
+				hint := c.Protocol + " " + c.Id
+				if !s.sub.Local {
+					hint += " (" + editedText(c) + s.sub.Name + ")"
+				}
+				opts = append(opts, ui.Option[string]{Label: c.Name, Hint: hint, Value: nodeKey(s.sub.Id, c.Id)})
+			}
+		}
+		if len(opts) == 0 {
 			ui.Info("You haven't added servers of your own.")
 			return nil
 		}
 		if !ui.Interactive() {
 			return fail("name the servers to remove: masir server remove <id|name...>")
-		}
-		opts := make([]ui.Option[*pb.SubscriptionConfig], len(own))
-		for i, c := range own {
-			opts[i] = ui.Option[*pb.SubscriptionConfig]{Label: c.Name, Hint: c.Protocol + " " + c.Id, Value: c}
 		}
 		if targets, err = ui.MultiSelect("Select servers to remove", opts, nil, true); err != nil {
 			return err
@@ -405,47 +442,50 @@ func cmdServerRemove(a args) error {
 			return err
 		}
 	}
-	for _, cfg := range targets {
-		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.RemoveLocalConfigResponse, error) {
-			return c.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: cfg.Id})
+	for _, key := range targets {
+		s, cfg, _ := findNode(all, key)
+		if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (any, error) {
+			if s.sub.Local { // as a daemon from before RemoveConfig can
+				return c.RemoveLocalConfig(ctx, &pb.RemoveLocalConfigRequest{ConfigId: cfg.Id})
+			}
+			return c.RemoveConfig(ctx, &pb.RemoveConfigRequest{SubscriptionId: s.sub.Id, ConfigId: cfg.Id})
 		}); err != nil {
 			return err
 		}
-		ui.Success(fmt.Sprintf("Removed %q.", ui.Visual(cfg.Name)))
+		what := fmt.Sprintf("Removed %q.", ui.Visual(cfg.Name))
+		if cfg.EditedFrom != "" {
+			what = fmt.Sprintf("Removed your edited %q.", ui.Visual(cfg.Name))
+			if _, _, theirs := findNode(all, nodeKey(s.sub.Id, cfg.EditedFrom)); theirs {
+				what += " The provider's version stays."
+			}
+		}
+		ui.Success(what)
 	}
 	return nil
 }
 
-func ownServers(all []subNodes) []*pb.SubscriptionConfig {
-	var own []*pb.SubscriptionConfig
-	for _, s := range ownSubs(all) {
-		own = append(own, s.configs...)
-	}
-	return own
-}
-
-// mustBeOwn refuses to change a provider's server: the next refresh would undo it.
+// mustBeOwn refuses to rename or remove a provider's server: the provider lists it again.
 func mustBeOwn(s subNodes, cfg *pb.SubscriptionConfig) error {
 	if s.sub.Local {
 		return nil
 	}
-	return advised(fmt.Sprintf("%q comes from the subscription %q, which sets it again at every refresh.", ui.Visual(cfg.Name), ui.Visual(s.sub.Name)),
-		"Make a copy of your own, and change that:", "masir server copy "+cfg.Id)
+	if cfg.EditedFrom != "" {
+		return advised(fmt.Sprintf("%q is your version of a server of the subscription %q. Its name is in its JSON.", ui.Visual(cfg.Name), ui.Visual(s.sub.Name)),
+			"Change it there:", "masir server edit "+cfg.Id)
+	}
+	return advised(fmt.Sprintf("%q comes from the subscription %q, which lists it again at every refresh.", ui.Visual(cfg.Name), ui.Visual(s.sub.Name)),
+		"Edit it, its name included, or make a copy of your own:", "masir server edit "+cfg.Id, "masir server copy "+cfg.Id)
 }
 
-// chooseServer finds the server q names, or asks for one. own limits it to servers the
-// person added.
-func chooseServer(q, msg string, own bool) (subNodes, *pb.SubscriptionConfig, error) {
+// chooseServer finds the server q names, with resolve, or asks for one.
+func chooseServer(q, msg string, resolve func([]subNodes, string) (subNodes, *pb.SubscriptionConfig, error)) (subNodes, *pb.SubscriptionConfig, error) {
 	all, err := loadNodes()
 	if err != nil {
 		return subNodes{}, nil, err
 	}
 	if q == "" {
-		if own {
-			all = ownSubs(all)
-		}
 		if !slices.ContainsFunc(all, func(s subNodes) bool { return len(s.configs) > 0 }) {
-			return subNodes{}, nil, advised("You haven't added servers of your own.", "Add one from its share link:", "masir server add <link>")
+			return subNodes{}, nil, advised("There are no servers yet.", "Add one from its share link, or a subscription:", "masir server add <link>", "masir sub add <url>")
 		}
 		if !ui.Interactive() {
 			return subNodes{}, nil, advised("Without a terminal, pass a server's id or name.", "They are listed by:", "masir server list")
@@ -457,10 +497,7 @@ func chooseServer(q, msg string, own bool) (subNodes, *pb.SubscriptionConfig, er
 		s, cfg, _ := findNode(all, key)
 		return s, cfg, nil
 	}
-	if own {
-		return resolveOwnNode(all, q)
-	}
-	return resolveNode(all, q)
+	return resolve(all, q)
 }
 
 // serverMatch is a server and the subscription it is in.
@@ -470,7 +507,8 @@ type serverMatch struct {
 }
 
 // matchNodes finds the servers q can mean: the one with that id, else those with that whole
-// name, else those with it in their name.
+// name, else those with it in their name. The person's edit of a server comes before the
+// provider's version, which only its id means then.
 func matchNodes(all []subNodes, q string) []serverMatch {
 	if s, cfg, ok := findNode(all, q); ok {
 		return []serverMatch{{s, cfg}}
@@ -490,9 +528,18 @@ func matchNodes(all []subNodes, q string) []serverMatch {
 		}
 	}
 	if len(whole) > 0 {
-		return whole
+		return preferEdited(whole)
 	}
-	return part
+	return preferEdited(part)
+}
+
+// preferEdited drops the provider's versions of the edited servers in found.
+func preferEdited(found []serverMatch) []serverMatch {
+	return slices.DeleteFunc(slices.Clone(found), func(m serverMatch) bool {
+		return slices.ContainsFunc(found, func(e serverMatch) bool {
+			return e.cfg.EditedFrom == m.cfg.Id && e.sub.sub.Id == m.sub.sub.Id
+		})
+	})
 }
 
 // resolveNode finds the one server q means, or says which ones it could be.
@@ -507,7 +554,7 @@ func resolveNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, er
 	const shown = 8
 	var lines []string
 	for _, m := range found[:min(len(found), shown)] {
-		lines = append(lines, fmt.Sprintf("%s  %s (%s)", nodeKey(m.sub.sub.Id, m.cfg.Id), m.cfg.Name, m.sub.sub.Name))
+		lines = append(lines, fmt.Sprintf("%s  %s (%s)", nodeKey(m.sub.sub.Id, m.cfg.Id), m.cfg.Name, editedText(m.cfg)+m.sub.sub.Name))
 	}
 	if more := len(found) - shown; more > 0 {
 		lines = append(lines, fmt.Sprintf("and %d more", more))
@@ -515,17 +562,43 @@ func resolveNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, er
 	return subNodes{}, nil, &userError{headline: fmt.Sprintf("%d servers match %q. Use the id of the one you mean:", len(found), ui.Visual(q)), details: strings.Join(lines, "\n")}
 }
 
-// resolveOwnNode is resolveNode for a command that changes a server: a provider's server
-// with the same name isn't one it could mean.
-func resolveOwnNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
+// resolveEditedNode is resolveNode for a command that changes a server: one of the person's
+// own comes before a provider's with the same name.
+func resolveEditedNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
 	if own := ownSubs(all); len(matchNodes(own, q)) > 0 {
 		return resolveNode(own, q)
 	}
-	s, cfg, err := resolveNode(all, q)
+	return resolveNode(all, q)
+}
+
+// resolveOwnNode is resolveEditedNode for a change that a provider's server can't have.
+func resolveOwnNode(all []subNodes, q string) (subNodes, *pb.SubscriptionConfig, error) {
+	s, cfg, err := resolveEditedNode(all, q)
 	if err != nil {
 		return s, cfg, err
 	}
 	return s, cfg, mustBeOwn(s, cfg)
+}
+
+// editedText marks the person's version of a provider's server, before the subscription's name.
+func editedText(c *pb.SubscriptionConfig) string {
+	if c.EditedFrom == "" {
+		return ""
+	}
+	return "edited, "
+}
+
+// removableSubs has the servers that `server remove` takes: the person's own, and their
+// versions of a provider's.
+func removableSubs(all []subNodes) []subNodes {
+	var out []subNodes
+	for _, s := range all {
+		if !s.sub.Local {
+			s.configs = slices.DeleteFunc(slices.Clone(s.configs), func(c *pb.SubscriptionConfig) bool { return c.EditedFrom == "" })
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func ownSubs(all []subNodes) []subNodes {

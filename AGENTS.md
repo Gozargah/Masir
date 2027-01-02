@@ -368,6 +368,13 @@ subscriptions while smoke-testing unless that is the change under test.
   (`subs/order.go`). Finding a pinned server by name and matching namesakes at a refresh go
   by the provider's list, so a move of a row can't change what runs. Don't look servers up
   in the arranged list. My Servers has no provider: its own list is reordered.
+- **An edit of a provider's server is a second server.** The person's version keeps the ID, and
+  with it the selection, pins, star and place; the provider's is listed after it under a new ID,
+  which the edit's `EditedFrom` names. A refresh never touches an edit, and matches the
+  provider's servers among themselves. An edit never stands in for a server by name (`Find`,
+  `activeReplacement`, a pin, `masir export`): those mean the provider's. Deleting the edit gives
+  its ID to the provider's version, which takes its place (`subs/edit.go`,
+  `docs/subscription-balancers.md`).
 - **Flags are 1:1** in tiles (`Fit(ui.Cover)`, rounded corners). Use `iconTile` for flags
   and app icons so both stay centered; `TestIconTileCentersWhatItHolds` guards it.
 - **Service first.** When a service is installed, use its binary and geo data; the

@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -26,6 +29,9 @@ type serverDaemon struct {
 	pb.DaemonServiceClient
 	imported  []*pb.ImportLocalConfigsRequest
 	altered   []*pb.AlterLocalConfigRequest
+	edited    []*pb.AlterConfigRequest
+	older     bool // than AlterConfig
+	hasEdit   bool // Paris is edited, and the provider's version is beside it
 	copied    []*pb.DuplicateConfigRequest
 	removed   []string
 	alterErr  error
@@ -37,9 +43,14 @@ func ownServer() *pb.SubscriptionConfig {
 }
 
 func (f *serverDaemon) ListSubscriptions(context.Context, *pb.ListSubscriptionsRequest, ...grpc.CallOption) (*pb.ListSubscriptionsResponse, error) {
-	return &pb.ListSubscriptionsResponse{Subscriptions: []*pb.Subscription{
+	provided := []*pb.SubscriptionConfig{{Id: "cfg1", Name: "Paris", Protocol: "vless", ContentId: "p1", OutboundJson: testJSON}}
+	if f.hasEdit {
+		provided[0].EditedFrom = "cfg2"
+		provided = append(provided, &pb.SubscriptionConfig{Id: "cfg2", Name: "Paris", Protocol: "vless", ContentId: "p2", OutboundJson: testJSON})
+	}
+	return &pb.ListSubscriptionsResponse{SupportsEditingConfigs: !f.older, Subscriptions: []*pb.Subscription{
 		{Id: "local", Name: "My Servers", Local: true, Configs: []*pb.SubscriptionConfig{ownServer()}},
-		{Id: "sub1", Name: "Provider", Configs: []*pb.SubscriptionConfig{{Id: "cfg1", Name: "Paris", Protocol: "vless", OutboundJson: testJSON}}},
+		{Id: "sub1", Name: "Provider", Configs: provided},
 	}}, nil
 }
 
@@ -66,6 +77,14 @@ func (f *serverDaemon) AlterLocalConfig(_ context.Context, r *pb.AlterLocalConfi
 	return &pb.AlterLocalConfigResponse{Config: c}, nil
 }
 
+func (f *serverDaemon) AlterConfig(_ context.Context, r *pb.AlterConfigRequest, _ ...grpc.CallOption) (*pb.AlterConfigResponse, error) {
+	f.edited = append(f.edited, r)
+	if f.alterErr != nil {
+		return nil, f.alterErr
+	}
+	return &pb.AlterConfigResponse{Config: &pb.SubscriptionConfig{Id: r.ConfigId, Name: "Paris 2", Protocol: "vless", OutboundJson: testJSON}}, nil
+}
+
 func (f *serverDaemon) DuplicateConfig(_ context.Context, r *pb.DuplicateConfigRequest, _ ...grpc.CallOption) (*pb.DuplicateConfigResponse, error) {
 	f.copied = append(f.copied, r)
 	return &pb.DuplicateConfigResponse{SubscriptionId: "local", Config: &pb.SubscriptionConfig{Id: "own3", Name: "Paris copy", Protocol: "vless", OutboundJson: testJSON}}, nil
@@ -74,6 +93,11 @@ func (f *serverDaemon) DuplicateConfig(_ context.Context, r *pb.DuplicateConfigR
 func (f *serverDaemon) RemoveLocalConfig(_ context.Context, r *pb.RemoveLocalConfigRequest, _ ...grpc.CallOption) (*pb.RemoveLocalConfigResponse, error) {
 	f.removed = append(f.removed, r.ConfigId)
 	return &pb.RemoveLocalConfigResponse{}, nil
+}
+
+func (f *serverDaemon) RemoveConfig(_ context.Context, r *pb.RemoveConfigRequest, _ ...grpc.CallOption) (*pb.RemoveConfigResponse, error) {
+	f.removed = append(f.removed, r.SubscriptionId+"/"+r.ConfigId)
+	return &pb.RemoveConfigResponse{}, nil
 }
 
 func (f *serverDaemon) GetConfigShareLink(context.Context, *pb.GetConfigShareLinkRequest, ...grpc.CallOption) (*pb.GetConfigShareLinkResponse, error) {
@@ -170,7 +194,8 @@ func TestServerInputRefused(t *testing.T) {
 		{"edit from too large a file", "", []string{"edit", "own1", "--file", hugeFile(t)}, "larger than 10 MB"},
 		{"edit from two sources", "", []string{"edit", "own1", "-", "--file", missing}, "not both"},
 		{"edit with JSON as an argument", "", []string{"edit", "own1", testJSON}, "Too many arguments"},
-		{"edit a provider's server", "", []string{"edit", "cfg1", "--file", tempFile(t, testJSON)}, "masir server copy cfg1"},
+		{"rename a provider's server", "", []string{"rename", "cfg1", "Lyon"}, "masir server edit cfg1"},
+		{"remove a provider's server", "", []string{"remove", "Paris"}, "masir server copy cfg1"},
 		{"remove without a server", "", []string{"remove"}, "name the servers"},
 		{"remove a missing server", "", []string{"remove", "own1", "nope"}, "nope"},
 	} {
@@ -188,10 +213,92 @@ func TestServerInputRefused(t *testing.T) {
 			if strings.Contains(all, "S3CRET") {
 				t.Errorf("a credential is shown: %q", all)
 			}
-			if len(f.imported)+len(f.altered)+len(f.removed) != 0 {
+			if len(f.imported)+len(f.altered)+len(f.edited)+len(f.removed) != 0 {
 				t.Error("the daemon was asked to change something")
 			}
 		})
+	}
+}
+
+func TestEditingAProvidersServer(t *testing.T) {
+	path := tempFile(t, testJSON)
+	f := &serverDaemon{}
+	out, diagnostic, code := runJSONCommand(t, f, "server", "edit", "Paris", "--file", path)
+	if code != 0 || !strings.Contains(out, `Saved "Paris 2"`) {
+		t.Fatalf("exit=%d stdout=%q stderr=%q", code, out, diagnostic)
+	}
+	if len(f.altered) != 0 || len(f.edited) != 1 || f.edited[0].SubscriptionId != "sub1" || f.edited[0].ConfigId != "cfg1" || f.edited[0].Json != testJSON || f.edited[0].ExpectedContentId != "p1" {
+		t.Fatalf("altered %v, edited %v", f.altered, f.edited)
+	}
+
+	f = &serverDaemon{alterErr: status.Error(codes.Aborted, `"Paris" changed since it was opened`)}
+	out, diagnostic, code = runJSONCommand(t, f, "server", "edit", "cfg1", "--file", path)
+	if all := out + diagnostic; code != 1 || !strings.Contains(all, "changed somewhere else") || !strings.Contains(all, "masir server edit cfg1") {
+		t.Errorf("a conflict: exit=%d output=%q", code, all)
+	}
+
+	f = &serverDaemon{older: true}
+	out, diagnostic, code = runJSONCommand(t, f, "server", "edit", "cfg1", "--file", path)
+	if all := out + diagnostic; code == 0 || !strings.Contains(all, "older than this masir") || len(f.edited) != 0 {
+		t.Errorf("an older daemon: exit=%d output=%q, edited %v", code, all, f.edited)
+	}
+	// The person's own need nothing new.
+	if _, _, code = runJSONCommand(t, f, "server", "edit", "Home", "--file", path); code != 0 || len(f.altered) != 1 {
+		t.Errorf("an own server with an older daemon: exit=%d, altered %v", code, f.altered)
+	}
+}
+
+// An edit is listed beside the provider's server, and says what it is. A name means the edit,
+// as it meant that server before; only its id means the provider's.
+func TestEditedServersInTheCLI(t *testing.T) {
+	f := &serverDaemon{hasEdit: true}
+	run := func(argv ...string) string {
+		t.Helper()
+		out, diagnostic, code := runJSONCommand(t, f, append([]string{"server"}, argv...)...)
+		if code != 0 {
+			t.Fatalf("%q: exit %d, %s%s", argv, code, out, diagnostic)
+		}
+		return out
+	}
+	marked := map[string]bool{}
+	for _, l := range strings.Split(run("list"), "\n") {
+		for _, id := range []string{"own1", "cfg1", "cfg2"} {
+			if strings.Contains(l, id) {
+				marked[id] = strings.Contains(l, "edited")
+			}
+		}
+	}
+	if want := map[string]bool{"own1": false, "cfg1": true, "cfg2": false}; !maps.Equal(marked, want) {
+		t.Errorf("marked as edited: %v, want %v", marked, want)
+	}
+	if out := run("list", "--json"); strings.Count(out, "editedFrom") != 1 || !regexp.MustCompile(`"editedFrom":\s*"cfg2"`).MatchString(out) {
+		t.Errorf("as JSON: %s", out)
+	}
+	path := tempFile(t, testJSON)
+	run("edit", "Paris", "--file", path)
+	run("edit", "cfg2", "--file", path)
+	if len(f.edited) != 2 || f.edited[0].ConfigId != "cfg1" || f.edited[1].ConfigId != "cfg2" {
+		t.Errorf("edited %v", f.edited)
+	}
+	if out, diagnostic, code := runJSONCommand(t, f, "server", "remove", "cfg2"); code == 0 || len(f.removed) != 0 {
+		t.Errorf("removed a provider's server: %s%s", out, diagnostic)
+	}
+	if out, diagnostic, code := runJSONCommand(t, f, "server", "rename", "Paris", "Lyon"); code == 0 || !strings.Contains(out+diagnostic, "masir server edit cfg1") {
+		t.Errorf("renaming an edit: %s%s", out, diagnostic)
+	}
+	if out := run("remove", "Paris", "Home"); !strings.Contains(out, `Removed your edited "Paris". The provider's version stays.`) || !slices.Equal(f.removed, []string{"sub1/cfg1", "own1"}) {
+		t.Errorf("removed %q: %s", f.removed, out)
+	}
+	res, err := f.ListSubscriptions(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []subNodes
+	for _, s := range res.Subscriptions {
+		all = append(all, subNodes{sub: s, configs: s.Configs})
+	}
+	if got := nodeCompletions(removableSubs(all)); !slices.Equal(got, []string{"own1\tHome (My Servers)", "cfg1\tParis (edited, Provider)"}) {
+		t.Errorf("server remove offers %q", got)
 	}
 }
 

@@ -100,10 +100,12 @@ func Export(ctx context.Context, c pb.DaemonServiceClient, allSettings bool) (f 
 	}
 	// The person's own list isn't there while it is empty, but a rule can still name it.
 	sources := []Source{{ID: subs.LocalID, Own: true}}
+	edited := false
 	for _, s := range all.Subscriptions {
 		from := Source{ID: s.Id, Name: s.Name}
 		for _, c := range s.Configs {
-			from.Servers = append(from.Servers, Entry{c.Id, c.Name})
+			from.Servers = append(from.Servers, Entry{ID: c.Id, Name: c.Name, EditedFrom: c.EditedFrom})
+			edited = edited || c.EditedFrom != ""
 		}
 		if !s.Local {
 			sources = append(sources, from)
@@ -122,6 +124,9 @@ func Export(ctx context.Context, c pb.DaemonServiceClient, allSettings bool) (f 
 			}
 			f.Servers = append(f.Servers, Server{Name: own.Name, Config: json.RawMessage(doc)})
 		}
+	}
+	if edited {
+		note("your changes to the servers of a subscription aren't in this file, which uses the provider's versions of them. Copy an edited server to My Servers to take it along.")
 	}
 	for _, r := range rules.Rules {
 		out := Rule{Name: r.RuleTag, Match: json.RawMessage(r.RuleJson), Disabled: r.Disabled}

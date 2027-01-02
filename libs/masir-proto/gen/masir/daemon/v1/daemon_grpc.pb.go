@@ -68,7 +68,9 @@ const (
 	DaemonService_ImportLocalConfigs_FullMethodName        = "/masir.daemon.v1.DaemonService/ImportLocalConfigs"
 	DaemonService_DuplicateConfig_FullMethodName           = "/masir.daemon.v1.DaemonService/DuplicateConfig"
 	DaemonService_AlterLocalConfig_FullMethodName          = "/masir.daemon.v1.DaemonService/AlterLocalConfig"
+	DaemonService_AlterConfig_FullMethodName               = "/masir.daemon.v1.DaemonService/AlterConfig"
 	DaemonService_RemoveLocalConfig_FullMethodName         = "/masir.daemon.v1.DaemonService/RemoveLocalConfig"
+	DaemonService_RemoveConfig_FullMethodName              = "/masir.daemon.v1.DaemonService/RemoveConfig"
 	DaemonService_GetConfigShareLink_FullMethodName        = "/masir.daemon.v1.DaemonService/GetConfigShareLink"
 	DaemonService_GetSiteIcon_FullMethodName               = "/masir.daemon.v1.DaemonService/GetSiteIcon"
 	DaemonService_TestSubscriptionLatency_FullMethodName   = "/masir.daemon.v1.DaemonService/TestSubscriptionLatency"
@@ -175,7 +177,15 @@ type DaemonServiceClient interface {
 	ImportLocalConfigs(ctx context.Context, in *ImportLocalConfigsRequest, opts ...grpc.CallOption) (*ImportLocalConfigsResponse, error)
 	DuplicateConfig(ctx context.Context, in *DuplicateConfigRequest, opts ...grpc.CallOption) (*DuplicateConfigResponse, error)
 	AlterLocalConfig(ctx context.Context, in *AlterLocalConfigRequest, opts ...grpc.CallOption) (*AlterLocalConfigResponse, error)
+	// AlterLocalConfig for a server of any subscription. The first edit of a provider's server
+	// makes two of it: the user's version, with the id, the place and the last latency it had,
+	// and after it the provider's, with a new id. No refresh changes the user's version. One that
+	// says what the provider's does ends the edit, as RemoveConfig does.
+	AlterConfig(ctx context.Context, in *AlterConfigRequest, opts ...grpc.CallOption) (*AlterConfigResponse, error)
 	RemoveLocalConfig(ctx context.Context, in *RemoveLocalConfigRequest, opts ...grpc.CallOption) (*RemoveLocalConfigResponse, error)
+	// Deletes one of the user's own servers, or the user's version of a provider's server. The
+	// provider's version then has the id again, so what named the server goes on with that.
+	RemoveConfig(ctx context.Context, in *RemoveConfigRequest, opts ...grpc.CallOption) (*RemoveConfigResponse, error)
 	// The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
 	GetConfigShareLink(ctx context.Context, in *GetConfigShareLinkRequest, opts ...grpc.CallOption) (*GetConfigShareLinkResponse, error)
 	// A website's icon, asked of Google through the selected server and never directly.
@@ -747,10 +757,30 @@ func (c *daemonServiceClient) AlterLocalConfig(ctx context.Context, in *AlterLoc
 	return out, nil
 }
 
+func (c *daemonServiceClient) AlterConfig(ctx context.Context, in *AlterConfigRequest, opts ...grpc.CallOption) (*AlterConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AlterConfigResponse)
+	err := c.cc.Invoke(ctx, DaemonService_AlterConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *daemonServiceClient) RemoveLocalConfig(ctx context.Context, in *RemoveLocalConfigRequest, opts ...grpc.CallOption) (*RemoveLocalConfigResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(RemoveLocalConfigResponse)
 	err := c.cc.Invoke(ctx, DaemonService_RemoveLocalConfig_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonServiceClient) RemoveConfig(ctx context.Context, in *RemoveConfigRequest, opts ...grpc.CallOption) (*RemoveConfigResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RemoveConfigResponse)
+	err := c.cc.Invoke(ctx, DaemonService_RemoveConfig_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1017,7 +1047,15 @@ type DaemonServiceServer interface {
 	ImportLocalConfigs(context.Context, *ImportLocalConfigsRequest) (*ImportLocalConfigsResponse, error)
 	DuplicateConfig(context.Context, *DuplicateConfigRequest) (*DuplicateConfigResponse, error)
 	AlterLocalConfig(context.Context, *AlterLocalConfigRequest) (*AlterLocalConfigResponse, error)
+	// AlterLocalConfig for a server of any subscription. The first edit of a provider's server
+	// makes two of it: the user's version, with the id, the place and the last latency it had,
+	// and after it the provider's, with a new id. No refresh changes the user's version. One that
+	// says what the provider's does ends the edit, as RemoveConfig does.
+	AlterConfig(context.Context, *AlterConfigRequest) (*AlterConfigResponse, error)
 	RemoveLocalConfig(context.Context, *RemoveLocalConfigRequest) (*RemoveLocalConfigResponse, error)
+	// Deletes one of the user's own servers, or the user's version of a provider's server. The
+	// provider's version then has the id again, so what named the server goes on with that.
+	RemoveConfig(context.Context, *RemoveConfigRequest) (*RemoveConfigResponse, error)
 	// The share link (vless://, vmess://, ...) of any server, the user's own or a provider's.
 	GetConfigShareLink(context.Context, *GetConfigShareLinkRequest) (*GetConfigShareLinkResponse, error)
 	// A website's icon, asked of Google through the selected server and never directly.
@@ -1219,8 +1257,14 @@ func (UnimplementedDaemonServiceServer) DuplicateConfig(context.Context, *Duplic
 func (UnimplementedDaemonServiceServer) AlterLocalConfig(context.Context, *AlterLocalConfigRequest) (*AlterLocalConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method AlterLocalConfig not implemented")
 }
+func (UnimplementedDaemonServiceServer) AlterConfig(context.Context, *AlterConfigRequest) (*AlterConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method AlterConfig not implemented")
+}
 func (UnimplementedDaemonServiceServer) RemoveLocalConfig(context.Context, *RemoveLocalConfigRequest) (*RemoveLocalConfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveLocalConfig not implemented")
+}
+func (UnimplementedDaemonServiceServer) RemoveConfig(context.Context, *RemoveConfigRequest) (*RemoveConfigResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RemoveConfig not implemented")
 }
 func (UnimplementedDaemonServiceServer) GetConfigShareLink(context.Context, *GetConfigShareLinkRequest) (*GetConfigShareLinkResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetConfigShareLink not implemented")
@@ -2149,6 +2193,24 @@ func _DaemonService_AlterLocalConfig_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DaemonService_AlterConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AlterConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).AlterConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_AlterConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).AlterConfig(ctx, req.(*AlterConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _DaemonService_RemoveLocalConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(RemoveLocalConfigRequest)
 	if err := dec(in); err != nil {
@@ -2163,6 +2225,24 @@ func _DaemonService_RemoveLocalConfig_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(DaemonServiceServer).RemoveLocalConfig(ctx, req.(*RemoveLocalConfigRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DaemonService_RemoveConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RemoveConfigRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DaemonServiceServer).RemoveConfig(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: DaemonService_RemoveConfig_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DaemonServiceServer).RemoveConfig(ctx, req.(*RemoveConfigRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2604,8 +2684,16 @@ var DaemonService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _DaemonService_AlterLocalConfig_Handler,
 		},
 		{
+			MethodName: "AlterConfig",
+			Handler:    _DaemonService_AlterConfig_Handler,
+		},
+		{
 			MethodName: "RemoveLocalConfig",
 			Handler:    _DaemonService_RemoveLocalConfig_Handler,
+		},
+		{
+			MethodName: "RemoveConfig",
+			Handler:    _DaemonService_RemoveConfig_Handler,
 		},
 		{
 			MethodName: "GetConfigShareLink",

@@ -164,11 +164,11 @@ func TestEditLocal(t *testing.T) {
 		if raw != "" {
 			body = []byte(raw)
 		}
-		_, next, err := m.EditLocal(c.ID, name, body, expected)
+		prev, next, err := m.Edit(LocalID, c.ID, name, body, expected)
 		if err != nil {
 			return Config{}, err
 		}
-		if err := m.ReplaceLocal(next); err != nil {
+		if err := m.Replace(LocalID, prev, next); err != nil {
 			t.Fatal(err)
 		}
 		return next, nil
@@ -236,19 +236,19 @@ func TestLocalListIsNeverRefreshed(t *testing.T) {
 
 	// Deleting one never hands its rules to a namesake, and the last one takes the file.
 	other := duplicate(t, m, s.ID, s.Configs[0].ID)
-	if _, err := m.RemoveLocal(ctx, c.ID); err != nil {
+	if _, err := m.RemoveConfig(ctx, LocalID, c.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := m.Find(LocalID, c.ID, other.Name); ok {
 		t.Fatalf("a deleted server resolved to %+v", got)
 	}
-	if _, err := m.RemoveLocal(ctx, other.ID); err != nil {
+	if _, err := m.RemoveConfig(ctx, LocalID, other.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(m.path(LocalID)); !os.IsNotExist(err) {
 		t.Fatalf("empty list left a file: %v", err)
 	}
-	if _, err := m.RemoveLocal(ctx, other.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := m.RemoveConfig(ctx, LocalID, other.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("second delete: %v", err)
 	}
 }
@@ -390,11 +390,11 @@ func TestLocalNameAlwaysMatchesTheDocument(t *testing.T) {
 		if doc != "" {
 			raw = []byte(doc)
 		}
-		_, next, err := m.EditLocal(c.ID, name, raw, "")
+		prev, next, err := m.Edit(LocalID, c.ID, name, raw, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := m.ReplaceLocal(next); err != nil {
+		if err := m.Replace(LocalID, prev, next); err != nil {
 			t.Fatal(err)
 		}
 	}

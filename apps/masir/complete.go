@@ -93,7 +93,7 @@ func completeVia(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellC
 	return nodeCompletions(completionNodes()), cobra.ShellCompDirectiveNoFileComp
 }
 
-// completeOwnNode offers the servers a command can change: the person's own.
+// completeOwnNode offers the person's own servers, for a command that takes no other.
 func completeOwnNode(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
@@ -101,10 +101,10 @@ func completeOwnNode(_ *cobra.Command, args []string, _ string) ([]string, cobra
 	return nodeCompletions(ownSubs(completionNodes())), cobra.ShellCompDirectiveNoFileComp
 }
 
-// completeOwnNodes is completeOwnNode for a command that takes several: it leaves out the
-// ones already named, by id or by name.
-func completeOwnNodes(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
-	own := ownSubs(completionNodes())
+// completeRemovableNodes offers the servers that `server remove` takes, without the ones
+// already named, by id or by name.
+func completeRemovableNodes(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	own := removableSubs(completionNodes())
 	var named []*pb.SubscriptionConfig
 	for _, q := range args {
 		if _, cfg, err := resolveNode(own, q); err == nil {
@@ -138,7 +138,7 @@ func nodeCompletions(all []subNodes, except ...*pb.SubscriptionConfig) []string 
 	for _, s := range all {
 		for _, cfg := range s.configs {
 			if !slices.Contains(except, cfg) {
-				out = append(out, cfg.Id+"\t"+strings.TrimSpace(cfg.Name)+" ("+s.sub.Name+")")
+				out = append(out, cfg.Id+"\t"+strings.TrimSpace(cfg.Name)+" ("+editedText(cfg)+s.sub.Name+")")
 			}
 		}
 	}

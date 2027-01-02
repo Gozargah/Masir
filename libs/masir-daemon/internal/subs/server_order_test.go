@@ -371,14 +371,14 @@ func TestMyServersAreReorderedThemselves(t *testing.T) {
 	add("D")
 	wantServers(t, m, LocalID, "D C A B", false)
 	name := "Renamed"
-	_, next, err := m.EditLocal(own[0].ID, &name, nil, "")
+	prev, next, err := m.Edit(LocalID, own[0].ID, &name, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.ReplaceLocal(next); err != nil {
+	if err := m.Replace(LocalID, prev, next); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.RemoveLocal(ctx, own[2].ID); err != nil {
+	if _, err := m.RemoveConfig(ctx, LocalID, own[2].ID); err != nil {
 		t.Fatal(err)
 	}
 	wantServers(t, m, LocalID, "D Renamed B", false)

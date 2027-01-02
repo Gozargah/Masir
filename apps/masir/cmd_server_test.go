@@ -38,9 +38,14 @@ func TestResolveNode(t *testing.T) {
 			t.Errorf("%q found a server", q)
 		}
 	}
-	// Changing one can only mean an own server, whatever a provider calls its servers.
-	if s, cfg, err := resolveOwnNode(all, "Frankfurt 1"); err != nil || nodeKey(s.sub.Id, cfg.Id) != "s2/aaa" {
-		t.Errorf("an own server with a provider's name: %v, %v", cfg, err)
+	// Changing one means an own server first, whatever a provider calls its servers.
+	for _, resolve := range []func([]subNodes, string) (subNodes, *pb.SubscriptionConfig, error){resolveOwnNode, resolveEditedNode} {
+		if s, cfg, err := resolve(all, "Frankfurt 1"); err != nil || nodeKey(s.sub.Id, cfg.Id) != "s2/aaa" {
+			t.Errorf("an own server with a provider's name: %v, %v", cfg, err)
+		}
+	}
+	if _, cfg, err := resolveEditedNode(all, "Frankfurt 2"); err != nil || cfg.Id != "bbb" {
+		t.Errorf("a provider's server to edit: %v, %v", cfg, err)
 	}
 	if _, _, err := resolveOwnNode(all, "Frankfurt 2"); err == nil || !strings.Contains(err.Error(), "masir server copy bbb") {
 		t.Errorf("a provider's server: %v", err)

@@ -339,9 +339,9 @@ type app struct {
 	subscriptionOrder orderedList             // subscriptions_order.go
 	movableServers    bool                    // the daemon keeps an order of the servers in a subscription
 	serverOrders      map[string]*orderedList // by subscription, those with a move or a removal on its way; servers_order.go
-	localServers      bool                    // the daemon can import, duplicate and edit servers
+	localServers      bool                    // the daemon keeps My Servers
+	editableServers   bool                    // the daemon can change a provider's server too
 	serverEdits       map[serverKey]*serverEdit
-	serverRename      serverRenameState
 	holdServerEdits   bool // tests drive saves themselves
 	panelHidden       func() bool
 	openServerDialog  func(mygo.OpenDialogOptions) ([]string, error)
@@ -643,7 +643,7 @@ func (a *app) refreshLists() {
 			if rerr != nil {
 				a.refreshRev = 0 // the rules are still to come: the next status retries
 			}
-			a.localServers = subsRes.GetSupportsLocalConfigs()
+			a.localServers, a.editableServers = subsRes.GetSupportsLocalConfigs(), subsRes.GetSupportsEditingConfigs()
 			if a.movableSubs != movable {
 				a.movableSubs = movable
 				bump(a.uiSubs)
@@ -782,7 +782,8 @@ func sameServerRows(old, next []server, oldErrors, nextErrors map[string]string)
 	for i := range old {
 		a, b := old[i], next[i]
 		if a.key != b.key || a.subName != b.subName || a.flag != b.flag ||
-			a.title != b.title || a.detail != b.detail || a.search != b.search {
+			a.title != b.title || a.detail != b.detail || a.search != b.search ||
+			(a.cfg.GetEditedFrom() == "") != (b.cfg.GetEditedFrom() == "") {
 			return false
 		}
 	}

@@ -22,7 +22,7 @@ type ruleMenu struct {
 
 const (
 	menuWidth       = 124
-	serverMenuWidth = 178 // "Duplicate to My Servers"
+	serverMenuWidth = 178 // "Remove from Favourites"
 	menuRowHeight   = 24  // fixed, so a menu near the panel's end is placed by its drawn height
 )
 
@@ -75,19 +75,24 @@ func (a *app) validateMenu() {
 // state and the remove confirmation are bound one level in, so confirming or
 // a refetch does not replay the pop-in.
 type menuKey struct {
-	open     bool
-	config   bool
-	local    bool // one of the person's own servers
-	editable bool // the daemon keeps such servers
-	tag      string
-	key      serverKey
-	x, y     float32
+	open   bool
+	config bool
+	local  bool // one of the person's own servers
+	edited bool // the person's version of a provider's
+	copies bool // the daemon keeps such servers, and gives share links
+	tag    string
+	key    serverKey
+	x, y   float32
 }
 
 func (a *app) menuKeyOf() menuKey {
 	a.uiMenu.Get()
 	m := &a.menu
-	return menuKey{open: m.open, config: m.config != nil, local: m.config != nil && a.isLocal(m.configKey.sub), editable: a.localServers, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
+	k := menuKey{open: m.open, config: m.config != nil, copies: a.localServers, tag: m.tag, key: m.configKey, x: m.x, y: m.y}
+	if k.config {
+		k.local, k.edited = a.isLocal(k.key.sub), m.config.GetEditedFrom() != ""
+	}
+	return k
 }
 
 // contextMenu draws the menu above everything: a small panel of the design's look, with
@@ -104,9 +109,9 @@ func (a *app) contextMenu(p palette) {
 		if k.config {
 			width = serverMenuWidth
 			switch {
-			case k.local:
-				height = menuRows(7, true)
-			case k.editable:
+			case k.local || k.edited:
+				height = menuRows(6, true)
+			case k.copies:
 				height = menuRows(5, false)
 			default:
 				height = menuRows(3, false)
@@ -187,8 +192,8 @@ func (a *app) contextMenu(p palette) {
 	})
 }
 
-// serverMenu offers editing only on the person's own servers: a provider's next refresh
-// would undo a change to one of its servers, so those are copied first.
+// serverMenu is the same for a server of the person's own and one of a provider's, except
+// that a provider's can't be deleted: it is listed again. The person's version of one can.
 func (a *app) serverMenu(p palette, k menuKey) {
 	item := func(key, text string, icon *ui.SVG, do func()) {
 		a.menuItem(p, key, text, icon, false).OnClick(func() {
@@ -212,18 +217,19 @@ func (a *app) serverMenu(p palette, k menuKey) {
 		a.closeMenu()
 		a.toggleFavourite(k.key)
 	})
-	if !k.local {
-		if k.editable {
-			item("duplicate", "Duplicate to My Servers", iconCopy, func() { a.duplicateServer(k.key) })
-			item("share-link", "Copy Share Link", iconLink, func() { a.copyShareLink(k.key) })
+	// An older service can't change a provider's server. Edit says so then, and what to do.
+	item("edit", "Edit", iconPencil, func() { a.editServer(k.key) })
+	if k.local || k.copies {
+		duplicate := "Copy to My Servers"
+		if k.local {
+			duplicate = "Duplicate"
 		}
-		item("open-json", "Open JSON", iconTerminal, func() { a.fetchServerConfig(k.key) })
+		item("duplicate", duplicate, iconCopy, func() { a.duplicateServer(k.key) })
+		item("share-link", "Copy Share Link", iconLink, func() { a.copyShareLink(k.key) })
+	}
+	if !k.local && !k.edited {
 		return
 	}
-	item("edit-json", "Edit JSON", iconPencil, func() { a.editServer(k.key) })
-	item("duplicate", "Duplicate", iconCopy, func() { a.duplicateServer(k.key) })
-	item("share-link", "Copy Share Link", iconLink, func() { a.copyShareLink(k.key) })
-	item("rename", "Rename", iconTag, func() { a.openServerRename(k.key) })
 	ui.Box().Style(s.Height(0.5), s.Background(p.borderSubtle), s.Margin(tw(0.5), tw(1)))
 	ui.DynamicOn(func() bool {
 		a.uiMenu.Get()
