@@ -63,6 +63,7 @@ func (s *shell) toggle() {
 func (a *app) resetForOpen() {
 	a.resetRouter()
 	a.path, a.open, a.lastSub = mainPath, sectionNone, mainPath
+	a.openInCard, a.openAsked = sectionNone, sectionNone
 	a.subCustomInterval, a.subFromLink = 0, false
 	a.scrollToSubID = ""
 	a.motion = motion{instant: a.motion.instant} // a new panel starts at rest

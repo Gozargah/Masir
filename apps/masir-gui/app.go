@@ -308,6 +308,11 @@ type app struct {
 	restLaid, restSure bool
 	restIn             restState
 
+	// openInCard is the list that was open in its card the last time anything changed, and
+	// openAsked the one asked for while the page had no card, which opens with it
+	// (keepOpenListInItsCard).
+	openInCard, openAsked section
+
 	// sizeEveryFrame says a frame drawn by a resize is told by resizing, so the window
 	// takes a height in each of the display's frames rather than every heightStep.
 	sizeEveryFrame, resizing bool
@@ -485,12 +490,14 @@ func (a *app) applyStatus(st *pb.Status) {
 		// Really gone, not just between two tries: the same error later is news again.
 		a.dismissed = ""
 	}
+	wasReachable := a.reachable
 	defer func() {
-		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) {
+		// A daemon that answers again changes what shows, even with the status it had:
+		// until then the page had the servers' card whether there were servers or not.
+		if previousStatus == nil || previousStatus == st || !sameStatus(previousStatus, st) || !wasReachable {
 			a.refreshStatus()
 		}
 	}()
-	wasReachable := a.reachable
 	wasOn := a.connected()
 	previousConnection := a.connectionIdentity()
 	a.reachable = true

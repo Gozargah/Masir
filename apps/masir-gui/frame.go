@@ -12,10 +12,12 @@ func (a *app) view() {
 		a.router.Transition = ui.PageNone
 	}
 	c.Root().Style(s.Background(s.Transparent))
+	a.keepOpenListInItsCard()
 	a.aimMotion()
 	a.noteRest()
 	loop := ui.OnFrame(func(ui.Frame) bool {
 		a.syncPage()
+		a.keepOpenListInItsCard()
 		a.confirmRest()
 		a.aimMotion()
 		a.noteRest()

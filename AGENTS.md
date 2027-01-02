@@ -319,6 +319,16 @@ subscriptions while smoke-testing unless that is the change under test.
   page's height to `mainLook`. `panel_reopen_test.go` closes and opens the panel as both
   shells do and compares the window with the layout. Do not call `ui.NewTester` in
   production to measure: it shapes text for another engine.
+- **A list is open only in its card.** The servers and the rules unfold in one card, which the
+  main page has only while it has servers to show (`serversState`); a notice takes its place
+  when the last subscription goes, the first list can't be loaded, or a daemon answers with
+  none. `keepOpenListInItsCard` runs after every change (`refreshUI`) and before a frame aims
+  the springs: without the card `a.open` is none and the lists' springs are at rest, or the
+  window grows for rows nobody sees. A list that was open is closed for good, with its
+  search and the choices under the rules; one asked for while there is no card (`a.open` set
+  on the way back from adding a first subscription) waits in `openAsked` and opens with the
+  card. Set `a.open` and let that function decide; don't read it to size anything before a
+  `refreshUI`. `open_list_test.go` takes the card away in each of those ways.
 - **A toast is the last resort.** The panel is small, so a result that already shows (a row,
   a badge, a spinner that stops, the footer) gets no toast, and a refused field says why
   under itself. What is left: a confirmation nothing else gives (a pill, 2 s, or

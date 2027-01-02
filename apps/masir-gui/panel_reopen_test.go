@@ -536,6 +536,9 @@ func TestPanelHeightSurvivesAnyWalk(t *testing.T) {
 				s.do(p)
 				if s.name == "rest" {
 					p.fits(fmt.Sprintf("walk %d", seed))
+					if p.a.serversState() != serversShown {
+						p.nothingOpen() // a list is open only in its card
+					}
 				}
 			}
 			if !p.open {
