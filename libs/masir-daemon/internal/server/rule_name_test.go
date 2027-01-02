@@ -21,25 +21,25 @@ func TestADerivedNameIsARuleName(t *testing.T) {
 		}
 		return false
 	}
-	add := func(what, where, match string) {
+	add := func(where, match string) {
 		t.Helper()
-		if _, err := first.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: rulename.New(what, where, taken), RuleJson: match, Target: where, Prepend: true}); err != nil {
+		if _, err := first.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: rulename.New(match, where, taken), RuleJson: match, Target: where, Prepend: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	add("Telegram", "direct", `{"process":["/Applications/Telegram.app/"]}`)
-	add("Telegram", "direct", `{"domain":["telegram.org"]}`)
-	add("masir", "block", `{"port":"1"}`)
-	add("Iran websites", "direct", `{"domain":["domain:ir"]}`)
+	add("direct", `{"process":["/Applications/Telegram.app/"]}`)
+	add("direct", `{"process":["telegram"]}`)
+	add("block", `{"process":["masir"]}`)
+	add("direct", `{"domain":["domain:iran.example"]}`)
 	// "masir-block" would be one of the daemon's own.
-	if got := ruleOrder(t, first); got != "iran-websites-direct rule-masir-block telegram-direct-2 telegram-direct" {
+	if got := ruleOrder(t, first); got != "iran-example-direct rule-masir-block telegram-direct-2 telegram-direct" {
 		t.Fatalf("rules: %s", got)
 	}
 	renamed := "chat"
 	if _, err := first.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: "telegram-direct", NewRuleTag: &renamed}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := first.MoveRules(ctx, &pb.MoveRulesRequest{RuleTags: []string{"telegram-direct-2"}, BeforeRuleTag: "iran-websites-direct"}); err != nil {
+	if _, err := first.MoveRules(ctx, &pb.MoveRulesRequest{RuleTags: []string{"telegram-direct-2"}, BeforeRuleTag: "iran-example-direct"}); err != nil {
 		t.Fatal(err)
 	}
 
