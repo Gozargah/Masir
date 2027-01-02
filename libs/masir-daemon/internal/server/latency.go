@@ -5,11 +5,16 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/xray"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// probeBudget is all the time one check gets, so that its answer is there before the client,
+// which waits limits.Action, gives up. Two requests of a probe fit in it.
+var probeBudget = limits.Action - limits.Grace
 
 func (s *Server) TestLatency(ctx context.Context, req *pb.TestLatencyRequest) (*pb.TestLatencyResponse, error) {
 	ctx, cancel := s.stoppingContext(ctx) // also cancelled by shutdown
@@ -52,7 +57,9 @@ func (s *Server) TestLatency(ctx context.Context, req *pb.TestLatencyRequest) (*
 	}
 
 	started := time.Now()
-	d, err := xray.MeasureDelay(ctx, []byte(req.XrayConfigJson), xray.LatencyOptions{URL: req.ProbeUrl, CurrentTunName: s.probeTunName, DNSServers: s.probeDNS()})
+	probing, stop := context.WithTimeout(ctx, probeBudget)
+	defer stop()
+	d, err := xray.MeasureDelay(probing, []byte(req.XrayConfigJson), xray.LatencyOptions{URL: req.ProbeUrl, CurrentTunName: s.probeTunName, DNSServers: s.probeDNS()})
 
 	if ctx.Err() != nil { // cancelled or timed out: this is an RPC-level outcome
 		return nil, status.FromContextError(ctx.Err()).Err()

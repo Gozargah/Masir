@@ -15,6 +15,7 @@ import (
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -126,6 +127,22 @@ func DialWithSource(source string) (*grpc.ClientConn, pb.DaemonServiceClient, er
 	return conn, pb.NewDaemonServiceClient(conn), nil
 }
 
+// lastWord is the metadata key of LastWord.
+const lastWord = "masir-last-word"
+
+// LastWord marks a call as the last thing its program asks for before it ends. The daemon
+// refuses a change that still waits for its turn when its caller has gone. Turning masir off
+// on quit is the one change that is meant to happen then, so it says so. A daemon from before
+// this never refuses one.
+func LastWord(ctx context.Context) context.Context {
+	return metadata.AppendToOutgoingContext(ctx, lastWord, "1")
+}
+
+// IsLastWord reports whether the call the daemon is answering was marked with LastWord.
+func IsLastWord(ctx context.Context) bool {
+	return len(metadata.ValueFromIncomingContext(ctx, lastWord)) > 0
+}
+
 // ErrorReason is the masir ErrorInfo reason on a status error, e.g. "ROOT_REQUIRED".
 func ErrorReason(err error) string {
 	for _, d := range status.Convert(err).Details() {
@@ -134,6 +151,16 @@ func ErrorReason(err error) string {
 		}
 	}
 	return ""
+}
+
+// Busy is the error of a request that the daemon didn't answer in the time its client gave it.
+// It changed nothing that the client knows of, and the daemon is there.
+func Busy() error {
+	st := status.New(codes.DeadlineExceeded, "masir is busy")
+	if d, err := st.WithDetails(&errdetails.ErrorInfo{Domain: "masir", Reason: "BUSY"}); err == nil {
+		st = d
+	}
+	return st.Err()
 }
 
 // Start runs bin as a background daemon, as this user, unless something already answers

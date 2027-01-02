@@ -68,6 +68,8 @@ func ReloadGeodata() error {
 
 // Apply is the single entry point for changes. It restarts Xray or patches it live.
 // If p can't run at all, the previous profile is brought back and the error returned.
+// A ctx that ends before its turn came refuses the change. Later it changes nothing: a
+// change broken off half-way would restart Xray and drop every connection to mend itself.
 func (c *Core) Apply(ctx context.Context, p *Profile) error {
 	c.mu.Lock() // held for the whole apply so changes cannot interleave
 	defer c.mu.Unlock()
@@ -75,6 +77,7 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	ctx = context.WithoutCancel(ctx)
 	prev := c.cur
 	if c.systemDNS != nil {
 		if beforeErr := c.systemDNS.before(p); beforeErr != nil {
@@ -82,7 +85,7 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 			// to restore it. Reinstate the still-running profile, or stop Xray if
 			// even that fails so no tunnel runs without its DNS.
 			if c.inst != nil {
-				if aerr := c.systemDNS.after(context.WithoutCancel(ctx), c.cur); aerr != nil {
+				if aerr := c.systemDNS.after(ctx, c.cur); aerr != nil {
 					return errors.Join(beforeErr, aerr, c.stopLocked())
 				}
 			}
@@ -95,7 +98,7 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 	if err != nil && c.inst != nil && c.systemDNS != nil {
 		// A live apply can fail before removing the old inbound, after before()
 		// suspended DNS. Reinstate DNS for the profile that still runs.
-		err = errors.Join(err, c.systemDNS.after(context.WithoutCancel(ctx), c.cur))
+		err = errors.Join(err, c.systemDNS.after(ctx, c.cur))
 	}
 	if err == nil && c.systemDNS != nil {
 		if dnsErr := c.systemDNS.after(ctx, p); dnsErr != nil {
@@ -103,11 +106,11 @@ func (c *Core) Apply(ctx context.Context, p *Profile) error {
 		}
 	}
 	if err != nil && c.inst == nil && prev != nil {
-		if rerr := c.restartLocked(context.WithoutCancel(ctx), prev); rerr != nil {
+		if rerr := c.restartLocked(ctx, prev); rerr != nil {
 			return errors.Join(err, rerr)
 		}
 		if c.systemDNS != nil {
-			if rerr := c.systemDNS.after(context.WithoutCancel(ctx), prev); rerr != nil {
+			if rerr := c.systemDNS.after(ctx, prev); rerr != nil {
 				return errors.Join(err, rerr, c.stopLocked())
 			}
 		}
@@ -122,7 +125,7 @@ func (c *Core) applyLocked(ctx context.Context, p *Profile) error {
 	}
 	if err := c.applyLiveLocked(ctx, c.cur, p); err != nil {
 		// Live state is now partially applied. Rebuild from scratch rather than guess.
-		if restartErr := c.restartLocked(context.WithoutCancel(ctx), p); restartErr != nil {
+		if restartErr := c.restartLocked(ctx, p); restartErr != nil {
 			return errors.Join(err, restartErr, c.stopLocked())
 		}
 		return nil

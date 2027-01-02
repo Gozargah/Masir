@@ -11,7 +11,9 @@ import (
 
 // SelectConfig makes the config the "proxy" outbound, keeping a copy of it.
 func (s *Server) SelectConfig(ctx context.Context, req *pb.SelectConfigRequest) (*pb.SelectConfigResponse, error) {
-	s.mu.Lock()
+	if err := s.lockForChange(ctx); err != nil {
+		return nil, err
+	}
 	defer s.mu.Unlock()
 
 	c, err := s.subs.Config(req.SubscriptionId, req.ConfigId)

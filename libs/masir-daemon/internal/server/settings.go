@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/client"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/store"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
@@ -118,6 +119,9 @@ func (s *Server) SetPower(ctx context.Context, req *pb.SetPowerRequest) (*pb.Set
 	msg := "masir turned off"
 	if req.On {
 		msg = "masir turned on"
+	}
+	if !req.On && client.IsLastWord(ctx) {
+		ctx = context.WithoutCancel(ctx) // the app is gone by now, and wanted this all the same
 	}
 	wasIdle := false
 	start := time.Now()
