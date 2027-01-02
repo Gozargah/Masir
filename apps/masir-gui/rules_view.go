@@ -31,7 +31,12 @@ func (a *app) rulesHeader(p palette) {
 				ui.Show(binding(a, func() bool { return count() > 0 }), func() {
 					rollingNumber("rules-count", "", sizeMicro, 14, 600, p.muted, false, binding(a, func() string { return fmt.Sprint(count()) })).Style(style.LetterSpacing(0.5))
 				})
-				ui.DynamicOn(binding(a, func() string { return rulesHeading(count(), a.rulesOn()) }), func(text string) {
+				ui.DynamicOn(binding(a, func() string {
+					if !a.rulesLoaded {
+						return rulesHeading(2, a.rulesOn()) // how many isn't known: no number, and not "no rules"
+					}
+					return rulesHeading(count(), a.rulesOn())
+				}), func(text string) {
 					label(text, sizeMicro, 14, 600, p.muted).Style(style.LetterSpacing(0.5), style.SingleLine(true))
 				})
 			})
@@ -184,11 +189,13 @@ func (a *app) rulesPanelRows(p palette) {
 		msg := "No rules configured."
 		if count > 0 {
 			msg = "No matching rules found."
+		} else if !a.rulesLoaded {
+			msg = "Waiting for the rules" // none arrived yet, which doesn't mean there are none
 		}
 		empty := ui.Column().Key("rule-empty").Style(style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 			label(msg, sizeSubhead, 18, 400, p.muted).Style(style.TextAlign(style.Center))
 			if count == 0 {
-				ui.Show(binding(a, a.elseDirect), func() {
+				ui.Show(binding(a, func() bool { return a.rulesLoaded && a.elseDirect() }), func() {
 					label("Nothing uses the proxy until you add one.", sizeCaption, 15, 400, p.degraded).Style(style.TextAlign(style.Center))
 				})
 			}

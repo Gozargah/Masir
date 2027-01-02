@@ -311,6 +311,38 @@ func TestCancelledApplyPreservesInstance(t *testing.T) {
 	}
 }
 
+// leavingDNS is a system DNS during whose work the caller gives up.
+type leavingDNS struct {
+	leave context.CancelFunc
+	done  error // what the work after that would have been told
+}
+
+func (d *leavingDNS) before(*Profile) error { d.leave(); return nil }
+func (d *leavingDNS) after(ctx context.Context, _ *Profile) error {
+	d.done = ctx.Err()
+	return d.done
+}
+func (d *leavingDNS) close() error { return nil }
+
+func TestAnApplyUnderWayFinishesThoughItsCallerLeft(t *testing.T) {
+	p := profile(t, "", baseOutbounds, "")
+	c := startCore(t, p)
+	inst := c.inst
+	ctx, leave := context.WithCancel(context.Background())
+	dns := &leavingDNS{leave: leave}
+	c.systemDNS = dns
+	next := profile(t, "", baseOutbounds+`,{"tag":"extra","protocol":"freedom"}`, `{"ruleTag":"r1","domain":["full:example.com"],"outboundTag":"extra"}`)
+	if err := c.Apply(ctx, next); err != nil || dns.done != nil {
+		t.Fatalf("Apply: %v, DNS: %v", err, dns.done)
+	}
+	if c.cur != next || c.inst.Outbound.GetHandler("extra") == nil {
+		t.Fatal("the change wasn't finished")
+	}
+	if c.inst != inst {
+		t.Fatal("Xray was restarted, which drops every connection")
+	}
+}
+
 func TestBootstrapHasNoControlAPI(t *testing.T) {
 	p, err := ParseProfile([]byte(`{"api":{"tag":"masir-api","services":["HandlerService"]},"outbounds":[{"tag":"direct","protocol":"freedom"}]}`))
 	if err != nil {

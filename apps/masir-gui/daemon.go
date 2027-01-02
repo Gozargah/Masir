@@ -181,8 +181,8 @@ func (a *app) power(on bool) error {
 	// Nothing below needs the main thread, which a quit holds while it waits for this.
 	a.powerRPC.Lock()
 	defer a.powerRPC.Unlock()
-	ctx, cancel := rpc()
-	defer cancel()
+	ctx, done := a.followed() // one wait for both calls, and none of a password prompt's time
+	defer done()
 	if a.powerClosed.Load() {
 		return errQuitting
 	}
@@ -235,8 +235,9 @@ func (a *app) disconnectOnQuit() {
 	}
 	// Only power, so Always-on Proxy keeps its port up. A daemon failure here must not
 	// hold the quit (it may already be gone). One that a power change is starting right now
-	// gets that long to answer: it comes up with the power it saved, which can be on.
-	ctx, cancel := context.WithTimeout(context.Background(), quitTimeout)
+	// gets that long to answer: it comes up with the power it saved, which can be on. The
+	// daemon carries it out even if its turn comes after this process is gone.
+	ctx, cancel := context.WithTimeout(client.LastWord(context.Background()), quitTimeout)
 	defer cancel()
 	if _, err := a.d.SetPower(ctx, &pb.SetPowerRequest{On: false}, grpc.WaitForReady(a.powerSending)); err != nil {
 		recordFailure("Disconnect on quit", err.Error())

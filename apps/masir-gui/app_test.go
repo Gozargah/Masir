@@ -416,6 +416,7 @@ func newTestApp(f *fakeDaemon) *app {
 	troubleshootConfigDir = func() (string, error) { return "", errors.New("no settings in a test") }
 	namesResolve = func(context.Context) bool { return true } // no lookups from a test
 	powerSlowAfter = func(time.Duration, func()) {}           // a slow toggle is a test of its own
+	changeLateAfter = func(time.Duration, func()) {}          // and so is a change that takes long
 	setAppPrereleases = func(bool) {}
 	a := newApp(f, "")
 	a.onboardingDone = true

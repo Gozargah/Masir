@@ -315,8 +315,8 @@ func (a *app) saveRule() {
 	page, session := a.path, a.ruleSession
 	st.busy, st.err = true, ""
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
+		ctx, done := a.followed()
+		defer done()
 		var err error
 		if original == "" {
 			_, err = a.d.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
@@ -402,8 +402,8 @@ func (a *app) deleteSelectedRule() {
 	st.busy = true
 	a.ruleOrder.removing(tag)
 	a.async(func() {
-		ctx, cancel := rpc()
-		defer cancel()
+		ctx, done := a.followed()
+		defer done()
 		_, err := a.d.RemoveRouting(ctx, &pb.RemoveRoutingRequest{RuleTag: tag})
 		a.postUI(func() {
 			a.removalAnswered(&a.ruleOrder, tag, err == nil)

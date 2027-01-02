@@ -83,7 +83,8 @@ func dial() (pb.DaemonServiceClient, error) {
 // daemon call and latency probe derives from it, so quitting cancels them all.
 var appCtx = context.Background()
 
-// rpc is a context for one daemon call. Fetching a subscription can take a while.
+// rpc is a context for one daemon call. Fetching a subscription can take a while. A change
+// that the daemon applies has no such limit: see callContext.
 func rpc() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(appCtx, 90*time.Second)
 }
@@ -122,20 +123,25 @@ const rpcTimeoutShort = 3 * time.Second
 // callOnce performs one RPC without interactive recovery. Machine-readable commands
 // use it so a daemon refusal cannot open a prompt or change unrelated settings.
 func callOnce[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, error)) (T, error) {
+	return callWith(false, fn)
+}
+
+func callWith[T any](says bool, fn func(ctx context.Context, c pb.DaemonServiceClient) (T, error)) (T, error) {
 	var zero T
 	c, err := daemon()
 	if err != nil {
 		return zero, err
 	}
-	ctx, cancel := rpc()
-	defer cancel()
-	return fn(ctx, c)
+	ctx, done := callContext[T](says)
+	res, err := fn(ctx, c)
+	done(err)
+	return res, err
 }
 
 // call runs one daemon call with a fresh context.
 func call[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, error)) (T, error) {
 	var zero T
-	res, err := callOnce(fn)
+	res, err := callWith(true, fn)
 	if err == nil || inRulesPrompt || errorReason(err) != "RULES_BROKEN" {
 		return res, err
 	}
@@ -144,6 +150,7 @@ func call[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, erro
 	resume := ui.PauseSpinner() // it would draw over the question
 	retry, problems, perr := brokenRulesFlow()
 	resume()
+	commandPatience.answered()
 	if perr != nil {
 		return zero, perr
 	}
@@ -155,7 +162,7 @@ func call[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, erro
 			note:     "Nothing was changed.",
 		}
 	}
-	return callOnce(fn)
+	return callWith(true, fn)
 }
 
 // errorReason is the masir ErrorInfo reason on a status error, e.g. "ROOT_REQUIRED".

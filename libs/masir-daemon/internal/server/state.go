@@ -48,8 +48,24 @@ func (s *Server) change(ctx context.Context, msg string, fn func(*store.State) e
 	return s.changeWith(ctx, msg, fn, changeHooks{})
 }
 
-func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.State) error, hooks changeHooks) error {
+// lockForChange takes s.mu for a change that ctx's caller asked for. It refuses one whose
+// caller left while it waited: they gave up, may have done something else since, and would
+// not expect the old request to take effect now. Past this, and the same question before
+// Xray is touched (applyXray, Core.Apply), a change is finished and saved whoever still waits.
+// On an error s.mu isn't held.
+func (s *Server) lockForChange(ctx context.Context) error {
 	s.mu.Lock()
+	if err := ctx.Err(); err != nil {
+		s.mu.Unlock()
+		return toStatus(err)
+	}
+	return nil
+}
+
+func (s *Server) changeWith(ctx context.Context, msg string, fn func(*store.State) error, hooks changeHooks) error {
+	if err := s.lockForChange(ctx); err != nil {
+		return err
+	}
 	defer s.mu.Unlock()
 
 	saved := s.trial.saved(s.state)
@@ -183,6 +199,9 @@ func (s *Server) applyLockedWithCollection(ctx context.Context, st store.State, 
 	}
 	if runs {
 		if err := s.applyXray(ctx, p); err != nil {
+			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+				return toStatus(err) // the caller left before Xray was touched; nothing failed
+			}
 			mode := "proxy"
 			if tun {
 				mode = "tun"
@@ -370,6 +389,7 @@ func (s *Server) reconcileLocked(ctx context.Context) error {
 // subscriptionsChanged rebuilds after a refresh or removal: pinned configs may have
 // moved, fallen back to proxy, or the selection may have followed a rotated config.
 func (s *Server) subscriptionsChanged(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx) // the servers are saved already, whoever asked for it
 	s.mu.Lock()
 	s.resetRetryLocked() // what failed before may work with the new servers
 	_ = s.reconcileLocked(ctx)

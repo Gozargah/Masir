@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo/style"
@@ -130,22 +131,21 @@ func (a *app) testConnection() {
 	a.connection.testing = true
 	a.trackStarConnection()
 	a.async(func() {
+		// One budget for the whole check; the daemon answers a probe within less than that.
+		ctx, cancel := context.WithTimeout(context.Background(), limits.Action)
+		defer cancel()
 		probe := func(config string) bool {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			defer cancel()
 			r, err := a.d.TestLatency(ctx, &pb.TestLatencyRequest{XrayConfigJson: config})
 			return err == nil && r != nil && r.GetError() == ""
 		}
 		// The internet probe looks names up outside the tunnel, so it works without these. Asked
 		// beside the probes, since a name that doesn't resolve takes seconds to say so.
 		names := make(chan bool, 1)
-		go func() { names <- tun && !namesResolve(context.Background()) }()
+		go func() { names <- tun && !namesResolve(ctx) }()
+		proxy := make(chan bool, 1)
+		go func() { proxy <- proxyConfig != "" && probe(proxyConfig) }()
 		internetOK := probe(`{"outbounds":[{"protocol":"freedom"}]}`)
-		proxyOK := false
-		if proxyConfig != "" {
-			proxyOK = probe(proxyConfig)
-		}
-		namesFail := <-names
+		proxyOK, namesFail := <-proxy, <-names
 		a.postUI(func() {
 			a.connection.testing = false
 			defer a.trackStarConnection()

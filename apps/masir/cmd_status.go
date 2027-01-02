@@ -14,6 +14,7 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/leftover"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/localdns"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -293,7 +294,7 @@ var namesResolve = localdns.NamesResolve // replaced in tests
 // rules, so the "Internet" row could really be testing the proxy (and pay a TUN hop).
 // This uses the same temporary-instance, fastest-of-two measurement as the proxy row.
 func probeInternet(c pb.DaemonServiceClient) probeResult {
-	ctx, cancel := context.WithTimeout(appCtx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(appCtx, limits.Action) // the daemon answers within less
 	defer cancel()
 	res, err := c.TestLatency(ctx, &pb.TestLatencyRequest{
 		XrayConfigJson: directProbeConfig,
@@ -333,7 +334,7 @@ func probeProxy(c pb.DaemonServiceClient, st *pb.Status) probeResult {
 	case st.ActiveStale:
 		return probeResult{Skipped: "the selected proxy left its subscription"}
 	}
-	ctx, cancel := context.WithTimeout(appCtx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(appCtx, limits.Action)
 	defer cancel()
 	var r probeResult
 	err := probe(ctx, c, st.ActiveSubscriptionId, []string{st.ActiveConfigId}, func(_ string, l *pb.LatencyResult) {

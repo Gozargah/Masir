@@ -57,7 +57,8 @@ func titled(p palette, title string, action func(), fn func()) {
 // Keep content containers flush with the header so these spaces remain equal.
 const pageInset float32 = 12
 
-// pageHeader is the back arrow and the centered title of a page.
+// pageHeader is the back arrow and the centered title of a page. A change that takes long is
+// said under the title, in the inset, so that nothing moves for it.
 func (a *app) pageHeader(p palette, title string, actions ...func()) {
 	actionGap := tw(2)
 	sideWidth := max(tw(7), float32(len(actions))*(tw(6)+actionGap)-actionGap)
@@ -72,6 +73,11 @@ func (a *app) pageHeader(p palette, title string, actions ...func()) {
 		ui.Row().Style(s.Width(sideWidth), s.NoShrink(true), s.Gap(actionGap)).Children(func() {
 			for _, action := range actions {
 				action()
+			}
+		})
+		ui.DynamicOn(binding(a, a.stillWorking), func(working bool) {
+			if working {
+				label(stillWorking, sizeCaption, 14, 500, p.degraded).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.TextAlign(s.Center), s.SingleLine(true))
 			}
 		})
 	})

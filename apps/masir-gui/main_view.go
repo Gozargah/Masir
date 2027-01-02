@@ -73,6 +73,21 @@ func (a *app) statusText() (title, subtitle string, color style.Color, pulse boo
 }
 
 func (a *app) statusTextAt(now time.Time) (title, subtitle string, color style.Color, pulse bool) {
+	title, subtitle, color, pulse = a.connectionStatusAt(now)
+	switch {
+	case !a.reachable:
+	case a.daemonState == daemonSilent:
+		return "Masir isn't responding", "This may be out of date", a.palette.degraded, false
+	case a.stillWorking():
+		subtitle = stillWorking
+	case a.daemonState == daemonBusy:
+		subtitle = "Masir is busy…"
+	}
+	return title, subtitle, color, pulse
+}
+
+// connectionStatusAt is the connection as the daemon last described it.
+func (a *app) connectionStatusAt(now time.Time) (title, subtitle string, color style.Color, pulse bool) {
 	p := a.palette
 	switch {
 	case !a.reachable && a.status.GetServiceInstalled() && !a.status.GetServiceRunning():
@@ -191,8 +206,9 @@ func (a *app) headerStatus(p palette) {
 			status.Tooltip(detail + "\nClick to check connection").Style(style.Cursor(style.CursorPointer))
 		} else {
 			status.Tooltip(detail).Disabled(true)
-			if a.busy == "" && !pulse {
-				// "Disconnected" is the state, not a control waiting for something.
+			if a.busy == "" && !pulse || a.stillWorking() {
+				// "Disconnected" is the state, not a control waiting for something, and that
+				// Masir is still working is there to be read.
 				status.Style(style.Disabled(style.Opacity(1)))
 			}
 		}
@@ -308,7 +324,7 @@ func (a *app) serversState() serversState {
 		return serversShown
 	case a.listsLoaded:
 		return serversNone
-	case a.listsFailed:
+	case a.listsFailed && a.daemonState != daemonBusy: // behind a change they are only late
 		return serversFailed
 	}
 	return serversShown

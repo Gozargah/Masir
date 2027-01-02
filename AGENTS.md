@@ -131,6 +131,17 @@ subscriptions while smoke-testing unless that is the change under test.
 - **An idle daemon reports off but saves nothing.** `--idle` keeps Xray down for the
   process; it must not write `Power=false`. The app starts the daemon in normal mode so a
   restart doesn't silently turn masir (or the tunnel) off.
+- **A change has no deadline, and its caller's leaving is an answer.** The daemon drops a change
+  whose caller left while it waited for its turn (`lockForChange`, `changeWith`), before it
+  changes anything; one that has begun is finished and saved, and `Core.Apply` must not look at
+  the caller again. So a client sets no deadline for what `client.Applies` lists: the app calls
+  through `app.followed` (`callRPC` does it by itself), the CLI through `call`, and after
+  `limits.Action` both say that Masir is still working, in place, and go on waiting. A new
+  request that applies something belongs in that list. Nothing reverts or says "failed" unless
+  the daemon says so or is gone. The one change that outlives its caller is a quit's Off, marked
+  with `client.LastWord`. Reads get `limits.Local`; a read that runs out of time asks for
+  Xray's version, which waits for no change, to tell a busy daemon from a silent one
+  (`daemon_answers.go`). The app asks only while its panel is open.
 - **A tunnel on trial is not saved until it is confirmed.** `StartTunTrial` (what `masir
   connect` uses in a remote session) turns the tunnel on, and the daemon turns it off again
   unless `EndTunTrial` keeps it in time: a client whose session the tunnel cut off can't undo

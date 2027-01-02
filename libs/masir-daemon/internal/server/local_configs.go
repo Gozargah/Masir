@@ -98,7 +98,9 @@ func (s *Server) DuplicateConfig(_ context.Context, req *pb.DuplicateConfigReque
 // AlterLocalConfig saves an edited server and, when it is in use, runs it. If Xray can't
 // run it, the previous version is put back and keeps running.
 func (s *Server) AlterLocalConfig(ctx context.Context, req *pb.AlterLocalConfigRequest) (*pb.AlterLocalConfigResponse, error) {
-	s.mu.Lock()
+	if err := s.lockForChange(ctx); err != nil {
+		return nil, err
+	}
 	defer s.mu.Unlock()
 
 	var raw []byte

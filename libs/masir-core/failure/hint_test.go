@@ -31,6 +31,8 @@ func TestHintPreconditionGuidance(t *testing.T) {
 	}{
 		{withReason(t, codes.FailedPrecondition, "RULES_BROKEN", "1 rule(s) can't be built"),
 			"Some rules can't be built. Review them with masir rules check."},
+		{client.Busy(), "Masir is busy. Try again."},
+		{status.Error(codes.DeadlineExceeded, "context deadline exceeded"), "The request timed out. Try again."},
 		{status.Error(codes.FailedPrecondition, "select a config before using the proxy fallback"),
 			"Select a server before using the proxy fallback."},
 		{status.Error(codes.FailedPrecondition, "can't be enabled: r1: missing geo"),

@@ -92,6 +92,7 @@ func (s *shell) start() float32 {
 	s.a.onHeight = s.setHeight
 	height := s.a.heightForOpen()
 	s.a.watchTraffic()
+	s.a.watchAnswers()
 	return height
 }
 
@@ -101,6 +102,7 @@ func (s *shell) start() float32 {
 func (s *shell) stop() {
 	s.a.leaveLatency()
 	s.a.stopTraffic()
+	s.a.stopAnswers()
 	s.a.closeMenu()
 	s.a.clearHover()
 	s.a.forgetSeenNotices()
@@ -379,6 +381,7 @@ func main() {
 	a.pickerParent = func() *mygo.Window { return s.win }
 	a.panelHidden = func() bool { return !s.open }
 	a.post = s.post
+	followChange = a.followed
 	mygo.App.OnSecondInstance(func([]string, string) {
 		s.show()
 	})

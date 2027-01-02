@@ -42,6 +42,7 @@ func cmdConnect(a args) error {
 	if trial != nil {
 		return connectOnTrial(a, trial)
 	}
+	defer oneWait()() // two calls, and one wait for the person
 	sp := ui.Spin("Connecting")
 	if _, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetPowerResponse, error) {
 		return c.SetPower(ctx, &pb.SetPowerRequest{On: true})
@@ -51,15 +52,16 @@ func cmdConnect(a args) error {
 	_, tunErr := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.SetTunEnabledResponse, error) {
 		return c.SetTunEnabled(ctx, &pb.SetTunEnabledRequest{Enabled: tun})
 	})
+	if tunErr != nil && cancelled(tunErr) {
+		sp.Fail("Cancelled.")
+		return tunErr
+	}
 	st, err := currentStatus()
 	if err != nil {
 		failWith(sp, "", err)
 		return errReported
 	}
 	switch {
-	case tunErr != nil && cancelled(tunErr):
-		sp.Fail("Cancelled.")
-		return tunErr
 	case tunErr != nil:
 		failWith(sp, "Couldn't change tunnel mode. ", tunErr)
 		if st.ProxyRunning {
