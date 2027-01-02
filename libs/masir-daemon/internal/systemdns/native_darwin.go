@@ -55,6 +55,8 @@ type native struct {
 	storeCreate        func(uintptr, uintptr, uintptr, uintptr) uintptr
 	storeNotify        func(uintptr, uintptr, uintptr) bool
 	storeSource        func(uintptr, uintptr, int64) uintptr
+	storeKeys          func(uintptr, uintptr) uintptr
+	storeValue         func(uintptr, uintptr) uintptr
 	loopCurrent        func() uintptr
 	loopAdd            func(uintptr, uintptr, uintptr)
 	loopRunMode        func(uintptr, float64, bool) int32
@@ -123,6 +125,8 @@ func loadNative() (*native, error) {
 			"SCDynamicStoreCreate":                        &n.storeCreate,
 			"SCDynamicStoreSetNotificationKeys":           &n.storeNotify,
 			"SCDynamicStoreCreateRunLoopSource":           &n.storeSource,
+			"SCDynamicStoreCopyKeyList":                   &n.storeKeys,
+			"SCDynamicStoreCopyValue":                     &n.storeValue,
 			"SCError":                                     &n.scError,
 		}},
 	} {

@@ -9,8 +9,10 @@ import (
 	"log"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/localdns"
+	"github.com/Gozargah/Masir/libs/masir-daemon/internal/signin"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/steps"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/systemdns"
 )
@@ -36,10 +38,14 @@ func (c *Core) EnableSystemDNS(adopt bool, held func() bool) error {
 	} else if runtime.GOOS != "linux" || !errors.Is(err, systemdns.ErrInUse) {
 		return err // on Linux another user's daemon never kept this one from starting
 	}
+	check := signin.New(func(since time.Time) bool {
+		// While an update holds traffic nothing leaves, not even this.
+		return c.dnsSilent(since) && !held()
+	})
 	dns := &macDNS{
 		manager: m,
 		startLocal: func(listen, upstream string) (localServer, error) {
-			return localdns.Start(listen, upstream)
+			return localdns.Start(listen, upstream, check.Wrap)
 		},
 		checkLocal: localdns.Check,
 		checkRoute: func(ctx context.Context, name, server string) error {

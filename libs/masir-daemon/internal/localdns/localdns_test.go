@@ -53,7 +53,7 @@ func freeAddress(t *testing.T) string {
 func TestForwardingAndShutdown(t *testing.T) {
 	upstream := startTestUpstream(t, "192.0.2.7")
 	listen := freeAddress(t)
-	s, err := Start(listen, upstream)
+	s, err := Start(listen, upstream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestUpstreamFailureReturnsServfail(t *testing.T) {
 	upstream := pc.LocalAddr().String()
 	pc.Close()
 	listen := freeAddress(t)
-	s, err := Start(listen, upstream)
+	s, err := Start(listen, upstream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestCheckReportsBusyPort(t *testing.T) {
 func TestImmediateCloseReleasesPort(t *testing.T) {
 	upstream := startTestUpstream(t, "192.0.2.7")
 	listen := freeAddress(t)
-	s, err := Start(listen, upstream)
+	s, err := Start(listen, upstream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,7 +152,7 @@ func TestForwardingNonAddressTypes(t *testing.T) {
 	t.Cleanup(func() { _ = up.Shutdown() })
 
 	listen := freeAddress(t)
-	s, err := Start(listen, upstream)
+	s, err := Start(listen, upstream, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +212,7 @@ func TestCloseDoesNotWaitForALookup(t *testing.T) {
 				}
 			}()
 			listen := freeAddress(t)
-			s, err := Start(listen, upstream.LocalAddr().String())
+			s, err := Start(listen, upstream.LocalAddr().String(), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
