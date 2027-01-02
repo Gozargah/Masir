@@ -55,8 +55,11 @@ var (
 
 // callLimit is how long a call that answers with reply, which may be a nil pointer, may take.
 func callLimit(reply any) time.Duration {
-	if _, ok := reply.(*pb.CheckUpdateResponse); ok {
+	switch reply.(type) {
+	case *pb.CheckUpdateResponse:
 		return rpcTimeout // it asks the release feed
+	case *pb.GetConfigShareLinkResponse:
+		return actionLimit // the daemon gives itself 15 seconds to write the link
 	}
 	if m, ok := reply.(proto.Message); ok {
 		name := string(m.ProtoReflect().Descriptor().Name())

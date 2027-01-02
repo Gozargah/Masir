@@ -213,3 +213,17 @@ func TestStartupRetriesLoadingSavedLatencyAtSameRevision(t *testing.T) {
 		t.Fatalf("active latency after recovery = %d ms, want 2048 ms", got)
 	}
 }
+
+// The daemon gives itself longer to write a share link than a read gets, so the app must not
+// give up before the daemon's own answer.
+func TestACallWaitsAtLeastAsLongAsTheDaemonTakes(t *testing.T) {
+	if got := callLimit((*pb.GetConfigShareLinkResponse)(nil)); got != actionLimit {
+		t.Errorf("a share link gets %v, want %v", got, actionLimit)
+	}
+	if got := callLimit((*pb.GetSettingsResponse)(nil)); got != readLimit {
+		t.Errorf("a read gets %v, want %v", got, readLimit)
+	}
+	if got := callLimit((*pb.DuplicateConfigResponse)(nil)); got != actionLimit {
+		t.Errorf("a change gets %v, want %v", got, actionLimit)
+	}
+}
