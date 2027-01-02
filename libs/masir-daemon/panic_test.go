@@ -40,23 +40,27 @@ var panics = grpc.ServiceDesc{
 		Handler: func(any, grpc.ServerStream) error { panic("stream went wrong") }}},
 }
 
-// A panic in a handler must end the daemon with an error, so that the service manager
+// A panic in a handler, or in work that no call waits for, must end the daemon with an error, so that the service manager
 // starts it again, and leave a record of what happened.
-func TestAPanicInAHandlerIsRecordedAndStopsTheDaemon(t *testing.T) {
+func TestAPanicIsRecordedAndStopsTheDaemon(t *testing.T) {
 	t.Setenv("MASIR_POSTHOG_KEY", "phc_test")
 	t.Setenv("MASIR_POSTHOG_HOST", "http://127.0.0.1:1") // idle: no server, so nothing is sent
 	t.Setenv("MASIR_ANALYTICS", "on")
 	t.Setenv("DO_NOT_TRACK", "")
-	for name, call := range map[string]func(context.Context, *grpc.ClientConn) error{
-		"unary": func(ctx context.Context, conn *grpc.ClientConn) error {
+	for name, call := range map[string]func(context.Context, *grpc.ClientConn, *panicGuard) error{
+		"unary": func(ctx context.Context, conn *grpc.ClientConn, _ *panicGuard) error {
 			return conn.Invoke(ctx, "/masir.test.Panics/Unary", &emptypb.Empty{}, &emptypb.Empty{})
 		},
-		"stream": func(ctx context.Context, conn *grpc.ClientConn) error {
+		"stream": func(ctx context.Context, conn *grpc.ClientConn, _ *panicGuard) error {
 			st, err := conn.NewStream(ctx, &panics.Streams[0], "/masir.test.Panics/Stream")
 			if err != nil {
 				return err
 			}
 			return st.RecvMsg(&emptypb.Empty{})
+		},
+		"background": func(ctx context.Context, _ *grpc.ClientConn, guard *panicGuard) error {
+			defer func() { guard.background(ctx, "work", recover()) }()
+			panic("background went wrong")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -92,7 +96,7 @@ func TestAPanicInAHandlerIsRecordedAndStopsTheDaemon(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
-			if err := call(ctx, conn); status.Code(err) != codes.Internal {
+			if err := call(ctx, conn, guard); name != "background" && status.Code(err) != codes.Internal {
 				t.Errorf("the caller got %v, want Internal", err)
 			}
 			select {

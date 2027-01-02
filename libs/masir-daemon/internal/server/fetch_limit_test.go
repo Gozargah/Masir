@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,4 +107,41 @@ func TestASetupNamesTheSubscriptionThatFailed(t *testing.T) {
 		t.Errorf("%v: %q", err, got)
 	}
 	same(t, before, everything(t, s))
+}
+
+// An apply that panics leaves the state lock held, so nothing that changes the state would
+// ever be answered again. The daemon hears of it even when the client has its answer, and can
+// still stop in order, without that lock.
+func TestALatePanicUnderTheStateLock(t *testing.T) {
+	s, ctx := newTestServer(t), context.Background()
+	got := make(chan string, 1)
+	s.PanicsTo(func(_ context.Context, where string, value any) { got <- fmt.Sprint(where, ": ", value) })
+	boot(ctx, t, s, s.dir)
+	id, _ := addSub(t, s, "One")
+	release := make(chan struct{})
+	s.subs.OnChange = func(context.Context) {
+		s.mu.Lock()
+		<-release
+		panic("boom")
+	}
+	if _, err := s.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: id}); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case r := <-got:
+		if r != "subscription apply: boom" {
+			t.Errorf("recorded %q", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody heard of it")
+	}
+	defer s.mu.Unlock()
+	stopped := make(chan struct{})
+	go func() { s.BeginShutdown(); close(stopped) }()
+	select {
+	case <-stopped:
+	case <-time.After(8 * time.Second): // before the guard ends the process
+		t.Error("the shutdown waits for the state lock")
+	}
 }

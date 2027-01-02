@@ -217,10 +217,14 @@ type Manager struct {
 	// place, if set, after scheduled refreshes that all brought the servers there were.
 	// All are optional and set before Run; OnChange and OnRefresh are called without the
 	// manager's lock held.
-	Log               func(level, msg string)
-	Diagnostic        func(context.Context, string, string, error)
-	OnChange          func(ctx context.Context)
-	OnRefresh         func(ctx context.Context)
+	Log        func(level, msg string)
+	Diagnostic func(context.Context, string, string, error)
+	OnChange   func(ctx context.Context)
+	OnRefresh  func(ctx context.Context)
+	// OnPanic takes a panic that no caller is left to take: of an apply that outlasted its
+	// answer, or of Run. It is called while recovering, so the stack still shows where it was.
+	// Without it the panic goes on.
+	OnPanic           func(ctx context.Context, where string, value any)
 	BuildProbeProfile func(Config) ([]byte, error)
 	// ProbeDNS returns the plain DNS servers that latency tests ask while the TUN runs.
 	ProbeDNS func() []string
@@ -844,6 +848,7 @@ func (m *Manager) defaultInterval() time.Duration {
 }
 
 func (m *Manager) Run(ctx context.Context) {
+	defer m.guard(ctx)
 	for {
 		m.refreshDue(ctx)
 		select {
@@ -921,6 +926,7 @@ func (m *Manager) refreshDue(ctx context.Context) {
 		wg.Add(1)
 		go func(s Subscription) {
 			defer wg.Done()
+			defer m.guard(ctx)
 			u, other, err := m.update(ctx, s.ID, false)
 			if err != nil {
 				if m.Diagnostic != nil {
@@ -1288,8 +1294,22 @@ func (m *Manager) configsChanged(ctx context.Context, s *Subscription, notify bo
 	}
 }
 
+// guard hands a panic of a goroutine that nobody waits for to OnPanic. Defer it directly.
+func (m *Manager) guard(ctx context.Context) {
+	if r := recover(); r != nil {
+		m.panicked(ctx, "subscription refresh", r)
+	}
+}
+
+func (m *Manager) panicked(ctx context.Context, where string, value any) {
+	if m.OnPanic == nil {
+		panic(value)
+	}
+	m.OnPanic(ctx, where, value)
+}
+
 // changedSoon is changed for a caller that answers after applyWait at the latest. A panic
-// until then is the caller's, whose goroutine is the one that is guarded.
+// until then is the caller's, and OnPanic's after it.
 func (m *Manager) changedSoon(ctx context.Context) {
 	if m.OnChange == nil {
 		return
@@ -1299,11 +1319,10 @@ func (m *Manager) changedSoon(ctx context.Context) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				said := fmt.Sprintf("%v\n%s", r, debug.Stack())
 				select {
-				case panicked <- said:
+				case panicked <- fmt.Sprintf("%v\n%s", r, debug.Stack()):
 				case <-answered:
-					panic(said)
+					m.panicked(ctx, "subscription apply", r)
 				}
 			}
 		}()

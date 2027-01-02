@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -284,4 +285,66 @@ func TestAPanicOfTheApplyIsTheCallers(t *testing.T) {
 	}()
 	_, err = m.Update(context.Background(), s.ID)
 	t.Errorf("answered, with %v", err)
+}
+
+// After the answer there is no caller left. The panic is recorded once, where the daemon
+// decides what comes of it, and doesn't end the process from here.
+func TestAPanicAfterTheAnswerIsHandedOver(t *testing.T) {
+	old := applyWait
+	applyWait = 20 * time.Millisecond
+	t.Cleanup(func() { applyWait = old })
+	p := newSite(t, list(trojanWS))
+	m := newTestManager(t, nil)
+	s, err := m.Add(context.Background(), p.URL+"/sub", "mine", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, got := make(chan struct{}), make(chan string, 2)
+	m.OnPanic = func(_ context.Context, where string, value any) {
+		got <- fmt.Sprintf("%s: %v\n%s", where, value, debug.Stack())
+	}
+	m.OnChange = func(context.Context) { <-release; applyThatPanics() }
+	if _, err := m.Update(context.Background(), s.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case r := <-got:
+		if !strings.HasPrefix(r, "subscription apply: boom\n") || !strings.Contains(r, "applyThatPanics") {
+			t.Errorf("recorded %s", r)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nobody heard of it")
+	}
+
+	applied := 0
+	applyWait = 5 * time.Second
+	m.OnChange = func(context.Context) { applied++ }
+	if _, err := m.Update(context.Background(), s.ID); err != nil || applied != 1 {
+		t.Errorf("the next refresh: %v, applied %d times", err, applied)
+	}
+	if len(got) != 0 {
+		t.Errorf("recorded again: %s", <-got)
+	}
+}
+
+func applyThatPanics() { panic("boom") }
+
+// Nobody waits for a scheduled refresh either.
+func TestAPanicOfAScheduledRefreshIsHandedOver(t *testing.T) {
+	p := newSite(t, list(trojanWS))
+	m := newTestManager(t, nil)
+	if _, err := m.Add(context.Background(), p.URL+"/sub", "mine", 0); err != nil {
+		t.Fatal(err)
+	}
+	m.now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+	m.OnChange = func(context.Context) { panic("boom") }
+	var got []string
+	m.OnPanic = func(_ context.Context, where string, value any) { got = append(got, fmt.Sprint(where, ": ", value)) }
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	m.Run(ctx)
+	if len(got) != 1 || got[0] != "subscription refresh: boom" {
+		t.Errorf("recorded %q", got)
+	}
 }
