@@ -5245,7 +5245,8 @@ type ListSubscriptionsResponse struct {
 	// a server's share link.
 	SupportsLocalConfigs bool `protobuf:"varint,4,opt,name=supports_local_configs,json=supportsLocalConfigs,proto3" json:"supports_local_configs,omitempty"`
 	// Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
-	// servers among them, in the order the user gave them.
+	// servers among them, in the order the user gave them. The user's own servers are first
+	// until they are moved.
 	SupportsMovingSubscriptions bool `protobuf:"varint,5,opt,name=supports_moving_subscriptions,json=supportsMovingSubscriptions,proto3" json:"supports_moving_subscriptions,omitempty"`
 	// Whether this daemon has MoveConfigs and ResetConfigOrder.
 	SupportsMovingConfigs bool `protobuf:"varint,6,opt,name=supports_moving_configs,json=supportsMovingConfigs,proto3" json:"supports_moving_configs,omitempty"`

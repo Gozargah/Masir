@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/order"
 	"github.com/Gozargah/Masir/libs/masir-daemon/internal/userfs"
@@ -17,10 +18,13 @@ import (
 // so a move is one small write and a refresh, which rewrites a subscription, can't touch it.
 // It lies beside the subscriptions; validID keeps it out of their list. Every subscription
 // gets its place there when it is added (keepOrder); the servers of one only when they are
-// moved.
+// moved. A new subscription goes last, and My Servers first.
 
 type savedOrder struct {
 	Subscriptions []string `json:"subscriptions"`
+	// LocalPlaced says that My Servers is where this masir or the person put it. Earlier ones
+	// put it after the subscriptions that were there, which placeLocal corrects once.
+	LocalPlaced bool `json:"localPlaced,omitempty"`
 	// Servers has the config IDs of each provider subscription the user reordered, by its
 	// ID. The subscription itself keeps the provider's order: finding a rotated server by
 	// its name (Find, reconcileConfigIDs) goes by which of its namesakes comes first there,
@@ -75,14 +79,42 @@ func (m *Manager) keepOrder() {
 		m.log("warn", "save the subscriptions' order: "+err.Error())
 		return
 	}
+	was := saved.Subscriptions
+	placed := saved.LocalPlaced || !slices.Contains(was, LocalID)
+	if !placed {
+		saved.Subscriptions = placeLocal(subs, was)
+	}
 	next := movable(subs, saved.Subscriptions, failed)
-	if slices.Equal(next, saved.Subscriptions) {
+	if placed && slices.Equal(next, was) {
 		return
 	}
 	saved.Subscriptions = next
 	if err := m.writeOrder(saved); err != nil {
 		m.log("warn", err.Error())
 	}
+}
+
+// placeLocal puts My Servers first in an order that an earlier masir saved, if nobody arranged
+// it: that masir saved every place by itself, so an order by age isn't a choice. Any other
+// order is, and stays.
+func placeLocal(subs []Subscription, saved []string) []string {
+	added := make(map[string]time.Time, len(subs))
+	for i := range subs {
+		added[subs[i].ID] = subs[i].CreatedAt
+	}
+	var last time.Time
+	for _, id := range saved {
+		at, known := added[id]
+		if !known {
+			continue
+		}
+		if at.Before(last) {
+			return saved
+		}
+		last = at
+	}
+	rest := slices.DeleteFunc(slices.Clone(saved), func(id string) bool { return id == LocalID })
+	return slices.Insert(rest, 0, LocalID)
 }
 
 // KeepOrder is keepOrder for the start of the daemon, once Log is set: what goes wrong then
@@ -95,6 +127,7 @@ func (m *Manager) KeepOrder() {
 
 // writeOrder expects m.mu held.
 func (m *Manager) writeOrder(o savedOrder) error {
+	o.LocalPlaced = true
 	raw, err := json.MarshalIndent(o, "", "  ")
 	if err != nil {
 		return err
@@ -106,7 +139,8 @@ func (m *Manager) writeOrder(o savedOrder) error {
 }
 
 // sortSaved puts subs in the saved order, then those it doesn't name by age, so a new
-// subscription is last.
+// subscription is last. My Servers is first until it has a place: what a person added
+// themselves comes before what came with a subscription.
 func sortSaved(subs []Subscription, saved []string) {
 	at := make(map[string]int, len(saved))
 	for i, id := range saved {
@@ -120,6 +154,10 @@ func sortSaved(subs []Subscription, saved []string) {
 		switch {
 		case savedA && savedB:
 			return cmp.Compare(i, j)
+		case a.Local() && !savedA:
+			return -1
+		case b.Local() && !savedB:
+			return 1
 		case savedA:
 			return -1
 		case savedB:
@@ -171,6 +209,9 @@ func movable(subs []Subscription, saved, failed []string) []string {
 			there[id] = false
 			out = append(out, id)
 		}
+	}
+	if !slices.Contains(saved, LocalID) {
+		add(LocalID)
 	}
 	for _, id := range saved {
 		add(id)

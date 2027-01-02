@@ -73,3 +73,8 @@ with its name at the provider, and servers that share a name are matched at a re
 which comes first there. The outbounds of a balanced profile are inside that profile, so
 no move reaches them. My Servers has no provider and is never matched by name: its list is
 reordered itself. A move therefore composes and applies nothing.
+
+`order.json` has the order of the subscriptions too. My Servers comes first in it and a new
+subscription last, until the person moves them. Earlier versions put My Servers after the
+subscriptions that were there and saved that by themselves: an order from them that is purely
+by age counts as never arranged, and My Servers is moved to the front once (`localPlaced`).

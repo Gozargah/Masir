@@ -604,7 +604,8 @@ message ListSubscriptionsResponse {
   // a server's share link.
   bool supports_local_configs = 4;
   // Whether this daemon has MoveSubscriptions. It then lists subscriptions, the user's own
-  // servers among them, in the order the user gave them.
+  // servers among them, in the order the user gave them. The user's own servers are first
+  // until they are moved.
   bool supports_moving_subscriptions = 5;
   // Whether this daemon has MoveConfigs and ResetConfigOrder.
   bool supports_moving_configs = 6;

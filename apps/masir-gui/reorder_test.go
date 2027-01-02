@@ -209,6 +209,35 @@ func TestDraggingMyServersAndDroppingInPlace(t *testing.T) {
 	}
 }
 
+// The daemon says where My Servers is: first, until somebody moves it. The app adds nothing
+// to that, except for a daemon that keeps no order.
+func TestMyServersIsWhereTheDaemonPutsIt(t *testing.T) {
+	a, d := orderedApp(t)
+	a.toggleFavourite(serverKey{"gamma", "c"})
+	groups := func() string {
+		active, _ := a.activeKey()
+		a.mainServerModel.update(a, "", active, true, &a.mainServerFolds)
+		var titles []string
+		for _, it := range a.mainServerModel.items {
+			if it.group != nil {
+				titles = append(titles, it.group.name)
+			}
+		}
+		return strings.Join(titles, ", ")
+	}
+	d.subs = []*pb.Subscription{d.subs[2], d.subs[0], d.subs[1], d.subs[3]}
+	a.refreshLists()
+	if got := groups(); got != "Favourites, My Servers, Alpha, Beta, Gamma" {
+		t.Fatalf("never moved: %s", got)
+	}
+	dragOnto(t, openSubscriptions(a), "Open My Servers", "Open Alpha", true)
+	a.refreshLists()
+	a.goBack()
+	if got := groups(); got != "Favourites, Alpha, My Servers, Beta, Gamma" {
+		t.Fatalf("moved: %s", got)
+	}
+}
+
 // The rows of a list built anew under a drag are not the ones the drag knows.
 func TestDragEndsWithTheListItBeganIn(t *testing.T) {
 	a, d := orderedApp(t)
