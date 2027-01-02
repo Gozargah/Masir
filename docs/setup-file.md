@@ -88,7 +88,8 @@ one exception is the setting `tunDns`, which older versions exported: it did not
 daemon, which works in this order:
 
 1. It checks everything in the file. If anything is wrong, it lists every problem and stops.
-2. It downloads the subscriptions that are new or have a new address.
+2. It downloads the subscriptions that are new or have a new address, all at once. Each
+   provider has 30 seconds to answer.
 3. It builds the whole setup, and changes Xray once.
 4. It saves everything together, once Xray runs it.
 
@@ -107,8 +108,9 @@ needs no network.
 - **A subscription** is recognized by its address, or else by its name, so a new address under
   the same name replaces the old one.
 - **A subscription that can't be downloaded** stops the whole file with exit code `43`, and
-  nothing is changed: a setup without some of its servers is half a setup. The file may be
-  fine, so try again later.
+  nothing is changed: a setup without some of its servers is half a setup. Masir names every
+  one that failed. The file may be fine, so try again later.
+- **A setup that takes long** is still being applied: after a minute masir says so.
 - **A server that isn't there.** When a rule or `active` names a server that its subscription
   doesn't have, masir refreshes that subscription once, since the provider may have added it.
   If the server still isn't there, the file can't be applied, and nothing is changed.

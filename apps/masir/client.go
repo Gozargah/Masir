@@ -14,6 +14,7 @@ import (
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
 	"github.com/Gozargah/Masir/libs/masir-core/client"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -128,6 +129,19 @@ func callOnce[T any](fn func(ctx context.Context, c pb.DaemonServiceClient) (T, 
 		return zero, err
 	}
 	ctx, cancel := rpc()
+	defer cancel()
+	return fn(ctx, c)
+}
+
+// callLimited is callOnce for what the daemon itself ends after limit, as it does a fetch. It
+// waits a little longer, so that the daemon's own message is what a person reads.
+func callLimited[T any](limit time.Duration, fn func(ctx context.Context, c pb.DaemonServiceClient) (T, error)) (T, error) {
+	var zero T
+	c, err := daemon()
+	if err != nil {
+		return zero, err
+	}
+	ctx, cancel := context.WithTimeout(appCtx, limit+limits.Grace)
 	defer cancel()
 	return fn(ctx, c)
 }

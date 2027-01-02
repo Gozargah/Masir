@@ -17,6 +17,9 @@ var styled = term.IsTerminal(int(os.Stdout.Fd()))
 // animated is on when lines can also be redrawn in place, which a dumb terminal can't.
 var animated = styled && os.Getenv("TERM") != "dumb"
 
+// Animated reports whether a spinner draws, and so shows a Message.
+func Animated() bool { return animated }
+
 // railWidth is the rail or symbol before a line of text, with its spaces.
 const railWidth = 3
 

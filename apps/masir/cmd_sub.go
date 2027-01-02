@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Gozargah/Masir/apps/masir/internal/ui"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -72,7 +73,7 @@ func cmdSubAdd(a args) error {
 		label = hostOf(rawURL)
 	}
 	sp := ui.Spin(fmt.Sprintf("Fetching and parsing subscription %q", label))
-	res, err := call(func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddSubscriptionResponse, error) {
+	res, err := callLimited(limits.Action, func(ctx context.Context, c pb.DaemonServiceClient) (*pb.AddSubscriptionResponse, error) {
 		return c.AddSubscription(ctx, &pb.AddSubscriptionRequest{Url: rawURL, Name: name, CustomUpdateIntervalMinutes: interval})
 	})
 	if err != nil {
@@ -272,7 +273,7 @@ func cmdSubUpdate(a args) error {
 		return err
 	}
 	update := func(s subNodes) (*pb.Subscription, error) {
-		ctx, cancel := context.WithTimeout(appCtx, subUpdateTimeout)
+		ctx, cancel := context.WithTimeout(appCtx, limits.Action+limits.Grace)
 		defer cancel()
 		res, err := c.UpdateSubscription(ctx, &pb.UpdateSubscriptionRequest{Id: s.sub.Id})
 		if err != nil {
@@ -351,10 +352,6 @@ func cmdSubUpdate(a args) error {
 	}
 	return nil
 }
-
-// subUpdateTimeout bounds each subscription's refresh, as the daemon's background
-// refresh does: a direct fetch, a retry through the proxy, and parsing.
-const subUpdateTimeout = 2 * time.Minute
 
 // subTestTimeout bounds one subscription's probe run. The daemon uses up to
 // eight isolated helpers; each config gets two attempts capped at eight seconds.
