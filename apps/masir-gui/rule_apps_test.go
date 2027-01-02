@@ -315,13 +315,12 @@ func TestRuleAppMatchesSurviveSaveAndReopen(t *testing.T) {
 	a.refreshUI()
 	a.applyRuleApps()
 	a.addPickedRuleApps([]string{"/Tools/Worker"}, true)
-	a.rulePage.name = "Work apps"
 	a.refreshUI()
 	a.saveRule()
 	if f.add == nil {
 		t.Fatalf("not saved: %s", a.rulePage.err)
 	}
-	r := a.ruleByTag("Work apps")
+	r := a.ruleByTag(f.add.GetRuleTag())
 	a.editRule(r)
 	a.loadRuleApps()
 	entries := ruleEntries("process", a.rulePage.values["process"])

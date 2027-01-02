@@ -112,33 +112,12 @@ func (o *orderedList) order() []string {
 	return order
 }
 
-// edited keeps the order with a change to the list that shows before it is fetched again:
-// was is now called now. An item that wasn't there is first. Without this, a move shown
-// meanwhile would put what it doesn't know last.
-func (o *orderedList) edited(was, now string) {
-	order := slices.Clone(o.daemon)
-	at := slices.Index(order, was)
-	switch {
-	case was == "" && !slices.Contains(order, now):
-		order = slices.Insert(order, 0, now)
-	case at >= 0:
-		order[at] = now
-	}
-	o.daemon = order
-	if was == "" {
-		return
-	}
-	for i, m := range o.pending {
-		m.ids = slices.Clone(m.ids)
-		for j, id := range m.ids {
-			if id == was {
-				m.ids[j] = now
-			}
-		}
-		if m.before == was {
-			m.before = now
-		}
-		o.pending[i] = m
+// added keeps the order with an item added to the list that shows before it is fetched
+// again: it is first, unless a fetch brought it already. Without this, a move shown meanwhile
+// would put what it doesn't know last.
+func (o *orderedList) added(id string) {
+	if !slices.Contains(o.daemon, id) {
+		o.daemon = slices.Concat([]string{id}, o.daemon)
 	}
 }
 

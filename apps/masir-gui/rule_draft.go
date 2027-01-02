@@ -30,7 +30,7 @@ func (st *rulePageState) draft() *rulePageState {
 		return nil
 	}
 	was := decodeRule(st.rule)
-	changed := st.name != was.name || st.target != was.target || st.missing != was.missing || strings.TrimSpace(st.entry) != ""
+	changed := st.target != was.target || st.missing != was.missing || strings.TrimSpace(st.entry) != ""
 	for _, d := range ruleConditions {
 		changed = changed || st.values[d.key] != was.values[d.key]
 	}
@@ -39,7 +39,7 @@ func (st *rulePageState) draft() *rulePageState {
 	}
 	return &rulePageState{
 		rule: st.rule, original: st.original,
-		name: st.name, target: st.target, missing: st.missing, values: maps.Clone(st.values),
+		target: st.target, missing: st.missing, values: maps.Clone(st.values),
 		entry: st.entry, expanded: st.expanded, more: st.more, domainMode: st.domainMode, ipMode: st.ipMode,
 	}
 }
@@ -56,7 +56,7 @@ func (a *app) takeRuleDraft(r *pb.RoutingRule) rulePageState {
 	if was := draft.rule; was.GetRuleJson() != r.GetRuleJson() || was.GetTarget() != r.GetTarget() || was.GetWhenMissing() != r.GetWhenMissing() {
 		return st
 	}
-	st.name, st.target, st.missing, st.values = draft.name, draft.target, draft.missing, draft.values
+	st.target, st.missing, st.values = draft.target, draft.missing, draft.values
 	st.more, st.domainMode, st.ipMode = draft.more, draft.domainMode, draft.ipMode
 	if strings.TrimSpace(draft.entry) != "" {
 		// Text that wasn't added yet is only visible in its own open condition.

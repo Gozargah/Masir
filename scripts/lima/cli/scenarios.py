@@ -557,7 +557,7 @@ def r02(r):
     r.run("masir rules add", ("wait", "What should this rule match"), r.snap("kinds"), ("key", "Down", "Space", "Enter"),
           ("wait", "Which websites"), r.snap("websites"), ("type", "openai"), ("sleep", 1), r.snap("search"), ("key", "Space"),
           r.snap("picked"), ("key", "Escape"), ("key", "Enter"), ("wait", "Where should"), r.snap("target"), ("key", "Enter"),
-          ("wait", "Rule name"), r.snap("name"), ("key", "Enter"), want="added", timeout=30)
+          want="added", timeout=30)
     r.run("masir rules add", ("wait", "What should this rule match"), ("key", "Enter"), ("sleep", 0.6), r.snap("nothing picked"),
           ("key", "C-c"), exit=130, want="Cancelled")
     r.run("masir rules add", ("wait", "What should this rule match"), ("key", "Down", "Down", "Down", "Space", "Enter"),

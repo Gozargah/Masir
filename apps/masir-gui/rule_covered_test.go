@@ -24,7 +24,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		return false
 	}
 	write := func(a *app) {
-		a.rulePage.name, a.rulePage.target = "Work", "direct"
+		a.rulePage.target = "direct"
 		a.rulePage.values["ip"] = "10.0.0.0/8"
 	}
 
@@ -36,7 +36,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		a.saveRule()
 		a.openPage(settingsPath)
 		release()
-		if f.add == nil || a.ruleByTag("Work") == nil {
+		if f.add == nil || a.ruleByTag(f.add.GetRuleTag()) == nil {
 			t.Fatal("the rule wasn't saved")
 		}
 		if a.rulePage.busy {
@@ -61,14 +61,14 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		a.saveRule()
 		a.openPage(settingsPath)
 		release()
-		if f.alter == nil || a.ruleByTag("Work") == nil {
+		if f.alter == nil || a.ruleByTag("r2") == nil {
 			t.Fatal("the rule wasn't saved")
 		}
 		a.goBack()
 		if a.path != ruleDetailsPath || a.rulePage.busy {
 			t.Fatalf("Back went to %s, busy %v", a.path, a.rulePage.busy)
 		}
-		if a.ruleReview.original != "Work" || a.rulePage.original != "Work" {
+		if a.ruleReview.original != "r2" || a.rulePage.original != "r2" {
 			t.Fatalf("the details show %q and act on %q, want the saved rule", a.ruleReview.original, a.rulePage.original)
 		}
 		// The details stay: only the editor was left.
@@ -82,7 +82,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 	// Back can return to the page before its answer does. The answer then finds its page
 	// on screen, and does what it does there.
 	t.Run("saved after coming back", func(t *testing.T) {
-		a, _ := newApp()
+		a, f := newApp()
 		a.newRule()
 		write(a)
 		release := held(a)
@@ -93,7 +93,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 			t.Fatalf("on %s, want the editor", a.path)
 		}
 		release()
-		if a.path != mainPath || a.ruleByTag("Work") == nil || a.rulePage.busy {
+		if a.path != mainPath || a.ruleByTag(f.add.GetRuleTag()) == nil || a.rulePage.busy {
 			t.Fatalf("the save left %s, busy %v", a.path, a.rulePage.busy)
 		}
 	})
@@ -128,14 +128,14 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 			t.Fatalf("no word of the failure on the page that is showing: %q", a.notices)
 		}
 		a.goBack()
-		if a.path != ruleEditPath || a.rulePage.name != "Work" || a.rulePage.values["ip"] != "10.0.0.0/8" || a.rulePage.err == "" {
-			t.Fatalf("Back went to %s with name %q, values %v, error %q", a.path, a.rulePage.name, a.rulePage.values, a.rulePage.err)
+		if a.path != ruleEditPath || a.rulePage.values["ip"] != "10.0.0.0/8" || a.rulePage.err == "" {
+			t.Fatalf("Back went to %s with values %v, error %q", a.path, a.rulePage.values, a.rulePage.err)
 		}
 		// The editor works again.
 		f.err = nil
 		a.saveRule()
 		release()
-		if a.path != mainPath || a.ruleByTag("Work") == nil {
+		if a.path != mainPath || a.ruleByTag(f.add.GetRuleTag()) == nil {
 			t.Fatalf("a second save left %s: %s", a.path, a.rulePage.err)
 		}
 	})
@@ -190,7 +190,7 @@ func TestARuleAnswerUnderAnotherPageUnlocksItsPage(t *testing.T) {
 		a.openPage(settingsPath)
 		(&shell{a: a}).stop()
 		release()
-		if a.ruleDraft == nil || a.ruleDraft.name != "Work" {
+		if a.ruleDraft == nil || a.ruleDraft.values["ip"] != "10.0.0.0/8" {
 			t.Fatalf("what was written is lost: %+v", a.ruleDraft)
 		}
 		if !noticed(a, "Couldn't save the rule") {

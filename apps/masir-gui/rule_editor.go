@@ -38,8 +38,8 @@ type rulePageState struct {
 	invalid                            bool
 	loaded                             map[string]string
 	raw                                map[string]json.RawMessage
-	rule                               *pb.RoutingRule // as it was opened; nil for a new one
-	original, name, target             string
+	rule                               *pb.RoutingRule  // as it was opened; nil for a new one
+	original, target                   string           // original is the rule's name; empty for a new one
 	missing                            pb.MissingServer // once a pinned server is gone
 	values                             map[string]string
 	extra                              map[string]json.RawMessage
@@ -99,7 +99,7 @@ func decodeRule(r *pb.RoutingRule) rulePageState {
 		return st
 	}
 	st.rule = r
-	st.original, st.name, st.target = r.RuleTag, r.RuleTag, r.Target
+	st.original, st.target = r.RuleTag, r.Target
 	if r.WhenMissing != pb.MissingServer_MISSING_SERVER_UNSPECIFIED {
 		st.missing = r.WhenMissing
 	}
@@ -276,15 +276,6 @@ func (a *app) saveRule() {
 			return
 		}
 	}
-	name := strings.TrimSpace(st.name)
-	if name == "" {
-		st.err = "Give this rule a name."
-		return
-	}
-	if r := a.ruleByTag(name); r != nil && name != st.original {
-		st.err = "A rule with this name already exists."
-		return
-	}
 	for _, d := range ruleConditions {
 		if original, ok := st.loaded[d.key]; ok && original == st.values[d.key] {
 			continue
@@ -312,16 +303,24 @@ func (a *app) saveRule() {
 		missing = st.missing
 	}
 	reviewOriginal := a.ruleReview.original
+	// A new rule is named after what it matches and where it goes. A rule keeps its name
+	// through an edit: commands and setup files may say it.
+	var what, where string
+	var taken map[string]bool
+	if original == "" {
+		what, where, taken = ruleSubject(match), a.ruleWhere(target), a.ruleNames()
+	}
 	page, session := a.path, a.ruleSession
 	st.busy, st.err = true, ""
 	a.async(func() {
 		ctx, cancel := rpc()
 		defer cancel()
 		var err error
+		name := original
 		if original == "" {
-			_, err = a.d.AddRouting(ctx, &pb.AddRoutingRequest{RuleTag: name, RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
+			name, err = addNamedRule(ctx, a.d, what, where, taken, &pb.AddRoutingRequest{RuleJson: match, Target: target, WhenMissing: missing, Prepend: true})
 		} else {
-			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, NewRuleTag: &name, RuleJson: &match, Target: &target, WhenMissing: missing})
+			_, err = a.d.AlterRouting(ctx, &pb.AlterRoutingRequest{RuleTag: original, RuleJson: &match, Target: &target, WhenMissing: missing})
 		}
 		a.postUI(func() {
 			// The answer is the editor's own while the editor is in the history: on
@@ -356,7 +355,7 @@ func (a *app) saveRule() {
 				// AddRouting's completion was waiting on the UI queue.
 				if a.ruleByTag(name) == nil {
 					a.rules.rules = append([]*pb.RoutingRule{updated}, a.rules.rules...)
-					a.ruleOrder.edited("", name)
+					a.ruleOrder.added(name)
 				}
 			} else {
 				for i, r := range a.rules.rules {
@@ -365,8 +364,6 @@ func (a *app) saveRule() {
 						break
 					}
 				}
-				// Moves name the rule as it was even if a refresh already brought its new name.
-				a.ruleOrder.edited(original, name)
 			}
 			a.indexRules()
 			if original != "" && (reviewOriginal == original || (a.path == ruleDetailsPath && current)) {
@@ -678,8 +675,6 @@ func (a *app) ruleEditView(p palette) {
 		})
 
 		ui.Column().Ref(&layout.footer).Style(style.Padding(8, pageInset, pageInset)).Style(style.Gap(8), style.NoShrink(true)).Children(func() {
-			nameIn := field(p, "rule-name", "Rule name", &st.name, "e.g. Work apps", iconTag, p.muted, nil, a)
-			nameIn.Disabled(binding(a, func() bool { return st.busy }))
 			ui.Dynamic(func() {
 				a.uiRevision.Get()
 				if st.err != "" {
@@ -813,7 +808,7 @@ func (a *app) ruleDetailsBody(p palette) {
 		}
 		ui.ScrollView().Key("rule-details-scroll").Label("Rule details").TrackScroll(st.detailsScroll).Style(style.Grow(1), style.Basis(0), style.MinHeight(0)).Style(style.Padding(0, pageInset, 8)).Children(func() {
 			ui.Column().Style(style.Gap(10), style.NoShrink(true)).Children(func() {
-				label(r.RuleTag, sizeTitle, 20, 600, p.text)
+				a.ruleHeading(p, r)
 				ui.Row().Style(style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 					a.ruleDestinationBadge(p, r)
 					enabled := !r.Disabled
@@ -873,6 +868,24 @@ func (a *app) ruleDetailsBody(p palette) {
 					st.removing = false
 				})
 			}
+		})
+	})
+}
+
+// ruleHeading titles the Rule page as the list titles the rule's row. The name the command
+// line takes is under it, small, for those who use that.
+func (a *app) ruleHeading(p palette, r *pb.RoutingRule) {
+	info := a.metaFor(r).info
+	ui.Column().Style(style.Gap(2)).Children(func() {
+		ui.DynamicOn(func() string { return a.ruleTitle(info) }, func(title string) {
+			label(ltr(title), sizeTitle, 20, 600, p.text).Style(style.MaxLines(2))
+		})
+		if info.title == r.RuleTag && info.appPath == "" {
+			return // the title is the name already
+		}
+		ui.Row().Style(style.Gap(tw(1))).Children(func() {
+			label("CLI name", sizeMicro, 14, 400, p.muted).Style(style.NoShrink(true))
+			mono(r.RuleTag, sizeMicro, 14, 400, p.muted).Style(style.MinWidth(0), style.Shrink(1), style.MaxLines(2)).Selectable()
 		})
 	})
 }

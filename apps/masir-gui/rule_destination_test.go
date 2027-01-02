@@ -104,7 +104,6 @@ func TestPinnedRuleSavesWhatHappensWhenItsServerIsGone(t *testing.T) {
 	tt := tester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.Resize(float32(panelWidth), float32(620))
-	a.rulePage.name = "work"
 	a.rulePage.values["port"] = "443"
 	a.rulePage.expanded = "destination"
 	a.refreshUI()
@@ -545,7 +544,6 @@ func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
 		tt.Frame()
 		syncHeight()
 	}
-	beforeSwitchY := a.rulePage.formScroll.Y()
 	if b, ok := tt.Find("Websites and domains"); ok {
 		if v, ok := tt.Find("Rule form"); ok {
 			dy := b.Y - (v.Y + v.H/2)
@@ -558,18 +556,20 @@ func TestWebsitesAccordionOpensAndScrollsInParallel(t *testing.T) {
 	if err := tt.Click("Websites and domains"); err != nil {
 		t.Fatal(err)
 	}
-	var movedMidSwitch bool
+	var firstY, midY float32
 	for i := range 20 {
 		tt.Frame()
 		syncHeight()
-		if i == 6 {
-			if delta := beforeSwitchY - a.rulePage.formScroll.Y(); delta > 10 && a.rulePage.formScroll.Y() > 30 {
-				movedMidSwitch = true
-			}
+		switch i {
+		case 0:
+			firstY = a.rulePage.formScroll.Y()
+		case 6:
+			midY = a.rulePage.formScroll.Y()
 		}
 	}
-	if !movedMidSwitch {
-		t.Fatalf("expected parallel scroll when switching IP -> Websites: start=%v end=%v", beforeSwitchY, a.rulePage.formScroll.Y())
+	// Most of the way there while the panels are still moving, not in one step at the end.
+	if endY := a.rulePage.formScroll.Y(); endY-firstY < 2 || midY-firstY < (endY-firstY)/2 {
+		t.Fatalf("expected parallel scroll when switching IP -> Websites: first=%v mid=%v end=%v", firstY, midY, endY)
 	}
 	viewport, _ = tt.Find("Rule form")
 	webHeader, _ = tt.Find("Websites and domains")
@@ -861,7 +861,6 @@ func TestRuleDestinationControlsIgnoredDuringSave(t *testing.T) {
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
 	a.newRule()
-	a.rulePage.name = "old"
 	a.rulePage.values["domain"] = "domain:a.test"
 	a.rulePage.expanded = "destination"
 	a.refreshUI()
@@ -906,7 +905,6 @@ func TestRuleMoreConditionsDisabledDuringSave(t *testing.T) {
 	a := newTestApp(f.fakeDaemon)
 	a.d = f
 	a.newRule()
-	a.rulePage.name = "old"
 	a.rulePage.values["domain"] = "domain:a.test"
 	a.refreshUI()
 	tt := tester(a)

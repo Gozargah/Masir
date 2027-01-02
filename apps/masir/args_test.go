@@ -80,15 +80,6 @@ func TestCommandTree(t *testing.T) {
 	}
 }
 
-func TestSlugAndNames(t *testing.T) {
-	if got := slug("🇮🇷 Iranian websites-direct"); got != "iranian-websites-direct" {
-		t.Errorf("slug = %q", got)
-	}
-	if got := slug("masir-x"); got != "rule-masir-x" {
-		t.Errorf("reserved prefix: %q", got)
-	}
-}
-
 func TestRuleMatchFlags(t *testing.T) {
 	a := parse(t, []string{"--domain", "geosite:netflix,example.com", "--port", "443", "--process", "/Applications/My App.app/"}, matcherFlags...)
 	m := ruleMatch{}
