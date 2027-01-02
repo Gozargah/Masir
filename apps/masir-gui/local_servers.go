@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/style"
@@ -663,14 +665,17 @@ func (a *app) importServers(doc string) {
 	a.configBusy, a.configError = true, ""
 	a.async(func() {
 		// Not retried: a call that reached the daemon may already have added them.
-		ctx, cancel := rpc()
-		defer cancel()
-		res, err := a.d.ImportLocalConfigs(ctx, &pb.ImportLocalConfigsRequest{Text: doc})
+		call := newFetchCall(limits.Links)
+		defer call.cancel()
+		res, err := a.d.ImportLocalConfigs(call.ctx, &pb.ImportLocalConfigsRequest{Text: doc})
 		a.postUI(func() {
 			a.configBusy = false
 			same := a.navRev == nav && a.path == addSubscriptionPath
 			if err != nil {
 				recordFailure("Import servers", status.Code(err).String())
+				if status.Code(err) == codes.DeadlineExceeded { // the daemon's limit, or ours after it
+					err = errors.New(failure.LinksUnread)
+				}
 				if same {
 					a.configError = documentHint(err, "Couldn't import this config. Try again.")
 				} else {

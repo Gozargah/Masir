@@ -49,6 +49,7 @@ Each row describes one outcome. Use one primary surface per action. A list badge
 
 | Trigger and outcome | Primary surface and suggested copy | Recovery | Diagnostic owner and additional data |
 | --- | --- | --- | --- |
+| Add, edit or refresh: the provider didn't answer in 30 seconds | Where the page shows its other failures. “The provider didn't answer in 30 seconds. Nothing was added.”, “The new address didn't answer. The old one is kept.” or “Couldn't refresh <name>”. Cancel is there while it waits | Retry | Daemon. What each route said, when it said anything |
 | Manual refresh, unknown fetch failure | Details alert if visible, otherwise toast. “Couldn't refresh this subscription. Your saved servers are still available.” Only include the second sentence when confirmed. | Retry | Daemon. Fetch attempts, route, elapsed time, parse result, retained count, reload and save outcomes |
 | Provider rejects access, 401 or 403 | Same surface. “The provider denied access. Check your subscription with your provider.” | Edit link | Daemon. HTTP status and attempt, no response body |
 | Provider returns 404 or 410 | Same surface. “The provider couldn't find this subscription. Check the link.” | Edit link | Daemon. Status and redirect count |

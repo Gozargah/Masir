@@ -155,6 +155,7 @@ type app struct {
 	open                   section
 	subscriptionNodes      listState
 	subscriptionRefreshing map[string]bool
+	refreshCalls           map[string]*fetchCall // by subscription; what cancels each
 	subscriptionList       listState
 	subscriptionPage       subscriptionPageState
 	connection             connectionState
@@ -178,6 +179,7 @@ type app struct {
 	subCustomInterval           uint32
 	subFromLink                 bool // the form was filled in by a masir:// link
 	subBusy                     bool
+	subCall                     *fetchCall // the import under way
 	subError                    string
 	importHeight                float32
 	importHeader, importContent ui.Element

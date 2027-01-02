@@ -57,8 +57,12 @@ func (a *app) subscriptionEditView(p palette) {
 						defer a.refreshUI()
 						a.saveSubscription()
 					})
-					button("cancel-edit", "Cancel", false, busy, false, p).OnClick(func() {
+					button("cancel-edit", "Cancel", false, false, false, p).OnClick(func() {
 						defer a.refreshUI()
+						if st.busy { // the save, not the edit
+							a.cancelSave()
+							return
+						}
 						a.goBack()
 					})
 				})
