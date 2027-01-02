@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 )
 
 type updateCheckDaemon struct {
@@ -405,6 +408,7 @@ func TestFriendlyUpdateError(t *testing.T) {
 		"install /x: read-only file system":                                              "read-only",
 		"install /x: no space left on device":                                            "disk is full",
 		"install /x: text file busy":                                                     "in use",
+		"The download stopped. Try again.":                                               "download stopped. try again. what arrived is kept",
 		"something else":                                                                 "couldn't install the update",
 	} {
 		headline, adv := friendlyUpdateError(raw)
@@ -1000,5 +1004,49 @@ func TestAServiceDefinitionThatWasNotUpdatedSaysWhyOnlyIfItKnows(t *testing.T) {
 		if err != nil || !strings.HasPrefix(out, tc.want) || !strings.Contains(out, "masir daemon enable") {
 			t.Errorf("%v: %v\n%s", tc.err, err, out)
 		}
+	}
+}
+
+// silentCheckDaemon never answers an update check, as one without a limit of its own may.
+type silentCheckDaemon struct{ pb.DaemonServiceClient }
+
+func (silentCheckDaemon) CheckUpdate(ctx context.Context, _ *pb.CheckUpdateRequest, _ ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
+	<-ctx.Done()
+	return nil, status.FromContextError(ctx.Err()).Err()
+}
+
+type timedOutCheckDaemon struct{ pb.DaemonServiceClient }
+
+func (timedOutCheckDaemon) CheckUpdate(context.Context, *pb.CheckUpdateRequest, ...grpc.CallOption) (*pb.CheckUpdateResponse, error) {
+	return nil, status.Error(codes.Unknown, failure.CheckTimedOut)
+}
+
+func TestUpdateCheckWithoutAnAnswerEnds(t *testing.T) {
+	oldClient, oldWait := cachedClient, updateCheckWait
+	t.Cleanup(func() { cachedClient, updateCheckWait = oldClient, oldWait })
+	updateCheckWait = 50 * time.Millisecond
+	for name, d := range map[string]pb.DaemonServiceClient{"silent": silentCheckDaemon{}, "its own limit": timedOutCheckDaemon{}} {
+		t.Run(name, func(t *testing.T) {
+			cachedClient = d
+			type result struct {
+				out string
+				err error
+			}
+			done := make(chan result, 1)
+			go func() {
+				out, err := captureCommandOutput(t, func() error {
+					return cmdUpdate(args{flags: map[string][]string{"check": {"true"}}})
+				})
+				done <- result{out, err}
+			}()
+			select {
+			case r := <-done:
+				if !errors.Is(r.err, errReported) || !strings.Contains(r.out, "Couldn't check for updates. Try again later.") {
+					t.Fatalf("err = %v, output %q", r.err, r.out)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("still waiting for a daemon that doesn't answer")
+			}
+		})
 	}
 }

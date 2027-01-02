@@ -97,7 +97,7 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 		}
 		var more bool
 		var body []byte
-		err = c.do(ctx, func(hc *http.Client) error {
+		err = c.do(ctx, firstShare(ctx), func(ctx context.Context, hc *http.Client, moved func()) error {
 			notModified, newETag, body, more = false, "", nil, false
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 			if err != nil {
@@ -113,6 +113,7 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 				return err
 			}
 			defer resp.Body.Close()
+			moved()
 			more = includePrereleases && strings.Contains(strings.Join(resp.Header.Values("Link"), ","), `rel="next"`)
 			switch {
 			case resp.StatusCode == http.StatusNotModified && etag != "":
@@ -131,7 +132,7 @@ func LatestChannelConditional(ctx context.Context, c Clients, repo, etag string,
 				return &diagnosticError{fmt.Errorf("GitHub answered %s", resp.Status), reason, resp.StatusCode}
 			}
 			newETag = resp.Header.Get("ETag")
-			body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
+			body, err = io.ReadAll(io.LimitReader(movingReader{resp.Body, moved}, maxBody))
 			return err
 		})
 		if err != nil {

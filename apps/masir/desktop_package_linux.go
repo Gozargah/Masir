@@ -107,6 +107,8 @@ func fetchDesktopPackage(out io.Writer, a args) error {
 	switch {
 	case errors.Is(err, masird.ErrReleaseUnreachable):
 		return coded(exitUnreachable, err)
+	case errors.Is(err, masird.ErrDownloadStalled):
+		return coded(exitDownloadStalled, err)
 	case errors.Is(err, masird.ErrPackageMismatch):
 		return coded(exitMismatch, err)
 	case err != nil:

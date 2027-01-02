@@ -44,6 +44,19 @@ func TestReleaseBaseOverrideIsLoopbackOnly(t *testing.T) {
 	}
 }
 
+// The app tells a download that stopped from a host that can't be reached by the exit code.
+func TestFetchPackageNamesAStoppedDownload(t *testing.T) {
+	old := fetchPackage
+	defer func() { fetchPackage = old }()
+	fetchPackage = func(context.Context, string, string, string, string, string, string, func(done, total int64)) (string, string, string, error) {
+		return "", "", "", masird.ErrDownloadStalled
+	}
+	err := fetchDesktopPackage(io.Discard, args{flags: map[string][]string{"version": {"0.1.7"}, "format": {"deb"}, "dir": {"/d"}}})
+	if exitOf(err) != exitDownloadStalled {
+		t.Fatalf("exit %d, %v", exitOf(err), err)
+	}
+}
+
 // The signing key is baked in at build time, so a real signed release can't be served
 // from a test: the download is stubbed and only the command's protocol is checked.
 func TestFetchPackagePrintsMachineReadableResult(t *testing.T) {

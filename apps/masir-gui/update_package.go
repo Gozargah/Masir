@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 	"github.com/egoist/mygo"
 )
@@ -39,6 +40,7 @@ const (
 	pkgExitNotNewer       = 14
 	pkgExitUnitPending    = 16
 	pkgExitUnreachable    = 20
+	pkgExitStalled        = 21
 )
 
 // The package flow's outside world, behind variables so tests need no dpkg, pkexec or
@@ -339,6 +341,8 @@ func packageFailure(err error) (text string, deleteDownload bool) {
 		return "The download didn't match the signed release; nothing was installed.", true
 	case pkgExitUnreachable:
 		return "GitHub isn't reachable. Connect Masir and try again.", false
+	case pkgExitStalled:
+		return failure.DownloadStopped, false // the next attempt goes on from what arrived
 	case pkgExitNotNewer:
 		return "This version is already installed. Restart Masir.", false
 	}

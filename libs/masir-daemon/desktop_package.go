@@ -14,6 +14,10 @@ import (
 
 var ErrPackageMismatch, ErrReleaseUnreachable = update.ErrPackageMismatch, update.ErrReleaseUnreachable
 
+// ErrDownloadStalled is a download that brought nothing for limits.Stall on each path.
+// What arrived is kept, and the next fetch goes on from it.
+var ErrDownloadStalled = update.ErrStalled
+
 // DesktopPackageName is the release file name of the Linux desktop package.
 func DesktopPackageName(version, format, arch string) string {
 	return update.DesktopPackageName(version, format, arch)
@@ -28,7 +32,8 @@ func VerifyDesktopPackage(list, signature []byte, path, arch string) (version, f
 // proxyURL and then directly when that fails. proxyURL is "" or a loopback URL such as
 // "http://127.0.0.1:<port>"; it is passed only when the proxy already runs.
 func FetchDesktopPackage(ctx context.Context, base, version, format, arch, dir, proxyURL string, progress func(done, total int64)) (pkg, sums, sig string, err error) {
-	// No overall timeout: a download may rightly take long.
+	// No overall timeout: a download may rightly take long. update.Clients ends one that
+	// brings nothing.
 	transport := func(proxy func(*http.Request) (*url.URL, error)) *http.Transport {
 		return &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: 15 * time.Second}).DialContext,

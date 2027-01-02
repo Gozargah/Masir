@@ -158,11 +158,12 @@ func FetchDesktopPackage(ctx context.Context, r PackageRequest, progress func(do
 	}
 }
 
-// unreachable marks a failure to get any response; an HTTP status such as 404 isn't one.
+// unreachable marks a failure to get any response; an HTTP status such as 404 isn't one,
+// and neither is a download that stopped.
 func unreachable(ctx context.Context, err error) error {
 	var ue *url.Error
 	var se *statusError
-	if ctx.Err() == nil && errors.As(err, &ue) && !errors.As(err, &se) {
+	if ctx.Err() == nil && !errors.Is(err, ErrStalled) && errors.As(err, &ue) && !errors.As(err, &se) {
 		return fmt.Errorf("%w: %w", ErrReleaseUnreachable, err)
 	}
 	return err

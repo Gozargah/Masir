@@ -17,6 +17,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 	"github.com/Gozargah/Masir/libs/masir-core/service"
 	pb "github.com/Gozargah/Masir/libs/masir-proto/gen/masir/daemon/v1"
 )
@@ -152,6 +154,34 @@ type updateState struct {
 // daemonWaitTimeout bounds how long a restarted daemon may take to answer with the new
 // version (and the tunnel). Tests shorten it.
 var daemonWaitTimeout = 2 * time.Minute
+
+// updateCheckWait is how long the app waits for a check, the daemon's and the app feed's:
+// the daemon ends its own a little earlier and says why. Tests shorten it.
+var updateCheckWait = limits.Action + limits.Grace
+
+func updateCheckContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), updateCheckWait)
+}
+
+// updateCheckError names a check that reached its limit, whoever ended it.
+func updateCheckError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || status.Code(err) == codes.DeadlineExceeded {
+		return fmt.Errorf("%s: %v", failure.CheckTimedOut, err)
+	}
+	return err
+}
+
+func updateCheckTimedOut(err error) bool {
+	return err != nil && strings.Contains(err.Error(), failure.CheckTimedOut)
+}
+
+// askDaemonRelease asks the daemon for a release, within ctx whatever it takes to reach it.
+func (a *app) askDaemonRelease(ctx context.Context, req *pb.CheckUpdateRequest) (*pb.CheckUpdateResponse, error) {
+	res, err := callRPCContext(ctx, func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
+		return a.d.CheckUpdate(ctx, req)
+	})
+	return res, updateCheckError(err)
+}
 
 // The app's updater is behind variables so tests do not need a signed release or a
 // running application.
@@ -390,9 +420,9 @@ func (a *app) noteVersionGap(st *pb.Status) {
 	a.updates.state.checking = true
 	gen := a.updates.state.daemonCheckGen
 	a.async(func() {
-		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
-			return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
-		})
+		ctx, cancel := updateCheckContext()
+		res, err := a.askDaemonRelease(ctx, &pb.CheckUpdateRequest{Force: true})
+		cancel()
 		a.postUI(func() {
 			if a.updates.state.daemonCheckGen != gen {
 				return
@@ -404,6 +434,7 @@ func (a *app) noteVersionGap(st *pb.Status) {
 			}
 			if err != nil {
 				recordFailure("Automatic daemon update check", err.Error())
+				a.answerQueuedManualCheck(err)
 			}
 			if err == nil && res.GetRelease() != nil {
 				a.applyRelease(res.GetRelease())
@@ -511,9 +542,9 @@ func (a *app) requestDaemonRelease(maxAge time.Duration, force bool) {
 		req.MaxAgeMs = maxAge.Milliseconds()
 	}
 	a.async(func() {
-		res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
-			return a.d.CheckUpdate(ctx, req)
-		})
+		ctx, cancel := updateCheckContext()
+		res, err := a.askDaemonRelease(ctx, req)
+		cancel()
 		a.postUI(func() {
 			if a.updates.state.daemonCheckGen != gen {
 				return
@@ -525,6 +556,7 @@ func (a *app) requestDaemonRelease(maxAge time.Duration, force bool) {
 			}
 			if err != nil {
 				recordFailure("Automatic daemon update check", err.Error())
+				a.answerQueuedManualCheck(err)
 			}
 			if err == nil && res.GetRelease() != nil {
 				// The attempt worked, so a later open may ask again: the retry wait is
@@ -558,9 +590,10 @@ func (a *app) checkAppRelease() {
 	a.updates.state.appChecking = true
 	gen := a.updates.state.appCheckGen
 	a.async(func() {
-		ctx, cancel := rpc()
+		ctx, cancel := updateCheckContext()
 		u, err := checkAppUpdate(ctx)
 		cancel()
+		err = updateCheckError(err)
 		a.postUI(func() {
 			if a.updates.state.appCheckGen != gen {
 				return
@@ -568,6 +601,7 @@ func (a *app) checkAppRelease() {
 			defer a.runQueuedManualCheck()
 			if err != nil && !a.updates.state.wantUpdate {
 				recordFailure("Automatic desktop update check", err.Error())
+				a.answerQueuedManualCheck(err)
 			}
 			a.completeAppCheck(key, u, err)
 		})
@@ -647,6 +681,15 @@ func (a *app) runQueuedManualCheck() {
 	}
 }
 
+// answerQueuedManualCheck gives a click that waited for an automatic check its failure, when
+// that check reached the limit: a second one would have the person wait as long again.
+func (a *app) answerQueuedManualCheck(err error) {
+	if a.updates.state.manualQueued && updateCheckTimedOut(err) {
+		a.updates.state.manualQueued = false
+		a.fail("Couldn't check for updates", err)
+	}
+}
+
 // notifyAwayFromFooter says something about updates that the main page's footer shows by
 // itself: a notice is for the other pages.
 func (a *app) notifyAwayFromFooter(message string) {
@@ -700,10 +743,10 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 		var appUpd *mygo.Update
 		var dErr, appErr error
 		key := previous
+		ctx, cancel := updateCheckContext() // for both: the person waits for one check
+		defer cancel()
 		if checkDaemon {
-			res, err := callRPC(func(ctx context.Context) (*pb.CheckUpdateResponse, error) {
-				return a.d.CheckUpdate(ctx, &pb.CheckUpdateRequest{Force: true})
-			})
+			res, err := a.askDaemonRelease(ctx, &pb.CheckUpdateRequest{Force: true})
 			dErr = err
 			if err == nil {
 				rel = res.GetRelease()
@@ -715,9 +758,8 @@ func (a *app) checkForUpdatesManualAttempt(allowRetry bool) {
 			}
 		}
 		if checkApp {
-			ctx, cancel := rpc()
 			appUpd, appErr = checkAppUpdate(ctx)
-			cancel()
+			appErr = updateCheckError(appErr)
 		}
 		a.postUI(func() {
 			if st.daemonCheckGen != dGen || st.appCheckGen != aGen {

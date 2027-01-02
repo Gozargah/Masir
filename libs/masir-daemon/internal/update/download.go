@@ -15,6 +15,10 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Gozargah/Masir/libs/masir-core/diagnostics"
+	"github.com/Gozargah/Masir/libs/masir-core/failure"
+	"github.com/Gozargah/Masir/libs/masir-core/limits"
 )
 
 // Clients reach the internet through the running proxy first and directly when that
@@ -113,24 +117,104 @@ func (c Clients) userAgent() string {
 	return c.UserAgent
 }
 
-// do runs fn through the proxy, then directly if that failed and ctx is still live.
-// While the proxy rests the order is the other way round. An HTTP status that isn't
+// stallLimit ends an attempt that brings nothing for this long. Tests shorten it.
+var stallLimit = limits.Stall
+
+// ErrStalled is a download that stopped: the peer stayed up and sent nothing. Its partial
+// file stays, for the next attempt to go on from.
+var ErrStalled = errors.New("stalled")
+
+// Stopped is ErrStalled as a person reads it, for a download that detail ended.
+func Stopped(detail error) error { return &stalledError{detail} }
+
+// stalledError keeps what each path answered for the log alone. It doesn't unwrap: under it
+// is the cancellation that ended the attempt, which isn't the person's.
+type stalledError struct{ detail error }
+
+func (e *stalledError) Error() string        { return failure.DownloadStopped }
+func (e *stalledError) Detail() string       { return e.detail.Error() }
+func (e *stalledError) Is(target error) bool { return target == ErrStalled }
+
+// Timeout makes it one for analytics, which then needs no text.
+func (e *stalledError) Timeout() bool   { return true }
+func (e *stalledError) Temporary() bool { return true }
+
+// request is one attempt on one path. It calls moved whenever something arrives.
+type request func(ctx context.Context, hc *http.Client, moved func()) error
+
+// attempt runs fn until it ends, or brings nothing for stallLimit. whole bounds all of it
+// when it isn't zero. The limit is masir's own: a peer that holds a connection open and
+// silent can hold it for ever, and the proxy in between ends it late or not at all.
+func attempt(ctx context.Context, hc *http.Client, whole time.Duration, fn request) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if whole > 0 {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, whole)
+		defer stop()
+	}
+	limit := stallLimit
+	timer := time.AfterFunc(limit, func() { cancel(ErrStalled) })
+	defer timer.Stop()
+	err := fn(ctx, SecureHTTPClient(hc), func() { timer.Reset(limit) })
+	if err != nil && context.Cause(ctx) == ErrStalled {
+		return Stopped(fmt.Errorf("nothing arrived for %s: %w", limit, err))
+	}
+	return err
+}
+
+// movingReader tells moved about everything it reads.
+type movingReader struct {
+	r     io.Reader
+	moved func()
+}
+
+func (m movingReader) Read(b []byte) (int, error) {
+	n, err := m.r.Read(b)
+	if n > 0 {
+		m.moved()
+	}
+	return n, err
+}
+
+// answered reports whether err is a server's answer rather than the lack of one.
+func answered(err error) bool {
+	var se *statusError
+	var de *diagnosticError
+	return errors.As(err, &se) || errors.As(err, &de)
+}
+
+// firstShare is how long the first path may take for a small request whose whole has a
+// limit: half of what is left, or a proxy that holds the request would leave the other
+// path no time at all. Zero is no limit.
+func firstShare(ctx context.Context) time.Duration {
+	if end, ok := ctx.Deadline(); ok {
+		return max(time.Until(end)/2, 0)
+	}
+	return 0
+}
+
+// do runs fn through the proxy, then directly if that failed or stalled and ctx is still
+// live. While the proxy rests the order is the other way round. An HTTP status that isn't
 // success counts as a failure too: GitHub limits its API by address, and many people
-// share a server's.
-func (c Clients) do(ctx context.Context, fn func(*http.Client) error) error {
+// share a server's. share bounds the whole of the first attempt when it isn't zero.
+func (c Clients) do(ctx context.Context, share time.Duration, fn request) error {
 	if c.Proxy == nil {
-		return fn(SecureHTTPClient(c.Direct))
+		return attempt(ctx, c.Direct, 0, fn)
 	}
 	proxy := c.Rest.current()
 	first, second, other := c.Proxy, c.Direct, "directly"
 	if c.Rest.Resting() {
 		first, second, other = c.Direct, c.Proxy, "through the proxy"
 	}
-	err := fn(SecureHTTPClient(first))
+	err := attempt(ctx, first, share, fn)
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
-	if serr := fn(SecureHTTPClient(second)); serr != nil {
+	if serr := attempt(ctx, second, 0, fn); serr != nil {
+		if stalled := errors.Is(err, ErrStalled) || errors.Is(serr, ErrStalled); stalled && !answered(err) && !answered(serr) && ctx.Err() == nil {
+			return Stopped(fmt.Errorf("%s (%s: %s)", diagnostics.Detail(err), other, diagnostics.Detail(serr)))
+		}
 		return fmt.Errorf("%w (%s: %w)", err, other, serr)
 	}
 	if second == c.Direct {
@@ -201,8 +285,8 @@ type statusError struct{ name, status string }
 func (e *statusError) Error() string { return e.name + ": " + e.status }
 
 // download fetches url into path. A partial file already at path is continued with a
-// Range request, which is how a paused job resumes, including after switching from the
-// proxy to the direct client. progress gets the bytes written each time.
+// Range request, which is how a paused or a stopped job resumes, including after switching
+// from the proxy to the direct client. progress gets the bytes written each time.
 func download(ctx context.Context, c Clients, url, path string, progress func(n int64)) error {
 	return downloadSized(ctx, c, url, path, progress, nil)
 }
@@ -213,7 +297,7 @@ func downloadSized(ctx context.Context, c Clients, url, path string, progress fu
 	if err := secureURL(url); err != nil {
 		return err
 	}
-	return c.do(ctx, func(hc *http.Client) error {
+	return c.do(ctx, 0, func(ctx context.Context, hc *http.Client, moved func()) error {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
 		if err != nil {
 			return err
@@ -237,6 +321,7 @@ func downloadSized(ctx context.Context, c Clients, url, path string, progress fu
 			return err
 		}
 		defer resp.Body.Close()
+		moved()
 		switch resp.StatusCode {
 		case http.StatusPartialContent:
 			if size != nil {
@@ -264,7 +349,7 @@ func downloadSized(ctx context.Context, c Clients, url, path string, progress fu
 		default:
 			return &statusError{lastPart(url), resp.Status}
 		}
-		pr := &progressReader{r: resp.Body, progress: progress}
+		pr := &progressReader{r: movingReader{resp.Body, moved}, progress: progress}
 		_, err = io.Copy(f, pr)
 		pr.flush()
 		return err
@@ -313,7 +398,7 @@ func fetchSmall(ctx context.Context, c Clients, url string) ([]byte, error) {
 		return nil, err
 	}
 	var body []byte
-	err := c.do(ctx, func(hc *http.Client) error {
+	err := c.do(ctx, firstShare(ctx), func(ctx context.Context, hc *http.Client, moved func()) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
 			return err
@@ -324,10 +409,11 @@ func fetchSmall(ctx context.Context, c Clients, url string) ([]byte, error) {
 			return err
 		}
 		defer resp.Body.Close()
+		moved()
 		if resp.StatusCode != http.StatusOK {
 			return &statusError{lastPart(url), resp.Status}
 		}
-		body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		body, err = io.ReadAll(io.LimitReader(movingReader{resp.Body, moved}, 1<<20))
 		return err
 	})
 	return body, err

@@ -210,6 +210,7 @@ which the desktop app runs to update a packaged Linux app.
 | 15 | The administrator dismissed the password dialog |
 | 16 | The app is installed, and the service's definition still has to be brought up to date |
 | 20 | The release host couldn't be reached |
+| 21 | The download stopped. What arrived is kept, and trying again goes on from it |
 | 30 | Connected, but the server doesn't respond, names don't resolve, or nothing answers. Masir stays on |
 | 31 | The tunnel was turned off again: nobody confirmed it, it cut the session off, or the connection didn't work |
 | 40 | `masir apply`: the file can't be applied here. Nothing was changed; correct the file |

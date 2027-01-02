@@ -290,6 +290,8 @@ func codedReason(code int) string {
 		return "unit_pending"
 	case exitUnreachable:
 		return "release_unreachable"
+	case exitDownloadStalled:
+		return "download_stalled"
 	case exitNoConnectivity:
 		return "no_connectivity"
 	case exitRolledBack:

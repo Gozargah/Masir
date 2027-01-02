@@ -10,6 +10,7 @@ const (
 	exitAuthorizationCancelled = 15 // the administrator dismissed the prompt
 	exitUnitPending            = 16 // the installed service unit needs reconciliation
 	exitUnreachable            = 20 // the release host couldn't be reached
+	exitDownloadStalled        = 21 // the download stopped; what arrived is kept
 )
 
 // Exit codes for scripts. A number means the same whichever command returns it. This is the
